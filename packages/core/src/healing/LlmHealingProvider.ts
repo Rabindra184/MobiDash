@@ -4,7 +4,7 @@ import {
   HealingContext,
   HealingProvider,
   HealingTier,
-} from './FuzzyXmlHealingProvider';
+} from './types';
 import { IAiService } from './VisualAiHealingProvider';
 
 class NoopAiService implements IAiService {

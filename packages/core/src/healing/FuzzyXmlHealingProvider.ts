@@ -3,43 +3,12 @@ import { DOMParser } from '@xmldom/xmldom';
 import { select as xpathQuery } from 'xpath';
 import { createLogger, ScopedLogger } from '../logger';
 import { HealEtalonService, LocatorSignature } from './HealEtalonService';
-
-// Inlined healing types — full definitions will come from Task 12 (types.ts).
-// Keep these minimal and local so we don't pre-empt the shared shape.
-enum HealingTier {
-  TIER_1_NATIVE = 1,
-  TIER_2_FUZZY_XML = 2,
-  TIER_3_LOCAL_OCR = 3,
-  TIER_4_VISUAL_AI = 4,
-  TIER_5_LLM_REASONING = 5,
-}
-
-export interface HealingContext {
-  sessionId: string;
-  driver: any;
-  strategy: string;
-  selector: string;
-  pageSource?: string;
-  screenshotBase64?: string;
-}
-
-export interface HealedElement {
-  id: string;
-  tier: HealingTier;
-  confidence: number;
-  originalSelector: string;
-  recommendedSelector: string;
-  candidateSelectors?: string[];
-  node?: any;
-  message?: string;
-  rect?: { x: number; y: number; width: number; height: number };
-}
-
-export interface HealingProvider {
-  name: string;
-  tier: HealingTier;
-  heal(context: HealingContext): Promise<HealedElement | null>;
-}
+import {
+  HealedElement,
+  HealingContext,
+  HealingProvider,
+  HealingTier,
+} from './types';
 
 // TODO(Task 13): Replace with real HealedLocatorGenerator port.
 class StubHealedLocatorGenerator {
@@ -370,6 +339,3 @@ export class FuzzyXmlHealingProvider implements HealingProvider {
     return `/${parts.join('/')}`;
   }
 }
-
-// Re-export inlined types so siblings in this package can share them until Task 12.
-export { HealingTier };

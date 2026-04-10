@@ -5,7 +5,7 @@ import {
   HealingContext,
   HealingProvider,
   HealingTier,
-} from './FuzzyXmlHealingProvider';
+} from './types';
 
 export class OcrHealingProvider implements HealingProvider {
   name = 'OCR Text Provider';

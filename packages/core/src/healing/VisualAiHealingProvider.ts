@@ -4,7 +4,7 @@ import {
   HealingContext,
   HealingProvider,
   HealingTier,
-} from './FuzzyXmlHealingProvider';
+} from './types';
 
 // TODO(Task 10+): Replace with real AIService port. Kept as a narrow interface
 // so this provider can be constructed with a no-op default and swapped later.

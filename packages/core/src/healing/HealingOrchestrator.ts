@@ -1,10 +1,6 @@
 import { createLogger, ScopedLogger } from '../logger';
-import {
-  FuzzyXmlHealingProvider,
-  HealedElement,
-  HealingContext,
-  HealingTier,
-} from './FuzzyXmlHealingProvider';
+import { FuzzyXmlHealingProvider } from './FuzzyXmlHealingProvider';
+import { HealedElement, HealingContext, HealingTier } from './types';
 import { OcrHealingProvider } from './OcrHealingProvider';
 import { VisualAiHealingProvider } from './VisualAiHealingProvider';
 import { LlmHealingProvider } from './LlmHealingProvider';
