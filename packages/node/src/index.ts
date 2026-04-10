@@ -6,7 +6,6 @@ import { DeviceWatcher }       from './device/DeviceWatcher';
 import { StreamManager }       from './stream/StreamManager';
 import { VideoPipelineService } from './stream/VideoPipelineService';
 import { LocalSessionManager } from './session/LocalSessionManager';
-import { CommandInterceptor }  from './session/CommandInterceptor';
 import { AICommandService }    from './session/AICommandService';
 import { DeviceLogService }    from './device/DeviceLogService';
 import { ProcessRegistry, HealingOrchestrator, createLogger, HubEvents } from '@xenon/core';
@@ -25,6 +24,7 @@ async function main(): Promise<void> {
   const streamManager     = new StreamManager({ processRegistry, maxConcurrent: config.maxFfmpeg });
   const videoPipeline     = new VideoPipelineService({ processRegistry });
   const orchestrator      = new HealingOrchestrator();
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const aiCommandService  = new AICommandService({ orchestrator });
   const sessionManager    = new LocalSessionManager({
     orchestrator,
@@ -42,14 +42,6 @@ async function main(): Promise<void> {
       nodeId,
       host,
       port: config.appiumPort,
-    });
-
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const _interceptor = new CommandInterceptor({
-      orchestrator,
-      aiCommandService,
-      hubClient,
-      enableSelfHealing: true,
     });
 
     hubClient.on(HubEvents.ALLOCATE, (payload: AllocatePayload) => {
