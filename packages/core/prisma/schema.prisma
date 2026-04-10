@@ -1,82 +1,229 @@
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "darwin", "darwin-arm64", "linux-musl-arm64-openssl-3.0.x", "linux-musl-openssl-3.0.x", "debian-openssl-3.0.x"]
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
-// ─── Hub Models ───
-
-model Node {
-  id            String    @id @default(uuid())
-  host          String    @unique
-  port          Int       @default(4724)
-  status        String    @default("ONLINE")
-  lastHeartbeat DateTime  @default(now())
-  connectedAt   DateTime  @default(now())
-  devices       Device[]
-  sessions      Session[]
-}
-
-model Device {
-  id         String    @id @default(uuid())
-  udid       String
-  nodeId     String
-  node       Node      @relation(fields: [nodeId], references: [id], onDelete: Cascade)
-  platform   String
-  version    String
-  name       String
-  status     String    @default("FREE")
-  lastUsedAt DateTime?
-  sessions   Session[]
-
-  @@unique([udid, nodeId])
-  @@index([platform, status])
-  @@index([nodeId, status])
+model Build {
+  id        String    @id @default(uuid())
+  name      String?
+  status    String    @default("RUNNING")
+  startTime DateTime  @default(now())
+  endTime   DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  sessions  Session[]
 }
 
 model Session {
-  id           String    @id @default(uuid())
-  nodeId       String
-  deviceId     String
-  node         Node      @relation(fields: [nodeId], references: [id])
-  device       Device    @relation(fields: [deviceId], references: [id])
-  status       String    @default("PENDING")
-  capabilities String
-  appiumUrl    String?
-  failReason   String?
-  createdAt    DateTime  @default(now())
-  startedAt    DateTime?
-  endedAt      DateTime?
+  id                    String       @id
+  buildId               String?      @map("build_id")
+  name                  String?
+  status                String       @default("running")
+  desiredCapabilities   String       @map("desired_capabilities")
+  sessionCapabilities   String       @map("session_capabilities")
+  nodeId                String       @map("node_id")
+  hasLiveVideo          Boolean      @map("has_live_video")
+  videoRecordingEnabled Boolean      @default(true) @map("video_recording_enabled")
+  videoRecording        String?      @map("video_recording")
+  startTime             DateTime     @default(now())
+  endTime               DateTime?
+  failureReason         String?      @map("failure_reason")
+  isProfilingAvailable  Boolean      @default(false) @map("is_profiling_available")
+  deviceInfo            String?      @map("device_info")
+  deviceUdid            String       @map("device_udid")
+  devicePlatform        String       @map("device_platform")
+  deviceVersion         String       @map("device_version")
+  deviceName            String?      @map("device_name")
+  performanceTrace      String?      @map("performance_trace")
+  failureCategory       String?      @map("failure_category")
+  aiAnalysis            String?      @map("ai_analysis")
+  tags                  String?
+  traceId               String?      @map("trace_id")
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
 
-  @@index([status, createdAt])
-  @@index([nodeId, status])
+  build                 Build?       @relation(fields: [buildId], references: [id])
+  sessionLogs           SessionLog[]
+  logs                  Log[]
+  profiling             Profiling[]
+
+  @@index([buildId])
+  @@index([status])
+  @@index([deviceUdid])
+}
+
+model SessionLog {
+  id                String   @id @default(uuid())
+  sessionId         String   @map("session_id")
+  commandName       String?  @map("command_name")
+  url               String
+  method            String
+  title             String
+  subtitle          String?
+  body              String?
+  response          String
+  screenshot        String?
+  isSuccess         Boolean? @map("is_success")
+  isError           Boolean  @default(false) @map("is_error")
+  isHealed          Boolean  @default(false) @map("is_healed")
+  originalSelector  String?  @map("original_selector")
+  healedSelector    String?  @map("healed_selector")
+  healingConfidence Float?   @map("healing_confidence")
+  duration          Int?
+  spanId            String?  @map("span_id")
+  traceId           String?  @map("trace_id")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  session           Session  @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId, createdAt])
+}
+
+model Log {
+  id        String   @id @default(uuid())
+  sessionId String   @map("session_id")
+  logType   String   @map("log_type")
+  message   String
+  timestamp DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  session   Session  @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId, timestamp])
+}
+
+model Profiling {
+  id              Int      @id @default(autoincrement())
+  sessionId       String   @map("session_id")
+  cpu             String?
+  memory          String?
+  totalCpuUsed    String?  @map("total_cpu_used")
+  totalMemoryUsed String?  @map("total_memory_used")
+  rawCpuLog       String?  @map("raw_cpu_log")
+  rawMemoryLog    String?  @map("raw_memory_log")
+  timestamp       DateTime
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  session         Session  @relation(fields: [sessionId], references: [id])
+
+  @@index([sessionId, timestamp])
+}
+
+model App {
+  id          String   @id @default(uuid())
+  name        String
+  filename    String
+  filepath    String
+  mimetype    String
+  size        Int
+  packageName String?  @map("package_name")
+  version     String?
+  platform    String?
+  md5         String?  @unique
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Device {
+  udid                     String
+  host                     String
+  systemPort               Int?
+  proxyPort                Int?
+  proxyHost                String?
+  wdaLocalPort             Int?
+  name                     String?   @default("unknown")
+  state                    String?   @default("available")
+  sdk                      String?   @default("unknown")
+  platform                 String?   @default("unknown")
+  deviceType               String?   @default("real")
+  busy                     Boolean?  @default(false)
+  userBlocked              Boolean?  @default(false)
+  realDevice               Boolean?  @default(true)
+  sessionId                String?   @map("session_id")
+  offline                  Boolean?  @default(false)
+  mjpegServerPort          Int?
+  lastCmdExecutedAt        Float?    @map("last_cmd_executed_at")
+  totalUtilizationTimeMs   Float     @default(0) @map("total_utilization_time_ms")
+  sessionStartTime         Float     @default(0)
+  newCommandTimeout        Int?
+  cloud                    String?
+  derivedDataPath          String?
+  chromeDriverPath         String?
+  capability               String?
+  adbRemoteHost            String?
+  adbPort                  Int?
+  nodeId                   String?   @map("node_id")
+  screenWidth              String?
+  screenHeight             String?
+  dashboardLink            String?   @map("dashboard_link")
+  totalSessionCount        Int?      @default(0) @map("total_session_count")
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+  healthCheckError         String?
+  healthStatus             String?   @default("Healthy")
+  lastHealthCheckAt        Float?
+  batteryLevel             Int?      @map("battery_level")
+  reservationReason        String?   @map("reservation_reason")
+  reservedBy               String?   @map("reserved_by")
+  reservedUntil            Float?    @map("reserved_until")
+  storageFree              String?
+  tags                     String?
+  thermalStatus            String?   @map("thermal_status")
+  sessionProgress          String?   @default("")
+  totalHealedCount         Int?      @default(0) @map("total_healed_count")
+  ip                       String?   @default("")
+
+  @@id([udid, host])
 }
 
 model PendingSession {
-  id           String   @id @default(uuid())
-  capabilities String
-  priority     Int      @default(0)
-  createdAt    DateTime @default(now())
-  timeoutAt    DateTime
-
-  @@index([createdAt, priority])
+  id           Int      @id @default(autoincrement())
+  capabilityId String   @unique @map("capability_id")
+  capability   String
+  createdAt    Float
+  timeoutAt    Float?   @map("timeout_at")
 }
 
-// ─── Node-local Models ───
-
-model CommandLog {
-  id        String   @id @default(uuid())
-  sessionId String
-  command   String
-  args      String?
-  response  String?
-  duration  Int
-  healed    Boolean  @default(false)
-  healTier  Int?
+model CLIArgs {
+  id        Int      @id @default(autoincrement())
+  args      String
   createdAt DateTime @default(now())
+}
 
-  @@index([sessionId, createdAt])
+model WebhookConfig {
+  id              String   @id @default(uuid())
+  url             String
+  type            String   @default("slack")
+  events          String
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  payloadTemplate String?  @map("payload_template")
+}
+
+model WebConfig {
+  id        String   @id @default("global")
+  name      String   @unique
+  value     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LocatorEtalon {
+  id         String   @id @default(uuid())
+  selector   String   @unique
+  strategy   String
+  attributes String
+  nodeName   String   @map("node_name")
+  lastSeen   DateTime @default(now()) @map("last_seen")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 }
