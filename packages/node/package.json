@@ -1,0 +1,35 @@
+{
+  "name": "@xenon/node",
+  "version": "0.1.0",
+  "description": "Xenon Orchestrator Node — execution plane for local device management and Appium session running",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "xenon-node": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "test": "mocha",
+    "lint": "eslint src test --ext .ts",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@xenon/core": "workspace:*",
+    "socket.io-client": "^4.8.3",
+    "appium": "^3.1.1",
+    "axios": "^1.7.0",
+    "sharp": "^0.33.0",
+    "tesseract.js": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/chai": "^4.3.0",
+    "@types/mocha": "^10.0.0",
+    "@types/node": "^20.0.0",
+    "@types/sinon": "^17.0.0",
+    "chai": "^4.4.0",
+    "mocha": "^10.4.0",
+    "sinon": "^18.0.0",
+    "ts-node": "^10.9.0",
+    "typescript": "^5.5.4"
+  }
+}
