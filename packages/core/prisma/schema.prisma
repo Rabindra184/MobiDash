@@ -1,0 +1,82 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Hub Models ───
+
+model Node {
+  id            String    @id @default(uuid())
+  host          String    @unique
+  port          Int       @default(4724)
+  status        String    @default("ONLINE")
+  lastHeartbeat DateTime  @default(now())
+  connectedAt   DateTime  @default(now())
+  devices       Device[]
+  sessions      Session[]
+}
+
+model Device {
+  id         String    @id @default(uuid())
+  udid       String
+  nodeId     String
+  node       Node      @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  platform   String
+  version    String
+  name       String
+  status     String    @default("FREE")
+  lastUsedAt DateTime?
+  sessions   Session[]
+
+  @@unique([udid, nodeId])
+  @@index([platform, status])
+  @@index([nodeId, status])
+}
+
+model Session {
+  id           String    @id @default(uuid())
+  nodeId       String
+  deviceId     String
+  node         Node      @relation(fields: [nodeId], references: [id])
+  device       Device    @relation(fields: [deviceId], references: [id])
+  status       String    @default("PENDING")
+  capabilities String
+  appiumUrl    String?
+  failReason   String?
+  createdAt    DateTime  @default(now())
+  startedAt    DateTime?
+  endedAt      DateTime?
+
+  @@index([status, createdAt])
+  @@index([nodeId, status])
+}
+
+model PendingSession {
+  id           String   @id @default(uuid())
+  capabilities String
+  priority     Int      @default(0)
+  createdAt    DateTime @default(now())
+  timeoutAt    DateTime
+
+  @@index([createdAt, priority])
+}
+
+// ─── Node-local Models ───
+
+model CommandLog {
+  id        String   @id @default(uuid())
+  sessionId String
+  command   String
+  args      String?
+  response  String?
+  duration  Int
+  healed    Boolean  @default(false)
+  healTier  Int?
+  createdAt DateTime @default(now())
+
+  @@index([sessionId, createdAt])
+}
