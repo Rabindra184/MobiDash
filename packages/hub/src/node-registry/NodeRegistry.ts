@@ -1,0 +1,85 @@
+import { EventEmitter }  from 'events';
+import { createLogger }  from '@xenon/core';
+import type { NodeRecord } from './NodeRecord';
+import type { RegisterPayload, DeviceInfo } from '@xenon/core';
+
+const log = createLogger('NodeRegistry');
+
+interface NodeRegistryOptions {
+  heartbeatIntervalMs: number;
+  heartbeatTimeoutMs:  number;
+}
+
+export class NodeRegistry extends EventEmitter {
+  private readonly nodes: Map<string, NodeRecord> = new Map();
+  private timer: NodeJS.Timeout | null = null;
+  private readonly opts: NodeRegistryOptions;
+
+  constructor(opts: Partial<NodeRegistryOptions> = {}) {
+    super();
+    this.opts = {
+      heartbeatIntervalMs: opts.heartbeatIntervalMs ?? 5_000,
+      heartbeatTimeoutMs:  opts.heartbeatTimeoutMs  ?? 15_000,
+    };
+  }
+
+  start(): void {
+    this.timer = setInterval(() => this.checkHeartbeats(), this.opts.heartbeatIntervalMs);
+  }
+
+  stop(): void {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+  }
+
+  register(socketId: string, payload: RegisterPayload): NodeRecord {
+    const record: NodeRecord = {
+      nodeId:        payload.nodeId,
+      host:          payload.host,
+      port:          payload.port,
+      socketId,
+      lastHeartbeat: Date.now(),
+      connectedAt:   Date.now(),
+      devices:       payload.devices,
+      isDead:        false,
+    };
+    this.nodes.set(socketId, record);
+    log.info(`Node registered: ${payload.nodeId} @ ${payload.host}:${payload.port}`);
+    return record;
+  }
+
+  heartbeat(socketId: string): void {
+    const node = this.nodes.get(socketId);
+    if (node) { node.lastHeartbeat = Date.now(); }
+  }
+
+  updateDevices(socketId: string, devices: DeviceInfo[]): void {
+    const node = this.nodes.get(socketId);
+    if (node) { node.devices = devices; }
+  }
+
+  remove(socketId: string): void {
+    this.nodes.delete(socketId);
+  }
+
+  getNode(socketId: string): NodeRecord | null {
+    return this.nodes.get(socketId) ?? null;
+  }
+
+  getAll(): NodeRecord[] {
+    return Array.from(this.nodes.values());
+  }
+
+  private checkHeartbeats(): void {
+    const now = Date.now();
+    for (const [socketId, node] of this.nodes) {
+      if (node.isDead) continue;
+      const elapsed = now - node.lastHeartbeat;
+      if (elapsed >= this.opts.heartbeatTimeoutMs) {
+        node.isDead = true;
+        log.warn(`Node dead: ${node.nodeId} (no heartbeat for ${elapsed}ms)`);
+        this.emit('node:dead', node);
+        this.nodes.delete(socketId);
+      }
+    }
+  }
+}
