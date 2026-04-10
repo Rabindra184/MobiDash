@@ -1,0 +1,37 @@
+import { expect } from 'chai';
+import { parseConfig, HubConfig } from '../src/config';
+
+describe('Hub Config', () => {
+  it('should parse valid environment into a typed config', () => {
+    const env = {
+      XENON_PORT:         '4723',
+      XENON_DB_PROVIDER:  'sqlite',
+      DATABASE_URL:       'file:./test.db',
+      XENON_NODE_TOKEN:   '',
+      XENON_API_KEY:      '',
+      XENON_ALLOWED_ORIGINS: 'http://localhost:3000',
+    };
+    const config = parseConfig(env);
+    expect(config.port).to.equal(4723);
+    expect(config.dbProvider).to.equal('sqlite');
+    expect(config.isMultiNode).to.be.false;
+  });
+
+  it('should mark isMultiNode true when XENON_NODE_TOKEN is set', () => {
+    const env = {
+      XENON_PORT:        '4723',
+      XENON_DB_PROVIDER: 'postgresql',
+      DATABASE_URL:      'postgresql://user:pass@localhost/xenon',
+      XENON_NODE_TOKEN:  'secret-token',
+      XENON_API_KEY:     '',
+      XENON_ALLOWED_ORIGINS: '',
+    };
+    const config = parseConfig(env);
+    expect(config.isMultiNode).to.be.true;
+  });
+
+  it('should throw if DATABASE_URL is missing', () => {
+    const env = { XENON_PORT: '4723', XENON_DB_PROVIDER: 'sqlite' };
+    expect(() => parseConfig(env as any)).to.throw('DATABASE_URL');
+  });
+});
