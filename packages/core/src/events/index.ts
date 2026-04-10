@@ -1,0 +1,67 @@
+export const NodeEvents = {
+  REGISTER:        'node:register',
+  HEARTBEAT:       'node:heartbeat',
+  DEVICE_UPDATE:   'node:device_update',
+  SESSION_STARTED: 'node:session_started',
+  SESSION_ENDED:   'node:session_ended',
+} as const;
+
+export const HubEvents = {
+  ALLOCATE:      'hub:allocate',
+  RELEASE:       'hub:release',
+  NODE_ACK:      'hub:node_ack',
+  NODE_REJECTED: 'hub:node_rejected',
+} as const;
+
+export type NodeEvent = typeof NodeEvents[keyof typeof NodeEvents];
+export type HubEvent  = typeof HubEvents[keyof typeof HubEvents];
+
+export interface DeviceInfo {
+  udid:     string;
+  platform: 'ANDROID' | 'IOS';
+  version:  string;
+  name:     string;
+  status:   'FREE' | 'BUSY' | 'OFFLINE' | 'BLOCKED';
+}
+
+export interface RegisterPayload {
+  nodeId:  string;
+  host:    string;
+  port:    number;
+  devices: DeviceInfo[];
+}
+
+export interface HeartbeatPayload {
+  nodeId:      string;
+  timestamp:   number;
+  deviceCount: number;
+}
+
+export interface DeviceUpdatePayload {
+  nodeId:  string;
+  devices: DeviceInfo[];
+}
+
+export interface AllocatePayload {
+  sessionId:    string;
+  deviceUdid:   string;
+  capabilities: Record<string, unknown>;
+  traceId:      string;
+}
+
+export interface SessionStartedPayload {
+  sessionId:       string;
+  appiumSessionId: string;
+  appiumUrl:       string;
+}
+
+export interface SessionEndedPayload {
+  sessionId: string;
+  status:    'PASSED' | 'FAILED';
+  reason?:   string;
+}
+
+export interface ReleasePayload {
+  sessionId:   string;
+  deviceUdid:  string;
+}
