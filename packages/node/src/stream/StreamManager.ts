@@ -1,7 +1,14 @@
 import { spawn }           from 'child_process';
 import { createLogger, ProcessRegistry } from '@xenon/core';
+import { metrics } from '@opentelemetry/api';
 
 const log = createLogger('StreamManager');
+
+const meter             = metrics.getMeter('xenon-node');
+const ffmpegActiveGauge = meter.createObservableGauge('ffmpeg.active_processes', {
+  description: 'Number of concurrent FFmpeg recording processes',
+});
+let callbackRegistered = false;
 
 interface StreamManagerOptions {
   processRegistry: ProcessRegistry;
@@ -16,7 +23,15 @@ interface StreamSession {
 export class StreamManager {
   private readonly active: Map<string, StreamSession> = new Map();
 
-  constructor(private readonly opts: StreamManagerOptions) {}
+  constructor(private readonly opts: StreamManagerOptions) {
+    if (!callbackRegistered) {
+      callbackRegistered = true;
+      const self = this;
+      ffmpegActiveGauge.addCallback((result) => {
+        result.observe(self.active.size);
+      });
+    }
+  }
 
   async start(sessionId: string, udid: string, platform: 'android' | 'ios'): Promise<void> {
     if (this.active.size >= this.opts.maxConcurrent) {

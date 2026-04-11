@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { startNodeTelemetry, shutdownTelemetry as shutdownOtel } from './telemetry';
+startNodeTelemetry();
 import { randomUUID }          from 'crypto';
 import { parseNodeConfig }     from './config';
 import { HubClient }           from './hub-client/HubClient';
@@ -79,6 +81,7 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     log.info('Shutting down Xenon Node...');
+    await shutdownOtel();
     deviceWatcher.stop();
     streamManager.stopAll();
     await videoPipeline.cleanup();

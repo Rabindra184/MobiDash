@@ -1,8 +1,14 @@
 import { createLogger }      from '@xenon/core';
 import type { HealingOrchestrator } from '@xenon/core';
 import type { StreamManager }       from '../stream/StreamManager';
+import { metrics } from '@opentelemetry/api';
 
 const log = createLogger('LocalSessionManager');
+
+const meter          = metrics.getMeter('xenon-node');
+const healingCounter = meter.createCounter('healing.attempts', {
+  description: 'Number of healing attempts per tier',
+});
 
 interface LocalSessionRecord {
   sessionId: string;
@@ -42,7 +48,13 @@ export class LocalSessionManager {
     selector:   string,
     pageSource: string
   ): Promise<{ healed: boolean; tier?: number; element?: unknown }> {
-    return this.deps.orchestrator.heal({ selector, sessionId, pageSource } as any);
+    const result = await this.deps.orchestrator.heal({ selector, sessionId, pageSource } as any);
+    if ((result as any).healed && (result as any).tier) {
+      healingCounter.add(1, { tier: String((result as any).tier), success: 'true' });
+    } else {
+      healingCounter.add(1, { tier: 'all', success: 'false' });
+    }
+    return result;
   }
 
   activeSessions(): number {
