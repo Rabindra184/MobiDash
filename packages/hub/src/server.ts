@@ -97,7 +97,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   nodeRegistry.start();
 
   // ── REST API ───
-  mountRouters(app, { nodeRegistry, sessionRouter, buildService });
+  mountRouters(app, { nodeRegistry, sessionRouter, buildService, apiKey: config.apiKey });
 
   // Control proxy: forwards device control requests to the Node that owns the target device.
   // Uses axios as the default HTTP client. NodeRegistry lookup shim maps UDID → Node address.
