@@ -38,16 +38,24 @@ export class DeviceAllocator {
       const platform = this.platformFromCaps(capabilities);
       const version  = capabilities['appium:platformVersion'] as string | undefined;
 
+      const requiredTags = Array.isArray(capabilities['xenon:tags'])
+        ? (capabilities['xenon:tags'] as string[])
+        : null;
+
       const nodes = this.deps.getNodes();
       for (const node of nodes) {
         if (node.isDead) continue;
-        const device = node.devices.find(
-          (d) =>
-            d.status === 'FREE' &&
-            !this.inflight.has(d.udid) &&
-            d.platform === platform &&
-            (version ? d.version.startsWith(version) : true)
-        );
+        const device = node.devices.find((d) => {
+          const asAny = d as any;
+          if (d.status !== 'FREE') return false;
+          if (this.inflight.has(d.udid)) return false;
+          if (d.platform !== platform) return false;
+          if (version && !d.version.startsWith(version)) return false;
+          if (asAny.userBlocked === true) return false;
+          if (asAny.reservedBy) return false;
+          if (requiredTags && !this.matchesTags(asAny, requiredTags)) return false;
+          return true;
+        });
         if (device) {
           this.inflight.add(device.udid);
           log.info(`Allocated device ${device.udid} on node ${node.nodeId} for session ${sessionId}`);
@@ -73,5 +81,15 @@ export class DeviceAllocator {
   private platformFromCaps(caps: Record<string, unknown>): 'ANDROID' | 'IOS' {
     const name = ((caps['platformName'] ?? '') as string).toLowerCase();
     return name === 'ios' ? 'IOS' : 'ANDROID';
+  }
+
+  private matchesTags(device: any, requiredTags: string[]): boolean {
+    if (!device.tags) return false;
+    try {
+      const deviceTags = JSON.parse(device.tags) as string[];
+      return requiredTags.every((t) => deviceTags.includes(t));
+    } catch {
+      return false;
+    }
   }
 }

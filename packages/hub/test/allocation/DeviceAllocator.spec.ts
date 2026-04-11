@@ -70,4 +70,43 @@ describe('DeviceAllocator', () => {
     const result = await allocator.allocate('sess-1', { platformName: 'Android' });
     expect(result.device!.udid).to.equal('free');
   });
+
+  it('should skip devices that are reserved by another user', async () => {
+    const node = makeNode({
+      devices: [
+        { udid: 'reserved', platform: 'ANDROID', version: '14', name: 'x', status: 'FREE', reservedBy: 'alice' } as any,
+        { udid: 'free',     platform: 'ANDROID', version: '14', name: 'y', status: 'FREE' },
+      ],
+    });
+    getNodesStub.returns([node]);
+    const result = await allocator.allocate('sess-1', { platformName: 'Android' });
+    expect(result.device!.udid).to.equal('free');
+  });
+
+  it('should skip devices that are userBlocked', async () => {
+    const node = makeNode({
+      devices: [
+        { udid: 'blocked-user', platform: 'ANDROID', version: '14', name: 'x', status: 'FREE', userBlocked: true } as any,
+        { udid: 'free',         platform: 'ANDROID', version: '14', name: 'y', status: 'FREE' },
+      ],
+    });
+    getNodesStub.returns([node]);
+    const result = await allocator.allocate('sess-1', { platformName: 'Android' });
+    expect(result.device!.udid).to.equal('free');
+  });
+
+  it('should match devices by required tags when caps include "xenon:tags"', async () => {
+    const node = makeNode({
+      devices: [
+        { udid: 'untagged', platform: 'ANDROID', version: '14', name: 'x', status: 'FREE' },
+        { udid: 'tagged',   platform: 'ANDROID', version: '14', name: 'y', status: 'FREE', tags: '["smoke","fast"]' } as any,
+      ],
+    });
+    getNodesStub.returns([node]);
+    const result = await allocator.allocate('sess-1', {
+      platformName: 'Android',
+      'xenon:tags': ['smoke'],
+    });
+    expect(result.device!.udid).to.equal('tagged');
+  });
 });
