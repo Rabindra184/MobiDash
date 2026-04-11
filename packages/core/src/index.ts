@@ -40,3 +40,8 @@ export { SimpleContainer } from './di/Container';
 
 // Database
 export { getDbClient, disconnectDb } from './db';
+
+// Control
+export * from './types/control';
+export * from './types/stream';
+export { CONTROL_ENDPOINTS, CONTROL_BASE_PATH } from './constants/control-endpoints';

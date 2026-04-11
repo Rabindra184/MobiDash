@@ -1,0 +1,27 @@
+export const CONTROL_ENDPOINTS = {
+  TAP:              '/:udid/tap',
+  SWIPE:            '/:udid/swipe',
+  TEXT:             '/:udid/text',
+  KEYEVENT:         '/:udid/keyevent',
+  SCREENSHOT:       '/:udid/screenshot',
+  CLIPBOARD_GET:    '/:udid/clipboard',
+  CLIPBOARD_SET:    '/:udid/clipboard',
+  TOUCH_AND_HOLD:   '/:udid/touchAndHold',
+  LOCK:             '/:udid/lock',
+  UNLOCK:           '/:udid/unlock',
+  INSTALL:          '/:udid/install',
+  UPLOAD_INSTALL:   '/:udid/upload-install',
+  UNINSTALL:        '/:udid/uninstall',
+  LIST_APPS:        '/:udid/apps',
+  SHELL:            '/:udid/shell',
+  LOGS:             '/:udid/logs',
+  STREAM_START:     '/:udid/stream/start',
+  STREAM_STOP:      '/:udid/stream/stop',
+  STREAM_STATUS:    '/:udid/stream/status',
+  STREAM_PROXY:     '/:udid/stream',
+  OMNI_SCAN:        '/:udid/omni-scan',
+  TEST_LOCATOR:     '/:udid/test-locator',
+  INSPECTOR:        '/:udid/inspector/snapshot',
+} as const;
+
+export const CONTROL_BASE_PATH = '/xenon/api/control';
