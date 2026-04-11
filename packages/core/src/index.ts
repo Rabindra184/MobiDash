@@ -32,8 +32,13 @@ export { HealedLocatorGenerator }     from './healing/HealedLocatorGenerator';
 export { FuzzyXmlHealingProvider }    from './healing/FuzzyXmlHealingProvider';
 export { OcrHealingProvider }         from './healing/OcrHealingProvider';
 export { VisualAiHealingProvider }    from './healing/VisualAiHealingProvider';
+export type { IAiService }            from './healing/VisualAiHealingProvider';
 export { LlmHealingProvider }         from './healing/LlmHealingProvider';
 export { HealEtalonService }          from './healing/HealEtalonService';
+
+// AI service
+export { AiService } from './ai/AiService';
+export type { AiServiceConfig, AiProvider } from './ai/AiService';
 
 // DI
 export { SimpleContainer } from './di/Container';

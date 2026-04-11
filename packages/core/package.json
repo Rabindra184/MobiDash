@@ -40,7 +40,7 @@
     "tcp-port-used": "^1.0.2",
     "tesseract.js": "^7.0.0",
     "xpath": "^0.0.34",
-    "zod": "^4.3.6"
+    "zod": "^3.23.8"
   },
   "devDependencies": {
     "@opentelemetry/core": "^1.30.1",
