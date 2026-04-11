@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { startHubTelemetry, shutdownTelemetry } from './telemetry';
+startHubTelemetry();
 import { parseConfig }      from './config';
 import { createHubServer }  from './server';
 import { createLogger }     from '@xenon/core';
@@ -20,6 +22,7 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     log.info('Shutting down Hub...');
+    await shutdownTelemetry();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(1), 10_000);
   };

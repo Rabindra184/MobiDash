@@ -1,10 +1,17 @@
 import AsyncLock           from 'async-lock';
 import { createLogger }    from '@xenon/core';
+import { metrics }         from '@opentelemetry/api';
 import type { NodeRecord } from '../node-registry/NodeRecord';
 import type { DeviceInfo } from '@xenon/core';
 
 const log  = createLogger('DeviceAllocator');
 const lock = new AsyncLock();
+
+const meter           = metrics.getMeter('xenon-hub');
+const allocationTimer = meter.createHistogram('session.allocation.duration_ms', {
+  description: 'Time from session request to device locked (ms)',
+  unit:        'ms',
+});
 
 export interface AllocationResult {
   allocated:     boolean;
@@ -26,6 +33,7 @@ export class DeviceAllocator {
     sessionId:    string,
     capabilities: Record<string, unknown>
   ): Promise<AllocationResult> {
+    const start = Date.now();
     return lock.acquire('allocate', async () => {
       const platform = this.platformFromCaps(capabilities);
       const version  = capabilities['appium:platformVersion'] as string | undefined;
@@ -43,11 +51,13 @@ export class DeviceAllocator {
         if (device) {
           this.inflight.add(device.udid);
           log.info(`Allocated device ${device.udid} on node ${node.nodeId} for session ${sessionId}`);
+          allocationTimer.record(Date.now() - start, { allocated: 'true' });
           return { allocated: true, queued: false, device, nodeSocketId: node.socketId };
         }
       }
 
       log.info(`No device available for session ${sessionId} — queued`);
+      allocationTimer.record(Date.now() - start, { allocated: 'false' });
       return { allocated: false, queued: true };
     });
   }

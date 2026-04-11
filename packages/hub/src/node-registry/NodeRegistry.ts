@@ -1,9 +1,17 @@
 import { EventEmitter }  from 'events';
 import { createLogger }  from '@xenon/core';
+import { metrics }       from '@opentelemetry/api';
 import type { NodeRecord } from './NodeRecord';
 import type { RegisterPayload, DeviceInfo } from '@xenon/core';
 
 const log = createLogger('NodeRegistry');
+
+const meter          = metrics.getMeter('xenon-hub');
+const nodeCountGauge = meter.createObservableGauge('node.count', {
+  description: 'Number of live registered nodes',
+});
+
+let callbackRegistered = false;
 
 interface NodeRegistryOptions {
   heartbeatIntervalMs: number;
@@ -21,6 +29,12 @@ export class NodeRegistry extends EventEmitter {
       heartbeatIntervalMs: opts.heartbeatIntervalMs ?? 5_000,
       heartbeatTimeoutMs:  opts.heartbeatTimeoutMs  ?? 15_000,
     };
+    if (!callbackRegistered) {
+      callbackRegistered = true;
+      nodeCountGauge.addCallback((result) => {
+        result.observe(this.nodes.size, { status: 'live' });
+      });
+    }
   }
 
   start(): void {
