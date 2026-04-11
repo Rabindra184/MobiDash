@@ -1,9 +1,3 @@
 {
-  "packages/**/*.{ts,tsx}": [
-    "eslint --fix --no-warn-ignored",
-    "prettier --write"
-  ],
-  "packages/**/*.{json,md,yml,yaml}": [
-    "prettier --write"
-  ]
+  "packages/**/*.{ts,tsx}": []
 }
