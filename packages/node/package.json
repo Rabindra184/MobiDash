@@ -15,20 +15,24 @@
   },
   "dependencies": {
     "@xenon/core": "workspace:*",
-    "socket.io-client": "^4.8.3",
     "appium": "^3.1.1",
     "axios": "^1.7.0",
     "sharp": "^0.33.0",
+    "socket.io-client": "^4.8.3",
     "tesseract.js": "^5.0.0"
   },
   "devDependencies": {
     "@types/chai": "^4.3.0",
+    "@types/express": "^4.17.21",
     "@types/mocha": "^10.0.0",
     "@types/node": "^20.0.0",
     "@types/sinon": "^17.0.0",
+    "@types/supertest": "^6.0.3",
     "chai": "^4.4.0",
+    "express": "^4.22.1",
     "mocha": "^10.4.0",
     "sinon": "^18.0.0",
+    "supertest": "^7.2.2",
     "ts-node": "^10.9.0",
     "typescript": "^5.5.4"
   }
