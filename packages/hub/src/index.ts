@@ -32,3 +32,20 @@ main().catch((err) => {
   console.error('Hub startup failed:', err);
   process.exit(1);
 });
+
+// ── Exported helpers ──
+export { createControlProxyRouter } from './routers/control-proxy';
+export type { NodeRegistry as ControlProxyNodeRegistry, HttpClient as ControlProxyHttpClient, ControlProxyDeps } from './routers/control-proxy';
+
+import type { Application } from 'express';
+import { createControlProxyRouter as _createControlProxyRouter } from './routers/control-proxy';
+import { CONTROL_BASE_PATH } from '@xenon/core';
+
+export function mountControlProxy(
+  app: Application,
+  nodeRegistry: any,
+  httpClient: any,
+): void {
+  const controlProxy = _createControlProxyRouter({ nodeRegistry, httpClient });
+  app.use(CONTROL_BASE_PATH, controlProxy);
+}

@@ -104,3 +104,50 @@ main().catch((err) => {
   console.error('Node startup failed:', err);
   process.exit(1);
 });
+
+// ── Exported helper for embedding ControlRouter in an external Express app ──
+import type { Application } from 'express';
+import { createControlRouter } from './control/ControlRouter';
+import { DeviceResolver } from './control/DeviceResolver';
+import { MjpegProxyCache } from './control/MjpegProxyCache';
+import { AndroidStreamService } from './stream/AndroidStreamService';
+import { IOSStreamService } from './stream/IOSStreamService';
+import { OmniVisionService } from './vision/OmniVisionService';
+import { InspectorService } from './inspector/InspectorService';
+import { CONTROL_BASE_PATH } from '@xenon/core';
+
+export function mountControlRoutes(
+  app: Application,
+  deviceStore: any,
+  managers: any[],
+): void {
+  const resolver = new DeviceResolver(deviceStore, managers);
+  const androidStream = new AndroidStreamService(deviceStore);
+  const iosStream = new IOSStreamService(deviceStore);
+  const proxyCache = new MjpegProxyCache();
+  const omniVision = new OmniVisionService();
+  const inspector = new InspectorService(resolver);
+
+  const controlRouter = createControlRouter({
+    resolver,
+    androidStream,
+    iosStream,
+    proxyCache,
+    omniVision: omniVision as any,
+    inspector: inspector as any,
+  });
+
+  app.use(CONTROL_BASE_PATH, controlRouter);
+}
+
+// Public API re-exports
+export { DeviceResolver } from './control/DeviceResolver';
+export { MjpegProxyCache } from './control/MjpegProxyCache';
+export { AndroidStreamService } from './stream/AndroidStreamService';
+export { IOSStreamService } from './stream/IOSStreamService';
+export { UniversalMjpegProxy } from './stream/UniversalMjpegProxy';
+export { WDAClient } from './wda/WDAClient';
+export { OmniVisionService } from './vision/OmniVisionService';
+export { InspectorService } from './inspector/InspectorService';
+export { createControlRouter } from './control/ControlRouter';
+export type { ControlRouterDeps } from './control/ControlRouter';

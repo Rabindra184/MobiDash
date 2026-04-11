@@ -16,6 +16,7 @@
   "dependencies": {
     "@xenon/core": "workspace:*",
     "async-lock": "^1.4.1",
+    "axios": "^1.15.0",
     "cors": "^2.8.5",
     "express": "^4.18.0",
     "helmet": "^7.0.0",

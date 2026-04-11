@@ -99,5 +99,34 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── REST API ───
   mountRouters(app, { nodeRegistry, sessionRouter, buildService });
 
+  // Control proxy: forwards device control requests to the Node that owns the target device.
+  // Uses axios as the default HTTP client. NodeRegistry lookup shim maps UDID → Node address.
+  try {
+    const axios = await import('axios');
+    const { createControlProxyRouter } = await import('./routers/control-proxy');
+    const { CONTROL_BASE_PATH } = await import('@xenon/core');
+
+    const controlProxyRouter = createControlProxyRouter({
+      nodeRegistry: {
+        findNodeByDeviceUdid: (udid: string) => {
+          for (const node of nodeRegistry.getAll()) {
+            if (node.devices.some((d: any) => d.udid === udid)) {
+              return { id: node.nodeId, address: `http://${node.host}:${node.port}` };
+            }
+          }
+          return null;
+        },
+      },
+      httpClient: {
+        get: (url: string, config?: any) => axios.default.get(url, config),
+        post: (url: string, data?: any, config?: any) => axios.default.post(url, data, config),
+      },
+    });
+    app.use(CONTROL_BASE_PATH, controlProxyRouter);
+    log.info('Control proxy mounted at ' + CONTROL_BASE_PATH);
+  } catch (err: any) {
+    log.warn('Failed to mount control proxy: ' + err.message);
+  }
+
   return server;
 }
