@@ -99,6 +99,42 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── REST API ───
   mountRouters(app, { nodeRegistry, sessionRouter, buildService, apiKey: config.apiKey });
 
+  // ── Dashboard services + router ───
+  try {
+    const { getDbClient } = await import('@xenon/core');
+    const { createDashboardRouter } = await import('./routers/dashboard.router');
+    const { DashboardBroadcaster } = await import('./dashboard/DashboardBroadcaster');
+    const { DashboardEventHandler } = await import('./dashboard/DashboardEventHandler');
+    const { FailureAnalysisService } = await import('./dashboard/FailureAnalysisService');
+    const { MetricsService } = await import('./dashboard/services/metrics-service');
+    const { WebConfigService } = await import('./dashboard/services/config-service');
+    const { AIService } = await import('./services/AIService');
+
+    const prisma = getDbClient();
+    const metricsService = new MetricsService(prisma);
+    const configService  = new WebConfigService(prisma);
+    const aiService      = new AIService({});
+    const failureAnalysis = new FailureAnalysisService(prisma, aiService);
+
+    app.use('/xenon/api/dashboard', createDashboardRouter(prisma));
+    // Services retained for event handler + future wiring
+    void configService;
+
+    // Initialize broadcaster on the existing io instance
+    const broadcaster = new DashboardBroadcaster(io);
+    const _eventHandler = new DashboardEventHandler(prisma, broadcaster, metricsService, failureAnalysis);
+
+    // Allow browser clients to join the dashboard room
+    io.of('/dashboard').on('connection', (socket) => {
+      socket.join('dashboard');
+      log.info(`Dashboard client connected: ${socket.id}`);
+    });
+
+    log.info('Dashboard services mounted at /xenon/api/dashboard');
+  } catch (err: any) {
+    log.warn('Failed to mount dashboard services: ' + err.message);
+  }
+
   // Control proxy: forwards device control requests to the Node that owns the target device.
   // Uses axios as the default HTTP client. NodeRegistry lookup shim maps UDID → Node address.
   try {

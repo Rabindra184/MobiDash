@@ -13,6 +13,16 @@ async function main(): Promise<void> {
 
   const server = await createHubServer(config);
 
+  // Run zombie session cleanup on startup
+  try {
+    const { cleanupZombieSessions } = await import('./dashboard/services/session-service');
+    const { getDbClient } = await import('@xenon/core');
+    await cleanupZombieSessions([], getDbClient());
+    log.info('Zombie session cleanup complete');
+  } catch (err: any) {
+    log.warn('Zombie session cleanup skipped: ' + err.message);
+  }
+
   server.listen(config.port, () => {
     log.info(`Xenon Hub listening on :${config.port}`);
     log.info(`Dashboard: http://localhost:${config.port}/xenon/`);
