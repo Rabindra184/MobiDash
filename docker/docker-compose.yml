@@ -1,0 +1,24 @@
+# Single-machine deployment — Hub only, SQLite
+# Usage: docker-compose -f docker/docker-compose.yml up
+version: '3.9'
+
+services:
+  xenon:
+    image: xenon/hub:latest
+    build:
+      context: ..
+      dockerfile: docker/hub.Dockerfile
+    environment:
+      XENON_DB_PROVIDER: sqlite
+      DATABASE_URL:      file:/data/xenon.db
+      XENON_PORT:        "4723"
+      XENON_DB_LOG:      "false"
+    volumes:
+      - xenon-data:/data
+      - /dev/bus/usb:/dev/bus/usb   # Android USB (optional, Linux only)
+    ports:
+      - "4723:4723"
+    restart: unless-stopped
+
+volumes:
+  xenon-data:
