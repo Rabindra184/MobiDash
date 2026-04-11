@@ -47,7 +47,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     sessionTtlMs: 30 * 60 * 1000,
   });
 
-  const buildService = new BuildService();
+  // ── BuildService (Prisma-backed, with in-memory stub fallback) ───
+  let buildService: BuildService;
+  try {
+    const { getDbClient } = await import('@xenon/core');
+    const { createPrismaBuildServiceDeps } = await import('./build/PrismaBuildServiceDeps');
+    const prisma = getDbClient();
+    buildService = new BuildService(createPrismaBuildServiceDeps(prisma));
+    log.info('BuildService wired to Prisma');
+  } catch (err: any) {
+    log.warn('BuildService fell back to in-memory stub: ' + err.message);
+    buildService = new BuildService();
+  }
 
   // ── /nodes namespace (Hub ↔ Node) ───
   const nodesNs = io.of('/nodes');

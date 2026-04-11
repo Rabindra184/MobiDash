@@ -16,7 +16,7 @@ export interface BuildStats {
   failed: number;
 }
 
-interface BuildServiceDeps {
+export interface BuildServiceDeps {
   findBuildByName:      (name: string) => Promise<BuildRecord | null>;
   createBuild:          (name: string) => Promise<BuildRecord>;
   updateBuild:          (id: string, data: Partial<BuildRecord>) => Promise<void>;
