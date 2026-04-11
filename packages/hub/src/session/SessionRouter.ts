@@ -1,5 +1,5 @@
 import { randomUUID }      from 'crypto';
-import { createLogger, HubEvents, injectTraceContext } from '@xenon/core';
+import { createLogger, HubEvents, injectTraceContext, EventBus, WebhookEventTypes } from '@xenon/core';
 import type { AllocatePayload }    from '@xenon/core';
 import type { DeviceAllocator }    from '../allocation/DeviceAllocator';
 
@@ -42,6 +42,12 @@ export class SessionRouter {
     };
 
     this.deps.emitToNode(result.nodeSocketId, HubEvents.ALLOCATE, payload);
+    EventBus.emit(WebhookEventTypes.SESSION_START, {
+      sessionId,
+      udid:         result.device.udid,
+      platform:     result.device.platform,
+      nodeSocketId: result.nodeSocketId,
+    });
     log.info(`Session ${sessionId} allocated to device ${result.device.udid}`);
 
     return { sessionId, status: 'ALLOCATED' };

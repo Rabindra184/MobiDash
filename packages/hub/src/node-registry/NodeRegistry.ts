@@ -1,5 +1,5 @@
 import { EventEmitter }  from 'events';
-import { createLogger }  from '@xenon/core';
+import { createLogger, EventBus, WebhookEventTypes }  from '@xenon/core';
 import { metrics }       from '@opentelemetry/api';
 import type { NodeRecord } from './NodeRecord';
 import type { RegisterPayload, DeviceInfo } from '@xenon/core';
@@ -58,6 +58,11 @@ export class NodeRegistry extends EventEmitter {
     };
     this.nodes.set(socketId, record);
     log.info(`Node registered: ${payload.nodeId} @ ${payload.host}:${payload.port}`);
+    EventBus.emit(WebhookEventTypes.NODE_REGISTER, {
+      nodeId:      payload.nodeId,
+      host:        payload.host,
+      deviceCount: payload.devices.length,
+    });
     return record;
   }
 
@@ -92,6 +97,11 @@ export class NodeRegistry extends EventEmitter {
         node.isDead = true;
         log.warn(`Node dead: ${node.nodeId} (no heartbeat for ${elapsed}ms)`);
         this.emit('node:dead', node);
+        EventBus.emit(WebhookEventTypes.NODE_DEAD, {
+          nodeId:           node.nodeId,
+          host:             node.host,
+          missedHeartbeats: Math.floor(elapsed / this.opts.heartbeatIntervalMs),
+        });
         this.nodes.delete(socketId);
       }
     }

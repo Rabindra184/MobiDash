@@ -66,3 +66,27 @@ export interface ReleasePayload {
   sessionId:   string;
   deviceUdid:  string;
 }
+
+import { EventEmitter } from 'events';
+
+export const WebhookEventTypes = {
+  SESSION_START:  'session.start',
+  SESSION_END:    'session.end',
+  SESSION_FAIL:   'session.fail',
+  DEVICE_ONLINE:  'device.online',
+  DEVICE_OFFLINE: 'device.offline',
+  NODE_REGISTER:  'node.register',
+  NODE_DEAD:      'node.dead',
+} as const;
+
+export type WebhookEventType = typeof WebhookEventTypes[keyof typeof WebhookEventTypes];
+
+/**
+ * Global in-process event bus for emitting webhook-triggering events.
+ * Any module can import this and call `.emit(WebhookEventTypes.X, payload)`.
+ * The Hub wires `WebhookDispatcher` to subscribe to all WebhookEventTypes.
+ */
+class XenonEventBus extends EventEmitter {}
+export const EventBus = new XenonEventBus();
+// Raise default max listeners to avoid "possible memory leak" warnings
+EventBus.setMaxListeners(50);
