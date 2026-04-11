@@ -207,6 +207,24 @@ model WebhookConfig {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
   payloadTemplate String?  @map("payload_template")
+  deliveries      WebhookDelivery[]
+}
+
+model WebhookDelivery {
+  id            String        @id @default(uuid())
+  webhookId     String        @map("webhook_id")
+  webhook       WebhookConfig @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  eventType     String        @map("event_type")
+  payload       String
+  status        String        @default("pending")
+  attempts      Int           @default(0)
+  lastAttemptAt DateTime?     @map("last_attempt_at")
+  responseCode  Int?          @map("response_code")
+  errorMessage  String?       @map("error_message")
+  createdAt     DateTime      @default(now())
+
+  @@index([webhookId, createdAt])
+  @@index([status])
 }
 
 model WebConfig {
