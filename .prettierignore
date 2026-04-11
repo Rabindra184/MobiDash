@@ -1,0 +1,10 @@
+dist/
+node_modules/
+coverage/
+.turbo/
+pnpm-lock.yaml
+packages/core/prisma/migrations/
+packages/core/prisma/generated/
+*.d.ts
+CHANGELOG.md
+docker/
