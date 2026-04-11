@@ -1,64 +1,70 @@
-import { spawn, type ChildProcess } from 'child_process';
-import type { IDevice } from '../interfaces/IDevice';
+import { spawn, ChildProcess } from 'child_process';
 import { createLogger } from '../logger';
 import { ProcessRegistry } from '../process/ProcessRegistry';
+import { DeviceLockManager } from './DeviceLockManager';
+import { withDeviceTimeout } from './AndroidDeviceManager';
+import type { IDevice } from '../interfaces/IDevice';
+import type { IDeviceManager, DeviceTypeToInclude } from '../interfaces/IDeviceManager';
+import { Platform, DeviceStatus } from '../enums';
 
 const log = createLogger('IOSDeviceManager');
 
 // ---------------------------------------------------------------------------
-// IOSDeviceManager — skeleton port with ProcessRegistry integration
+// IOSDeviceManager — pragmatic port
 // ---------------------------------------------------------------------------
 //
-// The original plugin's IOSDeviceManager
-// (`xenon/src/device-managers/IOSDeviceManager.ts`, ~330 lines) delegates
-// heavy lifting to several collaborators that do not yet exist in
-// `@xenon/core`:
+// iOS tooling is split across multiple CLIs:
+//   - `xcrun simctl` for simulators (discovery, install, logs, screenshots)
+//   - `ios` (go-ios) / `tidevice` / appium-ios-device for real devices
+//   - WebDriverAgent (HTTP) for input actions, clipboard, lock/unlock
 //
-//   - `IOSDiscoveryService`      — wraps appium-ios-device / go-ios / simctl
-//   - `WDAClient`                — WebDriverAgent HTTP wrapper
-//   - `IOSStreamService`         — video stream + iproxy process manager
-//   - `DeviceStoreFactory`       — Task 10 (Prisma)
-//   - `PluginContext` / `IPluginArgs` — not ported yet
-//   - TypeDI `@Service()` / `Container.get(...)` — removed in Task 16
+// `@xenon/core` cannot depend on `@xenon/node` where WDAClient lives, so this
+// manager implements everything that can be done with the OS-level CLIs only.
+// Methods that strictly require WDA (tap/swipe/type/press/clipboard/lock/etc.)
+// throw an explicit error — callers in `@xenon/node` must reach into WDAClient.
 //
-// The critical bug this task fixes is that the legacy manager spawns child
-// processes (go-ios, iproxy, WDA wrappers, ffmpeg, etc.) without tracking
-// them — they leak as zombies on plugin shutdown or crash. We fix that here
-// by accepting a `ProcessRegistry` and exposing a `shutdown()` that kills
-// every registered process. The `trackSpawn` helper is the single choke
-// point every future spawn site must flow through.
-//
-// Per the pragmatic-skeleton clause shared with Task 7 (AndroidDeviceManager),
-// discovery / WDA / stream logic is stubbed until its dependency tasks land.
-//
-// TODO(Task 10): wire DeviceStoreFactory / Prisma for persisted device state.
-// TODO(Task 14): integrate DeviceLockManager for per-device acquire/release.
-// TODO(Task 15): `implements IDeviceManager` once the interface exists.
-// TODO(Task 16): replace ad-hoc constructor wiring with the new Container.
-// TODO(port):    port IOSDiscoveryService, WDAClient, IOSStreamService, and
-//                re-enable getDevices / checkHealth / recoverHealth / etc.,
-//                routing every spawned ChildProcess through `trackSpawn`.
+// The full legacy plugin had:
+//   - IOSDiscoveryService (appium-ios-device)
+//   - WDAClient (HTTP wrapper)
+//   - IOSStreamService (iproxy + ffmpeg lifecycle)
+//   - DeviceStoreFactory / Prisma
+// None of those are in scope here — this manager's job is discovery,
+// app management, logs, screenshots, and health checks only.
 // ---------------------------------------------------------------------------
 
-// TODO(Task 16): replace with real PluginArgs type once schema is ported.
-export type IOSDeviceManagerOptions = {
-  /** How long (ms) to wait for a single device's info query before giving up. */
+export type SpawnFn = (command: string, args: readonly string[]) => ChildProcess;
+
+export interface IOSDeviceManagerOptions {
+  /** Injectable spawn function for tests. */
+  spawnFn?: SpawnFn;
+  /** Optional shared DeviceLockManager; new one created by default. */
+  deviceLockManager?: DeviceLockManager;
+  /** Per-device info-enrichment timeout, in ms. Defaults to 10s. */
   discoveryTimeoutMs?: number;
-};
+}
 
-export class IOSDeviceManager /* TODO(Task 15): implements IDeviceManager */ {
+const WDA_REQUIRED_MESSAGE =
+  'iOS touch/input actions require WDAClient (from @xenon/node) — not supported in @xenon/core';
+
+export class IOSDeviceManager implements IDeviceManager {
+  public readonly platform = 'ios' as const;
+
+  private readonly spawnFn: SpawnFn;
+  private readonly lockManager: DeviceLockManager;
   private readonly discoveryTimeoutMs: number;
 
   constructor(
     private readonly processRegistry: ProcessRegistry,
-    options: IOSDeviceManagerOptions = {},
+    opts: IOSDeviceManagerOptions = {},
   ) {
-    this.discoveryTimeoutMs = options.discoveryTimeoutMs ?? 10_000;
+    this.spawnFn = opts.spawnFn ?? (spawn as unknown as SpawnFn);
+    this.lockManager = opts.deviceLockManager ?? new DeviceLockManager();
+    this.discoveryTimeoutMs = opts.discoveryTimeoutMs ?? 10_000;
   }
 
   /**
-   * Kill every child process this manager has spawned. Called by the plugin
-   * lifecycle on shutdown / crash so go-ios, iproxy, ffmpeg, WDA wrappers,
+   * Kill every child process this manager has spawned. Called by plugin
+   * lifecycle on shutdown/crash so go-ios, iproxy, ffmpeg, WDA wrappers,
    * etc. do not leak as zombies.
    */
   shutdown(): void {
@@ -66,62 +72,290 @@ export class IOSDeviceManager /* TODO(Task 15): implements IDeviceManager */ {
     this.processRegistry.killAll();
   }
 
-  /**
-   * Central choke point for spawning iOS-side child processes. Every future
-   * spawn site (go-ios, iproxy, WDA, ffmpeg, tidevice, ...) must route
-   * through this helper so the process is registered and guaranteed to be
-   * cleaned up on shutdown.
-   *
-   * Example (post-port):
-   *
-   *   const proc = this.trackSpawn(
-   *     `ios-goios-${udid}`,
-   *     spawn('ios', ['forward', '8100', '8100', '--udid', udid]),
-   *   );
-   */
-  // eslint-disable-next-line @typescript-eslint/no-unused-private-class-members
-  private trackSpawn(id: string, proc: ChildProcess): ChildProcess {
-    this.processRegistry.register(id, proc);
-    return proc;
+  // ─── Discovery ─────────────────────────────────────────────────────────
+
+  async getDevices(
+    _deviceTypes?: { androidDeviceType: DeviceTypeToInclude; iosDeviceType: DeviceTypeToInclude },
+    existingDeviceDetails: IDevice[] = [],
+  ): Promise<IDevice[]> {
+    try {
+      const simulators = await this.listSimulators();
+      // Real devices via `ios list` — best-effort, fail silently.
+      const realDevices = await this.listRealDevices().catch(() => [] as IDevice[]);
+      const all = [...simulators, ...realDevices];
+      const enriched = await Promise.all(
+        all.map((d) =>
+          withDeviceTimeout(this.enrichDevice(d, existingDeviceDetails), this.discoveryTimeoutMs),
+        ),
+      );
+      return enriched.filter((d): d is IDevice => d !== undefined);
+    } catch (err: any) {
+      log.warn(`iOS device discovery failed: ${err?.message ?? err}`);
+      return [];
+    }
   }
 
-  /**
-   * Skeleton discovery entry point. Full implementation will be ported
-   * from IOSDiscoveryService once its upstream deps (appium-ios-device,
-   * go-ios, simctl wrappers) are available in the new monorepo.
-   */
-  async getDevices(): Promise<IDevice[]> {
-    log.debug(
-      `getDevices() called on skeleton IOSDeviceManager (timeout=${this.discoveryTimeoutMs}ms); full port pending`,
+  private async listSimulators(): Promise<IDevice[]> {
+    try {
+      const json = await this.runCommand('xcrun', ['simctl', 'list', 'devices', '--json']);
+      const parsed = JSON.parse(json);
+      const out: IDevice[] = [];
+      const devices = parsed?.devices ?? {};
+      for (const runtime of Object.keys(devices)) {
+        const version = this.extractIOSVersion(runtime);
+        for (const dev of devices[runtime]) {
+          if (dev?.isAvailable === false) continue;
+          if (!dev?.udid) continue;
+          out.push({
+            id: dev.udid,
+            udid: dev.udid,
+            nodeId: 'local',
+            platform: Platform.IOS,
+            version,
+            name: dev.name ?? dev.udid,
+            status: DeviceStatus.FREE,
+            lastUsedAt: null,
+          });
+        }
+      }
+      return out;
+    } catch (err: any) {
+      log.debug(`listSimulators failed: ${err?.message ?? err}`);
+      return [];
+    }
+  }
+
+  private async listRealDevices(): Promise<IDevice[]> {
+    try {
+      const out = await this.runCommand('ios', ['list']);
+      const udids = out
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0 && !l.startsWith('['));
+      return udids.map((udid) => ({
+        id: udid,
+        udid,
+        nodeId: 'local',
+        platform: Platform.IOS,
+        version: '',
+        name: udid,
+        status: DeviceStatus.FREE,
+        lastUsedAt: null,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  private async enrichDevice(device: IDevice, existing: IDevice[]): Promise<IDevice> {
+    const prior = existing.find((d) => d.udid === device.udid);
+    return {
+      ...device,
+      status: prior?.status ?? device.status,
+      lastUsedAt: prior?.lastUsedAt ?? null,
+    };
+  }
+
+  private extractIOSVersion(runtime: string): string {
+    const match = runtime.match(/iOS-(\d+)-(\d+)/);
+    return match ? `${match[1]}.${match[2]}` : '';
+  }
+
+  // ─── App management ────────────────────────────────────────────────────
+
+  async installApp(udid: string, appPath: string): Promise<void> {
+    await this.lockManager.acquire(udid, async () => {
+      await this.runCommand('xcrun', ['simctl', 'install', udid, appPath]);
+    });
+  }
+
+  async uninstallApp(udid: string, bundleId: string): Promise<void> {
+    await this.lockManager.acquire(udid, async () => {
+      await this.runCommand('xcrun', ['simctl', 'uninstall', udid, bundleId]);
+    });
+  }
+
+  async listApps(udid: string): Promise<string[]> {
+    try {
+      const out = await this.runCommand('xcrun', ['simctl', 'listapps', udid]);
+      // simctl listapps emits a plist-ish dump; extract bundle IDs (`com.*`) best-effort.
+      return out
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0 && l.startsWith('com.'))
+        .map((l) => l.replace(/["=;]/g, '').trim());
+    } catch {
+      return [];
+    }
+  }
+
+  // ─── Device state ──────────────────────────────────────────────────────
+
+  async getScreenshot(udid: string): Promise<string> {
+    return this.lockManager.acquire(udid, async () => {
+      const buf = await this.runCommandBinary('xcrun', [
+        'simctl', 'io', udid, 'screenshot', '-',
+      ]);
+      return buf.toString('base64');
+    });
+  }
+
+  async getLogs(udid: string): Promise<string> {
+    try {
+      return await this.runCommand('xcrun', [
+        'simctl', 'spawn', udid, 'log', 'show', '--last', '5m',
+      ]);
+    } catch {
+      return '';
+    }
+  }
+
+  async getPageSource(_udid: string): Promise<string> {
+    // Page source requires WDA — not available in @xenon/core.
+    return '';
+  }
+
+  // ─── Health ────────────────────────────────────────────────────────────
+
+  async getAdditionalDeviceInfo(device: IDevice): Promise<Partial<IDevice>> {
+    return { name: device.name };
+  }
+
+  async checkHealth(device: IDevice): Promise<Partial<IDevice> & Record<string, unknown>> {
+    try {
+      await this.runCommand('xcrun', ['simctl', 'bootstatus', device.udid, '-b']);
+      return { healthStatus: 'healthy' };
+    } catch {
+      return { healthStatus: 'unreachable' };
+    }
+  }
+
+  async recoverHealth(_device: IDevice): Promise<boolean> {
+    return false;
+  }
+
+  async readyForSession(device: IDevice): Promise<boolean> {
+    const h = await this.checkHealth(device);
+    return (h as { healthStatus?: string }).healthStatus === 'healthy';
+  }
+
+  // ─── Interactions requiring WDA (not supported at this layer) ──────────
+
+  async tap(_udid: string, _x: number, _y: number): Promise<void> {
+    throw new Error(WDA_REQUIRED_MESSAGE);
+  }
+
+  async swipe(
+    _udid: string,
+    _x: number,
+    _y: number,
+    _endX: number,
+    _endY: number,
+    _duration: number,
+  ): Promise<void> {
+    throw new Error(WDA_REQUIRED_MESSAGE);
+  }
+
+  async typeText(_udid: string, _text: string): Promise<void> {
+    throw new Error(WDA_REQUIRED_MESSAGE);
+  }
+
+  async pressKey(_udid: string, _keyCode: string | number): Promise<void> {
+    throw new Error(WDA_REQUIRED_MESSAGE);
+  }
+
+  async touchAndHold(
+    _udid: string,
+    _x: number,
+    _y: number,
+    _duration: number,
+  ): Promise<void> {
+    throw new Error(WDA_REQUIRED_MESSAGE);
+  }
+
+  async getClipboard(_udid: string): Promise<string> {
+    throw new Error(WDA_REQUIRED_MESSAGE);
+  }
+
+  async setClipboard(_udid: string, _content: string): Promise<void> {
+    throw new Error(WDA_REQUIRED_MESSAGE);
+  }
+
+  async lock(_udid: string): Promise<void> {
+    throw new Error(WDA_REQUIRED_MESSAGE);
+  }
+
+  async unlock(_udid: string): Promise<void> {
+    throw new Error(WDA_REQUIRED_MESSAGE);
+  }
+
+  async executeShell(_udid: string, _command: string): Promise<string> {
+    throw new Error(
+      'iOS shell execution not supported from @xenon/core — use WDA or simctl directly',
     );
-    // TODO(port): return real discovered iOS devices (real + simulators).
-    return [];
   }
 
-  /**
-   * Skeleton start hook — the real implementation subscribes to
-   * appium-ios-device listeners for live attach/detach events.
-   */
-  async startDeviceDiscovery(): Promise<void> {
-    log.debug('startDeviceDiscovery() called on skeleton IOSDeviceManager; no-op until full port.');
-    // TODO(port): start appium-ios-device listeners + simctl polling.
+  // ─── Internals ─────────────────────────────────────────────────────────
+
+  /** Run a command and return stdout as a UTF-8 string. */
+  private runCommand(cmd: string, args: string[]): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const procId = `${cmd}-${args.join('_')}-${Date.now()}-${Math.random()}`;
+      let proc: ChildProcess;
+      try {
+        proc = this.spawnFn(cmd, args);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      this.processRegistry.register(procId, proc);
+
+      let stdout = '';
+      let stderr = '';
+      proc.stdout?.on('data', (d: Buffer | string) => {
+        stdout += d.toString();
+      });
+      proc.stderr?.on('data', (d: Buffer | string) => {
+        stderr += d.toString();
+      });
+      proc.on('error', (err) => reject(err));
+      proc.on('close', (code) => {
+        if (code === 0 || code === null) {
+          resolve(stdout);
+        } else {
+          reject(new Error(`${cmd} ${args.join(' ')} exited with code ${code}: ${stderr}`));
+        }
+      });
+    });
   }
 
-  /**
-   * Skeleton stop hook. Note: process teardown is handled separately by
-   * `shutdown()` so callers can stop discovery without killing live
-   * sessions, or kill processes without waiting on discovery teardown.
-   */
-  async stopDeviceDiscovery(): Promise<void> {
-    log.debug('stopDeviceDiscovery() called on skeleton IOSDeviceManager; no-op until full port.');
-    // TODO(port): tear down listeners, abort polling timers.
-  }
+  /** Run a command and return binary stdout (e.g. screenshots). */
+  private runCommandBinary(cmd: string, args: string[]): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const procId = `${cmd}-bin-${args.join('_')}-${Date.now()}-${Math.random()}`;
+      let proc: ChildProcess;
+      try {
+        proc = this.spawnFn(cmd, args);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      this.processRegistry.register(procId, proc);
 
-  // Marker reference so `spawn` import isn't pruned before the port lands.
-  // Removing this line will break nothing today, but keeps the intended
-  // dependency edge visible to reviewers.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  private static readonly _spawnRef = spawn;
+      const chunks: Buffer[] = [];
+      proc.stdout?.on('data', (d: Buffer | string) => {
+        chunks.push(Buffer.isBuffer(d) ? d : Buffer.from(d));
+      });
+      proc.on('error', (err) => reject(err));
+      proc.on('close', (code) => {
+        if (code === 0 || code === null) {
+          resolve(Buffer.concat(chunks));
+        } else {
+          reject(new Error(`${cmd} ${args.join(' ')} exited with code ${code}`));
+        }
+      });
+    });
+  }
 }
 
 export default IOSDeviceManager;
