@@ -1,0 +1,68 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "group:monorepos",
+    ":semanticCommits"
+  ],
+  "labels": ["dependencies"],
+  "rangeStrategy": "bump",
+  "packageRules": [
+    {
+      "description": "Group all pnpm workspace dependency updates",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "pnpm workspace dependencies",
+      "groupSlug": "pnpm-workspace-deps"
+    },
+    {
+      "description": "Auto-merge patch updates for dev dependencies",
+      "matchDepTypes": ["devDependencies"],
+      "matchUpdateTypes": ["patch"],
+      "automerge": true,
+      "automergeType": "pr",
+      "automergeStrategy": "squash"
+    },
+    {
+      "description": "Group all ESLint-related packages",
+      "matchPackagePatterns": ["^eslint", "^@typescript-eslint"],
+      "groupName": "eslint",
+      "groupSlug": "eslint"
+    },
+    {
+      "description": "Group all OpenTelemetry packages",
+      "matchPackagePatterns": ["^@opentelemetry"],
+      "groupName": "opentelemetry",
+      "groupSlug": "opentelemetry"
+    },
+    {
+      "description": "Group Prisma packages",
+      "matchPackagePatterns": ["^@prisma", "^prisma$"],
+      "groupName": "prisma",
+      "groupSlug": "prisma"
+    },
+    {
+      "description": "Group Docker-related updates",
+      "matchManagers": ["dockerfile"],
+      "groupName": "docker",
+      "groupSlug": "docker"
+    },
+    {
+      "description": "Group GitHub Actions updates",
+      "matchManagers": ["github-actions"],
+      "groupName": "github-actions",
+      "groupSlug": "github-actions",
+      "automerge": true
+    },
+    {
+      "description": "Do not auto-merge major updates",
+      "matchUpdateTypes": ["major"],
+      "automerge": false,
+      "labels": ["dependencies", "major"]
+    }
+  ],
+  "schedule": ["before 7am on Monday"],
+  "timezone": "UTC",
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2
+}
