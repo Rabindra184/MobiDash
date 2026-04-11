@@ -135,6 +135,151 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     log.warn('Failed to mount dashboard services: ' + err.message);
   }
 
+  // ── Session lifecycle monitors (stub data sources for now) ───
+  try {
+    const { SessionHeartbeatMonitor } = await import('./session/SessionHeartbeatMonitor');
+    const { SessionRecovery } = await import('./session/SessionRecovery');
+    const { QueueProcessor } = await import('./session/QueueProcessor');
+    const { getDbClient } = await import('@xenon/core');
+    const prisma: any = getDbClient();
+
+    // SessionRecovery: recover orphaned sessions from DB on startup
+    const recovery = new SessionRecovery({
+      findRunningSessions: async () => {
+        return (await prisma.session.findMany({ where: { status: 'running' } })) as any;
+      },
+      pingNodeForSession: async (nodeId: string, _sessionId: string) => {
+        return nodeRegistry.getAll().some((n) => n.nodeId === nodeId);
+      },
+      markSessionFailed: async (sessionId: string, reason: string) => {
+        await prisma.session
+          .update({
+            where: { id: sessionId },
+            data: { status: 'failed', failureReason: reason, endTime: new Date() },
+          })
+          .catch(() => {});
+      },
+      markSessionRecovered: async (_sessionId: string) => {
+        /* no-op: session is still running */
+      },
+    });
+    const recoverySummary = await recovery.recover();
+    log.info(
+      `Session recovery: ${recoverySummary.recovered} recovered, ${recoverySummary.failed} failed`,
+    );
+
+    // SessionHeartbeatMonitor (stub data sources)
+    const heartbeatMonitor = new SessionHeartbeatMonitor({
+      intervalMs: 5_000,
+      getActiveSessions: () => [], // TODO: wire to SessionLifecycleService
+      checkSessionHealth: async () => ({ isHealthy: true }),
+      onSessionDead: async () => {},
+      thresholdDegraded: 1,
+      thresholdSuspect: 3,
+      thresholdDead: 6,
+    });
+    heartbeatMonitor.start();
+    log.info('SessionHeartbeatMonitor started with stub data sources');
+
+    // QueueProcessor (stub data sources)
+    const queueProcessor = new QueueProcessor({
+      intervalMs: 10_000,
+      findExpiredEntries: async () => [],
+      markPendingFailed: async () => {},
+      getAllPendingSessions: async () => [],
+      getDeviceCountsByPlatform: async () => ({ matched: 0, available: 0 }),
+      getAverageSessionDuration: async () => 0,
+    });
+    queueProcessor.start();
+    log.info('QueueProcessor started with stub data sources');
+  } catch (err: any) {
+    log.warn('Session lifecycle wiring failed: ' + err.message);
+  }
+
+  // ── Plan 7 routers (Apps + Reservations + Device Management) ───
+  try {
+    const path = await import('path');
+    const { getDbClient, EventBus, WebhookEventTypes } = await import('@xenon/core');
+    const { AppRepository } = await import('./apps/AppRepository');
+    const { AppInstaller } = await import('./apps/AppInstaller');
+    const { createAppRouter } = await import('./routers/app.router');
+    const { createAppInstallRouter } = await import('./routers/app-install.router');
+    const { ReservationManager } = await import('./reservation/ReservationManager');
+    const { createReservationRouter } = await import('./routers/reservation.router');
+    const { DeviceBlockManager } = await import('./reservation/DeviceBlockManager');
+    const { createDeviceMgmtRouter } = await import('./routers/device-mgmt.router');
+    const { WebhookRegistry } = await import('./webhooks/WebhookRegistry');
+    const { WebhookDispatcher } = await import('./webhooks/WebhookDispatcher');
+    const { WebhookDeliveryLog } = await import('./webhooks/WebhookDeliveryLog');
+    const axios = await import('axios');
+
+    const prisma: any = getDbClient();
+    const appsPath = process.env.XENON_APPS_PATH ?? path.join(process.cwd(), 'xenon-apps');
+
+    // AppRepository + router
+    const appRepo = new AppRepository(prisma, appsPath);
+    app.use('/xenon/api/apps', createAppRouter(appRepo));
+
+    // AppInstaller + router
+    const nodeLookup = {
+      findNodeForDevice: async (udid: string) => {
+        for (const node of nodeRegistry.getAll()) {
+          if (node.devices.some((d: any) => d.udid === udid)) {
+            return { nodeId: node.nodeId, socketId: (node as any).socketId };
+          }
+        }
+        return null;
+      },
+    };
+    const controlProxyAdapter = {
+      sendInstallCommand: async (
+        socketId: string,
+        udid: string,
+        _src: string,
+        _plat: string,
+      ) => {
+        log.info(`TODO: forward install command to socket ${socketId} for device ${udid}`);
+        return { success: true };
+      },
+    };
+    const installer = new AppInstaller(appRepo, nodeLookup, controlProxyAdapter);
+    const hubBaseUrl = `http://localhost:${config.port}`;
+    app.use('/xenon/api/control', createAppInstallRouter(installer, hubBaseUrl));
+
+    // ReservationManager + router + sweep
+    const reservationManager = new ReservationManager(prisma);
+    reservationManager.startSweep();
+    app.use('/xenon/api/reservation', createReservationRouter(reservationManager));
+
+    // DeviceBlockManager + router
+    const deviceBlockManager = new DeviceBlockManager(prisma);
+    app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager));
+
+    // Webhook dispatcher subscription to EventBus
+    const webhookRegistry = new WebhookRegistry(prisma);
+    const deliveryLog = new WebhookDeliveryLog(prisma);
+    const httpPost = async (url: string, body: any, headers?: Record<string, string>) => {
+      const res = await axios.default.post(url, body, { headers });
+      return { status: res.status };
+    };
+    const dispatcher = new WebhookDispatcher(webhookRegistry, httpPost, deliveryLog);
+
+    const allEvents = Object.values(WebhookEventTypes);
+    for (const eventType of allEvents) {
+      EventBus.on(eventType as string, (payload: any) => {
+        dispatcher.dispatch(eventType as string, payload).catch((err: any) => {
+          log.warn(`Webhook dispatch failed for ${eventType}: ${err.message}`);
+        });
+      });
+    }
+
+    log.info(
+      `Plan 7 routers mounted; WebhookDispatcher subscribed to ${allEvents.length} event types`,
+    );
+  } catch (err: any) {
+    log.warn('Plan 7 wiring failed: ' + err.message);
+  }
+
   // Control proxy: forwards device control requests to the Node that owns the target device.
   // Uses axios as the default HTTP client. NodeRegistry lookup shim maps UDID → Node address.
   try {
