@@ -1,0 +1,61 @@
+# ── Build stage ───────────────────────────────────────────────
+FROM node:20-slim AS builder
+
+RUN npm install -g pnpm@9
+
+WORKDIR /app
+
+# Copy workspace manifests first (layer caching)
+COPY pnpm-workspace.yaml turbo.json package.json pnpm-lock.yaml ./
+COPY packages/core/package.json  ./packages/core/
+COPY packages/hub/package.json   ./packages/hub/
+
+RUN pnpm install --frozen-lockfile
+
+# Copy source
+COPY tsconfig.base.json ./
+COPY packages/core/  ./packages/core/
+COPY packages/hub/   ./packages/hub/
+
+# Build core first, then hub
+RUN pnpm --filter @xenon/core run build
+RUN pnpm --filter @xenon/hub  run build
+
+# ── Runtime stage ─────────────────────────────────────────────
+FROM node:20-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openssl \
+    curl \
+  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+RUN npm install -g pnpm@9
+
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
+COPY packages/core/package.json ./packages/core/
+COPY packages/hub/package.json  ./packages/hub/
+
+RUN pnpm install --frozen-lockfile --prod
+
+COPY --from=builder /app/packages/core/dist ./packages/core/dist
+COPY --from=builder /app/packages/hub/dist  ./packages/hub/dist
+COPY packages/core/prisma ./packages/core/prisma
+
+# Generate Prisma client in runtime image (requires DATABASE_URL at build time for validation)
+ENV DATABASE_URL="postgresql://placeholder:placeholder@localhost/placeholder"
+RUN cd packages/core && npx prisma generate --schema=./prisma/schema.prisma
+
+# Non-root user
+RUN groupadd -r xenon && useradd -r -g xenon xenon
+RUN chown -R xenon:xenon /app
+USER xenon
+
+ENV XENON_PORT=4723
+EXPOSE 4723
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD curl -fsS http://localhost:4723/xenon/health || exit 1
+
+CMD ["node", "packages/hub/dist/index.js"]
