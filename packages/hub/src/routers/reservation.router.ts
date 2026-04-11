@@ -1,0 +1,83 @@
+// packages/hub/src/routers/reservation.router.ts
+import { Router, Request, Response } from 'express';
+import { ReservationManager } from '../reservation/ReservationManager';
+import { createLogger } from '@xenon/core';
+const log = createLogger('ReservationRouter');
+
+export function createReservationRouter(manager: ReservationManager): Router {
+  const router = Router();
+
+  // GET /xenon/api/reservation — list all active reservations
+  router.get('/', async (_req: Request, res: Response) => {
+    try {
+      const reservations = await manager.listReservations();
+      res.json({
+        success: true,
+        reservations: reservations.map((d: any) => ({
+          udid: d.udid,
+          host: d.host,
+          name: d.name,
+          platform: d.platform,
+          reservedBy: d.reservedBy,
+          reservedUntil: d.reservedUntil,
+          reservationReason: d.reservationReason,
+          remainingMs: d.reservedUntil ? d.reservedUntil - Date.now() : 0,
+        })),
+      });
+    } catch (err: any) {
+      log.error(`Failed to list reservations: ${err.message}`);
+      res.status(500).json({ success: false, error: 'Failed to list reservations' });
+    }
+  });
+
+  // POST /xenon/api/reservation/:udid/reserve
+  router.post('/:udid/reserve', async (req: Request, res: Response) => {
+    const { udid } = req.params;
+    const { reservedBy, duration, reason } = req.body;
+
+    if (!reservedBy || !duration) {
+      return res.status(400).json({
+        success: false,
+        error: 'Missing required fields: reservedBy, duration',
+      });
+    }
+
+    try {
+      const device = await manager.reserve(udid, reservedBy, duration, reason);
+      res.json({
+        success: true,
+        message: `Device ${udid} reserved for ${reservedBy}`,
+        reservation: {
+          udid: device.udid,
+          reservedBy: device.reservedBy,
+          reservedUntil: device.reservedUntil,
+          reservationReason: device.reservationReason,
+          expiresAt: new Date(device.reservedUntil).toISOString(),
+        },
+      });
+    } catch (err: any) {
+      log.error(`Failed to reserve device ${udid}: ${err.message}`);
+      const status = err.message.includes('not found') ? 404
+        : err.message.includes('already reserved') || err.message.includes('busy') ? 409
+        : 500;
+      res.status(status).json({ success: false, error: err.message });
+    }
+  });
+
+  // POST /xenon/api/reservation/:udid/release
+  router.post('/:udid/release', async (req: Request, res: Response) => {
+    const { udid } = req.params;
+    try {
+      await manager.release(udid);
+      res.json({ success: true, message: `Reservation released for device ${udid}` });
+    } catch (err: any) {
+      log.error(`Failed to release reservation for ${udid}: ${err.message}`);
+      const status = err.message.includes('not found') ? 404
+        : err.message.includes('not reserved') ? 400
+        : 500;
+      res.status(status).json({ success: false, error: err.message });
+    }
+  });
+
+  return router;
+}
