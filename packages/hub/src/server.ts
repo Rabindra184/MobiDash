@@ -264,6 +264,10 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     };
     const dispatcher = new WebhookDispatcher(webhookRegistry, httpPost, deliveryLog);
 
+    // Webhook REST router
+    const { createWebhookRouter } = await import('./routers/webhook.router');
+    app.use('/xenon/api/webhooks', createWebhookRouter(webhookRegistry, dispatcher));
+
     const allEvents = Object.values(WebhookEventTypes);
     for (const eventType of allEvents) {
       EventBus.on(eventType as string, (payload: any) => {
