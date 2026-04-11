@@ -47,6 +47,7 @@ export interface AllocatePayload {
   deviceUdid:   string;
   capabilities: Record<string, unknown>;
   traceId:      string;
+  traceContext?: Record<string, string>;  // W3C TraceContext headers from Hub
 }
 
 export interface SessionStartedPayload {

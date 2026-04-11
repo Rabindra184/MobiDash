@@ -1,5 +1,5 @@
 import { io, Socket }      from 'socket.io-client';
-import { NodeEvents, createLogger } from '@xenon/core';
+import { NodeEvents, createLogger, createLinkedSpan } from '@xenon/core';
 import type { RegisterPayload, HeartbeatPayload, DeviceUpdatePayload } from '@xenon/core';
 
 const log = createLogger('HubClient');
@@ -106,5 +106,13 @@ export class HubClient {
       const item = this.outboundQueue.shift()!;
       this.socket?.emit(item.event, item.payload);
     }
+  }
+
+  /**
+   * Helper: create an OpenTelemetry span linked to a carrier from an ALLOCATE payload.
+   * Consumers can call this to continue a Hub-originated trace on the Node side.
+   */
+  createAllocationSpan(name: string, carrier: Record<string, string> | undefined) {
+    return createLinkedSpan(name, carrier ?? {});
   }
 }

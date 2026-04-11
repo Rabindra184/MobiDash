@@ -47,5 +47,5 @@ export * from './types/stream';
 export { CONTROL_ENDPOINTS, CONTROL_BASE_PATH } from './constants/control-endpoints';
 
 // Telemetry
-export { initTelemetry, shutdownTelemetry } from './telemetry';
+export { initTelemetry, shutdownTelemetry, injectTraceContext, extractTraceContext, createLinkedSpan } from './telemetry';
 export type { TelemetryOptions } from './telemetry';

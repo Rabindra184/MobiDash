@@ -3,6 +3,8 @@ import { OTLPTraceExporter }    from '@opentelemetry/exporter-trace-otlp-http';
 import { OTLPMetricExporter }   from '@opentelemetry/exporter-metrics-otlp-http';
 import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { Resource }             from '@opentelemetry/resources';
+import { context, trace, propagation } from '@opentelemetry/api';
+import type { Context, Span } from '@opentelemetry/api';
 
 let sdk: NodeSDK | null = null;
 
@@ -42,4 +44,20 @@ export async function shutdownTelemetry(): Promise<void> {
     await sdk.shutdown();
     sdk = null;
   }
+}
+
+export function injectTraceContext(): Record<string, string> {
+  const carrier: Record<string, string> = {};
+  propagation.inject(context.active(), carrier);
+  return carrier;
+}
+
+export function extractTraceContext(carrier: Record<string, string>): Context {
+  return propagation.extract(context.active(), carrier);
+}
+
+export function createLinkedSpan(name: string, carrier: Record<string, string>): Span {
+  const extractedContext = propagation.extract(context.active(), carrier);
+  const tracer = trace.getTracer('xenon');
+  return tracer.startSpan(name, {}, extractedContext);
 }

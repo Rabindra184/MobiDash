@@ -1,5 +1,5 @@
 import { randomUUID }      from 'crypto';
-import { createLogger, HubEvents } from '@xenon/core';
+import { createLogger, HubEvents, injectTraceContext } from '@xenon/core';
 import type { AllocatePayload }    from '@xenon/core';
 import type { DeviceAllocator }    from '../allocation/DeviceAllocator';
 
@@ -38,6 +38,7 @@ export class SessionRouter {
       deviceUdid:   result.device.udid,
       capabilities,
       traceId,
+      traceContext: injectTraceContext(),
     };
 
     this.deps.emitToNode(result.nodeSocketId, HubEvents.ALLOCATE, payload);
