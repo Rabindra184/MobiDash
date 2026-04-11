@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { startNodeTelemetry, shutdownTelemetry as shutdownOtel } from './telemetry';
 startNodeTelemetry();
+import { startHealthServer, stopHealthServer } from './health/healthServer';
 import { randomUUID }          from 'crypto';
 import { parseNodeConfig }     from './config';
 import { HubClient }           from './hub-client/HubClient';
@@ -21,6 +22,11 @@ async function main(): Promise<void> {
   const host    = process.env.XENON_NODE_HOST ?? 'localhost';
 
   log.info(`Starting Xenon Node ${nodeId} (standalone: ${config.isStandalone})`);
+
+  const healthPort = parseInt(process.env.XENON_HEALTH_PORT ?? '9090', 10);
+  startHealthServer(healthPort).catch((err) => {
+    console.error('Failed to start health server:', err);
+  });
 
   const processRegistry   = new ProcessRegistry();
   const streamManager     = new StreamManager({ processRegistry, maxConcurrent: config.maxFfmpeg });
@@ -81,6 +87,7 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     log.info('Shutting down Xenon Node...');
+    await stopHealthServer();
     await shutdownOtel();
     deviceWatcher.stop();
     streamManager.stopAll();

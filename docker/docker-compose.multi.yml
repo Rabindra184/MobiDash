@@ -51,6 +51,7 @@ services:
       XENON_APPIUM_PORT: "4724"
       XENON_NODE_HOST:   node-1
       XENON_MAX_FFMPEG:  "5"
+      XENON_HEALTH_PORT: "9090"
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
       OTEL_SERVICE_NAME: xenon-node-1
     depends_on:

@@ -49,7 +49,10 @@ RUN cd packages/core && npx prisma generate --schema=./prisma/schema.prisma
 ENV XENON_APPIUM_PORT=4724
 EXPOSE 4724
 
+ENV XENON_HEALTH_PORT=9090
+EXPOSE 9090
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-  CMD node -e "require('http').get('http://localhost:4724/xenon/health', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))" || exit 1
+  CMD curl -fsS http://localhost:${XENON_HEALTH_PORT}/xenon/health || exit 1
 
 CMD ["node", "packages/node/dist/index.js"]
