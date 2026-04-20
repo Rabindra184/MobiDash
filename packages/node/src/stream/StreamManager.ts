@@ -1,10 +1,10 @@
-import { spawn }           from 'child_process';
+import { spawn } from 'child_process';
 import { createLogger, ProcessRegistry } from '@xenon/core';
 import { metrics } from '@opentelemetry/api';
 
 const log = createLogger('StreamManager');
 
-const meter             = metrics.getMeter('xenon-node');
+const meter = metrics.getMeter('xenon-node');
 const ffmpegActiveGauge = meter.createObservableGauge('ffmpeg.active_processes', {
   description: 'Number of concurrent FFmpeg recording processes',
 });
@@ -12,12 +12,12 @@ let callbackRegistered = false;
 
 interface StreamManagerOptions {
   processRegistry: ProcessRegistry;
-  maxConcurrent:   number;
+  maxConcurrent: number;
 }
 
 interface StreamSession {
   procId: string;
-  udid:   string;
+  udid: string;
 }
 
 export class StreamManager {
@@ -26,9 +26,8 @@ export class StreamManager {
   constructor(private readonly opts: StreamManagerOptions) {
     if (!callbackRegistered) {
       callbackRegistered = true;
-      const self = this;
       ffmpegActiveGauge.addCallback((result) => {
-        result.observe(self.active.size);
+        result.observe(this.active.size);
       });
     }
   }
@@ -40,9 +39,32 @@ export class StreamManager {
 
     const procId = `stream-${sessionId}`;
 
-    const args = platform === 'android'
-      ? ['-y', '-f', 'android_camera', '-i', udid, '-vcodec', 'libx264', '-f', 'mp4', `/tmp/xenon-${sessionId}.mp4`]
-      : ['-y', '-f', 'avfoundation',   '-i', udid, '-vcodec', 'libx264', '-f', 'mp4', `/tmp/xenon-${sessionId}.mp4`];
+    const args =
+      platform === 'android'
+        ? [
+            '-y',
+            '-f',
+            'android_camera',
+            '-i',
+            udid,
+            '-vcodec',
+            'libx264',
+            '-f',
+            'mp4',
+            `/tmp/xenon-${sessionId}.mp4`,
+          ]
+        : [
+            '-y',
+            '-f',
+            'avfoundation',
+            '-i',
+            udid,
+            '-vcodec',
+            'libx264',
+            '-f',
+            'mp4',
+            `/tmp/xenon-${sessionId}.mp4`,
+          ];
 
     const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     this.opts.processRegistry.register(procId, proc);

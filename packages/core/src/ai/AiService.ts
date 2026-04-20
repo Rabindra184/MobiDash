@@ -6,11 +6,11 @@ const log = createLogger('AiService');
 export type AiProvider = 'anthropic' | 'gemini' | 'openai' | 'none';
 
 export interface AiServiceConfig {
-  provider:      AiProvider;
-  apiKey?:       string;
-  model?:        string;
-  visionModel?:  string;   // Override for vision tasks if different from text model
-  timeoutMs?:    number;
+  provider: AiProvider;
+  apiKey?: string;
+  model?: string;
+  visionModel?: string; // Override for vision tasks if different from text model
+  timeoutMs?: number;
 }
 
 interface LLMCallable {
@@ -20,12 +20,13 @@ interface LLMCallable {
 
 const DEFAULT_MODELS: Record<AiProvider, string> = {
   anthropic: 'claude-sonnet-4-20250514',
-  gemini:    'gemini-2.0-flash-exp',
-  openai:    'gpt-4o',
-  none:      '',
+  gemini: 'gemini-2.0-flash-exp',
+  openai: 'gpt-4o',
+  none: '',
 };
 
-const VISUAL_FIND_PROMPT = (description: string) => `
+const VISUAL_FIND_PROMPT = (description: string) =>
+  `
 You are a computer-use assistant analyzing a mobile app screenshot.
 The user needs to interact with: ${description}
 
@@ -38,7 +39,8 @@ If the element is not visible, respond:
 Coordinates should be relative to the screenshot (top-left origin). Do not include any text before or after the JSON.
 `.trim();
 
-const HEAL_LOCATOR_PROMPT = (selector: string, strategy: string, xml: string) => `
+const HEAL_LOCATOR_PROMPT = (selector: string, strategy: string, xml: string) =>
+  `
 You are an expert in mobile UI automation. A test is trying to find an element but failing.
 
 Broken selector: ${selector}
@@ -92,7 +94,6 @@ export class AiService implements IAiService {
   }
 
   private createAnthropicProvider(): LLMCallable {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const Anthropic = require('@anthropic-ai/sdk').default;
     const client = new Anthropic({ apiKey: this.config.apiKey });
     const model = this.config.model ?? DEFAULT_MODELS.anthropic;
@@ -118,7 +119,6 @@ export class AiService implements IAiService {
   }
 
   private createGeminiProvider(): LLMCallable {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { GoogleGenerativeAI } = require('@google/generative-ai');
     const genAI = new GoogleGenerativeAI(this.config.apiKey);
     const modelName = this.config.model ?? DEFAULT_MODELS.gemini;
@@ -139,7 +139,6 @@ export class AiService implements IAiService {
   }
 
   private createOpenAIProvider(): LLMCallable {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
     const OpenAI = require('openai').default ?? require('openai');
     const client = new OpenAI({ apiKey: this.config.apiKey });
     const model = this.config.model ?? DEFAULT_MODELS.openai;
@@ -167,6 +166,20 @@ export class AiService implements IAiService {
     return this.provider !== null;
   }
 
+  /**
+   * Generic text generation. Returns empty string when no provider configured.
+   * Use higher-level helpers (`visualFind`, `healLocator`) when they fit.
+   */
+  async generateText(prompt: string, imageBase64?: string): Promise<string> {
+    if (!this.provider) return '';
+    try {
+      return await this.withTimeout(this.provider.generateText(prompt, imageBase64));
+    } catch (err: any) {
+      log.warn(`generateText failed: ${err.message}`);
+      return '';
+    }
+  }
+
   async visualFind(
     screenshotBase64: string,
     description: string,
@@ -177,7 +190,12 @@ export class AiService implements IAiService {
         this.provider.generateText(VISUAL_FIND_PROMPT(description), screenshotBase64),
       );
       const parsed = this.parseJsonResponse(raw);
-      if (parsed && parsed.found !== false && typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+      if (
+        parsed &&
+        parsed.found !== false &&
+        typeof parsed.x === 'number' &&
+        typeof parsed.y === 'number'
+      ) {
         return { x: parsed.x, y: parsed.y };
       }
       return null;
@@ -214,7 +232,10 @@ export class AiService implements IAiService {
     const timeoutMs = this.config.timeoutMs ?? 30_000;
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`AI call timed out after ${timeoutMs}ms`)), timeoutMs);
+      timer = setTimeout(
+        () => reject(new Error(`AI call timed out after ${timeoutMs}ms`)),
+        timeoutMs,
+      );
     });
     try {
       return await Promise.race([promise, timeout]);

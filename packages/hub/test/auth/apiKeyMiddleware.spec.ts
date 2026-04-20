@@ -46,4 +46,22 @@ describe('apiKeyMiddleware', () => {
     expect(res.status.calledWith(401)).to.be.true;
     expect(next.called).to.be.false;
   });
+
+  it('should call next() when apiKey query param matches (fallback for <img>)', () => {
+    const middleware = makeApiKeyMiddleware('my-key');
+    const next       = sinon.stub();
+    const req        = { headers: {}, query: { apiKey: 'my-key' } } as unknown;
+    middleware(req as any, makeRes() as any, next);
+    expect(next.calledOnce).to.be.true;
+  });
+
+  it('should return 401 when apiKey query param is wrong', () => {
+    const middleware = makeApiKeyMiddleware('my-key');
+    const next       = sinon.stub();
+    const res        = makeRes();
+    const req        = { headers: {}, query: { apiKey: 'wrong' } } as unknown;
+    middleware(req as any, res as any, next);
+    expect(res.status.calledWith(401)).to.be.true;
+    expect(next.called).to.be.false;
+  });
 });

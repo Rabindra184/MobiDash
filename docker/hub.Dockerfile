@@ -10,12 +10,16 @@ COPY pnpm-workspace.yaml turbo.json package.json pnpm-lock.yaml ./
 COPY packages/core/package.json  ./packages/core/
 COPY packages/hub/package.json   ./packages/hub/
 
-RUN pnpm install --frozen-lockfile
+# Install deps without postinstall scripts — schema isn't in layer yet.
+RUN pnpm install --frozen-lockfile --ignore-scripts
 
 # Copy source
 COPY tsconfig.base.json ./
 COPY packages/core/  ./packages/core/
 COPY packages/hub/   ./packages/hub/
+
+# Generate Prisma client now that schema is available
+RUN pnpm --filter @xenon/core exec prisma generate --schema=./prisma/schema.prisma
 
 # Build core first, then hub
 RUN pnpm --filter @xenon/core run build
@@ -37,11 +41,14 @@ COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
 COPY packages/core/package.json ./packages/core/
 COPY packages/hub/package.json  ./packages/hub/
 
-RUN pnpm install --frozen-lockfile --prod
+RUN pnpm install --frozen-lockfile --prod --ignore-scripts
 
-COPY --from=builder /app/packages/core/dist ./packages/core/dist
-COPY --from=builder /app/packages/hub/dist  ./packages/hub/dist
-COPY packages/core/prisma ./packages/core/prisma
+COPY --from=builder /app/packages/core/dist    ./packages/core/dist
+COPY --from=builder /app/packages/hub/dist     ./packages/hub/dist
+COPY --from=builder /app/packages/hub/web/dist ./packages/hub/web/dist
+COPY packages/core/prisma   ./packages/core/prisma
+COPY docker/hub-entrypoint.sh /usr/local/bin/hub-entrypoint.sh
+RUN chmod +x /usr/local/bin/hub-entrypoint.sh
 
 # Generate Prisma client in runtime image (requires DATABASE_URL at build time for validation)
 ENV DATABASE_URL="postgresql://placeholder:placeholder@localhost/placeholder"
@@ -55,7 +62,7 @@ USER xenon
 ENV XENON_PORT=4723
 EXPOSE 4723
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=5 \
   CMD curl -fsS http://localhost:4723/xenon/health || exit 1
 
-CMD ["node", "packages/hub/dist/index.js"]
+ENTRYPOINT ["/usr/local/bin/hub-entrypoint.sh"]

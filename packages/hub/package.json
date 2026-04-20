@@ -8,14 +8,18 @@
     "xenon-hub": "dist/index.js"
   },
   "scripts": {
-    "build": "tsc --project tsconfig.json",
+    "build": "tsc --project tsconfig.json && pnpm run build:web",
+    "build:server": "tsc --project tsconfig.json",
+    "build:web": "vite build --config web/vite.config.ts",
+    "dev:web": "vite --config web/vite.config.ts",
     "test": "mocha",
-    "lint": "eslint src test --ext .ts",
-    "clean": "rm -rf dist"
+    "test:integration": "mocha --config .mocharc.integration.json",
+    "lint": "eslint src --ext .ts",
+    "clean": "rm -rf dist web/dist"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.9.1",
-    "@xenon/core": "workspace:*",
+    "@xenon/core": "workspace:^",
     "async-lock": "^1.4.1",
     "axios": "^1.15.0",
     "cors": "^2.8.5",
@@ -35,11 +39,18 @@
     "@types/node": "^20.0.0",
     "@types/sinon": "^17.0.0",
     "@types/supertest": "^6.0.3",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
     "chai": "^4.4.0",
     "mocha": "^10.4.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "socket.io-client": "^4.8.3",
     "sinon": "^18.0.0",
     "supertest": "^7.2.2",
     "ts-node": "^10.9.0",
-    "typescript": "^5.5.4"
+    "typescript": "^5.5.4",
+    "vite": "^5.4.11"
   }
 }

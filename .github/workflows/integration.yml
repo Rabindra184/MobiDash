@@ -48,16 +48,13 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build
-        run: |
-          pnpm --filter @xenon/core run build
-          pnpm --filter @xenon/hub run build
-          pnpm --filter @xenon/node run build
+        run: pnpm turbo run build
 
       - name: Run Prisma migrations
-        run: pnpm --filter @xenon/core exec prisma migrate deploy || echo "No migrations to deploy"
+        run: pnpm --filter @xenon/core exec prisma migrate deploy
 
-      - name: Run full test suite
-        run: |
-          pnpm --filter @xenon/core test
-          pnpm --filter @xenon/hub test
-          pnpm --filter @xenon/node test
+      - name: Run unit tests
+        run: pnpm turbo run test
+
+      - name: Run integration tests
+        run: pnpm turbo run test:integration

@@ -1,33 +1,50 @@
-import http              from 'http';
-import express           from 'express';
-import cors              from 'cors';
-import helmet            from 'helmet';
-import { Server }        from 'socket.io';
-import {
-  NodeEvents,
-  HubEvents,
-  createLogger,
+import http from 'http';
+import path from 'path';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import { Server } from 'socket.io';
+import { NodeEvents, HubEvents, createLogger, EventBus, WebhookEventTypes } from '@xenon/core';
+import type {
+  RegisterPayload,
+  HeartbeatPayload,
+  DeviceUpdatePayload,
+  SessionEndedPayload,
 } from '@xenon/core';
-import type { RegisterPayload, HeartbeatPayload, DeviceUpdatePayload, SessionEndedPayload } from '@xenon/core';
-import type { HubConfig }     from './config';
-import { NodeRegistry }       from './node-registry/NodeRegistry';
-import { DeviceAllocator }    from './allocation/DeviceAllocator';
-import { SessionRouter }      from './session/SessionRouter';
-import { BuildService }       from './build/BuildService';
-import { mountRouters }       from './routers';
+import type { HubConfig } from './config';
+import { NodeRegistry } from './node-registry/NodeRegistry';
+import { DeviceAllocator } from './allocation/DeviceAllocator';
+import { SessionRouter } from './session/SessionRouter';
+import { BuildService } from './build/BuildService';
+import { mountRouters } from './routers';
+import { makeApiKeyMiddleware } from './auth/apiKeyMiddleware';
 
 const log = createLogger('HubServer');
 
 export async function createHubServer(config: HubConfig): Promise<http.Server> {
-  const app    = express();
+  const app = express();
   const server = http.createServer(app);
 
   // ── Middleware ───
   app.use(helmet({ contentSecurityPolicy: false }));
   app.use(express.json());
-  app.use(cors({
-    origin: config.allowedOrigins.length > 0 ? config.allowedOrigins : false,
-  }));
+  app.use(
+    cors({
+      origin: config.allowedOrigins.length > 0 ? config.allowedOrigins : false,
+    }),
+  );
+
+  // ── Dashboard static bundle (served at /xenon/) ───
+  // Prefer the built Vite bundle at web/dist; fall back to web/ itself for dev.
+  // Resolves relative to compiled dist/: ../web/dist points at packages/hub/web/dist.
+  const fs = await import('fs');
+  const distRoot = path.resolve(__dirname, '..', 'web', 'dist');
+  const devRoot = path.resolve(__dirname, '..', 'web');
+  const webRoot = fs.existsSync(path.join(distRoot, 'index.html')) ? distRoot : devRoot;
+  log.info(`Dashboard serving from ${webRoot}`);
+  app.use('/xenon', express.static(webRoot, { index: 'index.html', fallthrough: true }));
+  // Redirect bare /xenon to /xenon/ so relative asset paths resolve.
+  app.get('/xenon', (_req, res) => res.redirect('/xenon/'));
 
   // ── Socket.io ───
   const io = new Server(server, { cors: { origin: config.allowedOrigins } });
@@ -86,8 +103,58 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       nodeRegistry.updateDevices(socket.id, payload.devices);
     });
 
-    socket.on(NodeEvents.SESSION_ENDED, (payload: SessionEndedPayload & { deviceUdid?: string }) => {
-      allocator.release(payload.deviceUdid ?? '');
+    socket.on(
+      NodeEvents.SESSION_ENDED,
+      (payload: SessionEndedPayload & { deviceUdid?: string }) => {
+        allocator.release(payload.deviceUdid ?? '');
+        const eventType =
+          payload.status === 'FAILED'
+            ? WebhookEventTypes.SESSION_FAIL
+            : WebhookEventTypes.SESSION_END;
+        EventBus.emit(eventType, {
+          sessionId: payload.sessionId,
+          status: payload.status,
+          failureReason: payload.reason,
+          udid: payload.deviceUdid,
+        });
+      },
+    );
+
+    // Node-originated learning: persist etalon signatures centrally so other Nodes benefit.
+    socket.on(NodeEvents.LEARNING, async (payload: any) => {
+      if (!payload?.selector || !Array.isArray(payload?.attributes)) return;
+      try {
+        const { getDbClient } = await import('@xenon/core');
+        const prisma: any = getDbClient();
+        const attrs: Record<string, string> = {};
+        for (const a of payload.attributes as { name: string; value: string }[]) {
+          if (a?.name && a?.value != null) attrs[a.name] = a.value;
+        }
+        const incomingNodeName =
+          typeof payload.nodeName === 'string' && payload.nodeName.length > 0
+            ? payload.nodeName
+            : null;
+        const update: Record<string, any> = {
+          strategy: String(payload.strategy ?? ''),
+          attributes: JSON.stringify(attrs),
+          lastSeen: new Date(),
+        };
+        // Only overwrite nodeName when Node sent a real value — otherwise keep whatever is in DB.
+        if (incomingNodeName) update.nodeName = incomingNodeName;
+        await prisma.locatorEtalon.upsert({
+          where: { selector: payload.selector },
+          update,
+          create: {
+            selector: payload.selector,
+            strategy: String(payload.strategy ?? ''),
+            attributes: JSON.stringify(attrs),
+            nodeName: incomingNodeName ?? 'Unknown',
+            lastSeen: new Date(),
+          },
+        });
+      } catch (err: any) {
+        log.warn(`node:learning persist failed: ${err.message}`);
+      }
     });
 
     socket.on('disconnect', () => {
@@ -97,7 +164,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   });
 
   // ── /dashboard namespace (Hub ↔ Browser) ───
-  io.of('/dashboard');
+  const dashboardNs = io.of('/dashboard');
+  if (config.apiKey) {
+    dashboardNs.use((socket, next) => {
+      const provided = socket.handshake.auth?.key;
+      if (provided === config.apiKey) return next();
+      next(new Error('UNAUTHORIZED'));
+    });
+  }
+
+  // Hub-wide REST auth middleware — reused across all dashboard/feature routers.
+  const apiAuth = makeApiKeyMiddleware(config.apiKey);
 
   // ── Node dead handler ───
   nodeRegistry.on('node:dead', (node) => {
@@ -123,17 +200,28 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
     const prisma = getDbClient();
     const metricsService = new MetricsService(prisma);
-    const configService  = new WebConfigService(prisma);
-    const aiService      = new AIService({});
+    const configService = new WebConfigService(prisma);
+    const aiService = new AIService({
+      aiProvider: process.env.XENON_AI_PROVIDER as any,
+      aiModel: process.env.XENON_AI_MODEL,
+      anthropicApiKey: process.env.ANTHROPIC_API_KEY,
+      geminiApiKey: process.env.GEMINI_API_KEY,
+      openaiApiKey: process.env.OPENAI_API_KEY,
+    });
     const failureAnalysis = new FailureAnalysisService(prisma, aiService);
 
-    app.use('/xenon/api/dashboard', createDashboardRouter(prisma));
+    app.use('/xenon/api/dashboard', apiAuth, createDashboardRouter(prisma));
     // Services retained for event handler + future wiring
     void configService;
 
     // Initialize broadcaster on the existing io instance
     const broadcaster = new DashboardBroadcaster(io);
-    const _eventHandler = new DashboardEventHandler(prisma, broadcaster, metricsService, failureAnalysis);
+    const _eventHandler = new DashboardEventHandler(
+      prisma,
+      broadcaster,
+      metricsService,
+      failureAnalysis,
+    );
 
     // Allow browser clients to join the dashboard room
     io.of('/dashboard').on('connection', (socket) => {
@@ -169,6 +257,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
             data: { status: 'failed', failureReason: reason, endTime: new Date() },
           })
           .catch(() => {});
+        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { sessionId, failureReason: reason });
       },
       markSessionRecovered: async (_sessionId: string) => {
         /* no-op: session is still running */
@@ -179,30 +268,104 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       `Session recovery: ${recoverySummary.recovered} recovered, ${recoverySummary.failed} failed`,
     );
 
-    // SessionHeartbeatMonitor (stub data sources)
+    // SessionHeartbeatMonitor — Prisma + NodeRegistry backed
+    const findSocketByNodeId = (nodeId: string): string | null => {
+      const node = nodeRegistry.getAll().find((n) => n.nodeId === nodeId);
+      return node ? ((node as any).socketId ?? null) : null;
+    };
+
     const heartbeatMonitor = new SessionHeartbeatMonitor({
       intervalMs: 5_000,
-      getActiveSessions: () => [], // TODO: wire to SessionLifecycleService
-      checkSessionHealth: async () => ({ isHealthy: true }),
-      onSessionDead: async () => {},
+      getActiveSessions: async () => {
+        const rows = await prisma.session.findMany({
+          where: { status: 'running' },
+          select: { id: true, nodeId: true },
+        });
+        const active: { sessionId: string; nodeSocketId: string }[] = [];
+        for (const r of rows) {
+          const socketId = findSocketByNodeId(r.nodeId);
+          if (socketId) active.push({ sessionId: r.id, nodeSocketId: socketId });
+        }
+        return active;
+      },
+      checkSessionHealth: async (session) => {
+        // Healthy = owning Node socket still registered and not dead
+        const liveSocket = nodeRegistry
+          .getAll()
+          .some((n) => (n as any).socketId === session.nodeSocketId && !(n as any).isDead);
+        return liveSocket
+          ? { isHealthy: true }
+          : { isHealthy: false, errorType: 'DEAD_DRIVER', message: 'Node socket unreachable' };
+      },
+      onSessionDead: async (sessionId, reason) => {
+        await prisma.session
+          .update({
+            where: { id: sessionId },
+            data: { status: 'failed', failureReason: reason, endTime: new Date() },
+          })
+          .catch((err: any) =>
+            log.warn(`Failed to mark session ${sessionId} dead: ${err.message}`),
+          );
+        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { sessionId, failureReason: reason });
+      },
       thresholdDegraded: 1,
       thresholdSuspect: 3,
       thresholdDead: 6,
     });
     heartbeatMonitor.start();
-    log.info('SessionHeartbeatMonitor started with stub data sources');
+    log.info('SessionHeartbeatMonitor started (Prisma-backed)');
 
-    // QueueProcessor (stub data sources)
+    // QueueProcessor — Prisma-backed
     const queueProcessor = new QueueProcessor({
       intervalMs: 10_000,
-      findExpiredEntries: async () => [],
-      markPendingFailed: async () => {},
-      getAllPendingSessions: async () => [],
-      getDeviceCountsByPlatform: async () => ({ matched: 0, available: 0 }),
-      getAverageSessionDuration: async () => 0,
+      findExpiredEntries: async () => {
+        const now = Date.now();
+        const rows = await prisma.pendingSession.findMany({
+          where: { timeoutAt: { not: null, lte: now } },
+        });
+        return rows as any;
+      },
+      markPendingFailed: async (id: number) => {
+        await prisma.pendingSession.delete({ where: { id } }).catch(() => {});
+      },
+      getAllPendingSessions: async () => {
+        const rows = await prisma.pendingSession.findMany({ orderBy: { createdAt: 'asc' } });
+        return rows as any;
+      },
+      getDeviceCountsByPlatform: async (platform: string) => {
+        const [matched, available] = await Promise.all([
+          prisma.device.count({ where: { platform } }),
+          prisma.device.count({
+            where: { platform, busy: false, offline: false, userBlocked: false },
+          }),
+        ]);
+        return { matched, available };
+      },
+      getAverageSessionDuration: async (platform: string) => {
+        // Average over last 50 completed sessions for this platform
+        const rows = await prisma.session.findMany({
+          where: {
+            devicePlatform: platform,
+            // codebase normalizes passed→success (see DashboardCommands.normalize)
+            status: { in: ['success', 'failed'] },
+            endTime: { not: null },
+          },
+          orderBy: { endTime: 'desc' },
+          take: 50,
+          select: { startTime: true, endTime: true },
+        });
+        if (rows.length === 0) return 60_000; // default 60s
+        const total = rows.reduce((sum: number, r: any) => {
+          const dur = r.endTime
+            ? new Date(r.endTime).getTime() - new Date(r.startTime).getTime()
+            : 0;
+          return sum + Math.max(0, dur);
+        }, 0);
+        return Math.floor(total / rows.length);
+      },
     });
     queueProcessor.start();
-    log.info('QueueProcessor started with stub data sources');
+    log.info('QueueProcessor started (Prisma-backed)');
   } catch (err: any) {
     log.warn('Session lifecycle wiring failed: ' + err.message);
   }
@@ -214,6 +377,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     const { AppRepository } = await import('./apps/AppRepository');
     const { AppInstaller } = await import('./apps/AppInstaller');
     const { createAppRouter } = await import('./routers/app.router');
+    const fileUpload = (await import('express-fileupload')).default;
     const { createAppInstallRouter } = await import('./routers/app-install.router');
     const { ReservationManager } = await import('./reservation/ReservationManager');
     const { createReservationRouter } = await import('./routers/reservation.router');
@@ -229,7 +393,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
     // AppRepository + router
     const appRepo = new AppRepository(prisma, appsPath);
-    app.use('/xenon/api/apps', createAppRouter(appRepo));
+    app.use(
+      '/xenon/api/apps',
+      apiAuth,
+      fileUpload({
+        useTempFiles: true,
+        tempFileDir: path.join(appsPath, '.tmp'),
+        limits: { fileSize: 2 * 1024 * 1024 * 1024 }, // 2 GB cap
+        abortOnLimit: true,
+      }),
+      createAppRouter(appRepo),
+    );
 
     // AppInstaller + router
     const nodeLookup = {
@@ -242,29 +416,74 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         return null;
       },
     };
+    const { randomUUID } = await import('crypto');
+    const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
     const controlProxyAdapter = {
       sendInstallCommand: async (
         socketId: string,
         udid: string,
-        _src: string,
-        _plat: string,
-      ) => {
-        log.info(`TODO: forward install command to socket ${socketId} for device ${udid}`);
-        return { success: true };
+        src: string,
+        plat: string,
+      ): Promise<{ success: boolean; message?: string }> => {
+        const normalized = String(plat).toLowerCase();
+        if (normalized !== 'ios' && normalized !== 'android') {
+          return { success: false, message: `Unsupported platform: ${plat}` };
+        }
+        const platform = normalized as 'android' | 'ios';
+        const installId = randomUUID();
+        const payload = { installId, udid, appSource: src, platform };
+
+        return new Promise((resolve) => {
+          const targetSocket = io.of('/nodes').sockets.get(socketId);
+          if (!targetSocket) {
+            resolve({ success: false, message: `Node socket ${socketId} not connected` });
+            return;
+          }
+
+          const cleanup = () => {
+            clearTimeout(timer);
+            targetSocket.off(NodeEvents.INSTALL_RESULT, listener);
+            targetSocket.off('disconnect', onDisconnect);
+          };
+
+          const timer = setTimeout(() => {
+            cleanup();
+            resolve({ success: false, message: `Install timed out after ${INSTALL_TIMEOUT_MS}ms` });
+          }, INSTALL_TIMEOUT_MS);
+
+          const listener = (result: any) => {
+            if (result?.installId !== installId) return;
+            cleanup();
+            resolve({ success: !!result.success, message: result.message });
+          };
+
+          const onDisconnect = () => {
+            cleanup();
+            resolve({
+              success: false,
+              message: `Node socket ${socketId} disconnected during install`,
+            });
+          };
+
+          targetSocket.on(NodeEvents.INSTALL_RESULT, listener);
+          targetSocket.once('disconnect', onDisconnect);
+          targetSocket.emit(HubEvents.INSTALL_APP, payload);
+          log.info(`Sent install-app ${installId} to socket ${socketId} for device ${udid}`);
+        });
       },
     };
     const installer = new AppInstaller(appRepo, nodeLookup, controlProxyAdapter);
     const hubBaseUrl = `http://localhost:${config.port}`;
-    app.use('/xenon/api/control', createAppInstallRouter(installer, hubBaseUrl));
+    app.use('/xenon/api/control', apiAuth, createAppInstallRouter(installer, hubBaseUrl));
 
     // ReservationManager + router + sweep
     const reservationManager = new ReservationManager(prisma);
     reservationManager.startSweep();
-    app.use('/xenon/api/reservation', createReservationRouter(reservationManager));
+    app.use('/xenon/api/reservation', apiAuth, createReservationRouter(reservationManager));
 
     // DeviceBlockManager + router
     const deviceBlockManager = new DeviceBlockManager(prisma);
-    app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager));
+    app.use('/xenon/api/devices', apiAuth, createDeviceMgmtRouter(deviceBlockManager));
 
     // Webhook dispatcher subscription to EventBus
     const webhookRegistry = new WebhookRegistry(prisma);
@@ -277,7 +496,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
     // Webhook REST router
     const { createWebhookRouter } = await import('./routers/webhook.router');
-    app.use('/xenon/api/webhooks', createWebhookRouter(webhookRegistry, dispatcher));
+    app.use('/xenon/api/webhooks', apiAuth, createWebhookRouter(webhookRegistry, dispatcher));
 
     const allEvents = Object.values(WebhookEventTypes);
     for (const eventType of allEvents) {

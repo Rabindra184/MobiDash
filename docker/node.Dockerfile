@@ -9,11 +9,13 @@ COPY pnpm-workspace.yaml turbo.json package.json pnpm-lock.yaml ./
 COPY packages/core/package.json ./packages/core/
 COPY packages/node/package.json ./packages/node/
 
-RUN pnpm install --frozen-lockfile
+RUN pnpm install --frozen-lockfile --ignore-scripts
 
 COPY tsconfig.base.json ./
 COPY packages/core/ ./packages/core/
 COPY packages/node/ ./packages/node/
+
+RUN pnpm --filter @xenon/core exec prisma generate --schema=./prisma/schema.prisma
 
 RUN pnpm --filter @xenon/core run build
 RUN pnpm --filter @xenon/node run build
@@ -37,7 +39,7 @@ COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
 COPY packages/core/package.json ./packages/core/
 COPY packages/node/package.json ./packages/node/
 
-RUN pnpm install --frozen-lockfile --prod
+RUN pnpm install --frozen-lockfile --ignore-scripts --prod
 
 COPY --from=builder /app/packages/core/dist ./packages/core/dist
 COPY --from=builder /app/packages/node/dist ./packages/node/dist

@@ -29,7 +29,10 @@ export interface HealingContext {
   driver: any;
   strategy: string;
   selector: string;
+  /** Eagerly-provided page XML. If absent, tiers that need it should call `getPageSource`. */
   pageSource?: string;
+  /** Lazy XML source fetcher so tiers that don't need pageSource skip the cost. */
+  getPageSource?: () => Promise<string>;
   screenshotBase64?: string;
 }
 

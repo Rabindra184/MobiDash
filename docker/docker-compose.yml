@@ -1,24 +1,55 @@
-# Single-machine deployment — Hub only, SQLite
-# Usage: docker-compose -f docker/docker-compose.yml up
-version: '3.9'
+# Single-machine deployment — Hub + embedded PostgreSQL.
+#
+# WARNING: Defaults here are DEV-ONLY. For any non-local deployment set:
+#   DB_PASSWORD        — Postgres superuser password (default: xenon_dev)
+#   XENON_API_KEY      — REST API key (required, enforced below)
+#   XENON_NODE_TOKEN   — pre-shared token if remote nodes connect
+#
+# Prisma 5 does not support env-var datasource provider, so PostgreSQL is used
+# for all deployments.
+#
+# Usage:
+#   DB_PASSWORD=secret XENON_API_KEY=key docker compose -f docker/docker-compose.yml up
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB:       xenon
+      POSTGRES_USER:     xenon
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-xenon_dev}
+    volumes:
+      - xenon-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test:     ["CMD-SHELL", "pg_isready -U xenon"]
+      interval: 5s
+      timeout:  5s
+      retries:  5
+
   xenon:
     image: xenon/hub:latest
     build:
       context: ..
       dockerfile: docker/hub.Dockerfile
     environment:
-      XENON_DB_PROVIDER: sqlite
-      DATABASE_URL:      file:/data/xenon.db
+      XENON_DB_PROVIDER: postgresql
+      DATABASE_URL:      postgresql://xenon:${DB_PASSWORD:-xenon_dev}@postgres:5432/xenon
       XENON_PORT:        "4723"
       XENON_DB_LOG:      "false"
+      XENON_API_KEY:     ${XENON_API_KEY:?XENON_API_KEY is required}
+      XENON_NODE_TOKEN:  ${XENON_NODE_TOKEN:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
       - xenon-data:/data
-      - /dev/bus/usb:/dev/bus/usb   # Android USB (optional, Linux only)
+      # Uncomment for Android USB device access on Linux hosts only.
+      # Granting container-wide USB bus access is a privilege escalation path.
+      # - /dev/bus/usb:/dev/bus/usb
     ports:
       - "4723:4723"
     restart: unless-stopped
 
 volumes:
   xenon-data:
+  xenon-pg-data:

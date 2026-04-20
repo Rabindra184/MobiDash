@@ -2,7 +2,6 @@
 # Usage:
 #   DB_PASSWORD=secret NODE_TOKEN=nodetoken API_KEY=apikey \
 #   docker-compose -f docker/docker-compose.multi.yml up
-version: '3.9'
 
 services:
   postgres:

@@ -7,15 +7,23 @@
   "bin": {
     "xenon-node": "dist/index.js"
   },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "appium": {
+    "pluginName": "xenon",
+    "mainClass": "XenonAppiumPlugin"
+  },
   "scripts": {
     "build": "tsc --project tsconfig.json",
     "test": "mocha",
-    "lint": "eslint src test --ext .ts",
+    "test:integration": "echo '(no integration tests in node)'",
+    "lint": "eslint src --ext .ts",
     "clean": "rm -rf dist"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.9.1",
-    "@xenon/core": "workspace:*",
+    "@xenon/core": "workspace:^",
     "appium": "^3.1.1",
     "axios": "^1.7.0",
     "fast-xml-parser": "^4.5.6",

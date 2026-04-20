@@ -8,9 +8,15 @@ describe('DashboardBroadcaster', () => {
   let mockIo: any;
 
   beforeEach(() => {
-    mockIo = {
+    const namespace: any = {
       to: sinon.stub().returnsThis(),
       emit: sinon.stub(),
+    };
+    mockIo = {
+      of: sinon.stub().returns(namespace),
+      to: namespace.to,
+      emit: namespace.emit,
+      _ns: namespace,
     };
     broadcaster = new DashboardBroadcaster(mockIo);
   });

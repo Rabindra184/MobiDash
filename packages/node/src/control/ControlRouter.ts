@@ -5,17 +5,8 @@ import type { DeviceResolver } from './DeviceResolver';
 import type { AndroidStreamService } from '../stream/AndroidStreamService';
 import type { IOSStreamService } from '../stream/IOSStreamService';
 import type { MjpegProxyCache } from './MjpegProxyCache';
-
-// TODO(P5-Task9): replace with real import
-type OmniVisionService = {
-  analyzeScreen(driver: any): Promise<any>;
-  findByText(driver: any, text: string): Promise<any[]>;
-  findByIcon(driver: any, description: string): Promise<any>;
-};
-// TODO(P5-Task10): replace with real import
-type InspectorService = {
-  getSnapshot(udid: string): Promise<any>;
-};
+import type { OmniVisionService } from '../vision/OmniVisionService';
+import type { InspectorService } from '../inspector/InspectorService';
 
 const log = createLogger('ControlRouter');
 
@@ -320,7 +311,9 @@ export function createControlRouter(deps: ControlRouterDeps): Router {
         : androidStream.getStreamStatus(device.udid)) !== undefined;
 
     if (device.busy && !isManuallyControlled) {
-      return res.status(409).send({ success: false, error: 'Device is currently busy with another session.' });
+      return res
+        .status(409)
+        .send({ success: false, error: 'Device is currently busy with another session.' });
     }
 
     try {
@@ -442,7 +435,8 @@ export function createControlRouter(deps: ControlRouterDeps): Router {
     const videoUrl = `http://127.0.0.1:${mjpegPort}`;
     const proxy = proxyCache.getOrCreate(device.udid, videoUrl);
 
-    const streamService = (device.platform === 'ios' || device.platform === 'tvos') ? iosStream : androidStream;
+    const streamService =
+      device.platform === 'ios' || device.platform === 'tvos' ? iosStream : androidStream;
     streamService.updateViewerCount(device.udid, 1);
 
     req.on('close', () => {
@@ -505,7 +499,9 @@ export function createControlRouter(deps: ControlRouterDeps): Router {
         const match = await deps.omniVision.findByIcon(mockDriver, selector);
         if (match) value = [match];
       } else {
-        return res.status(400).send({ status: 'error', message: `Unsupported strategy: ${strategy}` });
+        return res
+          .status(400)
+          .send({ status: 'error', message: `Unsupported strategy: ${strategy}` });
       }
       return res.status(200).send({ status: 'success', value });
     } catch (err: any) {

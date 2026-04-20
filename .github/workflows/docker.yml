@@ -1,6 +1,12 @@
 name: Docker Build & Push
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docker/**'
+      - 'packages/**'
+      - '.github/workflows/docker.yml'
   push:
     tags:
       - 'v*'
@@ -13,9 +19,40 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  build-validate:
+    name: PR Dockerfile build validation
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dockerfile: docker/hub.Dockerfile
+          - dockerfile: docker/node.Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build (no push)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
   build-and-push:
     name: Build & Push Docker Images
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    outputs:
+      tag:     ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
     strategy:
       matrix:
         include:
@@ -58,6 +95,56 @@ jobs:
             ${{ matrix.image }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          platforms: linux/amd64,linux/arm64
+
+  smoke-test:
+    name: Smoke Test (docker compose up)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      IMAGE_TAG: ${{ needs.build-and-push.outputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull just-published hub image and alias as xenon/hub:latest
+        env:
+          GHCR_IMAGE: ghcr.io/${{ github.repository }}/hub
+        run: |
+          docker pull "${GHCR_IMAGE}:${IMAGE_TAG}"
+          docker tag  "${GHCR_IMAGE}:${IMAGE_TAG}" xenon/hub:latest
+
+      - name: Start services (postgres + hub) without rebuilding
+        env:
+          XENON_API_KEY: smoke-test-key
+        run: docker compose -f docker/docker-compose.yml up -d --no-build
+
+      - name: Wait for /xenon/health
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:4723/xenon/health; then
+              echo "Hub healthy on attempt $i"
+              exit 0
+            fi
+            echo "Attempt $i/30 not ready yet"
+            sleep 2
+          done
+          echo "Hub did not become healthy in 60s"
+          docker compose -f docker/docker-compose.yml logs
+          exit 1
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f docker/docker-compose.yml down -v
 
   validate-compose:
     name: Validate Docker Compose Files
@@ -67,6 +154,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validate single-machine compose
+        env:
+          XENON_API_KEY: validate
         run: docker compose -f docker/docker-compose.yml config --quiet
 
       - name: Validate multi-node compose

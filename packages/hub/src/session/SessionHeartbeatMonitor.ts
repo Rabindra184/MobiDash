@@ -3,31 +3,31 @@ import { createLogger } from '@xenon/core';
 const log = createLogger('SessionHeartbeat');
 
 export enum SessionHealthState {
-  HEALTHY  = 'HEALTHY',
+  HEALTHY = 'HEALTHY',
   DEGRADED = 'DEGRADED',
-  SUSPECT  = 'SUSPECT',
-  DEAD     = 'DEAD',
+  SUSPECT = 'SUSPECT',
+  DEAD = 'DEAD',
 }
 
 export interface HealthCheckResult {
-  isHealthy:  boolean;
+  isHealthy: boolean;
   errorType?: 'DEAD_DRIVER' | 'IDLE' | 'STALE' | 'ZOMBIE';
-  message?:   string;
+  message?: string;
 }
 
 export interface ActiveSessionInfo {
-  sessionId:    string;
+  sessionId: string;
   nodeSocketId: string;
 }
 
 interface SessionHeartbeatMonitorDeps {
-  intervalMs:         number;
-  getActiveSessions:  () => ActiveSessionInfo[];
+  intervalMs: number;
+  getActiveSessions: () => Promise<ActiveSessionInfo[]> | ActiveSessionInfo[];
   checkSessionHealth: (session: ActiveSessionInfo) => Promise<HealthCheckResult>;
-  onSessionDead:      (sessionId: string, reason: string) => Promise<void>;
-  thresholdDegraded:  number;
-  thresholdSuspect:   number;
-  thresholdDead:      number;
+  onSessionDead: (sessionId: string, reason: string) => Promise<void>;
+  thresholdDegraded: number;
+  thresholdSuspect: number;
+  thresholdDead: number;
 }
 
 export class SessionHeartbeatMonitor {
@@ -66,14 +66,14 @@ export class SessionHeartbeatMonitor {
   }
 
   getHealthState(_sessionId: string, failureCount: number): SessionHealthState {
-    if (failureCount >= this.deps.thresholdDead)     return SessionHealthState.DEAD;
-    if (failureCount >= this.deps.thresholdSuspect)  return SessionHealthState.SUSPECT;
+    if (failureCount >= this.deps.thresholdDead) return SessionHealthState.DEAD;
+    if (failureCount >= this.deps.thresholdSuspect) return SessionHealthState.SUSPECT;
     if (failureCount >= this.deps.thresholdDegraded) return SessionHealthState.DEGRADED;
     return SessionHealthState.HEALTHY;
   }
 
   private async checkAllSessions(): Promise<void> {
-    const activeSessions = this.deps.getActiveSessions();
+    const activeSessions = await this.deps.getActiveSessions();
     const activeIds = new Set(activeSessions.map((s) => s.sessionId));
 
     for (const sid of this.failureCounts.keys()) {
@@ -103,7 +103,7 @@ export class SessionHeartbeatMonitor {
         if (state === SessionHealthState.DEAD) {
           log.error(
             `Session ${session.sessionId} reached DEAD state after ${count} failures. ` +
-            `Error: ${result.errorType} — ${result.message}`
+              `Error: ${result.errorType} — ${result.message}`,
           );
           const reason = `Session terminal failure (${result.errorType}: ${result.message})`;
           await this.deps.onSessionDead(session.sessionId, reason);
@@ -111,15 +111,17 @@ export class SessionHeartbeatMonitor {
         } else if (state === SessionHealthState.SUSPECT) {
           log.warn(
             `Session ${session.sessionId} is SUSPECT (${count}/${this.deps.thresholdDead}). ` +
-            `Evidence: ${result.errorType} — ${result.message}`
+              `Evidence: ${result.errorType} — ${result.message}`,
           );
         } else if (state === SessionHealthState.DEGRADED) {
           log.debug(
-            `Session ${session.sessionId} is DEGRADED (${count}/${this.deps.thresholdDead}).`
+            `Session ${session.sessionId} is DEGRADED (${count}/${this.deps.thresholdDead}).`,
           );
         }
       } catch (err: any) {
-        log.error(`Unexpected error checking health for session ${session.sessionId}: ${err.message}`);
+        log.error(
+          `Unexpected error checking health for session ${session.sessionId}: ${err.message}`,
+        );
       }
     }
   }

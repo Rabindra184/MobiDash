@@ -34,6 +34,13 @@ describe('ControlRouter', () => {
 
   beforeEach(() => {
     sinon.resetHistory();
+    // Reset every stub on the shared mockManager explicitly — sinon.resetHistory()
+    // only covers the default sandbox, and in-suite ordering has proven unreliable.
+    for (const fn of Object.values(mockManager)) {
+      if (typeof fn === 'object' && fn !== null && typeof (fn as any).resetHistory === 'function') {
+        (fn as any).resetHistory();
+      }
+    }
     mockResolver = {
       resolve: sinon.stub().resolves({ device: mockDevice, manager: mockManager }),
     };
@@ -117,6 +124,9 @@ describe('ControlRouter', () => {
         status: 'running',
         latestFrame: Buffer.from('fakeJPEG'),
       });
+      // Explicit reset immediately before the action guards against any stub
+      // call leakage from adjacent tests when the full suite runs.
+      mockManager.getScreenshot.resetHistory();
       const res = await request(app).get('/control/abc123/screenshot');
       expect(res.status).to.equal(200);
       expect(res.body.screenshot).to.equal(Buffer.from('fakeJPEG').toString('base64'));

@@ -103,11 +103,11 @@ export class AndroidDeviceManager extends EventEmitter implements IDeviceManager
 
   constructor(opts: AndroidDeviceManagerOptions = {}) {
     super();
-    this.processRegistry    = opts.processRegistry ?? new ProcessRegistry();
-    this.lockManager        = opts.deviceLockManager ?? new DeviceLockManager();
+    this.processRegistry = opts.processRegistry ?? new ProcessRegistry();
+    this.lockManager = opts.deviceLockManager ?? new DeviceLockManager();
     this.discoveryTimeoutMs = opts.discoveryTimeoutMs ?? 10_000;
-    this.shellAllowlist     = new Set(opts.shellAllowlist ?? DEFAULT_SHELL_ALLOWLIST);
-    this.spawnFn            = opts.spawnFn ?? (spawn as SpawnFn);
+    this.shellAllowlist = new Set(opts.shellAllowlist ?? DEFAULT_SHELL_ALLOWLIST);
+    this.spawnFn = opts.spawnFn ?? (spawn as SpawnFn);
   }
 
   // ─── Discovery ─────────────────────────────────────────────────────────
@@ -136,7 +136,6 @@ export class AndroidDeviceManager extends EventEmitter implements IDeviceManager
   private async listConnectedUdids(): Promise<string[]> {
     // Preferred path: appium-adb (if installed & resolvable). Fall back to CLI.
     try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
       const mod = require('appium-adb');
       const ADB = mod?.ADB ?? mod?.default?.ADB;
       if (ADB && typeof ADB.createADB === 'function') {
@@ -165,15 +164,15 @@ export class AndroidDeviceManager extends EventEmitter implements IDeviceManager
   private async buildDeviceRecord(udid: string, existing: IDevice[]): Promise<IDevice> {
     const prior = existing.find((d) => d.udid === udid);
     const model = await this.getProp(udid, 'ro.product.model').catch(() => 'unknown');
-    const sdk   = await this.getProp(udid, 'ro.build.version.sdk').catch(() => '0');
+    const sdk = await this.getProp(udid, 'ro.build.version.sdk').catch(() => '0');
     return {
-      id:         prior?.id ?? udid,
+      id: prior?.id ?? udid,
       udid,
-      nodeId:     prior?.nodeId ?? 'local',
-      platform:   Platform.ANDROID,
-      version:    sdk,
-      name:       prior?.name ?? model,
-      status:     prior?.status ?? DeviceStatus.FREE,
+      nodeId: prior?.nodeId ?? 'local',
+      platform: Platform.ANDROID,
+      version: sdk,
+      name: prior?.name ?? model,
+      status: prior?.status ?? DeviceStatus.FREE,
       lastUsedAt: prior?.lastUsedAt ?? null,
     };
   }
@@ -201,8 +200,16 @@ export class AndroidDeviceManager extends EventEmitter implements IDeviceManager
   ): Promise<void> {
     await this.lockManager.acquire(udid, async () => {
       await this.runAdb([
-        '-s', udid, 'shell', 'input', 'swipe',
-        String(x), String(y), String(endX), String(endY), String(duration),
+        '-s',
+        udid,
+        'shell',
+        'input',
+        'swipe',
+        String(x),
+        String(y),
+        String(endX),
+        String(endY),
+        String(duration),
       ]);
     });
   }
@@ -259,9 +266,9 @@ export class AndroidDeviceManager extends EventEmitter implements IDeviceManager
   }
 
   async getClipboard(udid: string): Promise<string> {
-    const out = await this
-      .runAdb(['-s', udid, 'shell', 'cmd', 'clipboard', 'get-primary'])
-      .catch(() => '');
+    const out = await this.runAdb(['-s', udid, 'shell', 'cmd', 'clipboard', 'get-primary']).catch(
+      () => '',
+    );
     return out.trim();
   }
 
@@ -285,9 +292,7 @@ export class AndroidDeviceManager extends EventEmitter implements IDeviceManager
 
   async getPageSource(udid: string): Promise<string> {
     try {
-      await this.runAdb([
-        '-s', udid, 'shell', 'uiautomator', 'dump', '/sdcard/xenon-dump.xml',
-      ]);
+      await this.runAdb(['-s', udid, 'shell', 'uiautomator', 'dump', '/sdcard/xenon-dump.xml']);
       return await this.runAdb(['-s', udid, 'shell', 'cat', '/sdcard/xenon-dump.xml']);
     } catch {
       return '';
@@ -310,7 +315,7 @@ export class AndroidDeviceManager extends EventEmitter implements IDeviceManager
   // ─── Health ────────────────────────────────────────────────────────────
 
   async getAdditionalDeviceInfo(device: IDevice): Promise<Partial<IDevice>> {
-    const model        = await this.getProp(device.udid, 'ro.product.model').catch(() => device.name);
+    const model = await this.getProp(device.udid, 'ro.product.model').catch(() => device.name);
     const manufacturer = await this.getProp(device.udid, 'ro.product.manufacturer').catch(() => '');
     return { name: manufacturer ? `${manufacturer} ${model}` : model };
   }
@@ -366,8 +371,12 @@ export class AndroidDeviceManager extends EventEmitter implements IDeviceManager
 
       let stdout = '';
       let stderr = '';
-      proc.stdout?.on('data', (d: Buffer | string) => { stdout += d.toString(); });
-      proc.stderr?.on('data', (d: Buffer | string) => { stderr += d.toString(); });
+      proc.stdout?.on('data', (d: Buffer | string) => {
+        stdout += d.toString();
+      });
+      proc.stderr?.on('data', (d: Buffer | string) => {
+        stderr += d.toString();
+      });
       proc.on('error', (err) => reject(err));
       proc.on('close', (code) => {
         if (code === 0 || code === null) {

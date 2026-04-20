@@ -1,10 +1,5 @@
 import { createLogger, ScopedLogger } from '../logger';
-import {
-  HealedElement,
-  HealingContext,
-  HealingProvider,
-  HealingTier,
-} from './types';
+import { HealedElement, HealingContext, HealingProvider, HealingTier } from './types';
 import { IAiService } from './VisualAiHealingProvider';
 
 class NoopAiService implements IAiService {
@@ -61,7 +56,7 @@ export class LlmHealingProvider implements HealingProvider {
             recommendedSelector: healingResult.recommendedXpath,
             message: `Found alternative element via Deep AI Reasoning: ${healingResult.reason ?? ''}`,
           };
-        } catch (err) {
+        } catch {
           this.logger.error('LLM recommended path failed to resolve on device');
         }
       }

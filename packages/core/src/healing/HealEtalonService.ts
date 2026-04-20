@@ -9,8 +9,7 @@ export interface LocatorSignature {
   lastSeen: number;
 }
 
-// TODO(Task 10): Replace with real PrismaStore-backed etalon store.
-interface IHealEtalonStore {
+export interface IHealEtalonStore {
   saveSignature(sig: LocatorSignature): Promise<void>;
   getSignature(selector: string): Promise<LocatorSignature | null>;
 }
@@ -30,7 +29,6 @@ export class HealEtalonService {
   private store: IHealEtalonStore;
 
   constructor(store?: IHealEtalonStore) {
-    // TODO(Task 10): inject Prisma-backed store via DI instead of default.
     this.store = store ?? new InMemoryHealEtalonStore();
   }
 

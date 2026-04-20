@@ -35,18 +35,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build all packages
-        run: |
-          pnpm --filter @xenon/core run build
-          pnpm --filter @xenon/hub run build
-          pnpm --filter @xenon/node run build
-
-      - name: Run tests
-        run: |
-          pnpm --filter @xenon/core test
-          pnpm --filter @xenon/hub test
-          pnpm --filter @xenon/node test
-
       - name: Extract tag version
         id: meta
         env:
@@ -55,6 +43,31 @@ jobs:
           TAG="${GH_REF#refs/tags/}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Fail if any package already published at this version
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          for pkg in @xenon/core @xenon/hub @xenon/node; do
+            if npm view "$pkg@$VERSION" version 2>/dev/null | grep -q "$VERSION"; then
+              echo "$pkg@$VERSION already published — refusing to re-run"
+              exit 1
+            fi
+          done
+
+      - name: Set package versions to match tag
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          pnpm --filter @xenon/core exec npm version "$VERSION" --no-git-tag-version
+          pnpm --filter @xenon/hub  exec npm version "$VERSION" --no-git-tag-version
+          pnpm --filter @xenon/node exec npm version "$VERSION" --no-git-tag-version
+
+      - name: Build all packages
+        run: pnpm turbo run build
+
+      - name: Run tests
+        run: pnpm turbo run test
 
       - name: Publish @xenon/core to NPM
         run: pnpm --filter @xenon/core publish --access public --no-git-checks

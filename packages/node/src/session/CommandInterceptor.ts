@@ -1,4 +1,5 @@
-import { createLogger } from '@xenon/core';
+import { createLogger, NodeEvents } from '@xenon/core';
+import type { HealEtalonService, LearningPayload } from '@xenon/core';
 
 const log = createLogger('CommandInterceptor');
 
@@ -13,8 +14,14 @@ const VIRTUAL_PREFIXES = ['omni_', 'healed_ocr', 'healed_visual'];
 
 /** Commands that can be executed on virtual elements via coordinate-based actions. */
 const VIRTUAL_ELEMENT_COMMANDS = [
-  'click', 'getElementRect', 'getElementLocation', 'getElementSize',
-  'getText', 'setValue', 'elementDisplayed', 'elementEnabled',
+  'click',
+  'getElementRect',
+  'getElementLocation',
+  'getElementSize',
+  'getText',
+  'setValue',
+  'elementDisplayed',
+  'elementEnabled',
 ];
 
 export interface HealingOrchestratorLike {
@@ -47,18 +54,34 @@ export interface HubClientLike {
 }
 
 export interface OmniVisionServiceLike {
-  findByText?(driver: any, text: string): Promise<Array<{ id: string; text?: string; rect: any; confidence: number }>>;
-  findByIcon?(driver: any, description: string): Promise<{ id: string; rect: any; confidence: number } | null>;
-  getVirtualElement?(id: string): { id: string; rect: { x: number; y: number; width: number; height: number }; text?: string; confidence: number } | undefined;
+  findByText?(
+    driver: any,
+    text: string,
+  ): Promise<Array<{ id: string; text?: string; rect: any; confidence: number }>>;
+  findByIcon?(
+    driver: any,
+    description: string,
+  ): Promise<{ id: string; rect: any; confidence: number } | null>;
+  getVirtualElement?(
+    id: string,
+  ):
+    | {
+        id: string;
+        rect: { x: number; y: number; width: number; height: number };
+        text?: string;
+        confidence: number;
+      }
+    | undefined;
   addVirtualElement?(element: any): void;
 }
 
 interface CommandInterceptorDeps {
-  orchestrator:      HealingOrchestratorLike;
-  aiCommandService:  AICommandServiceLike;
-  hubClient:         HubClientLike | null;
+  orchestrator: HealingOrchestratorLike;
+  aiCommandService: AICommandServiceLike;
+  hubClient: HubClientLike | null;
   enableSelfHealing: boolean;
   omniVisionService?: OmniVisionServiceLike;
+  etalonService?: HealEtalonService;
 }
 
 export class CommandInterceptor {
@@ -72,12 +95,7 @@ export class CommandInterceptor {
   /**
    * Intercept an Appium command. This wraps the actual command handler.
    */
-  async handle(
-    next: () => any,
-    driver: any,
-    commandName: string,
-    args: any[],
-  ): Promise<any> {
+  async handle(next: () => any, driver: any, commandName: string, args: any[]): Promise<any> {
     if (IGNORED_COMMANDS.includes(commandName)) {
       return await next();
     }
@@ -101,27 +119,22 @@ export class CommandInterceptor {
         ['-custom:ai-text', '-custom:ai-icon'].includes(strategy) &&
         this.deps.omniVisionService
       ) {
-        return await this.handleOmniVisionSearch(
-          driver, commandName, strategy, selector,
-        );
+        return await this.handleOmniVisionSearch(driver, commandName, strategy, selector);
       }
 
       if (VIRTUAL_ELEMENT_COMMANDS.includes(commandName) && this.deps.omniVisionService) {
         const elementId = args[0];
-        if (typeof elementId === 'string' && VIRTUAL_PREFIXES.some(p => elementId.startsWith(p))) {
-          return await this.handleVirtualElementCommand(
-            driver, commandName, elementId, args[1],
-          );
+        if (
+          typeof elementId === 'string' &&
+          VIRTUAL_PREFIXES.some((p) => elementId.startsWith(p))
+        ) {
+          return await this.handleVirtualElementCommand(driver, commandName, elementId, args[1]);
         }
       }
 
       const response = await next();
 
-      if (
-        commandName === 'findElement' &&
-        response &&
-        this.deps.enableSelfHealing
-      ) {
+      if (commandName === 'findElement' && response && this.deps.enableSelfHealing) {
         this.triggerLearning(driver, args, response, sessionId).catch((err) => {
           log.debug(`Learning failed: ${err.message}`);
         });
@@ -135,7 +148,10 @@ export class CommandInterceptor {
         this.deps.enableSelfHealing
       ) {
         const healed = await this.deps.orchestrator.attemptHealing(
-          sessionId, driver, args[0], args[1],
+          sessionId,
+          driver,
+          args[0],
+          args[1],
         );
 
         if (healed) {
@@ -151,7 +167,9 @@ export class CommandInterceptor {
               text: healed.message,
             });
 
-            log.info(`Visual healing returned coordinates. Resolving real element at (${healed.rect.x}, ${healed.rect.y})...`);
+            log.info(
+              `Visual healing returned coordinates. Resolving real element at (${healed.rect.x}, ${healed.rect.y})...`,
+            );
 
             let resolved = false;
 
@@ -163,7 +181,8 @@ export class CommandInterceptor {
                 `**/XCUIElementTypeAny[\`rect.x <= ${cx} AND rect.x + rect.width >= ${cx} AND rect.y <= ${cy} AND rect.y + rect.height >= ${cy}\`]`,
               );
               if (touchEl) {
-                finalId = touchEl.ELEMENT || touchEl['element-6066-11e4-a52e-4f735466cecf'] || finalId;
+                finalId =
+                  touchEl.ELEMENT || touchEl['element-6066-11e4-a52e-4f735466cecf'] || finalId;
                 resolved = !!finalId && !finalId.startsWith('healed_');
               }
             } catch {
@@ -175,16 +194,19 @@ export class CommandInterceptor {
               try {
                 const cx = Math.round(healed.rect.x + healed.rect.width / 2);
                 const cy = Math.round(healed.rect.y + healed.rect.height / 2);
-                await driver.performActions([{
-                  type: 'pointer', id: 'xenon-heal-tap',
-                  parameters: { pointerType: 'touch' },
-                  actions: [
-                    { type: 'pointerMove', duration: 0, x: cx, y: cy },
-                    { type: 'pointerDown', button: 0 },
-                    { type: 'pause', duration: 100 },
-                    { type: 'pointerUp', button: 0 },
-                  ],
-                }]);
+                await driver.performActions([
+                  {
+                    type: 'pointer',
+                    id: 'xenon-heal-tap',
+                    parameters: { pointerType: 'touch' },
+                    actions: [
+                      { type: 'pointerMove', duration: 0, x: cx, y: cy },
+                      { type: 'pointerDown', button: 0 },
+                      { type: 'pause', duration: 100 },
+                      { type: 'pointerUp', button: 0 },
+                    ],
+                  },
+                ]);
                 await driver.releaseActions?.();
                 log.info(`Visual healing: tapped at (${cx}, ${cy})`);
               } catch (tapErr: any) {
@@ -309,16 +331,19 @@ export class CommandInterceptor {
 
     switch (commandName) {
       case 'click':
-        await driver.performActions([{
-          type: 'pointer', id: 'finger1',
-          parameters: { pointerType: 'touch' },
-          actions: [
-            { type: 'pointerMove', duration: 0, x: centerX, y: centerY },
-            { type: 'pointerDown', button: 0 },
-            { type: 'pause', duration: 100 },
-            { type: 'pointerUp', button: 0 },
-          ],
-        }]);
+        await driver.performActions([
+          {
+            type: 'pointer',
+            id: 'finger1',
+            parameters: { pointerType: 'touch' },
+            actions: [
+              { type: 'pointerMove', duration: 0, x: centerX, y: centerY },
+              { type: 'pointerDown', button: 0 },
+              { type: 'pause', duration: 100 },
+              { type: 'pointerUp', button: 0 },
+            ],
+          },
+        ]);
         return null;
 
       case 'getElementRect':
@@ -338,16 +363,19 @@ export class CommandInterceptor {
         return element.text || '';
 
       case 'setValue':
-        await driver.performActions([{
-          type: 'pointer', id: 'finger1',
-          parameters: { pointerType: 'touch' },
-          actions: [
-            { type: 'pointerMove', duration: 0, x: centerX, y: centerY },
-            { type: 'pointerDown', button: 0 },
-            { type: 'pause', duration: 100 },
-            { type: 'pointerUp', button: 0 },
-          ],
-        }]);
+        await driver.performActions([
+          {
+            type: 'pointer',
+            id: 'finger1',
+            parameters: { pointerType: 'touch' },
+            actions: [
+              { type: 'pointerMove', duration: 0, x: centerX, y: centerY },
+              { type: 'pointerDown', button: 0 },
+              { type: 'pause', duration: 100 },
+              { type: 'pointerUp', button: 0 },
+            ],
+          },
+        ]);
         return await driver.setValue(elementId, value);
 
       default:
@@ -373,8 +401,14 @@ export class CommandInterceptor {
       if (!elementId || typeof selector !== 'string') return;
 
       const anchors = [
-        'content-desc', 'resource-id', 'text', 'name', 'id',
-        'hint', 'label', 'value',
+        'content-desc',
+        'resource-id',
+        'text',
+        'name',
+        'id',
+        'hint',
+        'label',
+        'value',
       ];
       const nodeAttrs: { name: string; value: string }[] = [];
 
@@ -402,13 +436,29 @@ export class CommandInterceptor {
 
       log.debug(`Learning: captured ${nodeAttrs.length} attributes for selector: ${selector}`);
 
+      let nodeName = 'Unknown';
+      try {
+        nodeName = (await driver.getElementAttribute(elementId, 'class')) ?? 'Unknown';
+      } catch {
+        // class attribute is best-effort
+      }
+
+      if (this.deps.etalonService) {
+        await this.deps.etalonService.saveSignature(strategy, selector, {
+          nodeName,
+          attributes: nodeAttrs,
+        });
+      }
+
       if (this.deps.hubClient?.isConnected()) {
-        this.deps.hubClient.send('node:learning', {
+        const payload: LearningPayload = {
           sessionId,
           strategy,
           selector,
+          nodeName,
           attributes: nodeAttrs,
-        });
+        };
+        this.deps.hubClient.send(NodeEvents.LEARNING, payload);
       }
     } finally {
       this.learningLock.delete(sessionId);
@@ -425,12 +475,7 @@ export class CommandInterceptor {
     );
   }
 
-  private emitHealingEvent(
-    sessionId: string,
-    commandName: string,
-    args: any[],
-    healed: any,
-  ): void {
+  private emitHealingEvent(sessionId: string, commandName: string, args: any[], healed: any): void {
     if (!this.deps.hubClient?.isConnected()) return;
 
     this.deps.hubClient.send('node:healing', {

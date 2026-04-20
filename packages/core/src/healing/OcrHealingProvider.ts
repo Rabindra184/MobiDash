@@ -1,11 +1,6 @@
 import Tesseract from 'tesseract.js';
 import { createLogger, ScopedLogger } from '../logger';
-import {
-  HealedElement,
-  HealingContext,
-  HealingProvider,
-  HealingTier,
-} from './types';
+import { HealedElement, HealingContext, HealingProvider, HealingTier } from './types';
 
 export class OcrHealingProvider implements HealingProvider {
   name = 'OCR Text Provider';
@@ -37,9 +32,7 @@ export class OcrHealingProvider implements HealingProvider {
         : null;
 
       if (bestWord) {
-        this.logger.info(
-          `OCR found text "${bestWord.text}" at ${JSON.stringify(bestWord.bbox)}`,
-        );
+        this.logger.info(`OCR found text "${bestWord.text}" at ${JSON.stringify(bestWord.bbox)}`);
 
         try {
           const element = await context.driver
@@ -104,7 +97,7 @@ export class OcrHealingProvider implements HealingProvider {
 
     if (textMatch) return textMatch[1];
 
-    const parts = selector.split(/[\/@\[\]='"]/);
+    const parts = selector.split(/[/@[\]='"]/);
     const lastWord = parts.reverse().find((p) => p.length > 3);
     return lastWord || null;
   }

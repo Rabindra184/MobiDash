@@ -1,0 +1,176 @@
+// Shared TypeScript contracts for the dashboard.
+
+export type Density = 'compact' | 'balanced' | 'comfortable';
+export type Theme = 'dark' | 'light';
+export type FleetState = 'healthy' | 'incident' | 'scale';
+
+export type Platform = 'android' | 'ios';
+export type DeviceStatus = 'free' | 'busy' | 'offline' | 'reserved' | 'blocked';
+export type NodeStatus = 'healthy' | 'degraded' | 'offline';
+export type SessionStatus = 'running' | 'success' | 'failed' | 'pending';
+
+export interface DashboardNode {
+  id: string;
+  host: string;
+  region: string | null;
+  heartbeat_age: number;
+  device_count: number;
+  devices_busy: number | null;
+  uptime_hr: number | null;
+  version: string | null;
+  cpu: number | null;
+  mem: number | null;
+  status: NodeStatus;
+  connected_at: number | null;
+}
+
+export interface DashboardDevice {
+  id: string;
+  udid: string;
+  name: string;
+  platform: Platform;
+  version: string;
+  status: DeviceStatus;
+  node_id: string | null;
+  node_host: string | null;
+  battery: number | null;
+  thermal: string | null;
+  tags: string[];
+  current_session: string | null;
+  reserved_by: string | null;
+}
+
+export interface Session {
+  id: string;
+  title: string;
+  status: SessionStatus;
+  build_id: string | null;
+  build_name: string | null;
+  device_id: string | null;
+  device_name: string;
+  device_platform: Platform;
+  device_version: string;
+  node_host: string | null;
+  duration_ms: number;
+  started_at: number;
+  healing_count: number;
+  failure_category: string | null;
+  commands_count: number;
+  commands_failed: number;
+  author: string | null;
+  capabilities: Record<string, unknown>;
+  failure_reason?: string | null;
+  ai_analysis?: string | null;
+}
+
+export interface DashboardBuild {
+  id: string;
+  name: string;
+  app: string;
+  branch: string;
+  status: string;
+  total: number;
+  passed: number;
+  failed: number;
+  running: number;
+  pass_rate: number;
+  duration_ms: number | null;
+  started_at: number | null;
+  commit: string | null;
+  author: string | null;
+  tags: string[];
+}
+
+export interface Webhook {
+  id: string;
+  url: string;
+  events: string[];
+  active: boolean;
+  ok_24h: number;
+  fail_24h: number;
+}
+
+export interface HealingTier {
+  tier: number;
+  name: string;
+  color: string;
+  desc: string;
+}
+
+export interface HealingEvent {
+  tier: number;
+  status: 'success' | 'failed';
+  at_ms: number;
+  duration_ms: number;
+  summary: string;
+  resolved_selector?: string;
+}
+
+export interface CommandLogEntry {
+  idx: number;
+  ts: string;
+  method: string;
+  path: string;
+  name: string;
+  status: number;
+  duration_ms: number;
+  arg: string | null;
+  note: string | null;
+  kind: 'ok' | 'error' | 'heal';
+  tier: string | null;
+}
+
+export interface DeviceLogEntry {
+  ts: string;
+  lvl: 'I' | 'W' | 'E' | 'D';
+  tag: string;
+  msg: string;
+}
+
+export interface Alert {
+  id: string;
+  level: 'error' | 'warn' | 'info';
+  title: string;
+  sub: string;
+  age: number;
+}
+
+export interface ActivityItem {
+  at: number;
+  kind: 'fail' | 'heal' | 'node' | 'pass' | 'start' | 'reserve' | 'device';
+  msg: string;
+  sub: string;
+  sess?: string;
+  level?: 'warn' | 'error';
+}
+
+export interface Reservation {
+  udid: string;
+  name: string;
+  platform: Platform | null;
+  version: string | null;
+  reservedBy: string;
+  reservedUntil: number;
+  remainingMs: number;
+  reservationReason: string | null;
+}
+
+export interface AppRecord {
+  id: string;
+  name: string;
+  filename: string;
+  platform: Platform | null;
+  version: string | null;
+  packageName: string | null;
+  size: number;
+  md5: string | null;
+  createdAt: number;
+}
+
+export interface KpiSeries {
+  active_sessions: number[];
+  queue_depth: number[];
+  pass_rate_24h: number[];
+  free_devices: number[];
+  healing_rate: number[];
+}

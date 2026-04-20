@@ -25,19 +25,19 @@
     },
     {
       "description": "Group all ESLint-related packages",
-      "matchPackagePatterns": ["^eslint", "^@typescript-eslint"],
+      "matchPackageNames": ["/^eslint/", "/^@typescript-eslint/"],
       "groupName": "eslint",
       "groupSlug": "eslint"
     },
     {
       "description": "Group all OpenTelemetry packages",
-      "matchPackagePatterns": ["^@opentelemetry"],
+      "matchPackageNames": ["/^@opentelemetry/"],
       "groupName": "opentelemetry",
       "groupSlug": "opentelemetry"
     },
     {
       "description": "Group Prisma packages",
-      "matchPackagePatterns": ["^@prisma", "^prisma$"],
+      "matchPackageNames": ["/^@prisma/", "/^prisma$/"],
       "groupName": "prisma",
       "groupSlug": "prisma"
     },

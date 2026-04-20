@@ -16,6 +16,7 @@ export interface HealingRequest {
   strategy?: string;
   driver?: any;
   pageSource?: string;
+  getPageSource?: () => Promise<string>;
   screenshotBase64?: string;
 }
 
@@ -47,16 +48,26 @@ export interface HealingTierResult {
  */
 export class HealingOrchestrator {
   private logger: ScopedLogger = createLogger('HealingOrchestrator');
+  private etalonService: HealEtalonService;
+  private fuzzyProvider: FuzzyXmlHealingProvider;
+  private ocrProvider: OcrHealingProvider;
+  private visualAiProvider: VisualAiHealingProvider;
+  private llmProvider: LlmHealingProvider;
 
   constructor(
-    private etalonService: HealEtalonService = new HealEtalonService(),
-    private fuzzyProvider: FuzzyXmlHealingProvider = new FuzzyXmlHealingProvider(
-      new HealEtalonService(),
-    ),
-    private ocrProvider: OcrHealingProvider = new OcrHealingProvider(),
-    private visualAiProvider: VisualAiHealingProvider = new VisualAiHealingProvider(),
-    private llmProvider: LlmHealingProvider = new LlmHealingProvider(),
-  ) {}
+    etalonService?: HealEtalonService,
+    fuzzyProvider?: FuzzyXmlHealingProvider,
+    ocrProvider?: OcrHealingProvider,
+    visualAiProvider?: VisualAiHealingProvider,
+    llmProvider?: LlmHealingProvider,
+  ) {
+    // Default providers share the same etalon store so writes are visible everywhere.
+    this.etalonService = etalonService ?? new HealEtalonService();
+    this.fuzzyProvider = fuzzyProvider ?? new FuzzyXmlHealingProvider(this.etalonService);
+    this.ocrProvider = ocrProvider ?? new OcrHealingProvider();
+    this.visualAiProvider = visualAiProvider ?? new VisualAiHealingProvider();
+    this.llmProvider = llmProvider ?? new LlmHealingProvider();
+  }
 
   /**
    * Run tiers 1 → 5 in order and return the first successful result, or
@@ -116,6 +127,18 @@ export class HealingOrchestrator {
   // ----- Tier 2: Fuzzy XML -----
   private async tryFuzzyXml(request: HealingRequest): Promise<HealingTierResult> {
     const ctx = this.toContext(request);
+    if (!ctx.pageSource && ctx.getPageSource) {
+      try {
+        ctx.pageSource = await ctx.getPageSource();
+      } catch (err: any) {
+        this.logger.debug(`getPageSource failed: ${err?.message ?? err}`);
+      }
+      if (!ctx.pageSource) {
+        this.logger.warn(
+          `getPageSource returned empty for selector ${ctx.selector} — fuzzy tier will be skipped`,
+        );
+      }
+    }
     const result = await this.fuzzyProvider.heal(ctx);
     return this.wrap(result, HealingTier.TIER_2_FUZZY_XML);
   }
@@ -148,6 +171,7 @@ export class HealingOrchestrator {
       strategy: request.strategy ?? 'xpath',
       selector: request.selector,
       pageSource: request.pageSource,
+      getPageSource: request.getPageSource,
       screenshotBase64: request.screenshotBase64,
     };
   }

@@ -2,16 +2,16 @@
 import { Server as SocketIOServer } from 'socket.io';
 
 export enum DashboardEvents {
-  SESSION_STARTED       = 'session_started',
-  SESSION_STOPPED       = 'session_stopped',
-  SESSION_COMMAND       = 'session_command',
-  DEVICE_ADDED          = 'device_added',
-  DEVICE_REMOVED        = 'device_removed',
+  SESSION_STARTED = 'session_started',
+  SESSION_STOPPED = 'session_stopped',
+  SESSION_COMMAND = 'session_command',
+  DEVICE_ADDED = 'device_added',
+  DEVICE_REMOVED = 'device_removed',
   DEVICE_STATUS_CHANGED = 'device_status_changed',
-  NODE_CONNECTED        = 'node_connected',
-  NODE_DISCONNECTED     = 'node_disconnected',
-  HEALING_ATTEMPT       = 'healing_attempt',
-  HEALING_SUCCESS       = 'healing_success',
+  NODE_CONNECTED = 'node_connected',
+  NODE_DISCONNECTED = 'node_disconnected',
+  HEALING_ATTEMPT = 'healing_attempt',
+  HEALING_SUCCESS = 'healing_success',
 }
 
 const DASHBOARD_ROOM = 'dashboard';
@@ -20,7 +20,9 @@ export class DashboardBroadcaster {
   constructor(private io: SocketIOServer) {}
 
   private emit(event: DashboardEvents, data: any): void {
-    this.io.to(DASHBOARD_ROOM).emit(event, data);
+    // Browsers connect to the /dashboard namespace and auto-join the 'dashboard'
+    // room on connection; we must emit into that namespace explicitly.
+    this.io.of('/dashboard').to(DASHBOARD_ROOM).emit(event, data);
   }
 
   // --- Session events ---
@@ -29,11 +31,7 @@ export class DashboardBroadcaster {
     this.emit(DashboardEvents.SESSION_STARTED, data);
   }
 
-  emitSessionStopped(data: {
-    id: string;
-    status: string;
-    failure_reason?: string;
-  }): void {
+  emitSessionStopped(data: { id: string; status: string; failure_reason?: string }): void {
     this.emit(DashboardEvents.SESSION_STOPPED, data);
   }
 

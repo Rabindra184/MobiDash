@@ -1,31 +1,21 @@
 import { DOMParser } from '@xmldom/xmldom';
-// @ts-ignore
 import { select as xpathQuery } from 'xpath';
 import { createLogger, ScopedLogger } from '../logger';
 import { HealEtalonService, LocatorSignature } from './HealEtalonService';
-import {
-  HealedElement,
-  HealingContext,
-  HealingProvider,
-  HealingTier,
-} from './types';
-
-// TODO(Task 13): Replace with real HealedLocatorGenerator port.
-class StubHealedLocatorGenerator {
-  generate(_node: Element): string[] {
-    return [];
-  }
-}
+import { HealedLocatorGenerator } from './HealedLocatorGenerator';
+import { HealedElement, HealingContext, HealingProvider, HealingTier } from './types';
 
 export class FuzzyXmlHealingProvider implements HealingProvider {
   name = 'Fuzzy XML Provider';
   tier: HealingTier = HealingTier.TIER_2_FUZZY_XML;
   private logger: ScopedLogger = createLogger('FuzzyXmlHealing');
-  private generator: StubHealedLocatorGenerator;
+  private generator: HealedLocatorGenerator;
 
-  constructor(private etalonService?: HealEtalonService) {
-    // TODO(Task 13): inject real HealedLocatorGenerator.
-    this.generator = new StubHealedLocatorGenerator();
+  constructor(
+    private etalonService?: HealEtalonService,
+    generator?: HealedLocatorGenerator,
+  ) {
+    this.generator = generator ?? new HealedLocatorGenerator();
   }
 
   async heal(context: HealingContext): Promise<HealedElement | null> {
@@ -95,7 +85,7 @@ export class FuzzyXmlHealingProvider implements HealingProvider {
                 message: `Found element via fuzzy matching (${(highestScore * 100).toFixed(0)}% confidence). Healed locator: ${candidateXpath}`,
               };
             }
-          } catch (err) {
+          } catch {
             this.logger.debug(`  Candidate failed: ${candidateXpath}`);
           }
         }
@@ -113,7 +103,7 @@ export class FuzzyXmlHealingProvider implements HealingProvider {
 
   private extractKeywords(selector: string): string[] {
     const blacklist = ['and', 'or', 'text', 'contains', 'xpath', 'element'];
-    const cleaned = selector.replace(/[\/@\[\]='"]/g, ' ');
+    const cleaned = selector.replace(/[/@[\]='"]/g, ' ');
     return cleaned.split(/\s+/).filter((s) => s.length > 2 && !blacklist.includes(s.toLowerCase()));
   }
 

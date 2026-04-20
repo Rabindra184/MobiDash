@@ -2,8 +2,13 @@ import { HealingProvider, HealingTier, HealedElement, HealingContext } from './t
 import { createLogger } from '../logger';
 import { HealedLocatorGenerator } from './HealedLocatorGenerator';
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { Path, PathFinder, JSDOMParser, LCSPathDistance, HeuristicNodeDistance } = require('resiliotree');
+const {
+  Path,
+  PathFinder,
+  JSDOMParser,
+  LCSPathDistance,
+  HeuristicNodeDistance,
+} = require('resiliotree');
 
 /**
  * Minimal duck-typed interface for the etalon service dependency.
@@ -66,7 +71,7 @@ export class ResilioTreeHealingProvider implements HealingProvider {
               message: `Recovered via ResilioTree path matching. New XPath: ${recommendedXpath}`,
             };
           }
-        } catch (e) {
+        } catch {
           this.logger.debug(`Driver failed to find element: ${recommendedXpath}`);
         }
       }

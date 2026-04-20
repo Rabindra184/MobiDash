@@ -241,6 +241,7 @@ model LocatorEtalon {
   strategy   String
   attributes String
   nodeName   String   @map("node_name")
+  path       String?
   lastSeen   DateTime @default(now()) @map("last_seen")
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
