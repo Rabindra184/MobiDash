@@ -13,6 +13,9 @@ import {
   Panel,
   Platform,
   Heartbeat,
+  EmptyState,
+  ErrorBanner,
+  LoadingBar,
   IconSearch,
   IconGrid,
   IconList,
@@ -23,6 +26,7 @@ import {
   IconExternal,
   IconPlus,
   IconMore,
+  IconApps,
 } from '../primitives';
 import {
   fetchDevices,
@@ -45,7 +49,7 @@ export const DevicesScreen = () => {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [view, setView] = useState<'grid' | 'list'>('grid');
 
-  const { data: devices } = useResource(fetchDevices);
+  const { data: devices, loading, error, refetch } = useResource(fetchDevices);
 
   const filtered = useMemo(
     () =>
@@ -79,17 +83,8 @@ export const DevicesScreen = () => {
   };
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-      <div
-        style={{
-          padding: '10px 16px',
-          borderBottom: '1px solid var(--line-1)',
-          display: 'flex',
-          gap: 10,
-          alignItems: 'center',
-          flexWrap: 'wrap',
-        }}
-      >
+    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
+      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
         <Input
           placeholder="Search name, UDID, node…"
           icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
@@ -123,8 +118,8 @@ export const DevicesScreen = () => {
         <FilterPill label="node" value="all" options={[['all', 'All nodes']]} />
         <FilterPill label="tags" value="all" options={[['all', 'Any tag']]} />
 
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
-          <span className="tabnum" style={{ fontSize: 11, color: 'var(--fg-3)' }}>
+        <div className="ml-auto flex gap-2 items-center">
+          <span className="text-xs text-text-muted tabnum">
             {filtered.length} / {devices.length}
           </span>
           <div
@@ -197,23 +192,52 @@ export const DevicesScreen = () => {
         </div>
       )}
 
-      <div className="scroll" style={{ flex: 1, overflow: 'auto', padding: 14 }}>
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-            gap: 10,
-          }}
-        >
-          {filtered.map((d) => (
-            <DeviceCard
-              key={d.id}
-              d={d}
-              selected={selected.has(d.id)}
-              onToggle={() => toggleSelect(d.id)}
-            />
-          ))}
-        </div>
+      <LoadingBar active={loading} />
+      {error && <ErrorBanner error={error} onRetry={refetch} />}
+      <div className="flex-1 overflow-auto">
+        {!loading && filtered.length === 0 ? (
+          <EmptyState
+            icon={IconGrid}
+            title={devices.length === 0 ? 'No devices attached' : 'No devices match this filter'}
+            note={
+              devices.length === 0
+                ? 'Start a Node (@xenon/node) and attach Android / iOS devices or simulators.'
+                : 'Try clearing filters or adjusting the search.'
+            }
+            action={
+              devices.length > 0 && (
+                <Btn
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setPlatform('all');
+                    setStatus('all');
+                    setQ('');
+                  }}
+                >
+                  Clear filters
+                </Btn>
+              )
+            }
+          />
+        ) : (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+              gap: 10,
+            }}
+          >
+            {filtered.map((d) => (
+              <DeviceCard
+                key={d.id}
+                d={d}
+                selected={selected.has(d.id)}
+                onToggle={() => toggleSelect(d.id)}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -241,25 +265,21 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
 
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      aria-label={`${selected ? 'Deselect' : 'Select'} device ${d.name} · ${d.status}`}
       onClick={onToggle}
-      style={{
-        background: 'var(--bg-1)',
-        border: `1px solid ${selected ? 'var(--acc-500)' : 'var(--line-1)'}`,
-        borderLeft: `2px solid ${statusFg}`,
-        borderRadius: 6,
-        padding: 10,
-        cursor: 'pointer',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
-        transition: 'background 0.1s',
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onToggle();
+        }
       }}
-      onMouseEnter={(e) => {
-        if (!selected) e.currentTarget.style.background = 'var(--bg-2-solid)';
-      }}
-      onMouseLeave={(e) => {
-        if (!selected) e.currentTarget.style.background = 'var(--bg-1)';
-      }}
+      className={`bg-card rounded-xl p-3 cursor-pointer flex flex-col gap-1.5 transition-all duration-150 hover:bg-elevated ${
+        selected ? 'border border-emerald-500' : 'border border-border-subtle'
+      }`}
+      style={{ borderLeft: `2px solid ${statusFg}` }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <Platform os={d.platform} size={12} />
@@ -338,18 +358,10 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
 
 // =============== NODES SCREEN ===============
 export const NodesScreen = () => {
-  const { data: nodes } = useResource(fetchNodes);
+  const { data: nodes, loading, error, refetch } = useResource(fetchNodes);
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-      <div
-        style={{
-          padding: '10px 16px',
-          borderBottom: '1px solid var(--line-1)',
-          display: 'flex',
-          gap: 10,
-          alignItems: 'center',
-        }}
-      >
+    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
+      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
         <Input
           placeholder="Filter nodes…"
           icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
@@ -357,136 +369,146 @@ export const NodesScreen = () => {
         />
         <FilterPill label="status" value="all" options={[['all', 'All']]} />
         <FilterPill label="region" value="all" options={[['all', 'All regions']]} />
-        <span style={{ marginLeft: 'auto' }} className="tabnum">
-          <span style={{ color: 'var(--fg-3)', fontSize: 11 }}>{nodes.length} nodes</span>
-        </span>
+        <span className="ml-auto text-xs text-text-muted tabnum">{nodes.length} nodes</span>
       </div>
-      <div className="scroll" style={{ flex: 1, overflow: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
-          <thead>
-            <tr
-              style={{
-                position: 'sticky',
-                top: 0,
-                background: 'var(--bg-0)',
-                borderBottom: '1px solid var(--line-2)',
-              }}
-            >
-              {[
-                'Status',
-                'Host',
-                'Region',
-                'Heartbeat',
-                'Devices',
-                'CPU',
-                'Memory',
-                'Uptime',
-                'Version',
-              ].map((h) => (
-                <th
-                  key={h}
-                  style={{
-                    textAlign: 'left',
-                    padding: '8px 12px',
-                    fontSize: 10,
-                    color: 'var(--fg-3)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '.08em',
-                  }}
-                >
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {nodes.map((n) => (
+      <LoadingBar active={loading} />
+      {error && <ErrorBanner error={error} onRetry={refetch} />}
+      <div className="bg-card border border-border-subtle rounded-xl flex-1 min-h-0 overflow-auto">
+        {!loading && nodes.length === 0 ? (
+          <EmptyState
+            icon={IconExternal}
+            title="No nodes connected"
+            note="Set XENON_HUB_URL and XENON_NODE_TOKEN on a @xenon/node process to register it here."
+          />
+        ) : (
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
+            <thead>
               <tr
-                key={n.id}
                 style={{
-                  borderBottom: '1px solid var(--line-1)',
-                  cursor: 'pointer',
-                  background: n.status === 'offline' ? 'var(--fail-bg)44' : 'transparent',
+                  position: 'sticky',
+                  top: 0,
+                  background: 'var(--bg-0)',
+                  borderBottom: '1px solid var(--line-2)',
                 }}
               >
-                <td style={{ padding: '8px 12px' }}>
-                  <StatusBadge status={n.status} size="sm" />
-                </td>
-                <td
-                  style={{
-                    padding: '8px 12px',
-                    fontFamily: 'var(--font-mono)',
-                    color: 'var(--fg-0)',
-                  }}
-                >
-                  {n.host}
-                </td>
-                <td
-                  style={{
-                    padding: '8px 12px',
-                    color: 'var(--fg-2)',
-                    textTransform: 'uppercase',
-                    fontSize: 10,
-                  }}
-                >
-                  {n.region ?? '—'}
-                </td>
-                <td style={{ padding: '8px 12px' }}>
-                  {n.status === 'offline' ? (
-                    <span style={{ color: 'var(--fail)', fontSize: 11 }}>
-                      {n.heartbeat_age}s lost
-                    </span>
-                  ) : (
-                    <Heartbeat age={n.heartbeat_age} />
-                  )}
-                </td>
-                <td style={{ padding: '8px 12px' }}>
-                  <span className="tabnum" style={{ color: 'var(--fg-0)' }}>
-                    {n.status === 'offline' ? (
-                      '—'
-                    ) : n.devices_busy != null ? (
-                      <>
-                        <span style={{ color: 'var(--run)' }}>{n.devices_busy}</span> /{' '}
-                        {n.device_count}
-                      </>
-                    ) : (
-                      n.device_count
-                    )}
-                  </span>
-                </td>
-                <td style={{ padding: '8px 12px' }}>
-                  {n.status !== 'offline' && n.cpu != null ? (
-                    <Bar
-                      pct={n.cpu}
-                      color={n.cpu > 80 ? 'var(--fail)' : n.cpu > 60 ? 'var(--warn)' : 'var(--ok)'}
-                    />
-                  ) : (
-                    <span style={{ color: 'var(--fg-3)' }}>—</span>
-                  )}
-                </td>
-                <td style={{ padding: '8px 12px' }}>
-                  {n.status !== 'offline' && n.mem != null ? (
-                    <Bar pct={n.mem} color={n.mem > 80 ? 'var(--fail)' : 'var(--run)'} />
-                  ) : (
-                    <span style={{ color: 'var(--fg-3)' }}>—</span>
-                  )}
-                </td>
-                <td style={{ padding: '8px 12px' }} className="tabnum">
-                  {n.status === 'offline' || n.uptime_hr == null ? (
-                    <span style={{ color: 'var(--fg-3)' }}>—</span>
-                  ) : n.uptime_hr < 24 ? (
-                    `${n.uptime_hr}h`
-                  ) : (
-                    `${(n.uptime_hr / 24).toFixed(1)}d`
-                  )}
-                </td>
-                <td style={{ padding: '8px 12px', color: 'var(--fg-2)' }} className="tabnum">
-                  {n.version ?? '—'}
-                </td>
+                {[
+                  'Status',
+                  'Host',
+                  'Region',
+                  'Heartbeat',
+                  'Devices',
+                  'CPU',
+                  'Memory',
+                  'Uptime',
+                  'Version',
+                ].map((h) => (
+                  <th
+                    key={h}
+                    style={{
+                      textAlign: 'left',
+                      padding: '8px 12px',
+                      fontSize: 10,
+                      color: 'var(--fg-3)',
+                      textTransform: 'uppercase',
+                      letterSpacing: '.08em',
+                    }}
+                  >
+                    {h}
+                  </th>
+                ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {nodes.map((n) => (
+                <tr
+                  key={n.id}
+                  style={{
+                    borderBottom: '1px solid var(--line-1)',
+                    cursor: 'pointer',
+                    background: n.status === 'offline' ? 'var(--fail-bg)44' : 'transparent',
+                  }}
+                >
+                  <td style={{ padding: '8px 12px' }}>
+                    <StatusBadge status={n.status} size="sm" />
+                  </td>
+                  <td
+                    style={{
+                      padding: '8px 12px',
+                      fontFamily: 'var(--font-mono)',
+                      color: 'var(--fg-0)',
+                    }}
+                  >
+                    {n.host}
+                  </td>
+                  <td
+                    style={{
+                      padding: '8px 12px',
+                      color: 'var(--fg-2)',
+                      textTransform: 'uppercase',
+                      fontSize: 10,
+                    }}
+                  >
+                    {n.region ?? '—'}
+                  </td>
+                  <td style={{ padding: '8px 12px' }}>
+                    {n.status === 'offline' ? (
+                      <span style={{ color: 'var(--fail)', fontSize: 11 }}>
+                        {n.heartbeat_age}s lost
+                      </span>
+                    ) : (
+                      <Heartbeat age={n.heartbeat_age} />
+                    )}
+                  </td>
+                  <td style={{ padding: '8px 12px' }}>
+                    <span className="tabnum" style={{ color: 'var(--fg-0)' }}>
+                      {n.status === 'offline' ? (
+                        '—'
+                      ) : n.devices_busy != null ? (
+                        <>
+                          <span style={{ color: 'var(--run)' }}>{n.devices_busy}</span> /{' '}
+                          {n.device_count}
+                        </>
+                      ) : (
+                        n.device_count
+                      )}
+                    </span>
+                  </td>
+                  <td style={{ padding: '8px 12px' }}>
+                    {n.status !== 'offline' && n.cpu != null ? (
+                      <Bar
+                        pct={n.cpu}
+                        color={
+                          n.cpu > 80 ? 'var(--fail)' : n.cpu > 60 ? 'var(--warn)' : 'var(--ok)'
+                        }
+                      />
+                    ) : (
+                      <span style={{ color: 'var(--fg-3)' }}>—</span>
+                    )}
+                  </td>
+                  <td style={{ padding: '8px 12px' }}>
+                    {n.status !== 'offline' && n.mem != null ? (
+                      <Bar pct={n.mem} color={n.mem > 80 ? 'var(--fail)' : 'var(--run)'} />
+                    ) : (
+                      <span style={{ color: 'var(--fg-3)' }}>—</span>
+                    )}
+                  </td>
+                  <td style={{ padding: '8px 12px' }} className="tabnum">
+                    {n.status === 'offline' || n.uptime_hr == null ? (
+                      <span style={{ color: 'var(--fg-3)' }}>—</span>
+                    ) : n.uptime_hr < 24 ? (
+                      `${n.uptime_hr}h`
+                    ) : (
+                      `${(n.uptime_hr / 24).toFixed(1)}d`
+                    )}
+                  </td>
+                  <td style={{ padding: '8px 12px', color: 'var(--fg-2)' }} className="tabnum">
+                    {n.version ?? '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   );
@@ -625,18 +647,10 @@ export const SettingsScreen = () => {
 };
 
 export const BuildsScreen = () => {
-  const { data: builds } = useResource(fetchBuilds);
+  const { data: builds, loading, error, refetch } = useResource(fetchBuilds);
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-      <div
-        style={{
-          padding: '10px 16px',
-          borderBottom: '1px solid var(--line-1)',
-          display: 'flex',
-          gap: 10,
-          alignItems: 'center',
-        }}
-      >
+    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
+      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
         <Input
           placeholder="Filter builds…"
           icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
@@ -644,14 +658,20 @@ export const BuildsScreen = () => {
         />
         <FilterPill label="status" value="all" options={[['all', 'All']]} />
         <FilterPill label="app" value="all" options={[['all', 'All apps']]} />
-        <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--fg-3)' }} className="tabnum">
-          {builds.length} builds
-        </span>
+        <span className="ml-auto text-xs text-text-muted tabnum">{builds.length} builds</span>
       </div>
-      <div className="scroll" style={{ flex: 1, overflow: 'auto' }}>
-        {builds.map((b, i) => (
-          <BuildRow key={b.id} build={b} last={i === builds.length - 1} />
-        ))}
+      <LoadingBar active={loading} />
+      {error && <ErrorBanner error={error} onRetry={refetch} />}
+      <div className="bg-card border border-border-subtle rounded-xl flex-1 min-h-0 overflow-auto">
+        {!loading && builds.length === 0 ? (
+          <EmptyState
+            icon={IconPlus}
+            title="No builds yet"
+            note="Builds are created by your CI pipeline. Call POST /xenon/api/builds to register one."
+          />
+        ) : (
+          builds.map((b, i) => <BuildRow key={b.id} build={b} last={i === builds.length - 1} />)
+        )}
       </div>
     </div>
   );
@@ -667,7 +687,7 @@ interface WebhookDelivery {
 }
 
 export const WebhooksScreen = () => {
-  const { data: webhooks } = useResource(fetchWebhooks);
+  const { data: webhooks, loading, error, refetch } = useResource(fetchWebhooks);
   const totalDeliveries = webhooks.reduce((n, w) => n + (w.ok_24h ?? 0) + (w.fail_24h ?? 0), 0);
   const deliveries: WebhookDelivery[] = [
     { ok: true, ev: 'session_stopped', url: 'hooks.slack.com', ts: '2s', dur: 124, code: 200 },
@@ -696,62 +716,80 @@ export const WebhooksScreen = () => {
         </Btn>
       </div>
 
-      <div
-        style={{
-          background: 'var(--bg-1)',
-          border: '1px solid var(--line-1)',
-          borderRadius: 6,
-          overflow: 'hidden',
-        }}
-      >
-        {webhooks.map((w, i) => (
-          <div
-            key={w.id}
-            style={{
-              padding: 12,
-              borderBottom: i === webhooks.length - 1 ? 'none' : '1px solid var(--line-1)',
-              display: 'grid',
-              gridTemplateColumns: '1fr auto auto auto',
-              gap: 16,
-              alignItems: 'center',
-            }}
-          >
-            <div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
-                <StatusDot
-                  color={w.active ? 'var(--ok)' : 'var(--off)'}
-                  size={6}
-                  pulse={w.active}
-                />
-                <span
-                  style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: 'var(--fg-0)' }}
-                >
-                  {w.url}
-                </span>
-              </div>
-              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                {w.events.map((e) => (
-                  <Tag key={e} tone={e === '*' ? 'accent' : 'default'}>
-                    {e}
-                  </Tag>
-                ))}
-              </div>
-            </div>
-            <div style={{ fontSize: 10.5, color: 'var(--fg-2)', textAlign: 'right' }}>
+      <LoadingBar active={loading} />
+      {error && <ErrorBanner error={error} onRetry={refetch} />}
+      {!loading && webhooks.length === 0 ? (
+        <div
+          style={{
+            background: 'var(--bg-1)',
+            border: '1px solid var(--line-1)',
+            borderRadius: 6,
+          }}
+        >
+          <EmptyState
+            icon={IconPlus}
+            title="No webhooks configured"
+            note="Register a webhook via POST /xenon/api/webhooks to receive session, node, and healing events."
+          />
+        </div>
+      ) : (
+        <div
+          style={{
+            background: 'var(--bg-1)',
+            border: '1px solid var(--line-1)',
+            borderRadius: 6,
+            overflow: 'hidden',
+          }}
+        >
+          {webhooks.map((w, i) => (
+            <div
+              key={w.id}
+              style={{
+                padding: 12,
+                borderBottom: i === webhooks.length - 1 ? 'none' : '1px solid var(--line-1)',
+                display: 'grid',
+                gridTemplateColumns: '1fr auto auto auto',
+                gap: 16,
+                alignItems: 'center',
+              }}
+            >
               <div>
-                <span style={{ color: 'var(--ok)' }}>{w.ok_24h}</span> ok
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
+                  <StatusDot
+                    color={w.active ? 'var(--ok)' : 'var(--off)'}
+                    size={6}
+                    pulse={w.active}
+                  />
+                  <span
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: 'var(--fg-0)' }}
+                  >
+                    {w.url}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  {w.events.map((e) => (
+                    <Tag key={e} tone={e === '*' ? 'accent' : 'default'}>
+                      {e}
+                    </Tag>
+                  ))}
+                </div>
               </div>
-              <div>
-                <span style={{ color: 'var(--fail)' }}>{w.fail_24h}</span> fail
+              <div style={{ fontSize: 10.5, color: 'var(--fg-2)', textAlign: 'right' }}>
+                <div>
+                  <span style={{ color: 'var(--ok)' }}>{w.ok_24h}</span> ok
+                </div>
+                <div>
+                  <span style={{ color: 'var(--fail)' }}>{w.fail_24h}</span> fail
+                </div>
               </div>
+              <Toggle checked={w.active} onChange={() => {}} />
+              <button style={{ color: 'var(--fg-3)' }} aria-label="More actions">
+                <IconMore size={14} />
+              </button>
             </div>
-            <Toggle checked={w.active} onChange={() => {}} />
-            <button style={{ color: 'var(--fg-3)' }}>
-              <IconMore size={14} />
-            </button>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
       {/* Recent deliveries */}
       <div style={{ marginTop: 18 }}>

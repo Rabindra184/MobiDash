@@ -151,7 +151,11 @@ export const SessionDetailScreen = ({ session, onBack, live }: SessionDetailScre
           background: 'var(--bg-0)',
         }}
       >
-        <button onClick={onBack} style={{ color: 'var(--fg-2)' }}>
+        <button
+          onClick={onBack}
+          aria-label="Back to sessions list"
+          style={{ color: 'var(--fg-2)' }}
+        >
           <IconCollapse size={14} />
         </button>
         <div style={{ minWidth: 0 }}>
@@ -187,10 +191,10 @@ export const SessionDetailScreen = ({ session, onBack, live }: SessionDetailScre
       </div>
 
       <div
+        className="session-detail-grid"
         style={{
           flex: 1,
           display: 'grid',
-          gridTemplateColumns: 'minmax(0, 1.35fr) minmax(380px, 1fr)',
           gap: 0,
           minHeight: 0,
         }}
@@ -462,8 +466,18 @@ const VideoPanel = ({ session, live }: VideoPanelProps) => {
         </span>
         {isRunning && <LiveDot />}
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-          <Btn variant="ghost" size="sm" icon={<IconDownload size={11} />} />
-          <Btn variant="ghost" size="sm" icon={<IconExternal size={11} />} />
+          <Btn
+            variant="ghost"
+            size="sm"
+            title="Download last frame"
+            icon={<IconDownload size={11} />}
+          />
+          <Btn
+            variant="ghost"
+            size="sm"
+            title="Open stream in new tab"
+            icon={<IconExternal size={11} />}
+          />
         </div>
       </div>
 

@@ -12,6 +12,8 @@ import {
 } from './screens/Other';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
+import { fetchSessions, useResource, useSidebarCounts } from './api';
+import { CommandPalette } from './CommandPalette';
 import type { Session, Density, Theme, FleetState } from './types';
 
 type RouteKey =
@@ -67,6 +69,25 @@ export function App() {
     }
   });
   const [tweaksOpen, setTweaksOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const counts = useSidebarCounts();
+
+  // Sessions used to compute live active/queue in Topbar.
+  const { data: sessions } = useResource(fetchSessions);
+  const activeCount = sessions.filter((s) => s.status === 'running').length;
+  const queueCount = sessions.filter((s) => s.status === 'pending').length;
+
+  // Global ⌘K / Ctrl-K opens palette.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('xenon.route', route);
@@ -93,7 +114,9 @@ export function App() {
   ) : (
     (
       {
-        overview: <OverviewScreen fleetState={tweaks.fleetState} />,
+        overview: (
+          <OverviewScreen fleetState={tweaks.fleetState} onNav={(k) => goTo(k as RouteKey)} />
+        ),
         sessions: <SessionsScreen onOpenSession={setSelectedSession} />,
         builds: <BuildsScreen />,
         devices: <DevicesScreen />,
@@ -110,7 +133,7 @@ export function App() {
     <div
       data-theme={tweaks.theme}
       data-density={tweaks.density}
-      style={{ height: '100vh', display: 'flex' }}
+      className="h-screen w-full flex bg-base text-text-primary font-sans"
     >
       <Sidebar
         route={route}
@@ -118,15 +141,33 @@ export function App() {
         collapsed={tweaks.sidebarCollapsed}
         setCollapsed={(c) => setTweaks({ ...tweaks, sidebarCollapsed: c })}
         fleetState={tweaks.fleetState}
+        counts={counts}
       />
       <main style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         <Topbar
           breadcrumbs={breadcrumbs}
           onOpenTweaks={() => setTweaksOpen((o) => !o)}
           tweaksAvailable
+          onOpenPalette={() => setPaletteOpen(true)}
+          onBreadcrumb={(i) => {
+            // [0]=Xenon, [1]=Sessions/Overview/..., [2]=session title (detail view)
+            if (i === 1) {
+              if (selectedSession) {
+                setSelectedSession(null);
+                setRoute('sessions');
+              }
+            }
+          }}
+          active={activeCount}
+          queue={queueCount}
         />
         {screen}
       </main>
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onJump={(k) => goTo(k as RouteKey)}
+      />
       <TweaksPanel
         open={tweaksOpen}
         onClose={() => setTweaksOpen(false)}

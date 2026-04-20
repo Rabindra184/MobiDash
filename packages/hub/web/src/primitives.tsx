@@ -1,6 +1,12 @@
 /* Core primitives: icons, status badges, chips, buttons. */
 
-import type { ReactNode, CSSProperties, MouseEventHandler, ChangeEventHandler } from 'react';
+import type {
+  ReactNode,
+  CSSProperties,
+  ComponentType,
+  MouseEventHandler,
+  ChangeEventHandler,
+} from 'react';
 import type { Platform as PlatformOS } from './types';
 
 // ======================== ICONS ========================
@@ -37,6 +43,8 @@ export const Icon = ({
     strokeWidth={stroke}
     strokeLinecap="round"
     strokeLinejoin="round"
+    aria-hidden="true"
+    focusable="false"
     style={{ flex: 'none', ...style }}
   >
     {d ? <path d={d} /> : children}
@@ -381,42 +389,29 @@ export const Btn = ({
   title,
   disabled,
 }: BtnProps) => {
-  const variants = {
-    primary: { bg: 'var(--acc-600)', fg: '#001812', br: 'var(--acc-600)', hover: 'var(--acc-500)' },
-    secondary: { bg: 'var(--bg-3)', fg: 'var(--fg-0)', br: 'var(--line-2)', hover: 'var(--bg-4)' },
-    ghost: { bg: 'transparent', fg: 'var(--fg-1)', br: 'transparent', hover: 'var(--bg-3)' },
-    outline: { bg: 'transparent', fg: 'var(--fg-0)', br: 'var(--line-2)', hover: 'var(--bg-3)' },
-    danger: { bg: 'transparent', fg: 'var(--fail)', br: 'var(--fail)33', hover: 'var(--fail-bg)' },
+  // Tailwind class bundles per variant — match Magic Patterns reference.
+  const variantClasses: Record<string, string> = {
+    primary: 'bg-emerald-500 hover:bg-emerald-400 text-black border border-emerald-500',
+    secondary: 'bg-elevated hover:bg-hover text-text-primary border border-border-subtle',
+    ghost:
+      'bg-transparent hover:bg-hover text-text-secondary hover:text-text-primary border border-transparent',
+    outline: 'bg-transparent hover:bg-hover text-text-primary border border-border-subtle',
+    danger: 'bg-transparent hover:bg-red-500/10 text-red-400 border border-red-500/30',
   };
-  const v = variants[variant];
-  const h = size === 'sm' ? 24 : size === 'lg' ? 34 : 28;
-  const activeBg = active ? 'var(--bg-3)' : v.bg;
+  const sizeClasses: Record<string, string> = {
+    sm: 'h-7 px-2.5 text-[11px]',
+    md: 'h-8 px-3 text-xs',
+    lg: 'h-9 px-4 text-sm',
+  };
+  const activeCls = active ? 'bg-hover' : '';
   return (
     <button
       onClick={onClick}
       title={title}
+      aria-label={!children ? title : undefined}
       disabled={disabled}
-      className="btn-hover"
-      style={
-        {
-          height: h,
-          padding: `0 ${size === 'sm' ? 8 : 12}px`,
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 6,
-          background: activeBg,
-          color: v.fg,
-          border: `1px solid ${v.br}`,
-          borderRadius: 5,
-          fontSize: size === 'sm' ? 11 : 12,
-          fontWeight: variant === 'primary' ? 600 : 500,
-          fontFamily: 'var(--font-mono)',
-          opacity: disabled ? 0.4 : 1,
-          transition: 'background 0.08s ease, border-color 0.08s ease',
-          ['--hover-bg' as string]: v.hover,
-          ...style,
-        } as CSSProperties
-      }
+      className={`inline-flex items-center gap-1.5 rounded-lg font-medium transition-colors duration-150 disabled:opacity-40 disabled:cursor-not-allowed ${sizeClasses[size]} ${variantClasses[variant]} ${activeCls}`}
+      style={style}
     >
       {icon}
       {children}
@@ -510,47 +505,21 @@ export const Panel = ({
   noPad,
 }: PanelProps) => (
   <section
-    style={{
-      background: 'var(--bg-1)',
-      border: '1px solid var(--line-1)',
-      borderRadius: 6,
-      display: 'flex',
-      flexDirection: 'column',
-      minHeight: 0,
-      ...style,
-    }}
+    className="bg-card border border-border-subtle rounded-xl flex flex-col min-h-0"
+    style={style}
   >
     {(title || right) && (
-      <header
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 12,
-          padding: '8px 12px',
-          borderBottom: '1px solid var(--line-1)',
-          flex: 'none',
-        }}
-      >
-        <div style={{ flex: 1, minWidth: 0 }}>
-          {title && (
-            <div
-              style={{
-                fontSize: 11,
-                color: 'var(--fg-1)',
-                fontWeight: 500,
-                textTransform: 'uppercase',
-                letterSpacing: '.08em',
-              }}
-            >
-              {title}
-            </div>
-          )}
-          {subtitle && <div style={{ fontSize: 11, color: 'var(--fg-3)' }}>{subtitle}</div>}
+      <header className="flex items-center gap-3 px-5 py-4 border-b border-border-subtle flex-none">
+        <div className="flex-1 min-w-0">
+          {title && <div className="text-sm font-semibold text-text-primary">{title}</div>}
+          {subtitle && <div className="text-xs text-text-muted mt-0.5">{subtitle}</div>}
         </div>
         {right}
       </header>
     )}
-    <div style={{ padding: noPad ? 0 : 12, flex: 1, minHeight: 0, ...bodyStyle }}>{children}</div>
+    <div className={noPad ? 'flex-1 min-h-0' : 'flex-1 min-h-0 p-5'} style={bodyStyle}>
+      {children}
+    </div>
   </section>
 );
 
@@ -751,4 +720,142 @@ export const Toggle = ({ checked, onChange, label }: ToggleProps) => (
     </span>
     {label}
   </button>
+);
+
+// ======================== EMPTY / ERROR / LOADING ========================
+export interface EmptyStateProps {
+  icon?: ComponentType<{ size?: number }>;
+  title: string;
+  note?: string;
+  action?: ReactNode;
+  compact?: boolean;
+}
+
+export const EmptyState = ({ icon: Ic, title, note, action, compact }: EmptyStateProps) => (
+  <div
+    role="status"
+    style={{
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      gap: compact ? 8 : 12,
+      padding: compact ? '20px 16px' : '40px 24px',
+      color: 'var(--fg-3)',
+    }}
+  >
+    {Ic && (
+      <div
+        style={{
+          width: compact ? 40 : 52,
+          height: compact ? 40 : 52,
+          borderRadius: 10,
+          background: 'var(--bg-1)',
+          border: '1px solid var(--line-2)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: 'var(--acc-500)',
+        }}
+      >
+        <Ic size={compact ? 18 : 22} />
+      </div>
+    )}
+    <div style={{ textAlign: 'center', maxWidth: 360 }}>
+      <div style={{ fontSize: 13, color: 'var(--fg-1)', fontWeight: 500 }}>{title}</div>
+      {note && (
+        <div style={{ fontSize: 11.5, color: 'var(--fg-3)', marginTop: 4, lineHeight: 1.5 }}>
+          {note}
+        </div>
+      )}
+    </div>
+    {action}
+  </div>
+);
+
+export interface ErrorBannerProps {
+  title?: string;
+  error: Error | string;
+  onRetry?: () => void;
+}
+
+export const ErrorBanner = ({ title = 'Failed to load', error, onRetry }: ErrorBannerProps) => {
+  const msg = typeof error === 'string' ? error : (error?.message ?? String(error));
+  return (
+    <div
+      role="alert"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 10,
+        margin: '10px 14px',
+        padding: '8px 12px',
+        background: 'var(--fail-bg, #4a10101a)',
+        border: '1px solid var(--fail)44',
+        borderRadius: 6,
+        color: 'var(--fg-1)',
+        fontSize: 12,
+      }}
+    >
+      <span style={{ color: 'var(--fail)', fontWeight: 600 }}>{title}</span>
+      <span style={{ color: 'var(--fg-2)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+        {msg}
+      </span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          style={{
+            marginLeft: 'auto',
+            padding: '3px 10px',
+            fontSize: 11,
+            background: 'transparent',
+            color: 'var(--fg-1)',
+            border: '1px solid var(--line-2)',
+            borderRadius: 4,
+            cursor: 'pointer',
+          }}
+        >
+          Retry
+        </button>
+      )}
+    </div>
+  );
+};
+
+// Skeleton placeholder — reserves space while async data loads.
+// Pass explicit width/height so there's zero layout shift once data arrives.
+export interface SkeletonProps {
+  width?: number | string;
+  height?: number | string;
+  style?: CSSProperties;
+}
+export const Skeleton = ({ width = '100%', height = 14, style }: SkeletonProps) => (
+  <span
+    className="skeleton"
+    aria-hidden="true"
+    style={{ display: 'inline-block', width, height, ...style }}
+  />
+);
+
+// Thin indeterminate progress line, useful in panel headers while loading.
+export const LoadingBar = ({ active }: { active: boolean }) => (
+  <div
+    aria-hidden={!active}
+    style={{
+      height: 2,
+      overflow: 'hidden',
+      background: active ? 'transparent' : 'transparent',
+    }}
+  >
+    {active && (
+      <div
+        style={{
+          width: '30%',
+          height: '100%',
+          background: 'var(--acc-500)',
+          animation: 'xenon-loading 1.1s ease-in-out infinite',
+        }}
+      />
+    )}
+  </div>
 );

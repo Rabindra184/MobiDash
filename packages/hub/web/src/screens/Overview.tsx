@@ -1,6 +1,7 @@
 // Overview screen: fleet KPIs, sparklines, activity feed, alerts.
 
 import type { ComponentType } from 'react';
+import { useMemo } from 'react';
 
 import {
   StatusBadge,
@@ -10,7 +11,8 @@ import {
   Panel,
   LiveDot,
   Platform,
-  Sparkline,
+  EmptyState,
+  Skeleton,
   IconChevRight,
   IconAlert,
   IconCheck,
@@ -23,22 +25,30 @@ import {
 } from '../primitives';
 import type { IconProps } from '../primitives';
 import { fetchDevices, fetchNodes, fetchSessions, fetchBuilds, useResource } from '../api';
-import { MOCK_ALERTS, MOCK_ACTIVITY, MOCK_KPI_SERIES } from '../mockdata';
-import type { Alert, ActivityItem, DashboardBuild, DashboardNode, FleetState } from '../types';
+import type {
+  Alert,
+  ActivityItem,
+  DashboardBuild,
+  DashboardNode,
+  FleetState,
+  Session,
+} from '../types';
 import { formatDur, relTime } from '../format';
 import { useEventStream, DashboardEvents, type DashboardEnvelope } from '../realtime';
 
 interface OverviewScreenProps {
   fleetState: FleetState;
+  onNav?: (routeKey: string) => void;
 }
 
-export const OverviewScreen = ({ fleetState: _fleetState }: OverviewScreenProps) => {
+export const OverviewScreen = ({ fleetState: _fleetState, onNav }: OverviewScreenProps) => {
   void _fleetState;
 
-  const { data: devices } = useResource(fetchDevices);
-  const { data: nodes } = useResource(fetchNodes);
-  const { data: sessions } = useResource(fetchSessions);
-  const { data: builds } = useResource(fetchBuilds);
+  const { data: devices, loading: devLoad } = useResource(fetchDevices);
+  const { data: nodes, loading: nodeLoad } = useResource(fetchNodes);
+  const { data: sessions, loading: sessLoad } = useResource(fetchSessions);
+  const { data: builds, loading: buildLoad } = useResource(fetchBuilds);
+  const initialLoading = devLoad || nodeLoad || sessLoad || buildLoad;
 
   const counts = {
     running: sessions.filter((s) => s.status === 'running').length,
@@ -54,9 +64,7 @@ export const OverviewScreen = ({ fleetState: _fleetState }: OverviewScreenProps)
       label: 'Active sessions',
       value: counts.running,
       unit: '',
-      series: MOCK_KPI_SERIES.active_sessions,
       color: 'var(--run)',
-      delta: '',
       deltaGood: true,
       sub: `${sessions.length} total in DB`,
     },
@@ -64,29 +72,23 @@ export const OverviewScreen = ({ fleetState: _fleetState }: OverviewScreenProps)
       label: 'Queue depth',
       value: counts.pending,
       unit: '',
-      series: MOCK_KPI_SERIES.queue_depth,
       color: 'var(--warn)',
-      delta: '',
       deltaGood: counts.pending === 0,
       sub: counts.pending > 0 ? 'Awaiting capacity' : 'queue clear',
     },
     {
       label: 'Pass rate',
-      value: passRate,
-      unit: '%',
-      series: MOCK_KPI_SERIES.pass_rate_24h,
+      value: completed > 0 ? passRate : '—',
+      unit: completed > 0 ? '%' : '',
       color: 'var(--ok)',
-      delta: '',
       deltaGood: passRate >= 90,
       sub: `${counts.success} / ${completed} sessions`,
     },
     {
       label: 'Healing rate',
-      value: 0,
-      unit: '%',
-      series: MOCK_KPI_SERIES.healing_rate,
+      value: '—',
+      unit: '',
       color: 'var(--heal)',
-      delta: '',
       deltaGood: true,
       sub: 'no heals captured yet',
     },
@@ -116,225 +118,83 @@ export const OverviewScreen = ({ fleetState: _fleetState }: OverviewScreenProps)
   const degradedNodes = nodes.filter((n) => n.status === 'degraded').length;
   const offlineNodes = nodes.filter((n) => n.status === 'offline').length;
 
+  // Derive alerts from real state. No alerts = healthy banner.
+  const alerts: Alert[] = useMemo(() => {
+    const list: Alert[] = [];
+    const now = Date.now();
+    nodes.forEach((n) => {
+      if (n.status === 'offline') {
+        list.push({
+          id: `node-offline-${n.id}`,
+          level: 'error',
+          title: `Node ${n.host} offline`,
+          sub: `Heartbeat lost ${n.heartbeat_age}s ago · ${n.device_count} devices unavailable`,
+          age: n.heartbeat_age * 1000,
+        });
+      } else if (n.status === 'degraded') {
+        list.push({
+          id: `node-degraded-${n.id}`,
+          level: 'warn',
+          title: `Node ${n.host} degraded`,
+          sub: `Heartbeat slow (${n.heartbeat_age}s)`,
+          age: n.heartbeat_age * 1000,
+        });
+      }
+    });
+    if (counts.pending > 0 && devices.every((d) => d.status !== 'free')) {
+      list.push({
+        id: 'queue-no-capacity',
+        level: 'warn',
+        title: 'Queue has pending sessions but no free devices',
+        sub: `${counts.pending} waiting · check device capacity`,
+        age: 0,
+      });
+    }
+    if (nodes.length === 0) {
+      list.push({
+        id: 'no-nodes',
+        level: 'warn',
+        title: 'No nodes connected',
+        sub: 'Hub cannot allocate devices until a Node registers',
+        age: now,
+      });
+    }
+    return list;
+  }, [nodes, counts.pending, devices]);
+
   return (
-    <div
-      className="scroll"
-      style={{
-        flex: 1,
-        overflow: 'auto',
-        padding: 16,
-        display: 'grid',
-        gridTemplateColumns: 'minmax(0, 1fr) 340px',
-        gap: 14,
-        alignContent: 'start',
-      }}
-    >
-      {/* LEFT column */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
-        {/* KPI row */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
-          {kpis.map((k) => (
-            <KpiCard key={k.label} {...k} />
-          ))}
-        </div>
-
-        {/* Fleet composition */}
-        <Panel
-          title="Fleet · Devices"
-          subtitle={`${devices.length} total across ${nodes.length} node${nodes.length === 1 ? '' : 's'}`}
-          right={<Tag tone="muted">live</Tag>}
-        >
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1px 1fr', gap: 16 }}>
-            {/* Status breakdown */}
-            <div>
-              <div
-                style={{
-                  fontSize: 10.5,
-                  color: 'var(--fg-3)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '.08em',
-                  marginBottom: 8,
-                }}
-              >
-                By status
-              </div>
-              {/* Stacked bar */}
-              <div
-                style={{
-                  display: 'flex',
-                  height: 8,
-                  borderRadius: 2,
-                  overflow: 'hidden',
-                  marginBottom: 10,
-                  background: 'var(--bg-3)',
-                }}
-              >
-                {devicesByStatus.map((d) => (
-                  <div
-                    key={d.label}
-                    title={`${d.label}: ${d.count}`}
-                    style={{ flex: d.count, background: d.color, opacity: 0.9 }}
-                  />
-                ))}
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                {devicesByStatus.map((d) => (
-                  <div
-                    key={d.label}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      fontSize: 11.5,
-                      padding: '3px 0',
-                    }}
-                  >
-                    <StatusDot color={d.color} size={6} />
-                    <span style={{ color: 'var(--fg-1)' }}>{d.label}</span>
-                    <span
-                      style={{
-                        flex: 1,
-                        color: 'var(--fg-3)',
-                        borderBottom: '1px dotted var(--line-2)',
-                        margin: '0 4px',
-                        transform: 'translateY(-4px)',
-                      }}
-                    />
-                    <span className="tabnum" style={{ color: 'var(--fg-0)' }}>
-                      {d.count}
-                    </span>
-                    <span
-                      className="tabnum"
-                      style={{ color: 'var(--fg-3)', width: 34, textAlign: 'right' }}
-                    >
-                      {Math.round((d.count / totalDevices) * 100)}%
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div style={{ background: 'var(--line-1)' }} />
-
-            {/* Platform breakdown */}
-            <div>
-              <div
-                style={{
-                  fontSize: 10.5,
-                  color: 'var(--fg-3)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '.08em',
-                  marginBottom: 8,
-                }}
-              >
-                By platform
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {byPlatform.map((p) => (
-                  <div key={p.os}>
-                    <div style={{ display: 'flex', alignItems: 'center', marginBottom: 4 }}>
-                      <Platform os={p.os} showLabel size={11} />
-                      <span style={{ marginLeft: 'auto', fontSize: 11.5 }} className="tabnum">
-                        <span style={{ color: 'var(--ok)' }}>{p.free}</span>
-                        <span style={{ color: 'var(--fg-3)' }}> / </span>
-                        <span style={{ color: 'var(--run)' }}>{p.busy}</span>
-                        <span style={{ color: 'var(--fg-3)' }}> / </span>
-                        <span style={{ color: 'var(--fg-1)' }}>{p.total}</span>
-                      </span>
-                    </div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        height: 6,
-                        borderRadius: 2,
-                        overflow: 'hidden',
-                        background: 'var(--bg-3)',
-                      }}
-                    >
-                      <div style={{ flex: p.free, background: 'var(--ok)' }} />
-                      <div style={{ flex: p.busy, background: 'var(--run)' }} />
-                      <div
-                        style={{
-                          flex: p.total - p.free - p.busy,
-                          background: 'var(--off)',
-                          opacity: 0.4,
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div style={{ fontSize: 10.5, color: 'var(--fg-3)', marginTop: 14 }}>
-                <span style={{ color: 'var(--ok)' }}>■</span> free{' · '}
-                <span style={{ color: 'var(--run)' }}>■</span> busy{' · '}
-                <span style={{ color: 'var(--fg-3)' }}>■</span> other
-              </div>
-            </div>
-          </div>
-        </Panel>
-
-        {/* Session duration histogram + Node map */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: 14 }}>
-          <Panel
-            title="Session duration · last 1h"
-            subtitle="p50 2m 14s · p95 8m 32s"
-            right={<SegSmall options={['1h', '24h', '7d']} value="1h" />}
-          >
-            <DurationHistogram />
-          </Panel>
-          <Panel
-            title="Nodes"
-            subtitle={`${aliveNodes} healthy · ${degradedNodes} degraded · ${offlineNodes} offline`}
-          >
-            <NodeHealthGrid nodes={nodes} />
-          </Panel>
-        </div>
-
-        {/* Recent builds row */}
-        <Panel
-          title="Recent builds"
-          right={<button style={{ fontSize: 11, color: 'var(--fg-2)' }}>View all →</button>}
-          noPad
-        >
-          <div>
-            {builds.length === 0 ? (
-              <div
-                style={{ padding: 20, fontSize: 11.5, color: 'var(--fg-3)', textAlign: 'center' }}
-              >
-                No builds yet
-              </div>
-            ) : (
-              builds
-                .slice(0, 5)
-                .map((b, i) => (
-                  <BuildRow key={b.id} build={b} last={i === Math.min(4, builds.length - 1)} />
-                ))
-            )}
-          </div>
-        </Panel>
-      </div>
-
-      {/* RIGHT column: alerts + activity */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
-        <Panel
-          title="Health alerts"
-          subtitle={`${MOCK_ALERTS.filter((a) => a.level !== 'info').length} active`}
-          right={
-            <Btn variant="ghost" size="sm">
-              All
-            </Btn>
-          }
-          noPad
-        >
-          <div>
-            {MOCK_ALERTS.map((a, i) => (
-              <AlertRow key={a.id} alert={a} last={i === MOCK_ALERTS.length - 1} />
+    <div className="flex flex-1 min-h-0">
+      <div className="flex-1 flex flex-col min-w-0">
+        <main className="flex-1 p-6 space-y-5 overflow-y-auto">
+          {/* KPI row */}
+          <div className="grid grid-cols-4 gap-4">
+            {kpis.map((k, i) => (
+              <KpiCard key={k.label} {...k} loading={initialLoading} index={i} />
             ))}
           </div>
-        </Panel>
 
-        <LiveActivityPanel />
+          <FleetDevicesPanel
+            devices={devices}
+            totalDevices={totalDevices}
+            nodesCount={nodes.length}
+            devicesByStatus={devicesByStatus}
+            byPlatform={byPlatform}
+          />
+
+          <div className="grid grid-cols-2 gap-4">
+            <SessionDurationPanel sessions={sessions} />
+            <NodesListPanel
+              nodes={nodes}
+              alive={aliveNodes}
+              degraded={degradedNodes}
+              offline={offlineNodes}
+            />
+          </div>
+
+          <RecentBuildsPanel builds={builds} onViewAll={() => onNav?.('builds')} />
+        </main>
       </div>
+      <HealthAndActivityRail alerts={alerts} />
     </div>
   );
 };
@@ -344,86 +204,99 @@ export interface KpiCardProps {
   label: string;
   value: number | string;
   unit: string;
-  series: number[];
   color: string;
-  delta: string;
   deltaGood: boolean;
   sub: string;
+  loading?: boolean;
+  index?: number;
 }
 
-export const KpiCard = ({
-  label,
-  value,
-  unit,
-  series,
-  color,
-  delta,
-  deltaGood,
-  sub,
-}: KpiCardProps) => (
-  <div
-    style={{
-      background: 'var(--bg-1)',
-      border: '1px solid var(--line-1)',
-      borderRadius: 6,
-      padding: 12,
-      display: 'flex',
-      flexDirection: 'column',
-      gap: 6,
-      minHeight: 114,
-    }}
-  >
-    <div style={{ display: 'flex', alignItems: 'center' }}>
-      <span
-        style={{
-          fontSize: 10.5,
-          color: 'var(--fg-2)',
-          textTransform: 'uppercase',
-          letterSpacing: '.08em',
-        }}
-      >
+export const KpiCard = ({ label, value, unit, sub, loading, index = 0 }: KpiCardProps) => {
+  const isZero = value === 0 || value === '0';
+  const isDash = value === '—';
+  return (
+    <div
+      style={{
+        animation: `kpi-enter 0.4s ${index * 0.08}s cubic-bezier(0.25, 0.46, 0.45, 0.94) both`,
+      }}
+      className="bg-card border border-border-subtle rounded-xl p-5 transition-all duration-300 hover:border-emerald-500/20 hover:shadow-[0_0_20px_rgba(16,185,129,0.04)] group min-h-[108px] flex flex-col"
+    >
+      <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted mb-3">
         {label}
-      </span>
-      <span
-        style={{
-          marginLeft: 'auto',
-          fontSize: 10.5,
-          color: deltaGood ? 'var(--ok)' : 'var(--fail)',
-        }}
-        className="tabnum"
-      >
-        {deltaGood ? '▲' : '▼'} {delta}
-      </span>
+      </div>
+      <div aria-live="polite" aria-atomic="true" className="flex items-center gap-2 min-h-[34px]">
+        {loading ? (
+          <Skeleton width={60} height={28} />
+        ) : (
+          <>
+            <div className="text-3xl font-semibold text-text-primary leading-none tabnum">
+              {value}
+            </div>
+            {unit && <div className="text-sm text-text-muted mt-1">{unit}</div>}
+            {isZero && (
+              <div className="w-1.5 h-1.5 rounded-full bg-emerald-400/60 animate-pulse-dot mt-1" />
+            )}
+          </>
+        )}
+      </div>
+      {isDash && !loading && (
+        <div className="flex items-center gap-1 mt-2.5 mb-1">
+          <div className="h-[3px] w-5  rounded-full bg-elevated" />
+          <div className="h-[3px] w-8  rounded-full bg-elevated" />
+          <div className="h-[3px] w-4  rounded-full bg-elevated" />
+          <div className="h-[3px] w-6  rounded-full bg-elevated" />
+          <div className="h-[3px] w-3  rounded-full bg-elevated" />
+        </div>
+      )}
+      {!isDash && <div className="h-[3px] mt-2.5 mb-1" />}
+      <div className="text-xs text-text-muted mt-auto">
+        {loading ? <Skeleton width={110} height={10} /> : sub}
+      </div>
     </div>
-    <div style={{ display: 'flex', alignItems: 'baseline', gap: 3 }}>
-      <span
-        className="tabnum"
-        style={{ fontSize: 26, fontWeight: 500, color: 'var(--fg-0)', letterSpacing: '-0.02em' }}
-      >
-        {value}
-      </span>
-      <span style={{ fontSize: 13, color: 'var(--fg-2)' }}>{unit}</span>
-    </div>
-    <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between' }}>
-      <span style={{ fontSize: 10.5, color: 'var(--fg-3)' }}>{sub}</span>
-      <Sparkline data={series} color={color} w={88} h={24} showDot />
-    </div>
-  </div>
-);
+  );
+};
+
+function sessionDurationSubtitle(sessions: Session[]): string {
+  if (sessions.length === 0) return 'No sessions recorded yet';
+  const durations = sessions.map((s) => s.duration_ms).sort((a, b) => a - b);
+  const at = (pct: number) =>
+    durations[Math.min(durations.length - 1, Math.floor(durations.length * pct))];
+  const p50 = at(0.5);
+  const p95 = at(0.95);
+  return `${sessions.length} sessions · p50 ${formatDur(p50)} · p95 ${formatDur(p95)}`;
+}
 
 // ====== DURATION HISTOGRAM ======
-export const DurationHistogram = () => {
-  const bins: Array<{ l: string; v: number; status: 'ok' | 'warn' | 'fail' }> = [
-    { l: '<30s', v: 142, status: 'ok' },
-    { l: '30s-1m', v: 284, status: 'ok' },
-    { l: '1-2m', v: 518, status: 'ok' },
-    { l: '2-3m', v: 412, status: 'ok' },
-    { l: '3-5m', v: 248, status: 'ok' },
-    { l: '5-8m', v: 118, status: 'warn' },
-    { l: '8-12m', v: 42, status: 'warn' },
-    { l: '>12m', v: 14, status: 'fail' },
-  ];
-  const max = Math.max(...bins.map((b) => b.v));
+const DURATION_BUCKETS: Array<{ label: string; max: number; status: 'ok' | 'warn' | 'fail' }> = [
+  { label: '<30s', max: 30_000, status: 'ok' },
+  { label: '30s-1m', max: 60_000, status: 'ok' },
+  { label: '1-2m', max: 120_000, status: 'ok' },
+  { label: '2-3m', max: 180_000, status: 'ok' },
+  { label: '3-5m', max: 300_000, status: 'ok' },
+  { label: '5-8m', max: 480_000, status: 'warn' },
+  { label: '8-12m', max: 720_000, status: 'warn' },
+  { label: '>12m', max: Infinity, status: 'fail' },
+];
+
+export const DurationHistogram = ({ sessions }: { sessions: Session[] }) => {
+  const bins = useMemo(() => {
+    const b = DURATION_BUCKETS.map((x) => ({ l: x.label, v: 0, status: x.status }));
+    for (const s of sessions) {
+      const idx = DURATION_BUCKETS.findIndex((x) => s.duration_ms < x.max);
+      if (idx >= 0) b[idx].v += 1;
+    }
+    return b;
+  }, [sessions]);
+
+  if (sessions.length === 0) {
+    return (
+      <div style={{ height: 138, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <span style={{ fontSize: 11, color: 'var(--fg-3)' }}>No session history yet</span>
+      </div>
+    );
+  }
+
+  const max = Math.max(...bins.map((b) => b.v), 1);
   const colors: Record<'ok' | 'warn' | 'fail', string> = {
     ok: 'var(--run)',
     warn: 'var(--warn)',
@@ -732,20 +605,39 @@ function eventToActivity(env: DashboardEnvelope): ActivityItem {
 
 export const LiveActivityPanel = () => {
   const { events, connected } = useEventStream(80);
-  const items: ActivityItem[] = events.length > 0 ? events.map(eventToActivity) : MOCK_ACTIVITY;
+  const items: ActivityItem[] = events.map(eventToActivity);
   return (
     <Panel
       title="Activity"
-      subtitle={events.length > 0 ? 'Live event stream' : 'Demo stream (no live events yet)'}
+      subtitle={
+        !connected
+          ? 'Waiting for socket'
+          : items.length > 0
+            ? `${items.length} recent events`
+            : 'Listening for events'
+      }
       right={connected ? <LiveDot label="LIVE" /> : <Tag tone="muted">offline</Tag>}
       noPad
       style={{ flex: 1 }}
     >
-      <div className="scroll" style={{ maxHeight: 520, overflowY: 'auto' }}>
-        {items.map((a, i) => (
-          <ActivityRow key={i} a={a} />
-        ))}
-      </div>
+      {items.length === 0 ? (
+        <EmptyState
+          compact
+          icon={IconBolt}
+          title="No recent activity"
+          note={
+            connected
+              ? 'Events from sessions, devices, and nodes will appear here.'
+              : 'Dashboard socket not connected.'
+          }
+        />
+      ) : (
+        <div className="scroll" style={{ maxHeight: 520, overflowY: 'auto' }}>
+          {items.map((a, i) => (
+            <ActivityRow key={i} a={a} />
+          ))}
+        </div>
+      )}
     </Panel>
   );
 };
@@ -840,3 +732,359 @@ export const SegSmall = ({ options, value, onChange }: SegSmallProps) => (
     ))}
   </div>
 );
+
+// ====== FLEET DEVICES PANEL (Magic Patterns reference) ======
+
+interface FleetDevicesPanelProps {
+  devices: any[];
+  totalDevices: number;
+  nodesCount: number;
+  devicesByStatus: { label: string; count: number; color: string }[];
+  byPlatform: { os: 'android' | 'ios'; free: number; busy: number; total: number }[];
+}
+
+const STATUS_DOT_CLASS: Record<string, string> = {
+  Free: 'bg-emerald-400',
+  Busy: 'bg-amber-400',
+  Reserved: 'bg-blue-400',
+  Blocked: 'bg-red-400',
+  Offline: 'bg-gray-500',
+};
+
+const FleetDevicesPanel = ({
+  devices,
+  totalDevices,
+  nodesCount,
+  devicesByStatus,
+  byPlatform,
+}: FleetDevicesPanelProps) => (
+  <div className="bg-card border border-border-subtle rounded-xl p-5">
+    <div className="flex items-center justify-between mb-5">
+      <div>
+        <h2 className="text-sm font-semibold text-text-primary">Fleet · Devices</h2>
+        <p className="text-xs text-text-muted mt-0.5">
+          {devices.length} total across {nodesCount} {nodesCount === 1 ? 'node' : 'nodes'}
+        </p>
+      </div>
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20">
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse-dot" />
+        <span className="text-[11px] font-medium text-emerald-400">Live</span>
+      </span>
+    </div>
+
+    <div className="flex gap-0">
+      {/* By status */}
+      <div className="flex-1 pr-6">
+        <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted mb-3">
+          By Status
+        </div>
+        {/* stacked bar */}
+        <div className="h-1.5 rounded-full bg-elevated overflow-hidden mb-4 flex">
+          {devicesByStatus
+            .filter((d) => d.count > 0)
+            .map((d) => (
+              <div
+                key={d.label}
+                title={`${d.label}: ${d.count}`}
+                className={STATUS_DOT_CLASS[d.label] ?? 'bg-text-muted'}
+                style={{ flex: d.count }}
+              />
+            ))}
+        </div>
+        <div className="space-y-2.5">
+          {devicesByStatus.map((d) => (
+            <div key={d.label} className="flex items-center justify-between text-xs">
+              <div className="flex items-center gap-2">
+                <div
+                  className={`w-2 h-2 rounded-full ${STATUS_DOT_CLASS[d.label] ?? 'bg-text-muted'}`}
+                />
+                <span className="text-text-secondary">{d.label}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-text-primary font-medium tabnum">{d.count}</span>
+                <span className="text-text-muted w-8 text-right tabnum">
+                  {totalDevices > 0 ? Math.round((d.count / totalDevices) * 100) : 0}%
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="w-px bg-border-subtle mx-1" />
+
+      {/* By platform */}
+      <div className="flex-1 pl-6">
+        <div className="bg-elevated/30 rounded-lg p-4 -m-1">
+          <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted mb-3">
+            By Platform
+          </div>
+          <div className="space-y-4">
+            {byPlatform.map((p) => {
+              const barPct = p.total > 0 ? Math.round((p.free / p.total) * 100) : 0;
+              return (
+                <div key={p.os}>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <div className="flex items-center gap-2">
+                      <div
+                        className={`w-3 h-3 rounded ${p.total > 0 ? 'bg-emerald-400/20' : 'bg-amber-400/20'} flex items-center justify-center`}
+                      >
+                        <div
+                          className={`w-1.5 h-1.5 rounded-sm ${p.total > 0 ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                        />
+                      </div>
+                      <span className="text-xs font-medium text-text-primary uppercase tracking-wide">
+                        {p.os}
+                      </span>
+                    </div>
+                    <span className="text-xs text-text-secondary tabnum">
+                      <span className="text-emerald-400">{p.free}</span>
+                      <span className="text-text-muted"> / </span>
+                      <span className="text-amber-400">{p.busy}</span>
+                      <span className="text-text-muted"> / </span>
+                      <span className="text-text-primary">{p.total}</span>
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-base overflow-hidden">
+                    {barPct > 0 && (
+                      <div
+                        className="h-full rounded-full bg-emerald-400"
+                        style={{ width: `${barPct}%` }}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-4 mt-4">
+            <div className="flex items-center gap-1.5">
+              <div className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
+              <span className="text-[10px] text-text-muted">Free</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
+              <span className="text-[10px] text-text-muted">Busy</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+);
+
+// ====== SESSION DURATION (empty state variant) ======
+
+const SessionDurationPanel = ({ sessions }: { sessions: Session[] }) => {
+  const subtitle = sessionDurationSubtitle(sessions);
+  return (
+    <div className="bg-card border border-border-subtle rounded-xl p-5 flex flex-col">
+      <div>
+        <h2 className="text-sm font-semibold text-text-primary">Session Duration</h2>
+        <p className="text-xs text-text-muted mt-0.5">{subtitle}</p>
+      </div>
+      {sessions.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center pt-6 pb-2">
+          <div className="flex items-end gap-2.5 h-24 w-full max-w-[220px] mb-4">
+            {[35, 60, 45, 80, 55, 70, 40].map((h, i) => (
+              <div
+                key={i}
+                className="flex-1 rounded-t-sm bg-elevated border border-border-subtle"
+                style={{ height: `${h}%` }}
+              />
+            ))}
+          </div>
+          <div className="flex gap-2.5 w-full max-w-[220px] mb-3">
+            {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
+              <span key={i} className="flex-1 text-center text-[9px] text-text-muted/40">
+                {d}
+              </span>
+            ))}
+          </div>
+          <p className="text-xs text-text-muted mt-1">Charts will appear once sessions run</p>
+        </div>
+      ) : (
+        <div className="mt-3">
+          <DurationHistogram sessions={sessions} />
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ====== NODES LIST PANEL ======
+
+const NodesListPanel = ({
+  nodes,
+  alive,
+  degraded,
+  offline,
+}: {
+  nodes: DashboardNode[];
+  alive: number;
+  degraded: number;
+  offline: number;
+}) => (
+  <div className="bg-card border border-border-subtle rounded-xl p-5 flex flex-col">
+    <div>
+      <h2 className="text-sm font-semibold text-text-primary">Nodes</h2>
+      <p className="text-xs text-text-muted mt-0.5">
+        <span className={alive > 0 ? 'text-emerald-400' : ''}>{alive} healthy</span>
+        <span className="mx-1">·</span>
+        <span>{degraded} degraded</span>
+        <span className="mx-1">·</span>
+        <span>{offline} offline</span>
+      </p>
+    </div>
+    <div className="mt-4 space-y-2">
+      {nodes.length === 0 ? (
+        <div className="bg-elevated/30 border border-border-subtle rounded-lg p-4 text-center text-xs text-text-muted">
+          No nodes connected. Set <code className="mono">XENON_HUB_URL</code> on a Node to register.
+        </div>
+      ) : (
+        nodes.map((n) => (
+          <div
+            key={n.id}
+            className="bg-elevated border border-border-subtle rounded-lg overflow-hidden hover:border-emerald-500/20 transition-colors"
+          >
+            <div
+              className={`h-[3px] w-full ${n.status === 'healthy' ? 'bg-emerald-400/80' : n.status === 'degraded' ? 'bg-amber-400/80' : 'bg-red-400/80'}`}
+            />
+            <div className="px-4 py-3 flex items-center justify-between">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-1 h-8 rounded-full ${n.status === 'healthy' ? 'bg-emerald-400' : n.status === 'degraded' ? 'bg-amber-400' : 'bg-red-400'}`}
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-text-primary truncate">{n.host}</div>
+                  <div className="text-[11px] text-text-muted tabnum mt-0.5">
+                    {n.device_count} devices · {n.heartbeat_age}s heartbeat
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`text-[10px] font-medium uppercase tracking-wide px-2 py-0.5 rounded-md ${
+                  n.status === 'healthy'
+                    ? 'bg-emerald-500/10 text-emerald-400'
+                    : n.status === 'degraded'
+                      ? 'bg-amber-500/10 text-amber-400'
+                      : 'bg-red-500/10 text-red-400'
+                }`}
+              >
+                {n.status}
+              </span>
+            </div>
+          </div>
+        ))
+      )}
+    </div>
+  </div>
+);
+
+// ====== RECENT BUILDS PANEL ======
+
+const RecentBuildsPanel = ({
+  builds,
+  onViewAll,
+}: {
+  builds: DashboardBuild[];
+  onViewAll: () => void;
+}) => (
+  <div className="bg-card border border-border-subtle rounded-xl p-5">
+    <div className="flex items-center justify-between mb-4">
+      <h2 className="text-sm font-semibold text-text-primary">Recent Builds</h2>
+      <button
+        onClick={onViewAll}
+        className="flex items-center gap-1 text-xs text-text-muted hover:text-text-secondary transition-colors"
+      >
+        View all
+        <IconChevRight size={12} />
+      </button>
+    </div>
+    {builds.length === 0 ? (
+      <div className="flex flex-col items-center justify-center py-6">
+        <div className="w-10 h-10 rounded-xl bg-elevated border border-border-subtle flex items-center justify-center mb-3">
+          <IconBolt size={18} />
+        </div>
+        <p className="text-sm text-text-muted">No builds yet</p>
+        <p className="text-xs text-text-muted/60 mt-1">Build artifacts will appear here</p>
+      </div>
+    ) : (
+      <div className="-mx-5 mt-1 border-t border-border-subtle">
+        {builds.slice(0, 5).map((b, i) => (
+          <BuildRow key={b.id} build={b} last={i === Math.min(4, builds.length - 1)} />
+        ))}
+      </div>
+    )}
+  </div>
+);
+
+// ====== HEALTH + ACTIVITY RIGHT RAIL ======
+
+const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
+  const { events, connected } = useEventStream(80);
+  const items: ActivityItem[] = events.map(eventToActivity);
+  return (
+    <aside className="w-[300px] border-l border-border-subtle bg-card/40 flex flex-col overflow-y-auto">
+      <div className="p-5 border-b border-border-subtle">
+        <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted mb-1">
+          Health Alerts
+        </div>
+        <p className="text-xs text-text-muted mb-4">
+          {alerts.length === 0 ? 'All systems healthy' : `${alerts.length} active`}
+        </p>
+        {alerts.length === 0 ? (
+          <div className="flex flex-col items-center py-3">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mb-3">
+              <IconCheck size={22} style={{ color: 'var(--ok)' }} />
+            </div>
+            <p className="text-sm font-medium text-text-primary">All systems healthy</p>
+            <p className="text-xs text-text-muted mt-1 text-center leading-relaxed">
+              Hub, nodes, and the queue look normal.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-1 -mx-1">
+            {alerts.map((a, i) => (
+              <AlertRow key={a.id} alert={a} last={i === alerts.length - 1} />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="p-5 flex-1 min-h-0 flex flex-col">
+        <div className="flex items-center justify-between mb-1">
+          <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted">
+            Activity
+          </div>
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${
+              connected
+                ? 'bg-emerald-500/10 border-emerald-500/20'
+                : 'bg-red-500/10 border-red-500/20'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${connected ? 'bg-emerald-400 animate-pulse-dot' : 'bg-red-400'}`}
+            />
+            <span
+              className={`text-[10px] font-medium ${connected ? 'text-emerald-400' : 'text-red-400'}`}
+            >
+              {connected ? 'LIVE' : 'OFFLINE'}
+            </span>
+          </span>
+        </div>
+        <p className="text-xs text-text-muted mb-4">
+          {items.length > 0 ? `${items.length} recent events` : 'Listening for events'}
+        </p>
+        <div className="flex-1 overflow-y-auto -mx-2">
+          {items.length === 0 ? (
+            <p className="text-[11px] text-text-muted/50 mt-6 text-center">No recent activity</p>
+          ) : (
+            items.map((a, i) => <ActivityRow key={i} a={a} />)
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+};

@@ -8,11 +8,15 @@ import {
   Btn,
   Input,
   Platform,
+  EmptyState,
+  ErrorBanner,
+  LoadingBar,
   IconSearch,
   IconChevDown,
   IconChevRight,
   IconDownload,
   IconHeal,
+  IconBolt,
 } from '../primitives';
 import { fetchSessions, useResource } from '../api';
 import { FEATURED_SESSION } from '../mockdata';
@@ -30,7 +34,7 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
   const [platformFilter, setPlatformFilter] = useState<string>('all');
   const [q, setQ] = useState<string>('');
 
-  const { data: sessions } = useResource(fetchSessions);
+  const { data: sessions, loading, error, refetch } = useResource(fetchSessions);
 
   const filtered = useMemo(
     () =>
@@ -61,18 +65,8 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
   );
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-      {/* Filter bar */}
-      <div
-        style={{
-          padding: '10px 16px',
-          borderBottom: '1px solid var(--line-1)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          background: 'var(--bg-0)',
-        }}
-      >
+    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
+      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
         <Input
           placeholder="Filter sessions…"
           icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
@@ -114,8 +108,8 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
           ]}
         />
 
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
-          <span style={{ fontSize: 11, color: 'var(--fg-3)' }} className="tabnum">
+        <div className="ml-auto flex gap-2 items-center">
+          <span className="text-xs text-text-muted tabnum">
             {filtered.length} of {sessions.length}
           </span>
           <Btn variant="outline" size="sm" icon={<IconDownload size={11} />}>
@@ -124,152 +118,194 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
         </div>
       </div>
 
-      {/* Table */}
-      <div className="scroll" style={{ flex: 1, overflow: 'auto' }}>
-        <table
-          style={{
-            width: '100%',
-            borderCollapse: 'collapse',
-            fontSize: 11.5,
-          }}
-        >
-          <thead>
-            <tr
-              style={{
-                position: 'sticky',
-                top: 0,
-                zIndex: 1,
-                background: 'var(--bg-0)',
-                borderBottom: '1px solid var(--line-2)',
-              }}
-            >
-              {[
-                'Status',
-                'Session',
-                'Build',
-                'Device',
-                'Duration',
-                'Heals',
-                'Failure',
-                'Started',
-              ].map((h, i) => (
-                <th
-                  key={h}
-                  style={{
-                    textAlign: 'left',
-                    padding: '8px 12px',
-                    fontSize: 10,
-                    color: 'var(--fg-3)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '.08em',
-                    fontWeight: 500,
+      <LoadingBar active={loading} />
+      {error && <ErrorBanner error={error} onRetry={refetch} />}
+
+      <div className="bg-card border border-border-subtle rounded-xl flex-1 min-h-0 overflow-auto">
+        {!loading && filtered.length === 0 ? (
+          <EmptyState
+            icon={IconBolt}
+            title={sessions.length === 0 ? 'No sessions yet' : 'No sessions match this filter'}
+            note={
+              sessions.length === 0
+                ? 'Launch an Appium test (or use the Hub session API) — it will appear here.'
+                : 'Try clearing filters or adjusting the search.'
+            }
+            action={
+              sessions.length > 0 && (
+                <Btn
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setPlatformFilter('all');
+                    setQ('');
                   }}
                 >
-                  <span
+                  Clear filters
+                </Btn>
+              )
+            }
+          />
+        ) : (
+          <table
+            style={{
+              width: '100%',
+              borderCollapse: 'collapse',
+              fontSize: 11.5,
+            }}
+          >
+            <thead>
+              <tr
+                style={{
+                  position: 'sticky',
+                  top: 0,
+                  zIndex: 1,
+                  background: 'var(--bg-0)',
+                  borderBottom: '1px solid var(--line-2)',
+                }}
+              >
+                {[
+                  'Status',
+                  'Session',
+                  'Build',
+                  'Device',
+                  'Duration',
+                  'Heals',
+                  'Failure',
+                  'Started',
+                ].map((h, i) => (
+                  <th
+                    key={h}
                     style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      cursor: 'pointer',
+                      textAlign: 'left',
+                      padding: '8px 12px',
+                      fontSize: 10,
+                      color: 'var(--fg-3)',
+                      textTransform: 'uppercase',
+                      letterSpacing: '.08em',
+                      fontWeight: 500,
                     }}
                   >
-                    {h}
-                    {i === 7 && <IconChevDown size={10} />}
-                  </span>
-                </th>
-              ))}
-              <th style={{ width: 36 }} />
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((s) => {
-              const featured = FEATURED_SESSION && s.id === FEATURED_SESSION.id;
-              return (
-                <tr
-                  key={s.id}
-                  onClick={() => onOpenSession(s)}
-                  style={{
-                    borderBottom: '1px solid var(--line-1)',
-                    cursor: 'pointer',
-                    background: featured ? 'var(--acc-900)22' : 'transparent',
-                  }}
-                  onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-3)')}
-                  onMouseLeave={(e) =>
-                    (e.currentTarget.style.background = featured
-                      ? 'var(--acc-900)22'
-                      : 'transparent')
-                  }
-                >
-                  <td style={{ padding: '6px 12px' }}>
-                    <StatusBadge status={s.status} size="sm" />
-                  </td>
-                  <td style={{ padding: '6px 12px', maxWidth: 320 }}>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                      <span style={{ color: 'var(--fg-0)', fontFamily: 'var(--font-mono)' }}>
-                        {s.title}
-                      </span>
-                      {s.healing_count > 0 && (
-                        <span
-                          title={`${s.healing_count} healing events`}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 3,
-                            fontSize: 10,
-                            padding: '1px 4px',
-                            borderRadius: 2,
-                            background: 'var(--heal-bg)',
-                            color: 'var(--heal)',
-                            border: '1px solid var(--heal)33',
-                          }}
-                        >
-                          <IconHeal size={9} /> {s.healing_count}
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      style={{ fontSize: 10, color: 'var(--fg-3)', fontFamily: 'var(--font-mono)' }}
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        cursor: 'pointer',
+                      }}
                     >
-                      sess_{s.id.slice(5, 17)}
-                    </div>
-                  </td>
-                  <td style={{ padding: '6px 12px', color: 'var(--fg-1)' }}>
-                    {s.build_name ?? '—'}
-                  </td>
-                  <td style={{ padding: '6px 12px' }}>
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                      <Platform os={s.device_platform} size={11} />
-                      <span style={{ color: 'var(--fg-0)' }}>{s.device_name}</span>
-                      <span style={{ color: 'var(--fg-3)' }}>·</span>
-                      <span style={{ color: 'var(--fg-2)' }}>{s.device_version}</span>
-                    </div>
-                  </td>
-                  <td className="tabnum" style={{ padding: '6px 12px', color: 'var(--fg-1)' }}>
-                    {formatDur(s.duration_ms)}
-                  </td>
-                  <td
-                    className="tabnum"
-                    style={{
-                      padding: '6px 12px',
-                      color: s.healing_count > 0 ? 'var(--heal)' : 'var(--fg-3)',
+                      {h}
+                      {i === 7 && <IconChevDown size={10} />}
+                    </span>
+                  </th>
+                ))}
+                <th style={{ width: 36 }} />
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((s) => {
+                const featured = FEATURED_SESSION && s.id === FEATURED_SESSION.id;
+                return (
+                  <tr
+                    key={s.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Open session ${s.title}`}
+                    onClick={() => onOpenSession(s)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenSession(s);
+                      }
                     }}
+                    style={{
+                      borderBottom: '1px solid var(--line-1)',
+                      cursor: 'pointer',
+                      background: featured ? 'var(--acc-900)22' : 'transparent',
+                    }}
+                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-3)')}
+                    onMouseLeave={(e) =>
+                      (e.currentTarget.style.background = featured
+                        ? 'var(--acc-900)22'
+                        : 'transparent')
+                    }
                   >
-                    {s.healing_count || '—'}
-                  </td>
-                  <td style={{ padding: '6px 12px', color: 'var(--fail)', fontSize: 10.5 }}>
-                    {s.failure_category || <span style={{ color: 'var(--fg-3)' }}>—</span>}
-                  </td>
-                  <td className="tabnum" style={{ padding: '6px 12px', color: 'var(--fg-2)' }}>
-                    {relTime(s.started_at)}
-                  </td>
-                  <td style={{ padding: '6px 8px', color: 'var(--fg-3)' }}>
-                    <IconChevRight size={13} />
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                    <td style={{ padding: '6px 12px' }}>
+                      <StatusBadge status={s.status} size="sm" />
+                    </td>
+                    <td style={{ padding: '6px 12px', maxWidth: 320 }}>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                        <span style={{ color: 'var(--fg-0)', fontFamily: 'var(--font-mono)' }}>
+                          {s.title}
+                        </span>
+                        {s.healing_count > 0 && (
+                          <span
+                            title={`${s.healing_count} healing events`}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                              fontSize: 10,
+                              padding: '1px 4px',
+                              borderRadius: 2,
+                              background: 'var(--heal-bg)',
+                              color: 'var(--heal)',
+                              border: '1px solid var(--heal)33',
+                            }}
+                          >
+                            <IconHeal size={9} /> {s.healing_count}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 10,
+                          color: 'var(--fg-3)',
+                          fontFamily: 'var(--font-mono)',
+                        }}
+                      >
+                        sess_{s.id.slice(5, 17)}
+                      </div>
+                    </td>
+                    <td style={{ padding: '6px 12px', color: 'var(--fg-1)' }}>
+                      {s.build_name ?? '—'}
+                    </td>
+                    <td style={{ padding: '6px 12px' }}>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <Platform os={s.device_platform} size={11} />
+                        <span style={{ color: 'var(--fg-0)' }}>{s.device_name}</span>
+                        <span style={{ color: 'var(--fg-3)' }}>·</span>
+                        <span style={{ color: 'var(--fg-2)' }}>{s.device_version}</span>
+                      </div>
+                    </td>
+                    <td className="tabnum" style={{ padding: '6px 12px', color: 'var(--fg-1)' }}>
+                      {formatDur(s.duration_ms)}
+                    </td>
+                    <td
+                      className="tabnum"
+                      style={{
+                        padding: '6px 12px',
+                        color: s.healing_count > 0 ? 'var(--heal)' : 'var(--fg-3)',
+                      }}
+                    >
+                      {s.healing_count || '—'}
+                    </td>
+                    <td style={{ padding: '6px 12px', color: 'var(--fail)', fontSize: 10.5 }}>
+                      {s.failure_category || <span style={{ color: 'var(--fg-3)' }}>—</span>}
+                    </td>
+                    <td className="tabnum" style={{ padding: '6px 12px', color: 'var(--fg-2)' }}>
+                      {relTime(s.started_at)}
+                    </td>
+                    <td style={{ padding: '6px 8px', color: 'var(--fg-3)' }}>
+                      <IconChevRight size={13} />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   );

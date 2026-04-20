@@ -11,7 +11,7 @@
     "node": ">=18.0.0"
   },
   "appium": {
-    "pluginName": "xenon",
+    "pluginName": "xenon-orchestrator",
     "mainClass": "XenonAppiumPlugin"
   },
   "scripts": {

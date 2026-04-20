@@ -6,6 +6,7 @@ export const NodeEvents = {
   SESSION_ENDED: 'node:session_ended',
   INSTALL_RESULT: 'node:install_result',
   LEARNING: 'node:learning',
+  VIDEO_RECORDED: 'node:video_recorded',
 } as const;
 
 export const HubEvents = {
@@ -95,6 +96,14 @@ export interface LearningPayload {
   selector: string;
   nodeName?: string;
   attributes: LearningAttribute[];
+}
+
+export interface VideoRecordedPayload {
+  sessionId: string;
+  /** Absolute path to the MP4 file on the Node host. */
+  path: string;
+  sizeBytes?: number;
+  durationMs?: number;
 }
 
 import { EventEmitter } from 'events';

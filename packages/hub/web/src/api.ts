@@ -409,6 +409,65 @@ export const fetchSessionCommandLog = (
     (r) => r.map(adaptSessionLog),
   );
 
+// ───────── Global sidebar counts ─────────
+// Polls every 5s. Endpoints that 4xx/5xx silently become null so the sidebar
+// stays stable; a single failed fetch never crashes the shell.
+export interface SidebarCounts {
+  sessions: number | null;
+  builds: number | null;
+  devices: number | null;
+  nodes: number | null;
+  reservations: number | null;
+  apps: number | null;
+  webhooks: number | null;
+}
+
+const EMPTY_COUNTS: SidebarCounts = {
+  sessions: null,
+  builds: null,
+  devices: null,
+  nodes: null,
+  reservations: null,
+  apps: null,
+  webhooks: null,
+};
+
+async function countOf<T>(fetcher: () => Promise<T[]>): Promise<number | null> {
+  try {
+    return (await fetcher()).length;
+  } catch {
+    return null;
+  }
+}
+
+export function useSidebarCounts(pollMs = POLL_INTERVAL_MS): SidebarCounts {
+  const [counts, setCounts] = useState<SidebarCounts>(EMPTY_COUNTS);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      const [sessions, builds, devices, nodes, reservations, apps, webhooks] = await Promise.all([
+        countOf(fetchSessions),
+        countOf(fetchBuilds),
+        countOf(fetchDevices),
+        countOf(fetchNodes),
+        countOf(fetchReservations),
+        countOf(fetchApps),
+        countOf(fetchWebhooks),
+      ]);
+      if (!cancelled) setCounts({ sessions, builds, devices, nodes, reservations, apps, webhooks });
+    };
+    load();
+    const t = pollMs > 0 ? setInterval(load, pollMs) : null;
+    return () => {
+      cancelled = true;
+      if (t) clearInterval(t);
+    };
+  }, [pollMs]);
+
+  return counts;
+}
+
 // ───────── Mutations ─────────
 export const reserveDevice = (
   udid: string,

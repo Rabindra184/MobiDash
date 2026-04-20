@@ -141,12 +141,14 @@ export class InspectorService {
       };
     }
 
-    // Generate locator suggestions
+    // Generate locator suggestions + actions
     const suggestedLocators = this.generateLocatorSuggestions(tagName, attrs, platform);
+    const type = attrs['class'] || attrs['type'] || tagName;
+    const suggestedActions = this.generateActions(type, attrs);
 
     return {
       name: tagName,
-      type: attrs['class'] || attrs['type'] || tagName,
+      type,
       text: attrs.text || attrs.label || attrs.name || undefined,
       label: attrs['content-desc'] || attrs.label || undefined,
       value: attrs.value || undefined,
@@ -155,72 +157,165 @@ export class InspectorService {
       rect,
       xpath,
       suggestedLocators,
-      suggestedActions: [],
+      suggestedActions,
       children,
       attributes: attrs,
     };
   }
 
-  private parseAndroidBounds(bounds: string): { x: number; y: number; width: number; height: number } {
+  /**
+   * Suggests driver actions based on widget type. Heuristics mirror the
+   * xenon reference plugin.
+   */
+  private generateActions(type: string, attrs: Record<string, any>): SuggestedAction[] {
+    const actions: SuggestedAction[] = [];
+    const t = String(type || '').toLowerCase();
+    const clickable =
+      t.includes('button') ||
+      t.includes('imageview') ||
+      t.includes('icon') ||
+      attrs.clickable === 'true' ||
+      attrs.clickable === true;
+    if (clickable) {
+      actions.push({
+        action: 'click',
+        snippet: 'await element.click();',
+        description: 'Performs a single tap interaction',
+      });
+    }
+    const inputish =
+      t.includes('edit') || t.includes('textfield') || t.includes('input') || t.includes('search');
+    if (inputish) {
+      actions.push({
+        action: 'sendKeys',
+        snippet: 'await element.sendKeys("value");',
+        description: 'Inputs text into the element',
+      });
+      actions.push({
+        action: 'clear',
+        snippet: 'await element.clear();',
+        description: 'Clears the text content',
+      });
+    }
+    return actions;
+  }
+
+  private parseAndroidBounds(bounds: string): {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } {
     const match = bounds.match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
     if (!match) return { x: 0, y: 0, width: 0, height: 0 };
     const [, x1, y1, x2, y2] = match.map(Number);
     return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
   }
 
+  /**
+   * Produces ranked locator strategies. Higher `score` = more stable/unique.
+   * Mirrors xenon reference: accessibility-id > resource-id > platform-native
+   * (predicate/class-chain/uiautomator) > xpath fallback.
+   */
   private generateLocatorSuggestions(
     tagName: string,
     attrs: Record<string, any>,
     platform: string,
   ): LocatorSuggestion[] {
-    const suggestions: LocatorSuggestion[] = [];
+    const s: LocatorSuggestion[] = [];
+    const tag = tagName.includes('.') ? (tagName.split('.').pop() as string) : tagName;
+    const contentDesc = attrs['content-desc'] ?? attrs.contentDescription ?? attrs.accessibilityId;
+    const iosName = attrs.name ?? attrs.label;
+    const resId = attrs['resource-id'] ?? attrs.resourceId ?? attrs.identifier;
+    const text = attrs.text ?? attrs.label;
 
-    if (platform === 'android') {
-      if (attrs['resource-id']) {
-        suggestions.push({
-          strategy: 'id',
-          value: attrs['resource-id'],
+    // 1. Accessibility ID — gold standard on both platforms.
+    const accId = platform === 'android' ? contentDesc : iosName;
+    if (accId) {
+      s.push({ strategy: 'accessibility id', value: String(accId), unique: true, score: 100 });
+    }
+
+    // 2. Resource / ID
+    if (resId) {
+      s.push({ strategy: 'id', value: String(resId), unique: true, score: 95 });
+    }
+
+    // 3. Platform-native performance strategies.
+    if (platform === 'ios') {
+      if (attrs.name || attrs.label) {
+        const lbl = attrs.label ?? attrs.name;
+        s.push({
+          strategy: '-ios predicate string',
+          value: `type == "${attrs.type ?? tag}" AND label == "${lbl}"`,
           unique: true,
           score: 90,
         });
       }
-      if (attrs['content-desc']) {
-        suggestions.push({
-          strategy: 'accessibility id',
-          value: attrs['content-desc'],
+      // Class chain — always available for an iOS element.
+      const chainTail = attrs.name
+        ? `name == "${attrs.name}"`
+        : attrs.label
+          ? `label == "${attrs.label}"`
+          : '';
+      if (chainTail) {
+        s.push({
+          strategy: '-ios class chain',
+          value: `**/${attrs.type ?? tag}[\`${chainTail}\`]`,
           unique: true,
           score: 85,
         });
       }
-      if (attrs.text) {
-        suggestions.push({
-          strategy: '-android uiautomator',
-          value: `new UiSelector().text("${attrs.text}")`,
-          unique: false,
-          score: 70,
-        });
-      }
     } else {
-      // iOS
-      if (attrs.name) {
-        suggestions.push({
-          strategy: 'accessibility id',
-          value: attrs.name,
+      if (resId) {
+        s.push({
+          strategy: '-android uiautomator',
+          value: `new UiSelector().resourceId("${resId}")`,
           unique: true,
-          score: 90,
+          score: 88,
         });
       }
-      if (attrs.label) {
-        suggestions.push({
-          strategy: '-ios predicate string',
-          value: `label == "${attrs.label}"`,
+      if (text) {
+        s.push({
+          strategy: '-android uiautomator',
+          value: `new UiSelector().text("${text}")`,
           unique: false,
-          score: 75,
+          score: 80,
         });
       }
     }
 
-    return suggestions;
+    // 4. XPath — always include at least one stable fallback.
+    if (resId) {
+      s.push({
+        strategy: 'xpath',
+        value: `//${tag}[@resource-id="${resId}"]`,
+        unique: true,
+        score: 70,
+      });
+    } else if (contentDesc) {
+      s.push({
+        strategy: 'xpath',
+        value: `//${tag}[@content-desc="${contentDesc}"]`,
+        unique: true,
+        score: 65,
+      });
+    } else if (text) {
+      s.push({
+        strategy: 'xpath',
+        value: `//${tag}[@text="${text}"]`,
+        unique: false,
+        score: 60,
+      });
+    }
+
+    // De-dupe: a given strategy+value pair is worth listing once.
+    const seen = new Set<string>();
+    return s.filter((entry) => {
+      const key = `${entry.strategy}|${entry.value}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   private emptyNode(name: string): InspectorNode {

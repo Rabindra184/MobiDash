@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Btn, Panel, Tag, Platform as PlatformBadge, IconReserve, IconPlus } from '../primitives';
 import { fetchReservations, reserveDevice, releaseReservation, useResource } from '../api';
 import type { Reservation } from '../types';
@@ -164,6 +164,15 @@ function ReserveDialog({ onClose, onReserved }: { onClose: () => void; onReserve
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  // Esc to close; avoid closing while a submit is in-flight.
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onClose]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();

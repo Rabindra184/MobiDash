@@ -5,26 +5,24 @@ import { useEffect, useState, Fragment } from 'react';
 import type { ComponentType, CSSProperties, ReactNode } from 'react';
 
 import {
-  IconHome,
-  IconSessions,
-  IconBuilds,
-  IconDevices,
-  IconNodes,
-  IconReserve,
-  IconApps,
-  IconWebhooks,
-  IconSettings,
-  IconSearch,
-  IconChevDown,
-  IconX,
-  IconRefresh,
-  IconCollapse,
-  IconExpand,
-  StatusDot,
-  Btn,
-  Input,
-  Toggle,
-} from './primitives';
+  LayoutDashboard,
+  Monitor,
+  Hammer,
+  Smartphone,
+  Server,
+  CalendarClock,
+  Box,
+  Webhook,
+  Settings as SettingsIcon,
+  ChevronsLeft,
+  Search,
+  RefreshCw,
+  SlidersHorizontal,
+  Code,
+  X,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import { StatusDot, Btn, Toggle } from './primitives';
 import { getApiKey, setApiKey } from './api';
 import { useRealtime } from './realtime';
 import type { Density, Theme, FleetState } from './types';
@@ -33,26 +31,26 @@ import type { Density, Theme, FleetState } from './types';
 interface IconComponentProps {
   size?: number;
   style?: CSSProperties;
+  className?: string;
 }
 
 export interface Route {
   key: string;
   label: string;
-  icon: ComponentType<IconComponentProps>;
-  count: number | null;
+  icon: LucideIcon | ComponentType<IconComponentProps>;
   group: string;
 }
 
 export const ROUTES: readonly Route[] = [
-  { key: 'overview', label: 'Overview', icon: IconHome, count: null, group: 'monitor' },
-  { key: 'sessions', label: 'Sessions', icon: IconSessions, count: 68, group: 'monitor' },
-  { key: 'builds', label: 'Builds', icon: IconBuilds, count: 10, group: 'monitor' },
-  { key: 'devices', label: 'Devices', icon: IconDevices, count: null, group: 'fleet' },
-  { key: 'nodes', label: 'Nodes', icon: IconNodes, count: 11, group: 'fleet' },
-  { key: 'reservations', label: 'Reservations', icon: IconReserve, count: 3, group: 'fleet' },
-  { key: 'apps', label: 'Apps', icon: IconApps, count: null, group: 'assets' },
-  { key: 'webhooks', label: 'Webhooks', icon: IconWebhooks, count: 4, group: 'assets' },
-  { key: 'settings', label: 'Settings', icon: IconSettings, count: null, group: 'assets' },
+  { key: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'monitor' },
+  { key: 'sessions', label: 'Sessions', icon: Monitor, group: 'monitor' },
+  { key: 'builds', label: 'Builds', icon: Hammer, group: 'monitor' },
+  { key: 'devices', label: 'Devices', icon: Smartphone, group: 'fleet' },
+  { key: 'nodes', label: 'Nodes', icon: Server, group: 'fleet' },
+  { key: 'reservations', label: 'Reservations', icon: CalendarClock, group: 'fleet' },
+  { key: 'apps', label: 'Apps', icon: Box, group: 'assets' },
+  { key: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'assets' },
+  { key: 'settings', label: 'Settings', icon: SettingsIcon, group: 'assets' },
 ];
 
 // =============== XENON LOGO ===============
@@ -61,28 +59,20 @@ export interface XenonMarkProps {
   size?: number;
 }
 
-export const XenonMark = ({ size = 20 }: XenonMarkProps) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <circle cx="12" cy="12" r="2.2" fill="var(--acc-500)" />
+export const XenonMark = ({ size = 16 }: XenonMarkProps) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <path
-      d="M4 4l6.2 6.2M19.8 19.8 13.6 13.6M4 20l6.2-6.2M19.8 4.2 13.6 10.4"
-      stroke="var(--acc-500)"
-      strokeWidth="1.8"
+      d="M2 2L8 8M8 8L14 14M8 8L14 2M8 8L2 14"
+      stroke="#34d399"
+      strokeWidth="2"
       strokeLinecap="round"
+      strokeLinejoin="round"
     />
-    <circle cx="4" cy="4" r="1.4" fill="var(--fg-0)" />
-    <circle cx="20" cy="20" r="1.4" fill="var(--fg-0)" />
-    <circle cx="4" cy="20" r="1.4" fill="var(--fg-0)" />
-    <circle cx="20" cy="4" r="1.4" fill="var(--fg-0)" />
-    <circle
-      cx="12"
-      cy="12"
-      r="5"
-      stroke="var(--acc-600)"
-      strokeOpacity="0.35"
-      strokeWidth="0.8"
-      strokeDasharray="1.5 1.5"
-    />
+    <circle cx="8" cy="8" r="2" fill="#34d399" fillOpacity="0.3" />
+    <circle cx="2" cy="2" r="1.5" fill="#34d399" fillOpacity="0.6" />
+    <circle cx="14" cy="2" r="1.5" fill="#34d399" fillOpacity="0.6" />
+    <circle cx="2" cy="14" r="1.5" fill="#34d399" fillOpacity="0.6" />
+    <circle cx="14" cy="14" r="1.5" fill="#34d399" fillOpacity="0.6" />
   </svg>
 );
 
@@ -93,194 +83,142 @@ export interface SidebarProps {
   collapsed: boolean;
   setCollapsed: (c: boolean) => void;
   fleetState: FleetState;
+  counts: Partial<Record<string, number | null>>;
 }
 
-export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, fleetState }: SidebarProps) => {
+export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: SidebarProps) => {
   const groups = [
     { key: 'monitor', label: 'Monitor' },
     { key: 'fleet', label: 'Fleet' },
     { key: 'assets', label: 'Config' },
   ];
-  const w = collapsed ? 54 : 212;
-  return (
-    <nav
-      style={{
-        width: w,
-        flex: 'none',
-        background: 'var(--bg-1)',
-        borderRight: '1px solid var(--line-1)',
-        display: 'flex',
-        flexDirection: 'column',
-        transition: 'width 0.16s ease',
-      }}
-    >
-      {/* Brand */}
-      <div
-        style={{
-          height: 48,
-          padding: '0 14px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          borderBottom: '1px solid var(--line-1)',
-        }}
-      >
-        <XenonMark size={20} />
-        {!collapsed && (
-          <div style={{ flex: 1, lineHeight: 1.1 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 600, letterSpacing: '0.04em' }}>XENON</div>
-            <div style={{ fontSize: 9.5, color: 'var(--fg-2)', letterSpacing: '0.12em' }}>
-              ORCHESTRATOR
-            </div>
-          </div>
-        )}
-        {!collapsed && (
-          <button
-            onClick={() => setCollapsed(true)}
-            style={{
-              color: 'var(--fg-3)',
-              padding: 4,
-              borderRadius: 3,
-            }}
-            title="Collapse (⌘\\)"
-          >
-            <IconCollapse />
-          </button>
-        )}
-      </div>
-
-      {collapsed && (
+  if (collapsed) {
+    return (
+      <aside className="w-14 flex-none bg-card border-r border-border-subtle flex flex-col z-20">
         <button
           onClick={() => setCollapsed(false)}
-          style={{
-            padding: '10px 0',
-            color: 'var(--fg-3)',
-          }}
-          title="Expand"
+          className="h-14 flex items-center justify-center border-b border-border-subtle text-text-muted hover:text-text-secondary"
+          aria-label="Expand sidebar"
         >
-          <IconExpand size={14} />
+          <XenonMark size={18} />
         </button>
-      )}
-
-      {/* Groups */}
-      <div className="scroll" style={{ flex: 1, overflowY: 'auto', padding: '8px 0' }}>
-        {groups.map((g) => (
-          <div key={g.key} style={{ marginBottom: 4 }}>
-            {!collapsed && (
-              <div
-                style={{
-                  padding: '6px 14px 2px',
-                  fontSize: 9.5,
-                  color: 'var(--fg-3)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '.12em',
-                }}
+        <nav className="flex-1 py-4 overflow-y-auto">
+          {ROUTES.map((r) => {
+            const Ic = r.icon as LucideIcon;
+            const active = r.key === route;
+            return (
+              <button
+                key={r.key}
+                onClick={() => setRoute(r.key)}
+                title={r.label}
+                className={`w-full py-2.5 flex items-center justify-center transition-colors duration-150 ${
+                  active
+                    ? 'text-emerald-400 bg-emerald-500/10 border-l-2 border-emerald-400'
+                    : 'text-text-muted hover:text-text-secondary hover:bg-hover'
+                }`}
               >
-                {g.label}
-              </div>
-            )}
-            {ROUTES.filter((r) => r.group === g.key).map((r) => {
-              const active = r.key === route;
-              const Ic = r.icon;
-              return (
-                <button
-                  key={r.key}
-                  onClick={() => setRoute(r.key)}
-                  title={collapsed ? r.label : ''}
-                  style={{
-                    width: '100%',
-                    padding: collapsed ? '8px 0' : '6px 14px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                    justifyContent: collapsed ? 'center' : 'flex-start',
-                    color: active ? 'var(--acc-400)' : 'var(--fg-1)',
-                    background: active
-                      ? 'linear-gradient(90deg, var(--acc-900)55, transparent)'
-                      : 'transparent',
-                    borderLeft: `2px solid ${active ? 'var(--acc-500)' : 'transparent'}`,
-                    fontSize: 12,
-                    position: 'relative',
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!active) e.currentTarget.style.background = 'var(--bg-3)';
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!active) e.currentTarget.style.background = 'transparent';
-                  }}
-                >
-                  <Ic size={13} />
-                  {!collapsed && <span style={{ flex: 1, textAlign: 'left' }}>{r.label}</span>}
-                  {!collapsed && r.count != null && (
-                    <span className="tabnum" style={{ fontSize: 10.5, color: 'var(--fg-3)' }}>
-                      {r.count}
-                    </span>
-                  )}
-                  {collapsed &&
-                    r.count != null &&
-                    r.key === 'sessions' &&
-                    fleetState !== 'healthy' && (
-                      <span
-                        style={{
-                          position: 'absolute',
-                          top: 4,
-                          right: 6,
-                          width: 6,
-                          height: 6,
-                          borderRadius: 999,
-                          background: 'var(--fail)',
-                        }}
-                      />
-                    )}
-                </button>
-              );
-            })}
+                <Ic size={16} />
+              </button>
+            );
+          })}
+        </nav>
+        <SidebarFooter collapsed />
+      </aside>
+    );
+  }
+  return (
+    <aside className="w-[240px] flex-none bg-card border-r border-border-subtle flex flex-col z-20">
+      <div className="flex items-center justify-between px-5 h-14 border-b border-border-subtle">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
+            <XenonMark size={16} />
           </div>
-        ))}
+          <div>
+            <div className="text-sm font-semibold text-text-primary leading-tight tracking-wide">
+              XENON
+            </div>
+            <div className="text-[10px] text-text-muted tracking-[0.15em] uppercase mt-0.5">
+              Orchestrator
+            </div>
+          </div>
+        </div>
+        <button
+          onClick={() => setCollapsed(true)}
+          className="p-1.5 rounded-md hover:bg-hover transition-colors duration-150 text-text-muted"
+          aria-label="Collapse sidebar"
+        >
+          <ChevronsLeft size={16} />
+        </button>
       </div>
 
-      {/* Footer: region selector + status */}
-      {!collapsed ? (
-        <div
-          style={{
-            padding: 10,
-            borderTop: '1px solid var(--line-1)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11 }}>
-            <StatusDot color="var(--ok)" pulse size={6} />
-            <span style={{ color: 'var(--fg-1)' }}>Hub healthy</span>
-            <span style={{ marginLeft: 'auto', color: 'var(--fg-3)' }}>v2.4.11</span>
+      <nav className="flex-1 py-4 px-3 space-y-6 overflow-y-auto">
+        {groups.map((g) => (
+          <div key={g.key}>
+            <div className="px-2 mb-2 text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted">
+              {g.label}
+            </div>
+            <div className="space-y-0.5">
+              {ROUTES.filter((r) => r.group === g.key).map((r) => {
+                const Ic = r.icon as LucideIcon;
+                const active = r.key === route;
+                const n = counts[r.key];
+                const showCount = typeof n === 'number' && n > 0;
+                return (
+                  <button
+                    key={r.key}
+                    onClick={() => setRoute(r.key)}
+                    className={`w-full flex items-center gap-2.5 py-[7px] rounded-lg text-[13px] transition-all duration-150 group ${
+                      active
+                        ? 'bg-emerald-500/10 text-emerald-400 border-l-2 border-emerald-400 pl-2 pr-2.5'
+                        : 'text-text-secondary hover:text-text-primary hover:bg-hover px-2.5'
+                    }`}
+                  >
+                    <Ic
+                      size={16}
+                      className={
+                        active
+                          ? 'text-emerald-400'
+                          : 'text-text-muted group-hover:text-text-secondary'
+                      }
+                    />
+                    <span className="font-medium">{r.label}</span>
+                    {showCount && (
+                      <span className="ml-auto text-[11px] text-text-muted bg-hover rounded-md px-1.5 py-0.5 font-medium tabnum">
+                        {n}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div
-            style={{
-              padding: '6px 8px',
-              background: 'var(--bg-2-solid)',
-              border: '1px solid var(--line-1)',
-              borderRadius: 4,
-              fontSize: 10.5,
-              color: 'var(--fg-2)',
-              display: 'flex',
-              gap: 6,
-              alignItems: 'center',
-            }}
-          >
-            <span style={{ color: 'var(--fg-3)' }}>region</span>
-            <span style={{ color: 'var(--fg-1)' }}>us-west · sfo</span>
-            <IconChevDown size={11} style={{ marginLeft: 'auto', color: 'var(--fg-3)' }} />
-          </div>
-        </div>
-      ) : (
+        ))}
+      </nav>
+      <SidebarFooter collapsed={false} />
+    </aside>
+  );
+};
+
+const SidebarFooter = ({ collapsed }: { collapsed: boolean }) => {
+  const { connected } = useRealtime();
+  if (collapsed) {
+    return (
+      <div className="py-3 border-t border-border-subtle flex justify-center">
         <div
-          style={{ padding: '10px 0', borderTop: '1px solid var(--line-1)', textAlign: 'center' }}
-        >
-          <StatusDot color="var(--ok)" pulse size={6} />
-        </div>
-      )}
-    </nav>
+          className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-400 animate-pulse-dot' : 'bg-red-400'}`}
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="px-5 py-3.5 border-t border-border-subtle flex items-center gap-2">
+      <div
+        className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-400 animate-pulse-dot' : 'bg-red-400'}`}
+      />
+      <span className="text-xs text-text-secondary font-medium">
+        {connected ? 'Hub connected' : 'Hub offline'}
+      </span>
+    </div>
   );
 };
 
@@ -291,6 +229,10 @@ export interface TopbarProps {
   right?: ReactNode;
   onOpenTweaks: () => void;
   tweaksAvailable: boolean;
+  onBreadcrumb?: (index: number) => void;
+  onOpenPalette?: () => void;
+  active?: number;
+  queue?: number;
 }
 
 export const Topbar = ({
@@ -299,100 +241,117 @@ export const Topbar = ({
   right,
   onOpenTweaks,
   tweaksAvailable,
+  onBreadcrumb,
+  onOpenPalette,
+  active,
+  queue,
 }: TopbarProps) => {
   const { connected } = useRealtime();
   return (
-    <header
-      style={{
-        height: 48,
-        flex: 'none',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 12,
-        padding: '0 16px',
-        background: 'var(--bg-0)',
-        borderBottom: '1px solid var(--line-1)',
-      }}
-    >
-      {/* Breadcrumb */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+    <header className="h-14 flex-none border-b border-border-subtle flex items-center justify-between px-6 bg-card/60 backdrop-blur-sm sticky top-0 z-10">
+      <div className="flex items-center gap-2 text-sm min-w-0">
         {breadcrumbs ? (
-          breadcrumbs.map((c, i) => (
-            <Fragment key={i}>
-              {i > 0 && <span style={{ color: 'var(--fg-3)' }}>/</span>}
-              <span
-                style={{
-                  fontSize: 12.5,
-                  color: i === breadcrumbs.length - 1 ? 'var(--fg-0)' : 'var(--fg-2)',
-                  fontWeight: i === breadcrumbs.length - 1 ? 500 : 400,
-                }}
-              >
-                {c}
-              </span>
-            </Fragment>
-          ))
+          breadcrumbs.map((c, i) => {
+            const last = i === breadcrumbs.length - 1;
+            const linkable = !last && !!onBreadcrumb && i > 0;
+            return (
+              <Fragment key={i}>
+                {i > 0 && <span className="text-text-muted">/</span>}
+                {linkable ? (
+                  <button
+                    onClick={() => onBreadcrumb!(i)}
+                    className="text-text-muted hover:text-text-secondary font-medium transition-colors"
+                  >
+                    {c}
+                  </button>
+                ) : (
+                  <span
+                    className={
+                      last ? 'text-text-primary font-medium' : 'text-text-muted font-medium'
+                    }
+                  >
+                    {c}
+                  </span>
+                )}
+              </Fragment>
+            );
+          })
         ) : (
-          <span style={{ fontSize: 13, fontWeight: 500 }}>{title}</span>
+          <span className="text-text-primary font-medium">{title}</span>
         )}
       </div>
 
-      {/* Command palette */}
-      <div style={{ flex: 1, display: 'flex', justifyContent: 'center' }}>
-        <Input
-          placeholder="Search sessions, devices, builds…"
-          icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
-          kbd="⌘K"
-          style={{ width: 380 }}
-        />
+      <div className="flex-1 max-w-md mx-8">
+        <button
+          onClick={onOpenPalette}
+          aria-label="Open command palette"
+          className="relative w-full h-9 flex items-center pl-9 pr-14 bg-elevated border border-border-subtle rounded-lg text-left text-sm text-text-muted hover:text-text-secondary transition-colors focus:outline-none focus:border-emerald-500/30 focus:ring-1 focus:ring-emerald-500/20"
+        >
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+          <span>Jump to anywhere…</span>
+          <kbd className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-text-muted bg-hover border border-border-subtle rounded px-1.5 py-0.5 font-medium">
+            ⌘K
+          </kbd>
+        </button>
       </div>
 
-      {/* Right: live stats + actions */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-        <MiniStat label="active" value={<LiveCounter base={42} />} color="var(--run)" />
-        <MiniStat label="queue" value={<LiveCounter base={7} />} color="var(--warn)" />
-        <div
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            fontSize: 10,
-            letterSpacing: '.1em',
-            color: connected ? 'var(--ok)' : 'var(--fail)',
-          }}
-          title={connected ? 'Socket connected' : 'Socket disconnected'}
-        >
-          <StatusDot color={connected ? 'var(--ok)' : 'var(--fail)'} pulse={connected} size={6} />
-          {connected ? 'LIVE' : 'OFFLINE'}
+      <div className="flex items-center gap-3">
+        <div className="flex items-center gap-4 mr-2">
+          <StatusPill label="Active" value={String(active ?? 0)} />
+          <StatusPill label="Queue" value={String(queue ?? 0)} />
+          <div className="flex items-center gap-1.5 text-xs">
+            <div
+              className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-400 animate-pulse-dot' : 'bg-red-400'}`}
+            />
+            <span
+              className={`font-semibold tracking-wide ${connected ? 'text-emerald-400' : 'text-red-400'}`}
+            >
+              {connected ? 'LIVE' : 'OFFLINE'}
+            </span>
+          </div>
         </div>
-        <div style={{ width: 1, height: 22, background: 'var(--line-1)' }} />
-        <Btn variant="ghost" size="sm" icon={<IconRefresh size={12} />} title="Refresh" />
-        {tweaksAvailable && (
-          <Btn variant="outline" size="sm" icon={<IconSettings size={12} />} onClick={onOpenTweaks}>
-            Tweaks
-          </Btn>
-        )}
-        <div
-          style={{
-            width: 26,
-            height: 26,
-            borderRadius: 4,
-            background: 'var(--bg-3)',
-            border: '1px solid var(--line-2)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: 10,
-            color: 'var(--acc-400)',
-            fontWeight: 600,
-          }}
-        >
-          API
+        <div className="w-px h-5 bg-border-subtle" />
+        <div className="flex items-center gap-1">
+          <button
+            aria-label="Refresh"
+            className="p-2 rounded-lg hover:bg-hover transition-colors text-text-muted hover:text-text-secondary"
+          >
+            <RefreshCw size={15} />
+          </button>
+          {tweaksAvailable && (
+            <button
+              onClick={onOpenTweaks}
+              className="px-3 py-1.5 rounded-lg hover:bg-hover transition-colors text-text-secondary text-xs font-medium flex items-center gap-1.5"
+            >
+              <SlidersHorizontal size={13} />
+              Tweaks
+            </button>
+          )}
+          <button className="px-3 py-1.5 rounded-lg bg-elevated border border-border-subtle hover:bg-hover transition-colors text-text-secondary text-xs font-medium flex items-center gap-1.5">
+            <Code size={13} />
+            API
+          </button>
         </div>
         {right}
       </div>
     </header>
   );
 };
+
+function StatusPill({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center gap-1.5 text-xs">
+      <span className="text-text-muted font-medium uppercase tracking-wide">{label}</span>
+      <span
+        className="text-text-primary font-semibold bg-elevated rounded-md px-1.5 py-0.5 min-w-[20px] text-center tabnum"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {value}
+      </span>
+    </div>
+  );
+}
 
 interface MiniStatProps {
   label: string;
@@ -412,7 +371,13 @@ const MiniStat = ({ label, value, color }: MiniStatProps) => (
     >
       {label}
     </span>
-    <span className="tabnum" style={{ fontSize: 12.5, color, fontWeight: 500 }}>
+    <span
+      className="tabnum"
+      aria-live="polite"
+      aria-atomic="true"
+      aria-label={`${label}: ${value}`}
+      style={{ fontSize: 12.5, color, fontWeight: 500 }}
+    >
       {value}
     </span>
   </div>
@@ -490,7 +455,7 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
         >
           Tweaks
         </span>
-        <button onClick={onClose} style={{ color: 'var(--fg-2)' }}>
+        <button onClick={onClose} aria-label="Close tweaks panel" style={{ color: 'var(--fg-2)' }}>
           <IconX size={13} />
         </button>
       </div>

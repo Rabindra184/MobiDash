@@ -1,4 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import fs from 'fs';
+import path from 'path';
 
 /**
  * Dashboard REST router.
@@ -130,6 +132,60 @@ export function createDashboardRouter(prisma: any): Router {
     },
   );
 
+  // Debug logs (SYSTEM logType) — emitted by Hub + orchestrator subsystems.
+  router.get(
+    '/session/:sessionId/debug_log',
+    ensureSession,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const { sessionId } = req.params;
+        const logs = await prisma.log.findMany({
+          where: { sessionId, logType: 'SYSTEM' },
+          orderBy: { createdAt: 'asc' },
+        });
+        res.json(logs);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // Streams the session video recording (MP4). Currently reads the local file
+  // referenced by Session.videoRecording — assumes Hub + Node share the
+  // filesystem (single-host deployment). For multi-node this should instead
+  // control-proxy through to the node that holds the file.
+  router.get(
+    '/session/:sessionId/video',
+    ensureSession,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const { sessionId } = req.params;
+        const session = (req as any).session as { videoRecording?: string | null } | undefined;
+        const filepath = session?.videoRecording;
+        if (!filepath) {
+          return res
+            .status(404)
+            .json({ error: true, message: 'No video recorded for this session' });
+        }
+        // Reject anything that doesn't look like a plain absolute file path.
+        if (filepath.startsWith('data:') || filepath.includes('..')) {
+          return res.status(400).json({ error: true, message: 'Invalid video path' });
+        }
+        if (!fs.existsSync(filepath)) {
+          return res.status(410).json({ error: true, message: 'Video file missing on disk' });
+        }
+        const filename = path.basename(filepath);
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+        const stream = fs.createReadStream(filepath);
+        stream.on('error', (err) => next(err));
+        return stream.pipe(res);
+      } catch (err) {
+        return next(err);
+      }
+    },
+  );
+
   // ---------------------------------------------------------------------------
   // Builds
   // ---------------------------------------------------------------------------
@@ -146,8 +202,12 @@ export function createDashboardRouter(prisma: any): Router {
 
       const enriched = builds.map((b: any) => {
         const sessions: Array<{ status: string }> = b.sessions || [];
-        const passedCount = sessions.filter((s) => s.status === 'success' || s.status === 'passed').length;
-        const failedCount = sessions.filter((s) => s.status === 'failed' || s.status === 'error').length;
+        const passedCount = sessions.filter(
+          (s) => s.status === 'success' || s.status === 'passed',
+        ).length;
+        const failedCount = sessions.filter(
+          (s) => s.status === 'failed' || s.status === 'error',
+        ).length;
         const runningCount = sessions.filter((s) => s.status === 'running').length;
         const { sessions: _omit, _count, ...rest } = b;
         return {
@@ -218,7 +278,8 @@ export function createDashboardRouter(prisma: any): Router {
       const byPlatform: Record<string, number> = {};
       for (const s of sessions) {
         if (s.status) byStatus[s.status] = (byStatus[s.status] || 0) + 1;
-        if (s.devicePlatform) byPlatform[s.devicePlatform] = (byPlatform[s.devicePlatform] || 0) + 1;
+        if (s.devicePlatform)
+          byPlatform[s.devicePlatform] = (byPlatform[s.devicePlatform] || 0) + 1;
       }
 
       res.json({ total, byStatus, byPlatform });

@@ -42,7 +42,19 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   const devRoot = path.resolve(__dirname, '..', 'web');
   const webRoot = fs.existsSync(path.join(distRoot, 'index.html')) ? distRoot : devRoot;
   log.info(`Dashboard serving from ${webRoot}`);
-  app.use('/xenon', express.static(webRoot, { index: 'index.html', fallthrough: true }));
+  // Always revalidate index.html so a rebuild immediately evicts the stale
+  // HTML pointing at old asset hashes (otherwise browsers hold the cached
+  // body under Last-Modified + ETag 304s even with max-age=0).
+  app.use('/xenon', (req, res, next) => {
+    if (req.path === '/' || req.path === '' || req.path === '/index.html') {
+      res.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
+    }
+    next();
+  });
+  app.use(
+    '/xenon',
+    express.static(webRoot, { index: 'index.html', fallthrough: true, etag: false }),
+  );
   // Redirect bare /xenon to /xenon/ so relative asset paths resolve.
   app.get('/xenon', (_req, res) => res.redirect('/xenon/'));
 
@@ -119,6 +131,25 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         });
       },
     );
+
+    // Node-originated video: persist path on Session.videoRecording.
+    socket.on(NodeEvents.VIDEO_RECORDED, async (payload: any) => {
+      if (!payload?.sessionId || !payload?.path) return;
+      try {
+        const { getDbClient } = await import('@xenon/core');
+        const prisma: any = getDbClient();
+        await prisma.session.update({
+          where: { id: String(payload.sessionId) },
+          data: { videoRecording: String(payload.path) },
+        });
+        log.info(
+          `Video recorded for session ${payload.sessionId}: ${payload.path} (${payload.sizeBytes ?? '?'} bytes)`,
+        );
+      } catch (err: any) {
+        // Session may not be persisted (manual_ prefix or never tracked); log + move on.
+        log.warn(`Video path persist failed for ${payload.sessionId}: ${err.message}`);
+      }
+    });
 
     // Node-originated learning: persist etalon signatures centrally so other Nodes benefit.
     socket.on(NodeEvents.LEARNING, async (payload: any) => {

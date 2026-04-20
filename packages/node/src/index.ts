@@ -35,6 +35,7 @@ import { AndroidStreamService as AndroidStream } from './stream/AndroidStreamSer
 import { IOSStreamService as IOSStream } from './stream/IOSStreamService';
 import { CommandInterceptor } from './session/CommandInterceptor';
 import { OmniVisionService as OmniVision } from './vision/OmniVisionService';
+import { VisionAssertionService } from './vision/VisionAssertionService';
 
 const log = createLogger('XenonNode');
 
@@ -68,7 +69,15 @@ async function main(): Promise<void> {
     new LlmHealingProvider(aiService),
   );
 
-  const aiCommandService = new AICommandService({ orchestrator });
+  const omniVisionService = new OmniVision({ aiService });
+  const visionAssertion = new VisionAssertionService({ aiService });
+  const aiCommandService = new AICommandService({
+    orchestrator,
+    omniVisionService,
+    visionAssertionService: visionAssertion,
+  });
+  // Expose AI dispatcher to the Appium plugin so newMethodMap endpoints work.
+  XenonAppiumPlugin.setAICommandService(aiCommandService);
   const sessionManager = new LocalSessionManager({
     orchestrator,
     streamManager,
@@ -188,10 +197,31 @@ async function main(): Promise<void> {
       deviceLogService.startCapture(payload.deviceUdid, platform);
     });
 
-    hubClient.on(HubEvents.RELEASE, (payload: ReleasePayload) => {
+    hubClient.on(HubEvents.RELEASE, async (payload: ReleasePayload) => {
       log.info(`Received RELEASE for session ${payload.sessionId}`);
       sessionManager.endSession(payload.sessionId);
-      videoPipeline.stopRecording(payload.sessionId);
+      try {
+        const videoPath = await videoPipeline.stopRecording(payload.sessionId);
+        if (videoPath) {
+          let sizeBytes: number | undefined;
+          try {
+            const fs = await import('fs');
+            sizeBytes = fs.statSync(videoPath).size;
+          } catch {
+            /* file may not exist if ffmpeg bailed */
+          }
+          hubClient!.send(NodeEvents.VIDEO_RECORDED, {
+            sessionId: payload.sessionId,
+            path: videoPath,
+            sizeBytes,
+          });
+          log.info(
+            `Emitted VIDEO_RECORDED for ${payload.sessionId}: ${videoPath} (${sizeBytes ?? '?'} bytes)`,
+          );
+        }
+      } catch (err: any) {
+        log.warn(`Video recording finalise failed: ${err.message}`);
+      }
     });
 
     // App install handler — Hub forwards install commands via hub:install_app
@@ -228,7 +258,6 @@ async function main(): Promise<void> {
   deviceWatcher.start(10_000);
 
   // CommandInterceptor — bind to XenonAppiumPlugin so Appium routes driver commands through us.
-  const omniVisionService = new OmniVision();
   const commandInterceptor = new CommandInterceptor({
     orchestrator: healingAdapter,
     aiCommandService,
@@ -246,6 +275,8 @@ async function main(): Promise<void> {
       port: config.appiumPort,
       processRegistry,
       readyTimeoutMs: parseInt(process.env.XENON_APPIUM_READY_TIMEOUT_MS ?? '30000', 10),
+      // Load the Xenon Orchestrator plugin so its newMethodMap custom endpoints are exposed.
+      extraArgs: ['--use-plugins', 'xenon-orchestrator'],
     });
     try {
       await appiumServer.start();
@@ -322,10 +353,24 @@ function buildAiService(): AiService {
   });
 }
 
-main().catch((err) => {
-  console.error('Node startup failed:', err);
-  process.exit(1);
-});
+// Only auto-run when invoked directly as a CLI (`node dist/index.js` or the
+// `xenon-node` bin). When `@xenon/node` is required by Appium as a plugin
+// manifest, we must not spawn a second full Node agent.
+const isCliEntry = (() => {
+  try {
+    const entry = require.main?.filename;
+    return entry === __filename;
+  } catch {
+    return false;
+  }
+})();
+
+if (isCliEntry) {
+  main().catch((err) => {
+    console.error('Node startup failed:', err);
+    process.exit(1);
+  });
+}
 
 // ── Exported helper for embedding ControlRouter in an external Express app ──
 import type { Application } from 'express';
@@ -365,6 +410,19 @@ export { AndroidStreamService } from './stream/AndroidStreamService';
 export { IOSStreamService } from './stream/IOSStreamService';
 export { UniversalMjpegProxy } from './stream/UniversalMjpegProxy';
 export { WDAClient } from './wda/WDAClient';
+export { WdaBackedIosManager } from './device/WdaBackedIosManager';
+export { AndroidAppProfiler } from './profiling/AndroidAppProfiler';
+export type { ProfilingData as AndroidProfilingData } from './profiling/AndroidAppProfiler';
+export { NetworkConditioningService } from './services/NetworkConditioningService';
+export type {
+  NetworkProfile,
+  NetworkCondition,
+  ConditioningTarget,
+} from './services/NetworkConditioningService';
+export { ResourceIsolationService } from './services/ResourceIsolationService';
+export type { IsolationProfile } from './services/ResourceIsolationService';
+export { IosTracker } from './device/IosTracker';
+export { ChromeDriverManager } from './device/ChromeDriverManager';
 export { OmniVisionService } from './vision/OmniVisionService';
 export { InspectorService } from './inspector/InspectorService';
 export { createControlRouter } from './control/ControlRouter';
