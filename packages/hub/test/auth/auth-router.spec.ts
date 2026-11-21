@@ -133,6 +133,8 @@ describe('login route and proxy trust', function () {
         calls++;
         return hash;
       });
+      // Started at build (in a microtask), before any request arrives.
+      await new Promise((r) => setImmediate(r));
       expect(calls).to.equal(1);
     });
 
@@ -152,6 +154,21 @@ describe('login route and proxy trust', function () {
       }
       // A failed attempt is not cached: each later need tries again.
       expect(calls).to.equal(3);
+    });
+
+    it('copes with a factory that throws synchronously', async () => {
+      let calls = 0;
+      const a = routerWith((() => {
+        calls++;
+        throw new Error('sync failure');
+      }) as any);
+      await new Promise((r) => setImmediate(r));
+      const res = await request(a)
+        .post('/auth/login')
+        .send({ email: 'nobody@example.com', password: 'whatever it is' });
+      expect(res.status).to.equal(401);
+      expect(res.body).to.deep.equal({ error: 'Invalid email or password' });
+      expect(calls).to.equal(2);
     });
   });
 });

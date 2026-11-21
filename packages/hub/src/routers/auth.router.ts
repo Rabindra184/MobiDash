@@ -91,11 +91,14 @@ const FALLBACK_DUMMY_HASH =
 function dummyHashSource(build: () => Promise<string>): () => Promise<string> {
   let pending: Promise<string> | null = null;
   const get = (): Promise<string> => {
-    pending ??= build().catch((err: Error) => {
-      pending = null;
-      log.warn(`Could not build the sign-in dummy hash: ${err?.message}`);
-      return FALLBACK_DUMMY_HASH;
-    });
+    // Promise.resolve().then: a factory that throws synchronously is a failed build too.
+    pending ??= Promise.resolve()
+      .then(build)
+      .catch((err: Error) => {
+        pending = null;
+        log.warn(`Could not build the sign-in dummy hash: ${err?.message}`);
+        return FALLBACK_DUMMY_HASH;
+      });
     return pending;
   };
   void get();

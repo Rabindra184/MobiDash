@@ -25,7 +25,10 @@ interface Entry {
  *
  * At most `maxEntries` emails and addresses are tracked. Entries sit in the Map in order of last
  * failure; a new one evicts the least recently failed entry that is not blocked. A blocked entry
- * is never evicted: when every tracked entry is blocked, the new failure is not tracked.
+ * is never evicted. When every tracked entry is blocked, failures of untracked keys are counted in
+ * one shared overflow entry (escalating like an address), which `check` and `begin` consult for
+ * any key without an entry of its own: untracked keys are throttled together instead of not at
+ * all, and a key that never failed is only affected once overflow failures have piled up.
  */
 export class LoginRateLimiter {
   private readonly now: () => number;
@@ -34,6 +37,10 @@ export class LoginRateLimiter {
   private readonly inFlight = new Map<string, number>();
   private lastSweep: number;
   private readonly maxEntries: number;
+  /** Failures of keys that could not be tracked because the map was full of blocked entries. */
+  private overflow: Entry | null = null;
+  /** The map was found full of blocked entries; no rescan before this time (earliest unblock). */
+  private saturatedUntil = 0;
 
   constructor(opts: { now?: () => number; maxEntries?: number } = {}) {
     this.now = opts.now ?? Date.now;
@@ -83,8 +90,10 @@ export class LoginRateLimiter {
   recordFailure(email: string, ip: string): void {
     const now = this.now();
     this.sweep(now);
-    this.fail(emailKey(email), EMAIL_LIMIT, now);
-    this.fail(ipKey(ip), IP_LIMIT, now);
+    const trackedEmail = this.fail(emailKey(email), EMAIL_LIMIT, now);
+    const trackedIp = this.fail(ipKey(ip), IP_LIMIT, now);
+    // One attempt counts once in the overflow, however many of its keys went untracked.
+    if (!trackedEmail || !trackedIp) this.failOverflow(now);
   }
 
   /** Clears the email's count. The address keeps its count, so one known password cannot reset it. */
@@ -107,27 +116,33 @@ export class LoginRateLimiter {
     return (this.inFlight.get(key) ?? 0) < Math.max(1, limit - failures);
   }
 
+  /** A key's own block; a key with no live entry of its own is judged by the overflow entry. */
   private blockedUntil(key: string, now: number): number {
-    const e = this.entries.get(key);
+    const own = this.entries.get(key);
+    const e = own && !expired(own, now) ? own : this.overflow;
     return e && e.blockedUntil > now ? e.blockedUntil : 0;
   }
 
-  private fail(key: string, limit: number, now: number): void {
+  /** Counts a failure against `key`; false when the key could not be tracked (map saturated). */
+  private fail(key: string, limit: number, now: number): boolean {
     let e = this.entries.get(key);
     if (e && expired(e, now)) e = undefined;
     if (!e) {
-      if (!this.entries.has(key) && !this.makeRoom(now)) return;
+      if (!this.entries.has(key) && !this.makeRoom(now)) return false;
       e = { failures: 0, lastFailureAt: now, blockedUntil: 0 };
     }
-    e.failures++;
-    e.lastFailureAt = now;
-    if (e.failures >= limit) {
-      const doublings = Math.min(e.failures - limit, 30);
-      e.blockedUntil = now + Math.min(BASE_DELAY_MS * 2 ** doublings, MAX_DELAY_MS);
-    }
+    escalate(e, limit, now);
     // Re-inserting keeps the Map ordered by last failure, oldest first.
     this.entries.delete(key);
     this.entries.set(key, e);
+    return true;
+  }
+
+  private failOverflow(now: number): void {
+    if (!this.overflow || expired(this.overflow, now)) {
+      this.overflow = { failures: 0, lastFailureAt: now, blockedUntil: 0 };
+    }
+    escalate(this.overflow, IP_LIMIT, now);
   }
 
   /**
@@ -136,15 +151,25 @@ export class LoginRateLimiter {
    * cycle: amortised O(1). False when every entry is blocked.
    */
   private makeRoom(now: number): boolean {
+    if (this.entries.size < this.maxEntries) return true;
+    // Found full of blocked entries earlier: none can be evicted before the earliest unblocks.
+    if (now < this.saturatedUntil) return false;
     let budget = this.entries.size;
+    let earliestUnblock = Infinity;
     while (this.entries.size >= this.maxEntries) {
-      if (budget-- <= 0) return false;
+      if (budget-- <= 0) {
+        this.saturatedUntil = earliestUnblock;
+        return false;
+      }
       const oldest = this.entries.keys().next();
       if (oldest.done) return true;
       const key = oldest.value;
       const e = this.entries.get(key)!;
       this.entries.delete(key);
-      if (e.blockedUntil > now) this.entries.set(key, e);
+      if (e.blockedUntil > now) {
+        this.entries.set(key, e);
+        earliestUnblock = Math.min(earliestUnblock, e.blockedUntil);
+      }
     }
     return true;
   }
@@ -155,6 +180,17 @@ export class LoginRateLimiter {
     for (const [key, e] of this.entries) {
       if (expired(e, now)) this.entries.delete(key);
     }
+    if (this.overflow && expired(this.overflow, now)) this.overflow = null;
+  }
+}
+
+/** One more failure; from the `limit`th on, blocks for a delay doubling from 1 s up to 15 min. */
+function escalate(e: Entry, limit: number, now: number): void {
+  e.failures++;
+  e.lastFailureAt = now;
+  if (e.failures >= limit) {
+    const doublings = Math.min(e.failures - limit, 30);
+    e.blockedUntil = now + Math.min(BASE_DELAY_MS * 2 ** doublings, MAX_DELAY_MS);
   }
 }
 

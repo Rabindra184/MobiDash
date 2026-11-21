@@ -139,6 +139,50 @@ describe('LoginRateLimiter', () => {
     expect(l.check('victim@example.com', '10.9.9.9').allowed).to.equal(false);
   });
 
+  describe('when the cap is full of blocked entries', () => {
+    /** maxEntries 4, filled by two emails and two addresses that are all blocked; the clock stands still. */
+    function saturated() {
+      const now = 1_000_000;
+      const l = new LoginRateLimiter({ now: () => now, maxEntries: 4 });
+      for (const k of [0, 1]) {
+        for (let i = 0; i < 20; i++) l.recordFailure(`victim${k}@example.com`, `10.0.0.${k}`);
+      }
+      expect(l.size()).to.equal(4);
+      for (const k of [0, 1]) {
+        expect(l.check(`victim${k}@example.com`, '10.9.9.9').allowed).to.equal(false);
+        expect(l.check('x@example.com', `10.0.0.${k}`).allowed).to.equal(false);
+      }
+      return l;
+    }
+
+    it('throttles untracked keys together through a shared overflow count', () => {
+      const l = saturated();
+      for (let i = 0; i < 20; i++) {
+        expect(l.check('target@example.com', '192.0.2.1').allowed, `attempt ${i + 1}`).to.equal(
+          true,
+        );
+        l.recordFailure('target@example.com', '192.0.2.1');
+        expect(l.size()).to.equal(4);
+      }
+      const blocked = l.check('target@example.com', '192.0.2.1');
+      expect(blocked.allowed).to.equal(false);
+      expect(blocked.retryAfterMs).to.equal(1_000);
+      expect(l.begin('target@example.com', '192.0.2.1').allowed).to.equal(false);
+      // A fresh attacker address is untracked too, so it shares the block.
+      expect(l.check('target@example.com', '198.51.100.9').allowed).to.equal(false);
+    });
+
+    it('admits a never-failed email until overflow failures have piled up', () => {
+      const l = saturated();
+      for (let i = 0; i < 19; i++) l.recordFailure(`spray${i}@example.com`, `192.0.2.${i}`);
+      expect(l.check('innocent@example.com', '203.0.113.5').allowed).to.equal(true);
+      l.recordFailure('spray19@example.com', '192.0.2.19');
+      expect(l.check('innocent@example.com', '203.0.113.5').allowed).to.equal(false);
+      // Tracked keys are judged by their own entries, not the overflow.
+      expect(l.check('victim0@example.com', '10.0.0.0').retryAfterMs).to.be.greaterThan(1_000);
+    });
+  });
+
   describe('attempts in flight (begin/end)', () => {
     it('admits only as many parallel attempts as failures remain before a block', () => {
       const { l } = limiter();
