@@ -1,22 +1,23 @@
 # AGENTS.md
 
-Instructions for anyone — human or AI agent — changing this repository. `CLAUDE.md` holds the
-detailed working notes (commands, gotchas, the legacy path); this file is the short contract.
+Instructions for anyone, human or AI agent, changing this repository. This is the single source of
+working notes; `CLAUDE.md` only imports it. Details of the legacy TypeScript path are in
+`docs/legacy-path.md`.
 
 ## What this repository is
 
 Xenon is a mobile device farm: a **Hub** (control plane, TypeScript) decides which device a user or
 test gets; **Nodes** (Rust agents on the machines the phones are plugged into) talk to the devices.
 Specifications live in `docs/spec/` (`feature-catalogue.md` is the master list of what Xenon must
-do, with status); decisions in `docs/adr/`. Read `docs/spec/constitution.md`
-before your first change.
+do, with status); decisions in `docs/adr/`. Read `docs/spec/constitution.md` before your first
+change.
 
 | Path                      | What it is                                                                                               |
 | ------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `packages/core`           | Shared TypeScript: Prisma schema and migrations, device state machine, protocol v1 types                 |
 | `packages/hub`            | Hub: REST, WebSocket gateways, leases, queue, stream relay, WebDriver endpoint, dashboard (`web/`)       |
 | `packages/node`           | Legacy TypeScript Node agent and the `xenon-orchestrator` Appium plugin                                  |
-| `crates/xenon-node`       | Rust Node agent (the device agent going forward)                                                         |
+| `crates/xenon-node`       | Rust Node agent (the device agent going forward); see its README                                         |
 | `crates/xenon-proto`      | Rust protocol v1 types                                                                                   |
 | `proto/node-v1`           | Protocol v1 JSON Schema and shared fixtures — the source of truth for Hub↔Node                           |
 | `native/ios-capture`      | macOS helper app that captures iPhone screens (CoreMediaIO)                                              |
@@ -26,6 +27,10 @@ before your first change.
 | `examples/xenon-tests`    | Xenon tests for the native runtime: `xenon-node run-test <file> --udid <udid>`                           |
 | `spikes/`                 | Throwaway experiments; never imported by product code                                                    |
 
+pnpm + Turborepo for TypeScript (build order `core` → `hub` + `node`); a Cargo workspace at the root
+for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a sibling checkout named
+`xenon`) is read-only reference material: port from it, never edit it.
+
 ## Before you change anything
 
 1. Find the spec for the area (`docs/spec/`) and the ADRs it cites. If your change contradicts a
@@ -33,38 +38,138 @@ before your first change.
 2. Device ownership, fencing, the device state machine and the Hub↔Node protocol are load-bearing.
    Changes there need tests that exercise a real Postgres (`*.pg.spec.ts`).
 
+## How the current system fits together
+
+- **Nodes** connect outbound to `/ws/nodes` (`packages/hub/src/node-gateway/NodeGateway.ts`), started
+  only when `XENON_NODE_TOKEN` is set; that token is the enrollment secret a Node exchanges for its
+  own credential. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`) are
+  further Node-opened channels.
+- **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
+  (`packages/core/src/device/`).
+- **Ownership** is a Postgres lease with a fencing token (`LeaseService`): kind `OWNERSHIP` for a
+  running session, `RESERVATION` for a reservation (`/xenon/api/reservation`), separate from each
+  other. A reserved device sits in `RESERVED`; only a session whose capabilities carry
+  `xenon:reservedBy` matching the owner can take it.
+- **Sessions**: `POST /xenon/api/v1/sessions` (`LeasedSessionService`). Every request is stored in
+  `session_requests` first (`SessionQueue`) and served by priority then arrival, so waiting
+  requests survive a Hub restart. Clients poll `GET /xenon/api/v1/sessions/:id` or pass `waitMs`.
+  `SessionHistory` records runs in the dashboard's `Session` table; end one as failed with
+  `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`.
+- **Maintenance**: `POST /xenon/api/devices/:udid/block` → `MAINTENANCE` (`DeviceAdminService`), 409
+  while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count
+  against the device.
+- **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
+  (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
+  only for the session holding the lease. Device list: `GET /xenon/api/v1/devices`.
+- **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes
+  macOS drop the capture device, ADR-0006); video from `native/ios-capture`; input from the input
+  runner (ADR-0007).
+- **WebDriver**: `/wd/hub` (`AutomationService`, `routers/webdriver.router.ts`) leases a device, the
+  Node starts Appium and tunnels traffic (ADR-0008). `/wd/hub` parses its own bodies (64 MB); the
+  global JSON parser skips it.
+- **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
+  `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
+  wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub.
+- **Legacy path**, kept working until `docs/spec/tasks.md` retires it, never extended: Socket.io
+  `/nodes`, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`, the `packages/node` agent.
+  See `docs/legacy-path.md`.
+
 ## How to work
 
 - **Protocol changes:** edit `proto/node-v1/protocol.schema.json`, run
   `pnpm --filter @xenon/core proto:gen`, update the Rust types in `crates/xenon-proto`, add a
-  fixture to `proto/node-v1/fixtures/`. Never edit `v1.generated.ts` by hand. New message types and
-  fields must be optional or versioned (`docs/spec/node-protocol.md`).
+  fixture to `proto/node-v1/fixtures/`. Never edit `v1.generated.ts` by hand (a core test fails if
+  it is stale). New message types and fields must be optional or versioned
+  (`docs/spec/node-protocol.md`).
 - **Schema changes:** edit `packages/core/prisma/schema.prisma`, add a migration under
-  `packages/core/prisma/migrations/`, and check drift is empty (command in `CLAUDE.md`).
-- **Device lifecycle changes:** go through `DeviceStateMachine` (`packages/core/src/device/`). Never
-  write `lifecycle_state` without a transition from it.
+  `packages/core/prisma/migrations/`, and check drift is empty (command below).
+- **Device lifecycle changes:** go through `DeviceStateMachine`. Never write `lifecycle_state`
+  without a transition from it.
 - **Ownership:** only `LeaseService` creates, renews or ends leases. Nothing else decides who owns a
   device.
-- Keep the legacy path (Socket.io `/nodes`, `DeviceAllocator`, `packages/node` agent) working until
-  `docs/spec/tasks.md` retires it; do not extend it.
+- Exercise the Hub without a real agent through `packages/hub/test/support/FakeNode.ts`.
+
+## Commands
+
+Run from the repository root.
+
+```bash
+pnpm install
+pnpm build                      # turbo build, all packages
+pnpm test                       # turbo test (never cached)
+pnpm lint                       # ESLint 9 flat config (src only; test files are not linted)
+pnpm --filter @xenon/hub test   # one package
+pnpm --filter @xenon/hub exec mocha test/allocation/DeviceAllocator.spec.ts   # one file
+
+pnpm --filter @xenon/core exec prisma migrate dev
+pnpm --filter @xenon/core exec prisma generate
+SHADOW_DATABASE_URL=postgresql://... pnpm --filter @xenon/core run prisma:drift-check
+
+cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all --check
+cargo build --release -p xenon-node
+```
+
+Real-Postgres suites (`*.pg.spec.ts`) are skipped unless `XENON_TEST_DATABASE_URL` is set:
+
+```bash
+docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 postgres:16-alpine
+XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres pnpm --filter @xenon/hub test
+```
+
+Running things locally:
+
+- Hub: `node packages/hub/dist/index.js` (needs `DATABASE_URL`; set `XENON_NODE_TOKEN` to accept
+  Nodes).
+- Rust Node: `XENON_HUB_URL=http://localhost:4723 XENON_ENROLLMENT_TOKEN=... ./target/release/xenon-node`
+  (environment documented in `crates/xenon-node/src/main.rs` and its README).
+- Dashboard dev loop: `pnpm --filter @xenon/hub dev:web` (Vite on 5173, proxying `/xenon/api` and
+  `/socket.io` to 4723).
+- Docker: `docker/docker-compose.yml` (single machine), `docker/docker-compose.multi.yml` (Hub plus
+  Nodes), `bash docker/smoke-test.sh`. `docker/hub-entrypoint.sh` runs `prisma migrate deploy` first.
 
 ## Checks before you say a change is done
 
 ```bash
 pnpm lint
 pnpm test                                   # what the pre-push hook runs
-cargo test && cargo clippy --all-targets    # Rust: the hook runs cargo test when cargo is installed
+cargo test && cargo clippy --all-targets    # the pre-push hook runs cargo test when cargo is installed
 ```
 
-Postgres suites are skipped unless you set `XENON_TEST_DATABASE_URL`; run them for any change to
-leases, queueing, the gateway, streams or automation (header of
-`packages/hub/test/integration/lease-service.pg.spec.ts`). Anything touching device I/O (scrcpy,
-capture, input runner, Appium) also needs a run on a real device; say so if you could not do one.
+Hooks: `pre-commit` runs lint-staged (ESLint + Prettier on staged TS, Prettier on JSON/MD/YAML);
+`pre-push` runs the full test suite, so expect it to take a while. CI additionally runs the
+Postgres suites, clippy with `-D warnings`, and the macOS native builds.
+
+Run the Postgres suites for any change to leases, queueing, the gateway, streams or automation.
+Anything touching device I/O (scrcpy, capture, input runner, agents, Appium) also needs a run on a
+real device; say so if you could not do one.
+
+## Gotchas
+
+- **Prisma provider is hardcoded `postgresql`**, though `HubConfig` defaults
+  `XENON_DB_PROVIDER=sqlite`. Postgres is the only supported database.
+- **`Device`'s primary key is `(udid, host)`**; the unique `id` column is what leases and v1 code
+  reference. The `Session` table stores device fields inline, with no foreign key. Never join on
+  `udid` alone.
+- **Lazy dynamic imports in `createHubServer`**: router wiring is wrapped in
+  `try { await import(...) } catch { log.warn(...) }` so a missing subsystem degrades instead of
+  crashing. Don't turn these into top-level imports without checking every transitive dependency.
+- **Tailwind content discovery** fails silently unless `packages/hub/web/postcss.config.js` resolves
+  the config by absolute path. Symptom: utilities like `bg-card` are missing.
+- **Dashboard caching**: the Hub serves `/xenon/` HTML with `Cache-Control: no-store` and no ETag;
+  otherwise browsers keep HTML pointing at bundle hashes that no longer exist.
+- **REST auth** accepts the `X-Xenon-API-Key` header or `?apiKey=` (for `<img>`/`<video>`, which
+  can't set headers). Reverse proxies should scrub query strings from logs.
+- **Appium plugin handlers** receive `(next, driver, ...payloadFields, sessionId)`: the session id
+  is last. More legacy plugin traps in `docs/legacy-path.md`.
+- **iOS App IDs**: the iOS agent and input runner share `dev.xenon.InputAgent` (free teams get ten
+  App IDs a week), so they take turns on a device.
+- `@typescript-eslint/no-explicit-any` is off on purpose (`any` at DI boundaries); don't re-enable it
+  without discussion.
 
 ## Conventions
 
-- TypeScript: Prettier (100 cols, single quotes, trailing commas), ESLint 9 flat config. Rust:
-  `cargo fmt`, clippy clean.
+- TypeScript: Prettier (100 cols, single quotes, semicolons, trailing commas, LF), ESLint 9 flat
+  config. Rust: `cargo fmt`, clippy clean.
 - Comments say why, not what. Tests describe behaviour in their names.
 - Secrets never go in logs, URLs you construct, commits or test fixtures. Node credentials are stored
   hashed on the Hub and mode 0600 on the Node.
