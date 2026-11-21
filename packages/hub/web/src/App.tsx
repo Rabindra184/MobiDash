@@ -19,7 +19,7 @@ import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
-import type { Session, Density, Theme, FleetState } from './types';
+import type { Session, Density, FleetState } from './types';
 
 type RouteKey =
   | 'overview'
@@ -37,7 +37,6 @@ type RouteKey =
 
 interface Tweaks {
   density: Density;
-  theme: Theme;
   fleetState: FleetState;
   sidebarCollapsed: boolean;
   live: boolean;
@@ -45,7 +44,6 @@ interface Tweaks {
 
 const TWEAK_DEFAULTS: Tweaks = {
   density: 'comfortable',
-  theme: 'dark',
   fleetState: 'healthy',
   sidebarCollapsed: false,
   live: true,
@@ -89,7 +87,10 @@ export function App() {
   const [tweaks, setTweaks] = useState<Tweaks>(() => {
     try {
       const saved = localStorage.getItem('xenon.tweaks');
-      return saved ? { ...TWEAK_DEFAULTS, ...JSON.parse(saved) } : TWEAK_DEFAULTS;
+      if (!saved) return TWEAK_DEFAULTS;
+      // Older builds stored a theme; the theme now follows the operating system.
+      const { theme: _theme, ...rest } = JSON.parse(saved);
+      return { ...TWEAK_DEFAULTS, ...rest };
     } catch {
       return TWEAK_DEFAULTS;
     }
@@ -166,7 +167,6 @@ export function App() {
 
   return (
     <div
-      data-theme={tweaks.theme}
       data-density={tweaks.density}
       className="h-screen w-full flex bg-base text-text-primary font-sans"
     >

@@ -32,7 +32,7 @@ import { StatusDot, Btn, Toggle } from './primitives';
 import { getApiKey, setApiKey } from './api';
 import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
-import type { Density, Theme, FleetState } from './types';
+import type { Density, FleetState } from './types';
 
 // =============== Route registry ===============
 interface IconComponentProps {
@@ -256,7 +256,7 @@ export const Topbar = ({
 }: TopbarProps) => {
   const { connected } = useRealtime();
   return (
-    <header className="h-14 flex-none border-b border-border-subtle flex items-center justify-between px-6 bg-card/60 backdrop-blur-sm sticky top-0 z-10">
+    <header className="h-14 flex-none border-b border-border-subtle flex items-center justify-between px-6 bg-canvas sticky top-0 z-10">
       <div className="flex items-center gap-2 text-sm min-w-0">
         {breadcrumbs ? (
           breadcrumbs.map((c, i) => {
@@ -414,7 +414,6 @@ export const LiveCounter = ({ base, range = 2, ms = 3200 }: LiveCounterProps) =>
 // =============== Tweaks Panel ===============
 export interface Tweaks {
   density: Density;
-  theme: Theme;
   fleetState: FleetState;
   sidebarCollapsed: boolean;
   live: boolean;
@@ -478,16 +477,6 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
               ['comfortable', 'Roomy'],
             ]}
             onChange={(v) => setState({ ...state, density: v })}
-          />
-        </TweakRow>
-        <TweakRow label="Theme">
-          <SegGroup<Theme>
-            value={state.theme}
-            options={[
-              ['dark', 'Dark'],
-              ['light', 'Light'],
-            ]}
-            onChange={(v) => setState({ ...state, theme: v })}
           />
         </TweakRow>
         <TweakRow label="Fleet state">

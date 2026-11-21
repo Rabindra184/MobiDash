@@ -1,144 +1,213 @@
 /* ============================================================
-   XENON ORCHESTRATOR — Design Tokens
-   Aesthetic: Magic Patterns reference — softer dark, Inter sans.
-   Dark-first. Accent: Emerald.
+   Dashboard design tokens. The spec is docs/spec/design-system.md:
+   ink-and-grey chrome in light and dark (following the operating
+   system), color only for data and state, 1px lines before shadows.
    ============================================================ */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  /* ---------- Palette (dark, Magic Patterns reference) ---------- */
-  --bg-0: #0c0e14;            /* page / base */
-  --bg-1: #12141c;            /* card */
-  --bg-2: #181b2580;          /* subtle tint (elevated at 50%) */
-  --bg-2-solid: #181b25;      /* elevated */
-  --bg-3: #1e2130;            /* hover */
-  --bg-4: #1e2130;            /* input — same as hover for now */
+  color-scheme: light dark;
 
-  --line-1: rgba(255, 255, 255, 0.06);  /* subtle border */
-  --line-2: rgba(255, 255, 255, 0.1);   /* medium border */
-  --line-3: rgba(255, 255, 255, 0.15);
+  /* ---------- Surfaces, text and lines (light) ---------- */
+  --surface-canvas: #fafafa;
+  --surface-raised: #ffffff;
+  --surface-inset: #f2f2f2;
+  --text-primary: #171717;
+  --text-secondary: #4d4d4d;
+  --text-muted: #8f8f8f;
+  --text-faint: #a1a1a1;
+  --line: #ebebeb;
+  --line-strong: #d4d4d4;
+  --on-primary: #ffffff;
+  --focus: #0070f3;
 
-  --fg-0: #e8eaf0;            /* primary text */
-  --fg-1: #8b8fa3;            /* secondary */
-  --fg-2: #8b8fa3;            /* tertiary / meta */
-  --fg-3: #555872;            /* muted / hint */
+  /* ---------- State: always beside a word or shape ---------- */
+  --state-ok: #10b981;
+  --state-busy: #0d9488;
+  --state-held: #9333ea;
+  --state-warn: #f59e0b;
+  --state-error: #ef4444;
+  --state-off: #8f8f8f;
 
-  /* Accent — emerald */
-  --acc-500: #34d399;
-  --acc-400: #5eead4;
-  --acc-600: #10b981;
-  --accent:  var(--acc-600);
-  --font-sans: var(--font-mono);
-  --acc-700: #059669;
-  --acc-900: #064e3b;
-  --acc-glow: #34d39926;
+  /* ---------- Data series ---------- */
+  --chart-1: #0d9488;
+  --chart-2: #9333ea;
+  --chart-3: #ec4899;
+  --chart-4: #3b82f6;
+  --chart-5: #f59e0b;
 
-  /* Status */
-  --ok: #34d399;
-  --ok-bg: #0c2e22;
-  --run: #60a5fa;
-  --run-bg: #0c2440;
-  --warn: #fbbf24;
-  --warn-bg: #3a2a05;
-  --fail: #f87171;
-  --fail-bg: #3a1012;
-  --off: #6e7775;
-  --off-bg: #1a1f21;
-  --heal: #c084fc;
-  --heal-bg: #2a1a3b;
+  /* ---------- Depth: menus, popovers and dialogs only ---------- */
+  --shadow-menu: 0 2px 2px rgb(0 0 0 / 4%), 0 8px 16px -4px rgb(0 0 0 / 8%);
+  --line-menu: var(--line);
 
-  /* Healing tier colors (tier 1 → 5) */
-  --tier-1: #60a5fa;
-  --tier-2: #34d399;
-  --tier-3: #fbbf24;
-  --tier-4: #fb923c;
-  --tier-5: #c084fc;
-
-  /* Type */
-  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  /* ---------- Type ---------- */
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
 
-  /* Density (balanced default) */
+  /* ---------- Shape and density ---------- */
+  --radius: 6px;
+  --radius-lg: 12px;
   --row-h: 36px;
   --row-h-compact: 28px;
   --row-h-comfortable: 48px;
   --gutter: 16px;
-  --radius: 6px;
-  --radius-lg: 10px;
-
-  /* Shadows */
-  --shadow-1: 0 1px 0 0 #00000040, 0 0 0 1px var(--line-1);
-  --shadow-2: 0 10px 30px -10px #00000080, 0 0 0 1px var(--line-2);
 }
 
-/* Light mode (optional, via [data-theme="light"]) */
-[data-theme="light"] {
-  --bg-0: #f7f8f7;
-  --bg-1: #ffffff;
-  --bg-2: #fafbfa;
-  --bg-2-solid: #fafbfa;
-  --bg-3: #f0f2f1;
-  --bg-4: #f5f6f5;
-  --line-1: #e5e9e7;
-  --line-2: #d3d9d7;
-  --line-3: #c3cbc9;
-  --fg-0: #0b0e10;
-  --fg-1: #3d4644;
-  --fg-2: #6e7775;
-  --fg-3: #98a19e;
-  --ok-bg: #d6f5e6;
-  --run-bg: #d6e7fb;
-  --warn-bg: #fbeed0;
-  --fail-bg: #fbd9da;
-  --off-bg: #e8ebea;
-  --heal-bg: #ecdcfb;
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface-canvas: #0a0a0a;
+    --surface-raised: #111111;
+    --surface-inset: #1a1a1a;
+    --text-primary: #ededed;
+    --text-secondary: #a1a1a1;
+    --text-muted: #878787;
+    --text-faint: #5c5c5c;
+    --line: #262626;
+    --line-strong: #3d3d3d;
+    --on-primary: #0a0a0a;
+    --focus: #3291ff;
+
+    --state-ok: #34d399;
+    --state-busy: #2dd4bf;
+    --state-held: #c084fc;
+    --state-warn: #fbbf24;
+    --state-error: #f87171;
+    --state-off: #5c5c5c;
+
+    --chart-1: #2dd4bf;
+    --chart-2: #c084fc;
+    --chart-3: #f472b6;
+    --chart-4: #60a5fa;
+    --chart-5: #fbbf24;
+
+    /* Dark mode separates layers with a lighter border instead of a shadow. */
+    --shadow-menu: none;
+    --line-menu: var(--line-strong);
+  }
+}
+
+/* ---------- Old names, kept as aliases until every screen has moved ---------- */
+:root {
+  --bg-0: var(--surface-canvas);
+  --bg-1: var(--surface-raised);
+  --bg-2: var(--surface-inset);
+  --bg-2-solid: var(--surface-inset);
+  --bg-3: var(--surface-inset);
+  --bg-4: var(--surface-raised);
+
+  --line-1: var(--line);
+  --line-2: var(--line-strong);
+  --line-3: var(--line-strong);
+
+  --fg-0: var(--text-primary);
+  --fg-1: var(--text-secondary);
+  --fg-2: var(--text-muted);
+  --fg-3: var(--text-muted);
+
+  /* The emerald accent is gone: chrome is ink. */
+  --acc-400: var(--text-primary);
+  --acc-500: var(--text-primary);
+  --acc-600: var(--text-primary);
+  --acc-700: var(--text-secondary);
+  --acc-900: var(--surface-inset);
+  --acc-glow: transparent;
+  --accent: var(--text-primary);
+
+  --ok: var(--state-ok);
+  --pass: var(--state-ok);
+  --run: var(--state-busy);
+  --warn: var(--state-warn);
+  --fail: var(--state-error);
+  --off: var(--state-off);
+  --heal: var(--state-held);
+  --ok-bg: color-mix(in srgb, var(--state-ok) 12%, transparent);
+  --run-bg: color-mix(in srgb, var(--state-busy) 12%, transparent);
+  --warn-bg: color-mix(in srgb, var(--state-warn) 12%, transparent);
+  --fail-bg: color-mix(in srgb, var(--state-error) 12%, transparent);
+  --off-bg: color-mix(in srgb, var(--state-off) 12%, transparent);
+  --heal-bg: color-mix(in srgb, var(--state-held) 12%, transparent);
+
+  --tier-1: var(--chart-4);
+  --tier-2: var(--chart-1);
+  --tier-3: var(--chart-5);
+  --tier-4: var(--chart-3);
+  --tier-5: var(--chart-2);
+
+  --shadow-1: 0 0 0 1px var(--line);
+  --shadow-2: var(--shadow-menu), 0 0 0 1px var(--line-menu);
 }
 
 /* Density modes */
-[data-density="compact"] {
+[data-density='compact'] {
   --row-h: 28px;
   --gutter: 12px;
 }
-[data-density="comfortable"] {
+[data-density='comfortable'] {
   --row-h: 48px;
   --gutter: 20px;
 }
 
 /* ---------- Reset ---------- */
-*, *::before, *::after { box-sizing: border-box; }
-html, body, #root { height: 100%; margin: 0; }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
 body {
   font-family: var(--font-sans);
-  background: var(--bg-0);
-  color: var(--fg-0);
-  font-size: 13px;
-  line-height: 1.5;
+  background: var(--surface-canvas);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 20px;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
 }
-.tabnum { font-variant-numeric: tabular-nums; }
-.mono { font-family: var(--font-mono); }
-button, input, select, textarea { font: inherit; color: inherit; }
-button { background: none; border: 0; cursor: pointer; padding: 0; }
-:focus { outline: none; }
-:focus-visible {
-  outline: 2px solid var(--acc-500);
-  outline-offset: 2px;
-  border-radius: 3px;
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
 }
-input:focus-visible, textarea:focus-visible, select:focus-visible {
-  outline: 2px solid var(--acc-500);
-  outline-offset: 0;
+button {
+  background: none;
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+::selection {
+  background: color-mix(in srgb, var(--focus) 25%, transparent);
+}
+
+/* ---------- Focus: 2px ring, 2px offset ---------- */
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
@@ -146,80 +215,110 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   }
 }
 
-/* Skeleton shimmer used by KPI cards + table loading states. */
+/* ---------- Utility ---------- */
+.tabnum {
+  font-variant-numeric: tabular-nums;
+}
+.mono {
+  font-family: var(--font-mono);
+}
+.hairline {
+  border-color: var(--line);
+}
+.dim {
+  color: var(--text-muted);
+}
+.dimmer {
+  color: var(--text-faint);
+}
+/* Was an all-caps eyebrow; the spec has none, so it now only keeps the old class working. */
+.up {
+  text-transform: none;
+}
+
+/* Loading placeholder: a still block, no shimmer. */
 .skeleton {
-  position: relative;
-  overflow: hidden;
-  background: var(--bg-2-solid);
+  display: inline-block;
+  background: var(--surface-inset);
   border-radius: 4px;
 }
-.skeleton::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, transparent, var(--bg-3), transparent);
-  transform: translateX(-100%);
-  animation: xenon-shimmer 1.4s infinite;
-}
-@keyframes xenon-shimmer {
-  100% { transform: translateX(100%); }
-}
-a { color: inherit; text-decoration: none; }
-::selection { background: var(--acc-900); color: var(--acc-400); }
 
-/* ---------- Utility ---------- */
-.hairline { border-color: var(--line-1); }
-.mono { font-family: var(--font-mono); }
-.dim { color: var(--fg-2); }
-.dimmer { color: var(--fg-3); }
-.up { text-transform: uppercase; letter-spacing: 0.08em; }
-.tabnum { font-variant-numeric: tabular-nums; }
-
-.scroll::-webkit-scrollbar { width: 10px; height: 10px; }
-.scroll::-webkit-scrollbar-track { background: transparent; }
+.scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
 .scroll::-webkit-scrollbar-thumb {
-  background: var(--bg-3);
+  background: var(--line-strong);
   border-radius: 10px;
-  border: 2px solid var(--bg-0);
-}
-.scroll::-webkit-scrollbar-thumb:hover { background: var(--line-2); }
-
-/* ---------- Focus ring ---------- */
-:focus-visible {
-  outline: 1px solid var(--acc-500);
-  outline-offset: 1px;
+  border: 2px solid var(--surface-canvas);
 }
 
-/* ---------- Animations ---------- */
-@keyframes pulse-dot {
-  0%, 100% { box-shadow: 0 0 0 0 var(--acc-glow), 0 0 0 0 currentColor; }
-  50% { box-shadow: 0 0 0 4px transparent, 0 0 6px 0 currentColor; }
-}
+/* ---------- Animations kept for legacy screens ---------- */
 @keyframes blink {
-  50% { opacity: 0.3; }
+  50% {
+    opacity: 0.3;
+  }
 }
 @keyframes stream-in {
-  from { opacity: 0; transform: translateY(-2px); }
-  to { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 @keyframes scan {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(100%); }
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
 }
-@keyframes spin { to { transform: rotate(360deg); } }
-@keyframes pulse-dot {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.4; }
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
-.animate-pulse-dot { animation: pulse-dot 2s ease-in-out infinite; }
 @keyframes kpi-enter {
-  from { opacity: 0; transform: translateY(12px); }
-  to   { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 @keyframes xenon-loading {
-  0%   { transform: translateX(-100%); }
-  50%  { transform: translateX(180%); }
-  100% { transform: translateX(-100%); }
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(180%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+/* Status indicators are still (no pulsing); the name stays for screens not yet moved. */
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+}
+.pulse,
+.animate-pulse-dot {
+  animation: none;
+}
+.blink {
+  animation: blink 1.2s steps(2, end) infinite;
 }
 
 /* SessionDetail two-column above 960px; stack below. */
@@ -233,11 +332,6 @@ a { color: inherit; text-decoration: none; }
   }
   .session-detail-grid > * + * {
     border-left: 0 !important;
-    border-top: 1px solid var(--line-1);
+    border-top: 1px solid var(--line);
   }
 }
-
-.pulse {
-  animation: pulse-dot 1.8s ease-in-out infinite;
-}
-.blink { animation: blink 1.2s steps(2, end) infinite; }
