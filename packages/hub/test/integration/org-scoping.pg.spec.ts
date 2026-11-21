@@ -7,6 +7,9 @@ import { expect } from 'chai';
 import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
+import request from 'supertest';
+import { WebSocket } from 'ws';
+import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import type { Principal } from '../../src/auth/principal';
 import { LeaseService } from '../../src/lease/LeaseService';
@@ -15,6 +18,7 @@ import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import type { AllocatedSession } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
+import { createHubServer } from '../../src/server';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -206,3 +210,178 @@ function principalOf(orgId: string, userId: string): Principal {
     expect(stored.organizationId).to.equal(ORG_A);
   });
 });
+
+/**
+ * The real Hub: devices, maintenance, reservations and stream viewers answer only within the
+ * caller's organisation. Another organisation's udid is 404, as if it did not exist.
+ */
+(TEST_DATABASE_URL ? describe : describe.skip)(
+  'Organisation scoping over HTTP (real Postgres)',
+  function () {
+    this.timeout(120_000);
+
+    const BOOTSTRAP_KEY = 'bootstrap-key';
+    let testDb: TestDb;
+    let db: any;
+    let server: http.Server;
+    let nodeA: FakeNode;
+    let nodeB: FakeNode;
+    let keyB: string;
+    const asA = { 'X-Xenon-API-Key': BOOTSTRAP_KEY };
+    let asB: Record<string, string>;
+
+    const until = async (check: () => Promise<boolean>) => {
+      for (let i = 0; i < 100 && !(await check()); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(await check()).to.equal(true);
+    };
+    const row = (udid: string, host: string) =>
+      db.device.findUnique({ where: { udid_host: { udid, host } } });
+
+    before(async () => {
+      testDb = createTestDb('org_scoping_http_test');
+      db = testDb.db;
+      await db.organization.create({ data: { id: ORG_B, name: 'Org B', slug: 'org-b' } });
+      const account = await db.serviceAccount.create({
+        data: { organizationId: ORG_B, name: 'ci', role: 'org_admin', createdBy: 'test' },
+      });
+      keyB = (
+        await new ApiKeyService(db).create({
+          orgId: ORG_B,
+          owner: { type: 'service_account', id: account.id },
+          name: 'org b key',
+          scopes: 'all',
+        })
+      ).key;
+      asB = { 'X-Xenon-API-Key': keyB };
+
+      server = await createHubServer({
+        port: 0,
+        dbProvider: 'postgresql',
+        databaseUrl: process.env.DATABASE_URL!,
+        nodeToken: 'enroll-me',
+        apiKey: BOOTSTRAP_KEY,
+        allowedOrigins: [],
+        isMultiNode: true,
+        devMode: false,
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+      nodeA = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      nodeB = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      await nodeA.connect({ name: 'mac-a', enrollmentToken: 'enroll-me' });
+      await nodeB.connect({ name: 'mac-b', enrollmentToken: 'enroll-me' });
+      // The same udid on both Nodes: a udid is unique only per host.
+      nodeA.inventory([{ udid: 'pixel-a' }, { udid: 'shared' }]);
+      nodeB.inventory([{ udid: 'pixel-b' }, { udid: 'shared' }]);
+      await until(async () => (await db.device.count()) === 4);
+
+      // Org B takes Node B; its devices follow on the Node's next inventory.
+      await db.node.update({ where: { id: nodeB.nodeId }, data: { organizationId: ORG_B } });
+      nodeB.inventory([{ udid: 'pixel-b' }, { udid: 'shared' }]);
+      await until(async () => (await db.device.count({ where: { organizationId: ORG_B } })) === 2);
+    });
+
+    after(async () => {
+      await nodeA?.crash();
+      await nodeB?.crash();
+      const settled = async () =>
+        (await db.node.count({ where: { status: 'ONLINE' } })) === 0 &&
+        (await db.device.count({ where: { lifecycleState: { not: 'DISCONNECTED' } } })) === 0;
+      for (let i = 0; i < 50 && !(await settled()); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      if (server) await new Promise((resolve) => server.close(resolve));
+      if (testDb) await testDb.drop();
+    });
+
+    afterEach(async () => {
+      await db.deviceLease.deleteMany();
+      await db.device.updateMany({ data: { lifecycleState: 'AVAILABLE' } });
+    });
+
+    it("lists only the organisation's own devices", async () => {
+      const listed = async (headers: Record<string, string>) =>
+        (await request(server).get('/xenon/api/v1/devices').set(headers).expect(200)).body
+          .map((d: any) => `${d.udid}@${d.nodeName}`)
+          .sort();
+      expect(await listed(asB)).to.deep.equal(['pixel-b@mac-b', 'shared@mac-b']);
+      expect(await listed(asA)).to.deep.equal(['pixel-a@mac-a', 'shared@mac-a']);
+    });
+
+    it("cannot block, unblock, quarantine or tag another organisation's device", async () => {
+      const devices = '/xenon/api/devices';
+      await request(server).post(`${devices}/pixel-a/block`).set(asB).send({}).expect(404);
+      await request(server)
+        .post(`${devices}/pixel-a/quarantine`)
+        .set(asB)
+        .send({ reason: 'x' })
+        .expect(404);
+      await request(server).post(`${devices}/pixel-a/unblock`).set(asB).send({}).expect(404);
+      await request(server).post(`${devices}/pixel-a/unquarantine`).set(asB).send({}).expect(404);
+      await request(server)
+        .post(`${devices}/pixel-a/tags`)
+        .set(asB)
+        .send({ tags: ['x'] })
+        .expect(404);
+      await request(server).get(`${devices}/pixel-a/tags`).set(asB).expect(404);
+      expect(await row('pixel-a', 'mac-a')).to.include({ lifecycleState: 'AVAILABLE', tags: null });
+
+      // Its own organisation can; and the shared udid blocks only the caller's device.
+      await request(server).post(`${devices}/pixel-a/block`).set(asA).send({}).expect(200);
+      expect((await row('pixel-a', 'mac-a')).lifecycleState).to.equal('MAINTENANCE');
+      await request(server).post(`${devices}/shared/block`).set(asB).send({}).expect(200);
+      expect((await row('shared', 'mac-b')).lifecycleState).to.equal('MAINTENANCE');
+      expect((await row('shared', 'mac-a')).lifecycleState).to.equal('AVAILABLE');
+      await request(server).post(`${devices}/shared/unblock`).set(asB).send({}).expect(200);
+      await request(server).post(`${devices}/pixel-a/unblock`).set(asA).send({}).expect(200);
+    });
+
+    it("cannot reserve, see or release another organisation's device", async () => {
+      const reservation = '/xenon/api/reservation';
+      const body = { reservedBy: 'bob', duration: '1h' };
+      await request(server).post(`${reservation}/pixel-a/reserve`).set(asB).send(body).expect(404);
+      expect(await db.deviceLease.count()).to.equal(0);
+      expect((await row('pixel-a', 'mac-a')).lifecycleState).to.equal('AVAILABLE');
+
+      await request(server)
+        .post(`${reservation}/pixel-a/reserve`)
+        .set(asA)
+        .send({ reservedBy: 'alice', duration: '1h' })
+        .expect(200);
+      const listB = await request(server).get(reservation).set(asB).expect(200);
+      expect(listB.body.reservations).to.deep.equal([]);
+      const listA = await request(server).get(reservation).set(asA).expect(200);
+      expect(listA.body.reservations.map((r: any) => r.udid)).to.deep.equal(['pixel-a']);
+
+      // Busy in org A is still "not found" to org B.
+      await request(server).post(`${reservation}/pixel-a/reserve`).set(asB).send(body).expect(404);
+      await request(server).post(`${reservation}/pixel-a/release`).set(asB).send({}).expect(404);
+      expect((await row('pixel-a', 'mac-a')).lifecycleState).to.equal('RESERVED');
+
+      // The shared udid reserves the caller's own device.
+      await request(server).post(`${reservation}/shared/reserve`).set(asB).send(body).expect(200);
+      expect((await row('shared', 'mac-b')).lifecycleState).to.equal('RESERVED');
+      expect((await row('shared', 'mac-a')).lifecycleState).to.equal('AVAILABLE');
+    });
+
+    it("does not stream another organisation's device", async () => {
+      const port = (server.address() as AddressInfo).port;
+      const screen = (udid: string, key: string) =>
+        new Promise<string>((resolve) => {
+          const ws = new WebSocket(
+            `ws://127.0.0.1:${port}/xenon/api/v1/devices/${udid}/screen?apiKey=${key}`,
+          );
+          ws.on('unexpected-response', (_req, res) => resolve(String(res.statusCode)));
+          ws.on('open', () => {
+            ws.close();
+            resolve('open');
+          });
+          ws.on('error', () => resolve('error'));
+        });
+      expect(await screen('pixel-a', keyB)).to.equal('404');
+      expect(await screen('pixel-a', BOOTSTRAP_KEY)).to.equal('open');
+    });
+  },
+);

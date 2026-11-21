@@ -1,6 +1,5 @@
 // packages/hub/src/reservation/ReservationManager.ts
 import { createLogger } from '@xenon/core';
-import { DEFAULT_ORG_ID } from '../auth/principal';
 import type { AcquireResult, LeaseService } from '../lease/LeaseService';
 
 const log = createLogger('ReservationManager');
@@ -13,9 +12,6 @@ const DURATION_OPTIONS: Record<string, number> = {
 };
 
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000; // 1 minute
-
-/** Reservations are made in the default organisation until callers pass their own. */
-const ORG = DEFAULT_ORG_ID;
 
 export interface Reservation {
   udid: string;
@@ -66,20 +62,22 @@ export class ReservationManager {
   }
 
   /**
-   * Reserve a device, or extend the reservation when the same owner already holds it.
-   * Throws with "not found", "already reserved" or "busy" in the message otherwise.
+   * Reserve a device of `orgId`, or extend the reservation when the same owner already holds it.
+   * Throws with "not found" (also for another organisation's device), "already reserved" or
+   * "busy" in the message otherwise.
    */
   async reserve(
+    orgId: string,
     udid: string,
-    reservedBy: string,
+    owner: string,
     duration: string | number,
     reason?: string,
   ): Promise<Reservation> {
     const ttlMs = this.parseDuration(duration);
 
-    const [existing] = await this.leases.listActive(ORG, 'RESERVATION', udid);
+    const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
     if (existing) {
-      if (existing.lease.ownerId !== reservedBy) throw alreadyReserved(udid, existing);
+      if (existing.lease.ownerId !== owner) throw alreadyReserved(udid, existing);
       const lease = await this.leases.renew(existing.lease.id, existing.lease.fencingToken, ttlMs);
       if (reason !== undefined) {
         await this.leases.annotate(lease.id, lease.fencingToken, reason);
@@ -89,28 +87,32 @@ export class ReservationManager {
     }
 
     const reserved = await this.leases.reserve({
-      organizationId: ORG,
+      organizationId: orgId,
       udid,
-      reservedBy,
+      reservedBy: owner,
       ttlMs,
       note: reason,
     });
     if (reserved) return toReservation(reserved);
 
     // Not reservable: say why.
-    const device = await this.prisma.device.findFirst({ where: { udid } });
+    const device = await this.findInOrg(orgId, udid);
     if (!device) throw new Error(`Device not found: ${udid}`);
-    const [winner] = await this.leases.listActive(ORG, 'RESERVATION', udid);
+    const [winner] = await this.leases.listActive(orgId, 'RESERVATION', udid);
     if (winner) throw alreadyReserved(udid, winner);
     throw new Error(
       `Device ${udid} is busy (${String(device.lifecycleState).toLowerCase()}). Cannot reserve.`,
     );
   }
 
-  async release(udid: string): Promise<void> {
-    const [existing] = await this.leases.listActive(ORG, 'RESERVATION', udid);
+  /**
+   * End the reservation on a device of `orgId`. `actor` is who asks; it is not yet checked
+   * against the owner (who may release is decided by the caller's permissions, Task 11).
+   */
+  async release(orgId: string, udid: string, _actor: string): Promise<void> {
+    const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
     if (!existing) {
-      const device = await this.prisma.device.findFirst({ where: { udid } });
+      const device = await this.findInOrg(orgId, udid);
       if (!device) throw new Error(`Device not found: ${udid}`);
       throw new Error(`Device ${udid} is not reserved`);
     }
@@ -121,13 +123,21 @@ export class ReservationManager {
     );
   }
 
-  async listReservations(): Promise<Reservation[]> {
-    return (await this.leases.listActive(ORG, 'RESERVATION')).map(toReservation);
+  async listReservations(orgId: string): Promise<Reservation[]> {
+    return (await this.leases.listActive(orgId, 'RESERVATION')).map(toReservation);
   }
 
   /** End every lease past its TTL. Returns how many ended. */
   async sweepExpired(): Promise<number> {
     return this.leases.expireDue();
+  }
+
+  /** Another organisation's udid is "not found", like one that does not exist. */
+  private findInOrg(orgId: string, udid: string): Promise<any> {
+    return this.prisma.device.findFirst({
+      where: { udid, organizationId: orgId },
+      orderBy: { updatedAt: 'desc' },
+    });
   }
 
   parseDuration(duration: string | number): number {

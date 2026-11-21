@@ -2,15 +2,19 @@
 import { Router, Request, Response } from 'express';
 import { ReservationManager } from '../reservation/ReservationManager';
 import { createLogger } from '@xenon/core';
+// Brings in the `req.principal` augmentation when this file is compiled on its own.
+import type {} from '../auth/middleware';
 const log = createLogger('ReservationRouter');
 
 export function createReservationRouter(manager: ReservationManager): Router {
   const router = Router();
 
-  // GET /xenon/api/reservation — list all active reservations
-  router.get('/', async (_req: Request, res: Response) => {
+  // Everything here is within the caller's organisation; another one's device is "not found".
+
+  // GET /xenon/api/reservation — list the organisation's active reservations
+  router.get('/', async (req: Request, res: Response) => {
     try {
-      const reservations = await manager.listReservations();
+      const reservations = await manager.listReservations(req.principal!.orgId);
       res.json({
         success: true,
         reservations: reservations.map((d: any) => ({
@@ -43,7 +47,14 @@ export function createReservationRouter(manager: ReservationManager): Router {
     }
 
     try {
-      const device = await manager.reserve(udid, reservedBy, duration, reason);
+      // Owner is still the caller-supplied name; binding it to the caller is Task 11.
+      const device = await manager.reserve(
+        req.principal!.orgId,
+        udid,
+        reservedBy,
+        duration,
+        reason,
+      );
       res.json({
         success: true,
         message: `Device ${udid} reserved for ${reservedBy}`,
@@ -72,7 +83,7 @@ export function createReservationRouter(manager: ReservationManager): Router {
   router.post('/:udid/release', async (req: Request, res: Response) => {
     const { udid } = req.params;
     try {
-      await manager.release(udid);
+      await manager.release(req.principal!.orgId, udid, req.principal!.actor.id);
       res.json({ success: true, message: `Reservation released for device ${udid}` });
     } catch (err: any) {
       log.error(`Failed to release reservation for ${udid}: ${err.message}`);

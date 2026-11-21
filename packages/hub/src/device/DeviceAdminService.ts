@@ -8,6 +8,8 @@ import {
 
 const log = createLogger('DeviceAdminService');
 const NOW = `(now() AT TIME ZONE 'utc')`;
+const COLUMNS = `id, udid, lifecycle_state AS state, reported_ready AS "reportedReady",
+                 grant_failures AS "grantFailures"`;
 
 interface AdminTx {
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -64,9 +66,16 @@ export class DeviceAdminService {
     this.quarantineAfterFailures = options.quarantineAfterFailures ?? 3;
   }
 
-  /** Take a device out of service. Refused while it is leased, executing or reserved. */
-  enterMaintenance(udid: string, reason = 'blocked by operator'): Promise<DeviceState> {
-    return this.change(udid, 'enter maintenance', (device) => ({
+  /**
+   * Take a device out of service. Refused while it is leased, executing or reserved.
+   * Like every operator change here, a udid not in `orgId` is DeviceNotFoundError.
+   */
+  enterMaintenance(
+    orgId: string,
+    udid: string,
+    reason = 'blocked by operator',
+  ): Promise<DeviceState> {
+    return this.change(orgId, udid, 'enter maintenance', (device) => ({
       state: transition(device.state, E.ENTER_MAINTENANCE),
       reason,
       userBlocked: true,
@@ -74,8 +83,8 @@ export class DeviceAdminService {
   }
 
   /** Put a device back in service. It becomes AVAILABLE only if its Node reports it ready. */
-  exitMaintenance(udid: string): Promise<DeviceState> {
-    return this.change(udid, 'exit maintenance', (device) => ({
+  exitMaintenance(orgId: string, udid: string): Promise<DeviceState> {
+    return this.change(orgId, udid, 'exit maintenance', (device) => ({
       state: recover(transition(device.state, E.EXIT_MAINTENANCE), device.reportedReady),
       reason: null,
       userBlocked: false,
@@ -83,16 +92,16 @@ export class DeviceAdminService {
   }
 
   /** Mark a device as faulty. Refused while it is leased, executing or reserved. */
-  quarantine(udid: string, reason: string): Promise<DeviceState> {
-    return this.change(udid, 'quarantine', (device) => ({
+  quarantine(orgId: string, udid: string, reason: string): Promise<DeviceState> {
+    return this.change(orgId, udid, 'quarantine', (device) => ({
       state: transition(device.state, E.QUARANTINE),
       reason,
     }));
   }
 
   /** Clear a quarantine and its failure count. */
-  unquarantine(udid: string): Promise<DeviceState> {
-    return this.change(udid, 'leave quarantine', (device) => ({
+  unquarantine(orgId: string, udid: string): Promise<DeviceState> {
+    return this.change(orgId, udid, 'leave quarantine', (device) => ({
       state: recover(transition(device.state, E.UNQUARANTINE), device.reportedReady),
       reason: null,
       grantFailures: 0,
@@ -106,7 +115,7 @@ export class DeviceAdminService {
    */
   async recordGrantFailure(deviceId: string, detail: string): Promise<boolean> {
     return this.db.$transaction(async (tx) => {
-      const device = await this.lock(tx, 'id', deviceId);
+      const device = await this.lockById(tx, deviceId);
       if (!device) return false;
       const failures = device.grantFailures + 1;
       const quarantine =
@@ -138,6 +147,7 @@ export class DeviceAdminService {
   }
 
   private async change(
+    orgId: string,
     udid: string,
     action: string,
     next: (device: DeviceRow) => {
@@ -148,7 +158,7 @@ export class DeviceAdminService {
     },
   ): Promise<DeviceState> {
     return this.db.$transaction(async (tx) => {
-      const device = await this.lock(tx, 'udid', udid);
+      const device = await this.lockInOrg(tx, orgId, udid);
       if (!device) throw new DeviceNotFoundError(udid);
       let update;
       try {
@@ -176,16 +186,26 @@ export class DeviceAdminService {
     });
   }
 
-  private async lock(tx: AdminTx, column: 'id' | 'udid', value: string): Promise<DeviceRow | null> {
+  /** Node-driven changes name the device row itself; no organisation applies. */
+  private async lockById(tx: AdminTx, deviceId: string): Promise<DeviceRow | null> {
     const rows = await tx.$queryRawUnsafe<DeviceRow[]>(
-      `SELECT id, udid, lifecycle_state AS state, reported_ready AS "reportedReady",
-              grant_failures AS "grantFailures"
+      `SELECT ${COLUMNS} FROM "Device" WHERE id = $1 FOR UPDATE`,
+      deviceId,
+    );
+    return rows[0] ?? null;
+  }
+
+  /** A udid is unique per host only: the organisation is part of the lookup, not a later check. */
+  private async lockInOrg(tx: AdminTx, orgId: string, udid: string): Promise<DeviceRow | null> {
+    const rows = await tx.$queryRawUnsafe<DeviceRow[]>(
+      `SELECT ${COLUMNS}
          FROM "Device"
-        WHERE ${column} = $1
+        WHERE udid = $1 AND organization_id = $2
         ORDER BY "updatedAt" DESC
         LIMIT 1
           FOR UPDATE`,
-      value,
+      udid,
+      orgId,
     );
     return rows[0] ?? null;
   }

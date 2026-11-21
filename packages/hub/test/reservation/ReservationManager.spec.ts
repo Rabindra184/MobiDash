@@ -3,6 +3,8 @@ import { expect } from 'chai';
 import * as sinon from 'sinon';
 import { ReservationManager } from '../../src/reservation/ReservationManager';
 
+/** Any organisation: the manager passes the caller's through to every lookup. */
+const ORG = 'org_b';
 const UNTIL = new Date('2026-04-10T14:00:00Z');
 
 function held(ownerId: string, note: string | null = null) {
@@ -41,9 +43,9 @@ describe('ReservationManager', () => {
 
   it('should reserve a device with TTL', async () => {
     leases.reserve.resolves(held('alice', 'debugging'));
-    const reservation = await manager.reserve('dev-1', 'alice', '2h', 'debugging');
+    const reservation = await manager.reserve(ORG, 'dev-1', 'alice', '2h', 'debugging');
     expect(leases.reserve.firstCall.args[0]).to.deep.equal({
-      organizationId: 'org_default',
+      organizationId: ORG,
       udid: 'dev-1',
       reservedBy: 'alice',
       ttlMs: 2 * 60 * 60 * 1000,
@@ -62,7 +64,7 @@ describe('ReservationManager', () => {
 
   it('should reject reservation if device is already reserved by another user', async () => {
     leases.listActive.resolves([held('bob')]);
-    const message = await failure(manager.reserve('dev-1', 'alice', '1h'));
+    const message = await failure(manager.reserve(ORG, 'dev-1', 'alice', '1h'));
     expect(message).to.include('already reserved by bob until 2026-04-10T14:00:00.000Z');
     expect(leases.reserve.called).to.equal(false);
   });
@@ -70,7 +72,7 @@ describe('ReservationManager', () => {
   it('should extend the reservation when the same user reserves again', async () => {
     leases.listActive.resolves([held('alice', 'old reason')]);
     leases.renew.resolves({ ...held('alice', 'old reason').lease });
-    const reservation = await manager.reserve('dev-1', 'alice', 60_000, 'new reason');
+    const reservation = await manager.reserve(ORG, 'dev-1', 'alice', 60_000, 'new reason');
     expect(leases.renew.firstCall.args).to.deep.equal(['lease-1', 7n, 60_000]);
     expect(leases.annotate.firstCall.args).to.deep.equal(['lease-1', 7n, 'new reason']);
     expect(reservation.reservationReason).to.equal('new reason');
@@ -79,15 +81,20 @@ describe('ReservationManager', () => {
 
   it('should reject reservation if device is busy with a session', async () => {
     prisma.device.findFirst.resolves({ udid: 'dev-1', lifecycleState: 'LEASED' });
-    const message = await failure(manager.reserve('dev-1', 'alice', '1h'));
+    const message = await failure(manager.reserve(ORG, 'dev-1', 'alice', '1h'));
     expect(message).to.equal('Device dev-1 is busy (leased). Cannot reserve.');
   });
 
   it('should report an unknown device', async () => {
-    expect(await failure(manager.reserve('nope', 'alice', '1h'))).to.equal(
+    expect(await failure(manager.reserve(ORG, 'nope', 'alice', '1h'))).to.equal(
       'Device not found: nope',
     );
-    expect(await failure(manager.release('nope'))).to.equal('Device not found: nope');
+    expect(await failure(manager.release(ORG, 'nope', 'alice'))).to.equal('Device not found: nope');
+    // The device lookup is in the caller's organisation: another one's udid is "not found".
+    for (const call of prisma.device.findFirst.getCalls()) {
+      expect(call.args[0].where).to.deep.equal({ udid: 'nope', organizationId: ORG });
+    }
+    expect(leases.listActive.alwaysCalledWith(ORG)).to.equal(true);
   });
 
   it('should report who won when two users reserve at the same moment', async () => {
@@ -97,25 +104,27 @@ describe('ReservationManager', () => {
       .resolves([])
       .onSecondCall()
       .resolves([held('bob')]);
-    const message = await failure(manager.reserve('dev-1', 'alice', '1h'));
+    const message = await failure(manager.reserve(ORG, 'dev-1', 'alice', '1h'));
     expect(message).to.include('already reserved by bob');
   });
 
   it('should release a reservation', async () => {
     leases.listActive.resolves([held('alice')]);
-    await manager.release('dev-1');
+    await manager.release(ORG, 'dev-1', 'alice');
     expect(leases.release.firstCall.args).to.deep.equal(['lease-1', 7n, 'reservation_released']);
   });
 
   it('should refuse to release a device that is not reserved', async () => {
     prisma.device.findFirst.resolves({ udid: 'dev-1' });
-    expect(await failure(manager.release('dev-1'))).to.equal('Device dev-1 is not reserved');
+    expect(await failure(manager.release(ORG, 'dev-1', 'alice'))).to.equal(
+      'Device dev-1 is not reserved',
+    );
   });
 
   it('should list all active reservations', async () => {
     leases.listActive.resolves([held('alice', 'why'), held('bob')]);
-    const list = await manager.listReservations();
-    expect(leases.listActive.firstCall.args).to.deep.equal(['org_default', 'RESERVATION']);
+    const list = await manager.listReservations(ORG);
+    expect(leases.listActive.firstCall.args).to.deep.equal([ORG, 'RESERVATION']);
     expect(list.map((r) => [r.reservedBy, r.reservationReason])).to.deep.equal([
       ['alice', 'why'],
       ['bob', null],

@@ -6,6 +6,7 @@ import {
   transition,
 } from '@xenon/core';
 import type { nodeProtocol } from '@xenon/core';
+import { DEFAULT_ORG_ID } from '../auth/principal';
 
 const log = createLogger('DeviceRegistry');
 
@@ -63,6 +64,15 @@ export class DeviceRegistry {
     devices: nodeProtocol.ReportedDevice[],
   ): Promise<ReconcileSummary> {
     return this.db.$transaction(async (tx: any) => {
+      // A device belongs to its Node's organisation. Read it every time: moving a Node (a direct
+      // update for now) moves its devices on the next inventory.
+      const owner = await tx.node.findUnique({
+        where: { id: node.id },
+        select: { organizationId: true },
+      });
+      // Without a Node row (callers that report for an id never enrolled) devices keep the
+      // organisation they have, and new ones join the default.
+      const organization = owner ? { organizationId: owner.organizationId as string } : {};
       const known: any[] = await tx.device.findMany({ where: { nodeId: node.id } });
       const byUdid = new Map(known.map((d) => [d.udid as string, d]));
       const summary: ReconcileSummary = { reported: devices.length, added: 0, disconnected: 0 };
@@ -77,6 +87,7 @@ export class DeviceRegistry {
           deviceType,
           realDevice: deviceType === 'real',
           nodeId: node.id,
+          ...organization,
           reportedReady: reported.ready,
         };
 
@@ -86,6 +97,7 @@ export class DeviceRegistry {
             create: {
               udid: reported.udid,
               host: node.name,
+              organizationId: DEFAULT_ORG_ID,
               ...facts,
               lifecycleState: settleReportedState(DeviceState.DISCOVERED, reported.ready, null),
             },

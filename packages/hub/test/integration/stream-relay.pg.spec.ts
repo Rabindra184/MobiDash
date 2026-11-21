@@ -180,7 +180,10 @@ class Viewer {
     await third.until(() => third.frames.length === 2);
     expect(third.frames.map((f) => f[0])).to.deep.equal([CONFIG, KEY]);
     expect(node.streams.size).to.equal(1);
-    expect(relay.openStreams()).to.deep.equal([{ udid: 'pixel', viewers: 3, streaming: true }]);
+    const { id: deviceId } = await db.device.findFirst({ where: { udid: 'pixel' } });
+    expect(relay.openStreams()).to.deep.equal([
+      { deviceId, udid: 'pixel', viewers: 3, streaming: true },
+    ]);
   });
 
   it('ignores input from a read-only viewer', async () => {

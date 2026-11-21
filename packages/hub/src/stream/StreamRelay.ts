@@ -138,8 +138,9 @@ export class StreamRelay {
   }
 
   /** Stream ids currently open, for diagnostics and tests. */
-  openStreams(): { udid: string; viewers: number; streaming: boolean }[] {
+  openStreams(): { deviceId: string; udid: string; viewers: number; streaming: boolean }[] {
     return [...this.streams.values()].map((s) => ({
+      deviceId: s.deviceId,
       udid: s.udid,
       viewers: s.viewers.size,
       streaming: s.media !== null,
@@ -167,7 +168,8 @@ export class StreamRelay {
       if (!principal) return this.refuse(socket, 401, 'Unauthorized');
 
       const device = await this.db.device.findFirst({
-        where: { udid, nodeId: { not: null } },
+        // Another organisation's device is unknown to this viewer.
+        where: { udid, nodeId: { not: null }, organizationId: principal.orgId },
         orderBy: { updatedAt: 'desc' },
       });
       if (!device) return this.refuse(socket, 404, 'Unknown device');

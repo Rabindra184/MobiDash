@@ -173,6 +173,46 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
     });
   });
 
+  describe('organisation', () => {
+    const ORG_B = 'org_b';
+    const orgOf = async (udid: string) =>
+      (await db.device.findFirst({ where: { udid } }))?.organizationId;
+
+    beforeEach(async () => {
+      await db.organization.upsert({
+        where: { id: ORG_B },
+        create: { id: ORG_B, name: 'Org B', slug: 'org-b' },
+        update: {},
+      });
+    });
+
+    it('puts an enrolled Node and its devices in the default organisation', async () => {
+      const node = await enrolled('mac-1', ['pixel-1']);
+      expect((await db.node.findUnique({ where: { id: node.nodeId } })).organizationId).to.equal(
+        ORG,
+      );
+      expect(await orgOf('pixel-1')).to.equal(ORG);
+    });
+
+    it("moves a Node's devices with it on the next inventory, new ones included", async () => {
+      const node = await enrolled('mac-1', ['pixel-1']);
+      await db.node.update({ where: { id: node.nodeId }, data: { organizationId: ORG_B } });
+      await report(node, ['pixel-1', 'pixel-2']);
+      expect(await orgOf('pixel-1')).to.equal(ORG_B);
+      expect(await orgOf('pixel-2')).to.equal(ORG_B);
+
+      // Re-enrolling the name does not move the Node back: only a direct update changes it.
+      await node.disconnect();
+      const again = newNode();
+      await again.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      await report(again, ['pixel-1']);
+      expect((await db.node.findUnique({ where: { id: node.nodeId } })).organizationId).to.equal(
+        ORG_B,
+      );
+      expect(await orgOf('pixel-1')).to.equal(ORG_B);
+    });
+  });
+
   describe('inventory and liveness', () => {
     it('registers reported devices as AVAILABLE, and not-ready ones as REGISTERED', async () => {
       const node = newNode();

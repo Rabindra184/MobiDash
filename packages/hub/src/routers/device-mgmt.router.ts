@@ -2,9 +2,14 @@
 import { Router, Request, Response } from 'express';
 import { DeviceBlockManager } from '../reservation/DeviceBlockManager';
 import { createLogger } from '@xenon/core';
+// Brings in the `req.principal` augmentation when this file is compiled on its own.
+import type {} from '../auth/middleware';
 const log = createLogger('DeviceMgmtRouter');
 
-/** 404 for an unknown device, 409 when its current state forbids the change. */
+/**
+ * 404 for an unknown device (another organisation's included), 409 when its current state
+ * forbids the change.
+ */
 function statusFor(err: any): number {
   if (err?.message?.includes('not found')) return 404;
   if (err?.name === 'DeviceStateConflictError') return 409;
@@ -17,7 +22,7 @@ export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router
   // POST /xenon/api/devices/:udid/block
   router.post('/:udid/block', async (req: Request, res: Response) => {
     try {
-      await blockManager.blockDevice(req.params.udid, req.body?.reason);
+      await blockManager.blockDevice(req.principal!.orgId, req.params.udid, req.body?.reason);
       res.json({ success: true, message: `Device ${req.params.udid} blocked` });
     } catch (err: any) {
       log.error(`Failed to block device ${req.params.udid}: ${err.message}`);
@@ -29,7 +34,7 @@ export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router
   // POST /xenon/api/devices/:udid/unblock
   router.post('/:udid/unblock', async (req: Request, res: Response) => {
     try {
-      await blockManager.unblockDevice(req.params.udid);
+      await blockManager.unblockDevice(req.principal!.orgId, req.params.udid);
       res.json({ success: true, message: `Device ${req.params.udid} unblocked` });
     } catch (err: any) {
       log.error(`Failed to unblock device ${req.params.udid}: ${err.message}`);
@@ -45,7 +50,7 @@ export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router
       return res.status(400).json({ success: false, error: 'reason is required' });
     }
     try {
-      await blockManager.quarantineDevice(req.params.udid, reason);
+      await blockManager.quarantineDevice(req.principal!.orgId, req.params.udid, reason);
       res.json({ success: true, message: `Device ${req.params.udid} quarantined` });
     } catch (err: any) {
       log.error(`Failed to quarantine device ${req.params.udid}: ${err.message}`);
@@ -56,7 +61,7 @@ export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router
   // POST /xenon/api/devices/:udid/unquarantine
   router.post('/:udid/unquarantine', async (req: Request, res: Response) => {
     try {
-      await blockManager.unquarantineDevice(req.params.udid);
+      await blockManager.unquarantineDevice(req.principal!.orgId, req.params.udid);
       res.json({ success: true, message: `Device ${req.params.udid} released from quarantine` });
     } catch (err: any) {
       log.error(`Failed to unquarantine device ${req.params.udid}: ${err.message}`);
@@ -71,7 +76,7 @@ export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router
       return res.status(400).json({ success: false, error: 'tags must be an array of strings' });
     }
     try {
-      await blockManager.updateTags(req.params.udid, tags);
+      await blockManager.updateTags(req.principal!.orgId, req.params.udid, tags);
       res.json({ success: true, message: `Tags updated for device ${req.params.udid}` });
     } catch (err: any) {
       log.error(`Failed to update tags for ${req.params.udid}: ${err.message}`);
@@ -83,7 +88,7 @@ export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router
   // GET /xenon/api/devices/:udid/tags — get tags
   router.get('/:udid/tags', async (req: Request, res: Response) => {
     try {
-      const tags = await blockManager.getTags(req.params.udid);
+      const tags = await blockManager.getTags(req.principal!.orgId, req.params.udid);
       res.json({ success: true, tags });
     } catch (err: any) {
       log.error(`Failed to get tags for ${req.params.udid}: ${err.message}`);

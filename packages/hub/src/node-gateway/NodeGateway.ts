@@ -4,6 +4,7 @@ import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
 import { DeviceRegistry } from './DeviceRegistry';
+import { DEFAULT_ORG_ID } from '../auth/principal';
 import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';
 
 const log = createLogger('NodeGateway');
@@ -353,7 +354,9 @@ export class NodeGateway extends EventEmitter {
       const credentialHash = hashCredential(issuedCredential);
       node = await this.db.node.upsert({
         where: { name: hello.name },
-        create: { name: hello.name, credentialHash, ...facts },
+        // Nodes enrolled with the global token join the default organisation. Only a direct
+        // database update moves a Node to another one (per-organisation enrollment: XEN-066).
+        create: { name: hello.name, credentialHash, organizationId: DEFAULT_ORG_ID, ...facts },
         update: { credentialHash, ...facts },
       });
     } else {

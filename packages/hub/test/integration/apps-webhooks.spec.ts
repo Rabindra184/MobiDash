@@ -80,7 +80,7 @@ describe('Integration: Apps + Webhooks + Reservations', () => {
       };
 
       const manager = new ReservationManager(leases as any, {});
-      const result = await manager.reserve('dev-1', 'ci-user', '1h', 'CI lock');
+      const result = await manager.reserve('org_default', 'dev-1', 'ci-user', '1h', 'CI lock');
       expect(result.reservedBy).to.equal('ci-user');
       expect(leases.reserve.firstCall.args[0]).to.include({ udid: 'dev-1', reservedBy: 'ci-user' });
     });
@@ -93,9 +93,12 @@ describe('Integration: Apps + Webhooks + Reservations', () => {
       const admin = { enterMaintenance: sinon.stub().resolves('MAINTENANCE') };
 
       const blockMgr = new DeviceBlockManager({}, admin as any);
-      await blockMgr.blockDevice('dev-1');
+      await blockMgr.blockDevice('org_default', 'dev-1');
 
-      expect(admin.enterMaintenance.firstCall.args[0]).to.equal('dev-1');
+      expect(admin.enterMaintenance.firstCall.args.slice(0, 2)).to.deep.equal([
+        'org_default',
+        'dev-1',
+      ]);
     });
   });
 });
