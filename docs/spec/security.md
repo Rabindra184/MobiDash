@@ -63,8 +63,10 @@ This document states what protects that today, what does not yet, and the target
     control meanwhile) and tries again.
 13. **Disabling a service account, revoking a key from the CLI, signing out or a session expiring
     close open connections within one re-check (2 s), not at once.** Revoking a key through the Hub
-    closes its /dashboard sockets at once; its stream viewers follow at the next re-check. Re-checks
-    do not count as use, so an idle dashboard tab still reaches the 12-hour idle limit.
+    closes its /dashboard sockets at once; its stream viewers follow at the next re-check. A
+    /dashboard socket's re-check does not count as use, so an idle dashboard tab still reaches the
+    12-hour idle limit; a stream viewer's re-check does count, so a session with a viewer open does
+    not idle out while it stays open.
 14. **No self-service sign-out of other sessions, no MFA, no OIDC** (IAM-006/009/012); no route to
     disable a user (service level and revocation exist).
 15. **Same-organisation session takeover** (severity: medium). `/wd/hub` checks the caller's
