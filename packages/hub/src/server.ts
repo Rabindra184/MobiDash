@@ -30,6 +30,8 @@ import { PrincipalResolver } from './auth/PrincipalResolver';
 import { csrfGuard, requireAuth } from './auth/middleware';
 import { LoginRateLimiter } from './auth/LoginRateLimiter';
 import { UserSessionService } from './auth/UserSessionService';
+import { UserService } from './auth/UserService';
+import { Revocation, type StreamRelayCloser } from './auth/Revocation';
 import { makeAuthRouter, makeLoginRouter, trustProxySetting } from './routers/auth.router';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
@@ -106,7 +108,22 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     keys: lazyApiKeys,
     sessions: userSessions,
   });
-  const authDeps = { db: lazyDb, sessions: userSessions, limiter: new LoginRateLimiter() };
+  // Set once Socket.io exists below; until then (and if it never is) revoking only ends sessions.
+  const revocationRef: { current?: Revocation } = {};
+  const userService = new UserService(lazyDb, {
+    onRevoke: async (userId, reason, opts) => {
+      if (revocationRef.current) await revocationRef.current.forUser(userId, { reason, ...opts });
+      else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
+    },
+  });
+  // Exposed so admin surfaces and tests change users through the instance that closes sockets.
+  (server as any).userService = userService;
+  const authDeps = {
+    db: lazyDb,
+    sessions: userSessions,
+    users: userService,
+    limiter: new LoginRateLimiter(),
+  };
   const csrf = csrfGuard(userSessions);
   // Signing in needs no principal yet: the one route mounted ahead of the guard. Logout and
   // password change are mounted behind it (and behind csrfGuard) below.
@@ -132,6 +149,13 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   });
   // The root namespace has no handlers; guard it anyway so nothing is reachable without a principal.
   io.use(socketGuard);
+  // The stream relay (multi-node only) fills this in; revocation closes its viewers through it.
+  let streamRelay: { closeForActor: StreamRelayCloser } | undefined;
+  revocationRef.current = new Revocation({
+    sessions: userSessions,
+    streams: { closeForActor: (...args) => streamRelay?.closeForActor(...args) ?? 0 },
+    io,
+  });
 
   // ── Core services ───
   const nodeRegistry = new NodeRegistry();
@@ -336,6 +360,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         trustProxy: config.trustProxy === true,
       });
       relay.attach(server);
+      streamRelay = relay;
       const automation = new AutomationService({ db, gateway, sessions });
       automation.attach(server);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));

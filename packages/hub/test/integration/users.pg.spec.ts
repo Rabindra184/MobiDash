@@ -11,6 +11,9 @@ import type { TestDb } from '../support/testDb';
   let testDb: TestDb;
   let db: any;
   let revoked: string[];
+  let reasons: string[];
+  let opts: any[];
+  let failRevoke = false;
   let svc: UserService;
 
   async function failure(p: Promise<unknown>): Promise<Error | undefined> {
@@ -28,13 +31,25 @@ import type { TestDb } from '../support/testDb';
     await db.organization.create({ data: { id: 'org_a', name: 'A', slug: 'a' } });
     await db.organization.create({ data: { id: 'org_b', name: 'B', slug: 'b' } });
     revoked = [];
-    svc = new UserService(db, { onRevoke: async (id) => void revoked.push(id) });
+    reasons = [];
+    opts = [];
+    svc = new UserService(db, {
+      onRevoke: async (id, reason, o) => {
+        if (failRevoke) throw new Error('simulated: sockets would not close');
+        revoked.push(id);
+        reasons.push(reason);
+        opts.push(o);
+      },
+    });
   });
   after(async () => {
     if (testDb) await testDb.drop();
   });
   beforeEach(() => {
     revoked.length = 0;
+    reasons.length = 0;
+    opts.length = 0;
+    failRevoke = false;
   });
 
   it('folds email case and whitespace on create and lookup, and rejects a duplicate', async () => {
@@ -69,6 +84,7 @@ import type { TestDb } from '../support/testDb';
     expect(await verifyPassword('correct horse battery', row.passwordHash)).to.equal(true);
     expect(row.passwordChangedAt).to.be.instanceOf(Date);
     expect(revoked).to.deep.equal([u.id]);
+    expect(reasons).to.deep.equal(['password']);
     const err = await failure(svc.setPassword(u.id, 'password1234'));
     expect(err?.message).to.match(/common/);
     expect(revoked).to.deep.equal([u.id]);
@@ -103,6 +119,18 @@ import type { TestDb } from '../support/testDb';
     await svc.removeMembership('org_a', u.id);
     expect(await db.membership.count({ where: { userId: u.id } })).to.equal(0);
     expect(revoked).to.deep.equal([u.id, u.id]);
+    expect(reasons).to.deep.equal(['role', 'membership']);
+  });
+
+  it('setPassword passes the session to keep, and a failing revocation hook does not fail the change', async () => {
+    const u = await svc.createUser({ email: 'keep@example.com' });
+    await svc.setPassword(u.id, 'correct horse battery', { exceptSessionId: 's1' });
+    expect(opts).to.deep.equal([{ exceptSessionId: 's1' }]);
+
+    failRevoke = true;
+    await svc.setPassword(u.id, 'another long passphrase');
+    await svc.setStatus(u.id, 'disabled');
+    expect((await db.user.findUnique({ where: { id: u.id } })).status).to.equal('disabled');
   });
 
   it('setStatus disables and re-enables, revokes, and rejects other values', async () => {
@@ -110,6 +138,7 @@ import type { TestDb } from '../support/testDb';
     await svc.setStatus(u.id, 'disabled');
     expect((await db.user.findUnique({ where: { id: u.id } })).status).to.equal('disabled');
     expect(revoked).to.deep.equal([u.id]);
+    expect(reasons).to.deep.equal(['status']);
     await svc.setStatus(u.id, 'active');
     expect((await db.user.findUnique({ where: { id: u.id } })).status).to.equal('active');
     expect((await failure(svc.setStatus(u.id, 'banned' as any)))?.message).to.match(/status/i);

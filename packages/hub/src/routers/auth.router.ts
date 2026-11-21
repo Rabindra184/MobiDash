@@ -23,6 +23,8 @@ export const LOGIN_FAILED = 'Invalid email or password';
 export interface AuthRouterDeps {
   db: any;
   sessions: UserSessionService;
+  /** The Hub's user service, whose revocation hook ends live connections; built on `db` if absent. */
+  users?: UserService;
   limiter: LoginRateLimiter;
   /** Where the one-time plain-HTTP warning goes; the logger by default (tests capture it). */
   warn?: (message: string) => void;
@@ -137,10 +139,11 @@ export function makeLoginRouter({
   limiter,
   warn,
   dummyHash,
+  users: usersDep,
 }: AuthRouterDeps): Router {
   const router = Router();
   const dummyPasswordHash = dummyHashSource(dummyHash ?? (() => hashPassword(randomToken())));
-  const users = new UserService(db);
+  const users = usersDep ?? new UserService(db);
   const warnOnce = warn ?? ((m: string) => log.warn(m));
   let warnedPlainHttp = false;
 
@@ -211,10 +214,14 @@ export function makeLoginRouter({
  * `POST /logout` and `POST /password`. Mount behind `requireAuth` and `csrfGuard`, so a cookie
  * caller must send `X-Xenon-CSRF`.
  */
-export function makeAuthRouter({ db, sessions, limiter }: AuthRouterDeps): Router {
+export function makeAuthRouter({ db, sessions, limiter, users: usersDep }: AuthRouterDeps): Router {
   const router = Router();
-  // Revocation is done here, keeping the caller's own session; no onRevoke hook.
-  const users = new UserService(db);
+  // The default still ends the user's other sign-ins; the Hub passes one that closes sockets too.
+  const users =
+    usersDep ??
+    new UserService(db, {
+      onRevoke: (id, _reason, opts) => sessions.revokeAllForUser(id, opts?.exceptSessionId),
+    });
 
   router.post(
     '/logout',
@@ -266,8 +273,10 @@ export function makeAuthRouter({ db, sessions, limiter }: AuthRouterDeps): Route
         res.status(400).json({ error: problem });
         return;
       }
-      await users.setPassword(user.id, next);
-      await sessions.revokeAllForUser(user.id, p.via === 'cookie' ? p.sessionId : undefined);
+      // Ends the user's other sign-ins and their sockets, keeping this one.
+      await users.setPassword(user.id, next, {
+        exceptSessionId: p.via === 'cookie' ? p.sessionId : undefined,
+      });
       res.status(204).end();
     }),
   );

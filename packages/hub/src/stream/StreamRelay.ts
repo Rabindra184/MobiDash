@@ -400,6 +400,29 @@ export class StreamRelay {
     return held.lease.fencingToken.toString();
   }
 
+  /**
+   * Closes every viewer opened by this user (code 4401, reason `revoked`), except those that
+   * authenticated with `exceptSessionId`. With `cookieOnly`, viewers authenticated by an API key
+   * stay: a key keeps working after a password change. Returns how many were closed.
+   */
+  closeForActor(
+    actorId: string,
+    opts: { exceptSessionId?: string; cookieOnly?: boolean } = {},
+  ): number {
+    let closed = 0;
+    for (const stream of this.streams.values()) {
+      for (const viewer of [...stream.viewers]) {
+        const p = viewer.principal;
+        if (p.actor.type !== 'user' || p.actor.id !== actorId) continue;
+        if (opts.cookieOnly && p.via !== 'cookie') continue;
+        if (opts.exceptSessionId && p.sessionId === opts.exceptSessionId) continue;
+        this.dropViewer(viewer, VIEWER_CLOSE_UNAUTHORIZED, 'revoked');
+        closed++;
+      }
+    }
+    return closed;
+  }
+
   private dropViewer(viewer: Viewer, code: number, reason: string): void {
     if (viewer.recheckTimer) clearInterval(viewer.recheckTimer);
     viewer.recheckTimer = null;

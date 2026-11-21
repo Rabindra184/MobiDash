@@ -1,15 +1,27 @@
+import { createLogger } from '@xenon/core';
 import { checkPasswordPolicy, hashPassword, normalizeEmail } from './passwords';
 
 /** Roles a membership or service account can hold; platform admin is a user flag instead. */
 export const MEMBERSHIP_ROLES = ['org_admin', 'engineer', 'viewer'] as const;
 export type MembershipRole = (typeof MEMBERSHIP_ROLES)[number];
 
+const log = createLogger('UserService');
+
+/** Why a user's existing sign-ins are being ended; decides which live connections survive. */
+export type RevokeReason = 'password' | 'role' | 'membership' | 'status';
+
+export interface RevokeOptions {
+  /** A session to keep: the one that made the change (a password change by its own user). */
+  exceptSessionId?: string;
+}
+
 export interface UserServiceOptions {
   /**
    * Called after anything that should end the user's existing sign-ins: a role change, a removed
-   * membership, a status change or a new password. Session revocation hooks in here.
+   * membership, a status change or a new password. Session revocation hooks in here. The change is
+   * already committed when it runs, so a failure is logged and never thrown to the caller.
    */
-  onRevoke?: (userId: string) => Promise<void>;
+  onRevoke?: (userId: string, reason: RevokeReason, opts?: RevokeOptions) => Promise<void>;
 }
 
 function assertRole(role: string): asserts role is MembershipRole {
@@ -24,13 +36,24 @@ function isUniqueViolation(err: any): boolean {
 
 /** Users, their memberships and service accounts. Emails are folded to lowercase on every path. */
 export class UserService {
-  private readonly onRevoke: (userId: string) => Promise<void>;
+  private readonly onRevoke: NonNullable<UserServiceOptions['onRevoke']>;
 
   constructor(
     private readonly db: any,
     options: UserServiceOptions = {},
   ) {
     this.onRevoke = options.onRevoke ?? (async () => undefined);
+  }
+
+  private async revoke(userId: string, reason: RevokeReason, opts?: RevokeOptions): Promise<void> {
+    try {
+      await this.onRevoke(userId, reason, opts);
+    } catch (err) {
+      // The database change is committed; the caller must not see it as failed.
+      log.error(
+        `Revoking the sign-ins of user ${userId} (${reason}) failed: ${(err as Error)?.message}`,
+      );
+    }
   }
 
   async createUser(input: {
@@ -70,7 +93,7 @@ export class UserService {
     return (await this.db.user.findUnique({ where: { email: normalizeEmail(email) } })) ?? null;
   }
 
-  async setPassword(userId: string, password: string): Promise<void> {
+  async setPassword(userId: string, password: string, opts?: RevokeOptions): Promise<void> {
     const problem = checkPasswordPolicy(password);
     if (problem) throw new Error(problem);
     const passwordHash = await hashPassword(password);
@@ -78,7 +101,7 @@ export class UserService {
       where: { id: userId },
       data: { passwordHash, passwordChangedAt: new Date() },
     });
-    await this.onRevoke(userId);
+    await this.revoke(userId, 'password', opts);
   }
 
   async addMembership(userId: string, orgId: string, role: MembershipRole) {
@@ -100,7 +123,7 @@ export class UserService {
       data: { role },
     });
     if (result.count === 0) throw new Error('User is not a member of this organisation');
-    await this.onRevoke(userId);
+    await this.revoke(userId, 'role');
   }
 
   async removeMembership(orgId: string, userId: string): Promise<void> {
@@ -108,7 +131,7 @@ export class UserService {
       where: { userId, organizationId: orgId },
     });
     if (result.count === 0) throw new Error('User is not a member of this organisation');
-    await this.onRevoke(userId);
+    await this.revoke(userId, 'membership');
   }
 
   async setStatus(userId: string, status: 'active' | 'disabled'): Promise<void> {
@@ -116,7 +139,7 @@ export class UserService {
       throw new Error(`Invalid status "${status}": use active or disabled`);
     }
     await this.db.user.update({ where: { id: userId }, data: { status } });
-    await this.onRevoke(userId);
+    await this.revoke(userId, 'status');
   }
 
   async createServiceAccount(orgId: string, name: string, role: MembershipRole, createdBy: string) {
