@@ -48,8 +48,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`packages/core/src/device/`).
 - **Ownership** is a Postgres lease with a fencing token (`LeaseService`): kind `OWNERSHIP` for a
   running session, `RESERVATION` for a reservation (`/xenon/api/reservation`), separate from each
-  other. A reserved device sits in `RESERVED`; only a session whose capabilities carry
-  `xenon:reservedBy` matching the owner can take it.
+  other. A reserved device sits in `RESERVED`; only the reserving actor's sessions can take it
+  (`xenon:reservedBy`, if sent, must be the caller).
 - **Sessions**: `POST /xenon/api/v1/sessions` (`LeasedSessionService`). Every request is stored in
   `session_requests` first (`SessionQueue`) and served by priority then arrival, so waiting
   requests survive a Hub restart. Clients poll `GET /xenon/api/v1/sessions/:id` or pass `waitMs`.
@@ -70,6 +70,20 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
   wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub.
+- **Auth and tenancy** (ADR-0011, `packages/hub/src/auth/`): every surface resolves a `Principal`
+  (organisation, actor, role, scopes) through one `PrincipalResolver`; no principal → 401. People
+  sign in at `POST /xenon/api/v1/auth/login` and get the `xenon_session` cookie (`Path=/`, `Secure`
+  only over HTTPS); machines use `xk_…` API keys owned by a user or service account of one
+  organisation. Cookie `POST/PUT/PATCH/DELETE` need `X-Xenon-CSRF`, cookie upgrades an allowed
+  `Origin`; keys are exempt. Roles `viewer` < `engineer` < `org_admin` per membership, plus a
+  `platform_admin` user flag; the permission table is `auth/principal.ts`, checked by
+  `requirePermission` and again in services. Every v1 service takes the organisation as a required
+  argument; another organisation's resource is **404**, a missing permission 403. Legacy routes need
+  `legacy:access` (platform admins and the bootstrap key) via `auth/legacyGuard.ts`, which restricts
+  unknown routes by default. `XENON_API_KEY` is the bootstrap principal (platform admin of
+  `org_default`), so old installs keep working. A new `/xenon/api/v1` route must get a row in
+  `test/integration/isolation-matrix.pg.spec.ts` (its guard fails otherwise) and stay covered by
+  `test/auth/route-inventory.spec.ts`.
 - **Legacy path**, kept working until `docs/spec/tasks.md` retires it, never extended: Socket.io
   `/nodes`, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`, the `packages/node` agent.
   See `docs/legacy-path.md`.
@@ -116,6 +130,23 @@ docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 
 XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres pnpm --filter @xenon/hub test
 ```
 
+Hub admin CLI (needs `DATABASE_URL`; prints the secret or link once):
+
+```bash
+node packages/hub/dist/index.js admin create-key --org <id> --role <org_admin|engineer|viewer> --name <n> [--scopes a,b]
+node packages/hub/dist/index.js admin create-user --email <e> --org <id> --role <role> [--platform-admin] [--name <n>]
+node packages/hub/dist/index.js admin reset-link --email <e>     # needs XENON_PUBLIC_URL
+```
+
+`create-user` prompts for the password, or reads `XENON_ADMIN_PASSWORD` when stdin is not a
+terminal. CLI changes do not close the running Hub's live connections.
+
+Hub environment beyond `DATABASE_URL`: `XENON_API_KEY` (bootstrap credential; without it production
+refuses to start unless an admin key or user exists), `XENON_NODE_TOKEN` (Node enrollment, turns on
+the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
+hop: client address for rate limiting, HTTPS for the cookie; default off), `XENON_PUBLIC_URL` (base
+of invite and reset links).
+
 Running things locally:
 
 - Hub: `node packages/hub/dist/index.js` (needs `DATABASE_URL`; set `XENON_NODE_TOKEN` to accept
@@ -157,16 +188,10 @@ real device; say so if you could not do one.
   the config by absolute path. Symptom: utilities like `bg-card` are missing.
 - **Dashboard caching**: the Hub serves `/xenon/` HTML with `Cache-Control: no-store` and no ETag;
   otherwise browsers keep HTML pointing at bundle hashes that no longer exist.
-- **Auth** goes through one `PrincipalResolver` (`packages/hub/src/auth/`). REST auth is mounted
-  once on `/xenon/api` in `createHubServer`, before and outside the lazy-import try blocks; don't add
-  per-router key checks. It accepts the `X-Xenon-API-Key` header, Bearer, or `?apiKey=` (for
-  `<img>`/`<video>`, which can't set headers). Reverse proxies should scrub query strings from logs.
-  People sign in at `POST /xenon/api/v1/auth/login` (the one route mounted before the guard), which
-  sets the `xenon_session` cookie (`UserSessionService`; `Path=/`, `Secure` only over HTTPS).
-  `X-Forwarded-For/-Proto/-Host` are believed only with `XENON_TRUST_PROXY` set. Cookie-authenticated POST/PUT/PATCH/DELETE
-  need `X-Xenon-CSRF` (`csrfGuard`), and cookie WebSocket/Socket.io upgrades need an allowed
-  `Origin` (`auth/origin.ts`); API keys are exempt from both. `test/auth/route-inventory.spec.ts`
-  fails if any other `/xenon/api` route answers without credentials.
+- **Auth** is mounted once on `/xenon/api` in `createHubServer`, before and outside the lazy-import
+  try blocks; don't add per-router key checks. `?apiKey=` is accepted on REST and the stream
+  WebSocket for media elements (reverse proxies should scrub query strings from logs). Sign-in rate
+  limiting and live-socket revocation are in-process: one Hub only (`docs/spec/security.md` gaps).
 - **Appium plugin handlers** receive `(next, driver, ...payloadFields, sessionId)`: the session id
   is last. More legacy plugin traps in `docs/legacy-path.md`.
 - **iOS App IDs**: the iOS agent and input runner share `dev.xenon.InputAgent` (free teams get ten

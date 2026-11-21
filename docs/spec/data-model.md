@@ -49,7 +49,7 @@ Index: `(lifecycle_state, platform)`.
 | `kind`                                                                     | `OWNERSHIP` (a session is using it), `RESERVATION` (set aside for an owner), `CONTROL` (reserved for future use) |
 | `state`                                                                    | `ACTIVE`, `RELEASED`, `EXPIRED`, `REVOKED`                                                                       |
 | `fencing_token`                                                            | `BIGSERIAL`, unique, monotonic across all leases                                                                 |
-| `owner_type`, `owner_id`                                                   | e.g. `session` + session id, `reservation` + user name                                                           |
+| `owner_type`, `owner_id`                                                   | e.g. `session` + session id, `reservation` + the reserving actor's id                                            |
 | `acquired_at`, `renewed_at`, `expires_at`, `released_at`, `release_reason` |                                                                                                                  |
 | `note`                                                                     | free text, e.g. reservation reason                                                                               |
 | `organization_id`                                                          | FK → `organizations`, required, no default (the caller's organisation)                                           |
@@ -91,20 +91,77 @@ One row per allocated v1 session (`SessionHistory`): device fields inline, `stat
 `success` / `failed`, `failure_reason`, `desired_capabilities`, `session_capabilities` (Appium's
 reply for automation sessions), `build_id` from `xenon:build`, `name` from `xenon:name`.
 
-## Identity and tenancy
+## Identity and tenancy (Built)
 
-`organizations` (id, name, slug unique), `users` (email unique, case-folded; `password_hash`,
-`status` `active`/`disabled`, `platform_admin`), `memberships` (`(user_id, organization_id)` key,
-`role`), `service_accounts`, `api_keys` (`prefix` unique, `hash` = SHA-256 hex of the whole key,
-`scopes` text[], owner `user`/`service_account`), `user_sessions` (`token_hash` unique,
-`csrf_token`), `user_tokens` (invite / password_reset, `token_hash` unique). Design:
-`docs/superpowers/specs/2026-11-21-identity-and-tenancy-design.md`.
+Migration `20261122000000_identity_and_tenancy`; design in
+`docs/superpowers/specs/2026-11-21-identity-and-tenancy-design.md`, decisions in ADR-0011. Every
+secret is stored as SHA-256 hex (passwords as scrypt); none is stored in the clear.
+
+### `organizations` (`Organization`)
+
+| Column         | Notes                                                        |
+| -------------- | ------------------------------------------------------------ |
+| `id`           | uuid; the default organisation is the fixed id `org_default` |
+| `name`, `slug` | `slug` unique (`default` for the default organisation)       |
+| `created_at`   |                                                              |
+
+### `users` (`User`)
+
+| Column                                 | Notes                                                                              |
+| -------------------------------------- | ---------------------------------------------------------------------------------- |
+| `id`                                   | uuid                                                                               |
+| `email`                                | unique; stored case-folded by the application (the index itself is case-sensitive) |
+| `name`                                 |                                                                                    |
+| `password_hash`                        | `scrypt$N$r$p$salt$hash`; null until the password is set from an invite            |
+| `status`                               | `active` / `disabled`                                                              |
+| `platform_admin`                       | the platform-admin flag; not a membership role                                     |
+| `password_changed_at`, `last_login_at` |                                                                                    |
+
+### `memberships` (`Membership`)
+
+Primary key `(user_id, organization_id)`; `role` `org_admin` / `engineer` / `viewer`. Both foreign
+keys cascade on delete. Index on `organization_id`.
+
+### `service_accounts` (`ServiceAccount`)
+
+`id`, `organization_id` (FK, cascade), `name`, `role` (as memberships), `created_by` (the creating
+actor's id), `disabled_at` (set → its keys stop working).
+
+### `api_keys` (`ApiKey`)
+
+| Column                                                                                           | Notes                                                                        |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `id`                                                                                             | uuid                                                                         |
+| `organization_id`                                                                                | FK, cascade; a key belongs to exactly one organisation                       |
+| `owner_type`, `owner_id`                                                                         | `user` or `service_account` + that row's id (no FK; checked on every verify) |
+| `prefix`                                                                                         | unique; the 8 characters after `xk_`, used for lookup                        |
+| `hash`                                                                                           | SHA-256 hex of the whole key, compared in constant time                      |
+| `scopes`                                                                                         | text[] of permissions, or `{*}` for all of the owner's role                  |
+| `name`, `expires_at`, `revoked_at`, `last_used_at` (written at most once a minute), `created_at` |                                                                              |
+
+Indexes on `organization_id` and `(owner_type, owner_id)`.
+
+### `user_sessions` (`UserSession`)
+
+`id`, `user_id` (FK, cascade), `organization_id` (the organisation selected for this browser
+session), `token_hash` (unique), `csrf_token`, `created_at`, `last_seen_at` (written at most once a
+minute), `expires_at` (absolute, 7 days), `revoked_at`, `user_agent`, `ip_hash`. Idle timeout is 12 h
+from `last_seen_at`.
+
+### `user_tokens` (`UserToken`)
+
+`id`, `user_id` (FK, cascade), `purpose` (`invite` / `password_reset`), `token_hash` (unique),
+`organization_id` + `role` (invites only), `expires_at` (7 days / 1 hour), `used_at` (single use).
+
+### `organization_id` on existing tables
 
 Every tenant-scoped table has a required `organization_id` FK and index: `Device`, `nodes`,
 `device_leases`, `session_requests`, `Session`, `App`, `Build`, `WebhookConfig`. The migration
-creates the default organisation `org_default` ("Default") and moves existing rows into it. Tables
-legacy code writes default to `org_default`; `device_leases` and `session_requests` have no
-default.
+creates `org_default` ("Default") and moves every existing row into it
+(`identity-upgrade.pg.spec.ts` serves such a database with only `XENON_API_KEY`). Tables that legacy
+code writes default to `org_default`; `device_leases` and `session_requests` have no default, so v1
+code must always say which organisation. `session_requests` also gains `created_by_type` /
+`created_by_id`, the principal that made the request.
 
 ## Planned entities
 

@@ -88,26 +88,26 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 ## 4. Remote access and live streaming
 
-| Id      | Feature                           | Pri | Status | Notes                            |
-| ------- | --------------------------------- | --- | ------ | -------------------------------- |
-| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                |
-| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps           |
-| STR-003 | Browser viewer                    | P0  | ✅     |                                  |
-| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen        |
-| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                  |
-| STR-006 | Configurable FPS                  | P1  | ⬜     |                                  |
-| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation |
-| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜   |
-| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                  |
-| STR-010 | Session recording                 | P0  | ⬜     |                                  |
-| STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard               |
-| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜ |
-| STR-013 | Audio                             | P2  | ⬜     |                                  |
-| STR-014 | Stream access permissions         | P0  | 🟡     | API key; per-user ⬜             |
-| STR-015 | Shareable time-limited viewing    | P1  | ⬜     |                                  |
-| STR-016 | Quality controls                  | P1  | ⬜     |                                  |
-| STR-017 | Several screens in one view       | P1  | ⬜     |                                  |
-| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                  |
+| Id      | Feature                           | Pri | Status | Notes                                                                                                 |
+| ------- | --------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------- |
+| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                     |
+| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                |
+| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                       |
+| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                             |
+| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                       |
+| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                       |
+| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation                                                                      |
+| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                        |
+| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                       |
+| STR-010 | Session recording                 | P0  | ⬜     |                                                                                                       |
+| STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                    |
+| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                      |
+| STR-013 | Audio                             | P2  | ⬜     |                                                                                                       |
+| STR-014 | Stream access permissions         | P0  | 🟡     | per role (`streams:view`, `devices:control`); key-mode viewers still put the key in the URL (XEN-065) |
+| STR-015 | Shareable time-limited viewing    | P1  | ⬜     |                                                                                                       |
+| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                       |
+| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                       |
+| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                       |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.
@@ -352,47 +352,47 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 
 ## 15. Identity and access management
 
-| Id      | Feature                          | Pri | Status | Notes                           |
-| ------- | -------------------------------- | --- | ------ | ------------------------------- |
-| IAM-001 | Organisations                    | P0  | ⬜     | `organization_id` columns exist |
-| IAM-002 | Users                            | P0  | ⬜     |                                 |
-| IAM-003 | RBAC                             | P0  | ⬜     |                                 |
-| IAM-004 | Project permissions              | P1  | ⬜     |                                 |
-| IAM-005 | Device-group permissions         | P1  | ⬜     |                                 |
-| IAM-006 | OIDC                             | P1  | ⬜     |                                 |
-| IAM-007 | SAML SSO                         | P1  | ⬜     |                                 |
-| IAM-008 | SCIM provisioning                | P2  | ⬜     |                                 |
-| IAM-009 | MFA enforcement                  | P1  | ⬜     |                                 |
-| IAM-010 | API keys and service accounts    | P0  | 🟡     | one global key                  |
-| IAM-011 | Token expiry and revocation      | P0  | ⬜     |                                 |
-| IAM-012 | Session management               | P1  | ⬜     |                                 |
-| IAM-013 | Audit logs                       | P1  | ⬜     |                                 |
-| IAM-014 | IP allowlisting                  | P1  | ⬜     |                                 |
-| IAM-015 | Fine-grained policies            | P1  | ⬜     |                                 |
-| IAM-016 | Multiple organisations / tenants | P1  | ⬜     |                                 |
+| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                 |
+| ------- | -------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| IAM-001 | Organisations                    | P0  | 🟡     | platform admins create organisations (API); all v1 data scoped; Nodes join `org_default` and move only by database update (XEN-066); no rename/delete |
+| IAM-002 | Users                            | P0  | ✅     | local email/password accounts, invites and reset links (no email sent), CLI `create-user`; no disable-user route yet                                  |
+| IAM-003 | RBAC                             | P0  | ✅     | viewer / engineer / org admin / platform admin, enforced in the Hub (routes, leases, streams, automation); fixed roles (custom: IAM-015)              |
+| IAM-004 | Project permissions              | P1  | ⬜     |                                                                                                                                                       |
+| IAM-005 | Device-group permissions         | P1  | ⬜     |                                                                                                                                                       |
+| IAM-006 | OIDC                             | P1  | ⬜     |                                                                                                                                                       |
+| IAM-007 | SAML SSO                         | P1  | ⬜     |                                                                                                                                                       |
+| IAM-008 | SCIM provisioning                | P2  | ⬜     |                                                                                                                                                       |
+| IAM-009 | MFA enforcement                  | P1  | ⬜     |                                                                                                                                                       |
+| IAM-010 | API keys and service accounts    | P0  | ✅     | per-organisation keys owned by a user or service account; hashed, shown once, scoped, CLI `create-key`                                                |
+| IAM-011 | Token expiry and revocation      | P0  | ✅     | key expiry and revocation; sessions idle 12 h / absolute 7 days; revocation closes live sockets (not for CLI changes)                                 |
+| IAM-012 | Session management               | P1  | 🟡     | cookie sessions with timeouts and revocation on password/role change; no session list or sign-out-everywhere                                          |
+| IAM-013 | Audit logs                       | P1  | ⬜     |                                                                                                                                                       |
+| IAM-014 | IP allowlisting                  | P1  | ⬜     |                                                                                                                                                       |
+| IAM-015 | Fine-grained policies            | P1  | ⬜     |                                                                                                                                                       |
+| IAM-016 | Multiple organisations / tenants | P1  | 🟡     | many organisations per Hub, users in several, organisation switch; shared Node pools ⬜                                                               |
 
 ## 16. Security, compliance and data governance
 
-| Id      | Feature                              | Pri | Status | Notes                                                                |
-| ------- | ------------------------------------ | --- | ------ | -------------------------------------------------------------------- |
-| SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                     |
-| SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                      |
-| SEC-003 | Encrypted artifact storage           | P0  | ⬜     |                                                                      |
-| SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                             |
-| SEC-005 | Tenant isolation                     | P0  | ⬜     |                                                                      |
-| SEC-006 | Device access audit                  | P1  | ⬜     |                                                                      |
-| SEC-007 | Retention policies                   | P1  | ⬜     |                                                                      |
-| SEC-008 | Artifact access control              | P0  | ⬜     |                                                                      |
-| SEC-009 | Secure device reset between sessions | P0  | ⬜     |                                                                      |
-| SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                      |
-| SEC-011 | Data residency                       | P2  | ⬜     |                                                                      |
-| SEC-012 | Private device pools                 | P1  | ⬜     |                                                                      |
-| SEC-013 | Vulnerability / dependency scanning  | P1  | ⬜     |                                                                      |
-| SEC-014 | SBOM                                 | P1  | ⬜     |                                                                      |
-| SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                      |
-| SEC-016 | Audit export                         | P1  | ⬜     |                                                                      |
-| SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors |
-| SEC-018 | Backup and disaster recovery         | P1  | ⬜     |                                                                      |
+| Id      | Feature                              | Pri | Status | Notes                                                                                                              |
+| ------- | ------------------------------------ | --- | ------ | ------------------------------------------------------------------------------------------------------------------ |
+| SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                                                                   |
+| SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                                                                    |
+| SEC-003 | Encrypted artifact storage           | P0  | ⬜     |                                                                                                                    |
+| SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                           |
+| SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only |
+| SEC-006 | Device access audit                  | P1  | ⬜     |                                                                                                                    |
+| SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                    |
+| SEC-008 | Artifact access control              | P0  | ⬜     |                                                                                                                    |
+| SEC-009 | Secure device reset between sessions | P0  | ⬜     |                                                                                                                    |
+| SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                    |
+| SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                    |
+| SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                    |
+| SEC-013 | Vulnerability / dependency scanning  | P1  | ⬜     |                                                                                                                    |
+| SEC-014 | SBOM                                 | P1  | ⬜     |                                                                                                                    |
+| SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                                                                    |
+| SEC-016 | Audit export                         | P1  | ⬜     |                                                                                                                    |
+| SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors                                               |
+| SEC-018 | Backup and disaster recovery         | P1  | ⬜     |                                                                                                                    |
 
 ## 17. Analytics and administration
 
@@ -480,8 +480,8 @@ Counts are maintained by hand; recount when statuses change.
 | 12 Performance      | 14       | 0      | 0      | 14      |
 | 13 Artifacts        | 13       | 0      | 0      | 13      |
 | 14 Integrations     | 17       | 1      | 2      | 14      |
-| 15 IAM              | 16       | 0      | 1      | 15      |
-| 16 Security         | 18       | 0      | 2      | 16      |
+| 15 IAM              | 16       | 4      | 3      | 9       |
+| 16 Security         | 18       | 1      | 2      | 15      |
 | 17 Analytics        | 14       | 0      | 0      | 14      |
 | 18 Operations       | 15       | 0      | 5      | 10      |
-| **Total**           | **317**  | **36** | **60** | **221** |
+| **Total**           | **317**  | **41** | **62** | **214** |
