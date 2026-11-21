@@ -153,6 +153,10 @@ out to viewers at `/xenon/api/v1/devices/:udid/screen`. "Take control" creates a
 input is forwarded only for the session holding the lease. The device list comes from
 `GET /xenon/api/v1/devices` (database), not the legacy in-memory registry.
 
+iOS in the Rust Node (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (polling devicectl
+makes macOS drop the iPhone's screen-capture device; see ADR-0006). Video comes from the
+`native/ios-capture` helper app, launched per stream; input from the input runner (ADR-0007).
+
 v1 sessions are recorded in the dashboard's `Session` table by `SessionHistory`; a client ends a run as
 failed with `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`.
 

@@ -12,6 +12,12 @@ pub struct Config {
     /// Where the credential and fencing state are kept between runs.
     pub state_path: PathBuf,
     pub adb: String,
+    /// XenonCapture.app (native/ios-capture); without it iOS devices are listed but not streamed.
+    pub ios_capture_app: Option<PathBuf>,
+    /// xctestrun of the Xenon input runner; without it iOS streams are view-only.
+    pub ios_input_xctestrun: Option<PathBuf>,
+    /// First local port for input runners; each iOS device uses two from here.
+    pub ios_input_port_base: u16,
 }
 
 impl Config {
@@ -39,6 +45,12 @@ impl Config {
                 .filter(|t| !t.is_empty()),
             state_path,
             adb: std::env::var("XENON_ADB").unwrap_or_else(|_| "adb".to_string()),
+            ios_capture_app: path_var("XENON_IOS_CAPTURE_APP"),
+            ios_input_xctestrun: path_var("XENON_IOS_INPUT_XCTESTRUN"),
+            ios_input_port_base: std::env::var("XENON_IOS_INPUT_PORT_BASE")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(8200),
         })
     }
 }
@@ -60,6 +72,13 @@ pub fn node_endpoint(hub: &str) -> Result<String> {
     } else {
         format!("{scheme}://{rest}{}", xenon_proto::NODE_WS_PATH)
     })
+}
+
+fn path_var(name: &str) -> Option<PathBuf> {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 fn hostname() -> Result<String> {

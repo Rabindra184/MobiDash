@@ -40,7 +40,18 @@ set, the Node enrolls again.
   `stream.close`, when the Hub connection drops, and on Ctrl-C or SIGTERM, which also removes their
   adb port forwards.
 
-Not yet: iOS devices, Appium sessions, device cleanup on lease end, screen rotation (scrcpy 2.7
+## iOS (macOS hosts)
+
+- Discovery: USB iPhones through usbmuxd (`idevice_id`, `ideviceinfo`; `brew install
+libimobiledevice`). A device that has not trusted the Mac is listed but not ready.
+- Video: set `XENON_IOS_CAPTURE_APP` to `XenonCapture.app` (build it with
+  `native/ios-capture/build-app.sh`). The first stream on a Mac shows a camera prompt that someone at
+  the Mac must allow, and again after the helper is rebuilt. iPhones on one Mac need unique names.
+- Input: set `XENON_IOS_INPUT_XCTESTRUN` to the xctestrun of the Xenon input runner (ADR-0007).
+  Without it iOS streams are view-only. Ports from `XENON_IOS_INPUT_PORT_BASE` (default 8200), two
+  per device.
+
+Not yet: Appium sessions, device cleanup on lease end, screen rotation (scrcpy 2.7
 sends the frame size once, so touch positions are wrong after the device rotates).
 
 ## Test

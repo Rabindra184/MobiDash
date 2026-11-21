@@ -103,3 +103,17 @@ Latency here is measured end to end: from sending the request until the captured
   is needed for a real lab.
 - Both runners needed a host-initiated XCTest session (`xcodebuild`); see ADR-0006.
 - Tested on one device and one iOS version only.
+
+## Implementation (2026-11-21)
+
+The Node starts the input runner (`xcodebuild test-without-building` with the runner's xctestrun,
+plus `iproxy`) in the background when an iOS stream opens, and stops it when the stream ends. It
+was ready in about 10 s on the iPhone 17 Pro Max. Touches from the dashboard are collected into
+whole gestures: a short press becomes `/wda/tap`, a long one `/wda/touchAndHold`, a drag
+`/wda/swipe` sent when the pointer lifts. Home maps to `/wda/homescreen`, the app switcher button to
+`/wda/appSwitcher`, typed text to `/wda/type`. Verified from the dashboard: swiping between home
+screen pages, tapping Calculator open, Home to close it.
+
+Still open: live drag (the finger follows the pointer only after it lifts); Home does nothing when
+already on the home screen; the runner is the third-party fork named above, signed with a personal
+team profile that expires after 7 days.

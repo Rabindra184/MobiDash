@@ -19,7 +19,7 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tracing::{error, info, warn};
 use xenon_proto::{
     encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandType, HostPlatform,
-    HubErrorCode, NodeHello, NodeInventory, ReportedDevice,
+    HubErrorCode, NodeHello, NodeInventory, Platform, ReportedDevice,
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -50,11 +50,7 @@ impl Agent {
         inventory: watch::Receiver<Vec<ReportedDevice>>,
     ) -> Self {
         let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
-        let streams = Arc::new(Streams::new(
-            config.adb.clone(),
-            &config.hub_url,
-            book.clone(),
-        ));
+        let streams = Arc::new(Streams::new(&config, book.clone(), inventory.clone()));
         Agent {
             config,
             state,
@@ -247,11 +243,14 @@ impl Agent {
         command: Command,
         results: &mpsc::Sender<CommandResult>,
     ) -> Result<()> {
-        let attached = self
+        let device = self
             .inventory
             .borrow()
             .iter()
-            .any(|d| d.udid == command.device_udid && d.ready);
+            .find(|d| d.udid == command.device_udid)
+            .cloned();
+        let attached = device.as_ref().is_some_and(|d| d.ready);
+        let platform = device.map(|d| d.platform);
         let verdict = self
             .book
             .lock()
@@ -301,7 +300,7 @@ impl Agent {
                         CommandType::StreamOpen => streams.open(&command).await,
                         CommandType::StreamClose => streams.close(&command),
                         CommandType::LeaseGrant | CommandType::LeaseEnd => {
-                            execute(&adb_path, &command).await
+                            execute(&adb_path, platform, &command).await
                         }
                     };
                     book.lock().unwrap().remember(result.clone());
@@ -315,11 +314,17 @@ impl Agent {
 
 /// Carry out an accepted command. A grant checks the device is actually usable; a failure here
 /// is the device's fault and counts toward quarantine on the Hub.
-async fn execute(adb_path: &str, command: &Command) -> CommandResult {
+async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) -> CommandResult {
     let id = &command.command_id;
     match command.command_type {
         CommandType::LeaseGrant => {
-            if adb::is_ready(adb_path, &command.device_udid).await {
+            // iOS devices were checked paired and booted by discovery moments ago.
+            let reachable = match platform {
+                Some(Platform::Android) => adb::is_ready(adb_path, &command.device_udid).await,
+                Some(Platform::Ios) => true,
+                None => false,
+            };
+            if reachable {
                 info!(
                     device = command.device_udid,
                     token = command.fencing_token,
@@ -331,7 +336,7 @@ async fn execute(adb_path: &str, command: &Command) -> CommandResult {
                     device = command.device_udid,
                     "lease granted but device is not reachable"
                 );
-                CommandResult::error(id, "device_unreachable", "adb cannot reach the device")
+                CommandResult::error(id, "device_unreachable", "the device cannot be reached")
             }
         }
         CommandType::LeaseEnd => {

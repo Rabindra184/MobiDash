@@ -31,7 +31,8 @@ pub struct Frame {
 pub struct Session {
     /// Taken by the stream's frame reader; see `stream.rs`.
     pub video: Option<TcpStream>,
-    pub control: TcpStream,
+    /// Taken by the stream, which writes input to it.
+    pub control: Option<TcpStream>,
     pub width: u32,
     pub height: u32,
     serial: String,
@@ -172,7 +173,7 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
 
     Ok(Session {
         video: Some(video),
-        control,
+        control: Some(control),
         width,
         height,
         serial: serial.to_string(),
@@ -191,7 +192,8 @@ async fn push(adb_path: &str, serial: &str, jar: &Path) -> Result<()> {
 }
 
 /// Read one frame packet: 8-byte pts with flag bits, 4-byte length, payload.
-pub async fn read_frame(video: &mut TcpStream) -> Result<Frame> {
+/// Also used for the iOS capture helper, which writes the same layout.
+pub async fn read_frame<R: tokio::io::AsyncRead + Unpin>(video: &mut R) -> Result<Frame> {
     let mut header = [0u8; 12];
     video
         .read_exact(&mut header)

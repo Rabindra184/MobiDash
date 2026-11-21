@@ -99,7 +99,8 @@ export class StreamRelay {
     this.apiKey = options.apiKey;
     this.maxSize = options.maxSize ?? 1280;
     this.idleCloseMs = options.idleCloseMs ?? 10_000;
-    this.openTimeoutMs = options.openTimeoutMs ?? 15_000;
+    // iOS needs the longest: finding the capture device and the first frame take several seconds.
+    this.openTimeoutMs = options.openTimeoutMs ?? 45_000;
     this.leaseCheckTtlMs = options.leaseCheckTtlMs ?? LEASE_CHECK_TTL_MS;
   }
 

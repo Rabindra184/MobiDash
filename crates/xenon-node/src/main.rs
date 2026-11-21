@@ -12,6 +12,7 @@
 mod adb;
 mod config;
 mod hub;
+mod ios;
 mod leases;
 mod scrcpy;
 mod state;
@@ -39,8 +40,15 @@ async fn main() -> Result<()> {
         "starting Xenon Node"
     );
 
+    // Android devices from adb and, on macOS, iOS devices from devicectl, merged into one list.
+    let (android_tx, android_rx) = watch::channel(Vec::new());
+    tokio::spawn(adb::discover(config.adb.clone(), android_tx));
+    let (ios_tx, ios_rx) = watch::channel(Vec::new());
+    if cfg!(target_os = "macos") {
+        tokio::spawn(ios::discover(ios_tx));
+    }
     let (inventory_tx, inventory_rx) = watch::channel(Vec::new());
-    tokio::spawn(adb::discover(config.adb.clone(), inventory_tx));
+    tokio::spawn(merge_inventories(android_rx, ios_rx, inventory_tx));
 
     let agent = hub::Agent::new(config, state, inventory_rx);
     let streams = agent.streams();
@@ -70,5 +78,27 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn merge_inventories(
+    mut android: watch::Receiver<Vec<xenon_proto::ReportedDevice>>,
+    mut ios: watch::Receiver<Vec<xenon_proto::ReportedDevice>>,
+    merged: watch::Sender<Vec<xenon_proto::ReportedDevice>>,
+) {
+    loop {
+        let mut all = android.borrow_and_update().clone();
+        all.extend(ios.borrow_and_update().iter().cloned());
+        all.sort_by(|a, b| a.udid.cmp(&b.udid));
+        merged.send_if_modified(|current| {
+            let changed = *current != all;
+            *current = all;
+            changed
+        });
+        // When the iOS side is not running its sender is dropped; keep following Android alone.
+        tokio::select! {
+            changed = android.changed() => if changed.is_err() { return },
+            changed = ios.changed(), if ios.has_changed().is_ok() => if changed.is_err() { continue },
+        }
     }
 }

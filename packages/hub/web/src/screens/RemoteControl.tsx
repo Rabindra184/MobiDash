@@ -27,9 +27,11 @@ const STATE_COLOR: Record<string, string> = {
   QUARANTINED: 'var(--fail)',
 };
 
+const PLATFORM_LABEL: Record<string, string> = { android: 'Android', ios: 'iOS' };
+
 const viewable = (d: FarmDevice) =>
   d.nodeOnline &&
-  d.platform === 'android' &&
+  (d.platform === 'android' || d.platform === 'ios') &&
   !['DISCONNECTED', 'RECOVERING', 'DISCOVERED'].includes(d.state);
 
 export const RemoteControlScreen = () => {
@@ -88,7 +90,7 @@ export const RemoteControlScreen = () => {
                 {d.name ?? d.udid}
               </div>
               <div style={{ fontSize: 11, color: 'var(--fg-2)' }}>
-                {d.platform === 'android' ? 'Android' : d.platform} {d.osVersion} ·{' '}
+                {PLATFORM_LABEL[d.platform ?? ''] ?? d.platform} {d.osVersion} ·{' '}
                 {d.nodeName ?? 'unknown node'}
               </div>
             </div>
@@ -342,7 +344,7 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
       title={device.name ?? device.udid}
       subtitle={
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <PlatformBadge os="android" />
+          <PlatformBadge os={device.platform === 'ios' ? 'ios' : 'android'} />
           {statusText[state]}
           {device.viewers > 1 && ` · ${device.viewers} watching`}
         </span>
@@ -407,11 +409,18 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
             }}
           />
           <div style={{ display: 'flex', gap: 8 }}>
-            {[
-              ['Back', KEY_BACK],
-              ['Home', KEY_HOME],
-              ['Recents', KEY_RECENTS],
-            ].map(([label, code]) => (
+            {(device.platform === 'ios'
+              ? // iOS has no Back key; Recents opens the app switcher.
+                [
+                  ['Home', KEY_HOME],
+                  ['App switcher', KEY_RECENTS],
+                ]
+              : [
+                  ['Back', KEY_BACK],
+                  ['Home', KEY_HOME],
+                  ['Recents', KEY_RECENTS],
+                ]
+            ).map(([label, code]) => (
               <Btn
                 key={label}
                 variant="secondary"

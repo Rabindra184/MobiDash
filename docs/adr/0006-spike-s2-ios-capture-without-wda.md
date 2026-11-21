@@ -97,3 +97,26 @@ supports this iOS version — not tried).
 
 CoreMediaIO capture in a Swift helper is the iOS streaming path for the Rust Node, replacing
 WDA's MJPEG server. Confirm once multi-device capture and replug recovery are measured.
+
+## Implementation (2026-11-21)
+
+The capture path is now part of the Node: `native/ios-capture` builds `XenonCapture.app`, which the
+Rust Node launches per stream through `open` and reads over a localhost socket (`crates/xenon-node/
+src/ios.rs`). Verified in the dashboard on the iPhone 17 Pro Max: 588×1280 (downscaled in the
+capture output before encoding), up to 60 fps.
+
+Findings from building it:
+
+- **Polling `xcrun devicectl list devices` breaks capture.** With the Node polling it every 3 s,
+  macOS dropped the iPhone's screen-capture device about 10 s into each capture. iOS discovery uses
+  usbmuxd instead: `idevice_id -l` every 3 s, which leaves capture undisturbed (57 fps measured while
+  polling).
+- **`ideviceinfo` blocks while a capture runs.** Device details are read once, when a device first
+  appears, and cached.
+- **The capture device is briefly unavailable right after another process enumerates it.** The
+  helper therefore picks the device itself (by name, or the only one) instead of the Node listing
+  devices in a separate process first.
+- **Camera permission follows the code signature.** Rebuilding the ad-hoc signed helper made macOS
+  ask again; someone at the Mac must click Allow. A real deployment needs a stably signed helper.
+- Starting a stream takes several seconds on iOS; the Hub's stream start timeout is 45 s.
+- Device ↔ capture-device mapping is by device name, so iPhones on one Mac need unique names.

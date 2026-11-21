@@ -1,14 +1,20 @@
-//! Device screen streams: on stream.open the Node starts scrcpy on the device and opens an
-//! outbound media channel to the Hub, sending H.264 frames and applying input the Hub forwards.
+//! Device screen streams. On stream.open the Node starts a capture source for the device (scrcpy
+//! on Android, the XenonCapture helper on iOS) and opens an outbound media channel to the Hub,
+//! sending H.264 frames and applying the input the Hub forwards.
 
+use crate::config::Config;
+use crate::ios::{self, InputRunner};
 use crate::leases::LeaseBook;
 use crate::scrcpy::{self, ACTION_DOWN, ACTION_MOVE, ACTION_UP};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -16,16 +22,23 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::{info, warn};
 use xenon_proto::{
-    encode_media_frame, Command, CommandResult, InputEvent, MediaInput, MediaMeta, TouchAction,
+    encode_media_frame, Command, CommandResult, InputEvent, MediaInput, MediaMeta, Platform,
+    ReportedDevice, TouchAction,
 };
 
 pub struct Streams {
     adb: String,
+    ios_capture_app: Option<PathBuf>,
+    ios_input_xctestrun: Option<PathBuf>,
+    ios_input_port_base: u16,
     /// e.g. ws://hub:4723/ws/nodes/media/
     media_base: String,
     identity: Mutex<Option<(String, String)>>,
     running: Mutex<HashMap<String, AbortHandle>>,
+    /// Input runner ports already handed to iOS devices, so each device keeps its own.
+    ios_ports: Mutex<HashMap<String, u16>>,
     book: Arc<Mutex<LeaseBook>>,
+    inventory: watch::Receiver<Vec<ReportedDevice>>,
 }
 
 /// The media channel prefix on the same Hub as the Node endpoint.
@@ -40,14 +53,42 @@ pub fn media_base(hub_url: &str) -> String {
     format!("{origin}{}", xenon_proto::NODE_MEDIA_WS_PREFIX)
 }
 
+/// Keeps a stream's capture source alive; dropping it stops capture and cleans up.
+/// Held only for its Drop, never read.
+#[allow(dead_code)]
+enum Source {
+    Android(scrcpy::Session),
+    Ios(ios::Capture),
+}
+
+/// Where a stream's input goes.
+enum Control {
+    Android {
+        socket: TcpStream,
+    },
+    /// Handled by `ios::input_task`, so a slow runner never holds up video.
+    Ios {
+        events: mpsc::Sender<InputEvent>,
+    },
+}
+
 impl Streams {
-    pub fn new(adb: String, hub_url: &str, book: Arc<Mutex<LeaseBook>>) -> Self {
+    pub fn new(
+        config: &Config,
+        book: Arc<Mutex<LeaseBook>>,
+        inventory: watch::Receiver<Vec<ReportedDevice>>,
+    ) -> Self {
         Streams {
-            adb,
-            media_base: media_base(hub_url),
+            adb: config.adb.clone(),
+            ios_capture_app: config.ios_capture_app.clone(),
+            ios_input_xctestrun: config.ios_input_xctestrun.clone(),
+            ios_input_port_base: config.ios_input_port_base,
+            media_base: media_base(&config.hub_url),
             identity: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
+            ios_ports: Mutex::new(HashMap::new()),
             book,
+            inventory,
         }
     }
 
@@ -114,6 +155,12 @@ impl Streams {
         }
     }
 
+    fn ios_port(&self, udid: &str) -> u16 {
+        let mut ports = self.ios_ports.lock().unwrap();
+        let next = self.ios_input_port_base + 2 * ports.len() as u16;
+        *ports.entry(udid.to_string()).or_insert(next)
+    }
+
     async fn start(
         self: Arc<Self>,
         udid: &str,
@@ -126,7 +173,54 @@ impl Streams {
             .unwrap()
             .clone()
             .ok_or_else(|| anyhow!("not connected to the Hub"))?;
-        let mut session = scrcpy::start(&self.adb, udid, max_size).await?;
+        let device = self
+            .inventory
+            .borrow()
+            .iter()
+            .find(|d| d.udid == udid)
+            .cloned()
+            .ok_or_else(|| anyhow!("device {udid} is not attached"))?;
+
+        // Start the capture source; both deliver the same frame layout.
+        let (source, video, control, width, height) = match device.platform {
+            Platform::Android => {
+                let mut session = scrcpy::start(&self.adb, udid, max_size).await?;
+                let video = session.video.take().expect("a new session has its video");
+                let socket = session
+                    .control
+                    .take()
+                    .expect("a new session has its control socket");
+                let (w, h) = (session.width, session.height);
+                (
+                    Source::Android(session),
+                    video,
+                    Control::Android { socket },
+                    w,
+                    h,
+                )
+            }
+            Platform::Ios => {
+                let Some(app) = self.ios_capture_app.clone() else {
+                    bail!(
+                        "iOS streaming is not configured on this Node (set XENON_IOS_CAPTURE_APP)"
+                    );
+                };
+                let mut capture =
+                    ios::start_capture(&app, udid, device.name.as_deref(), max_size).await?;
+                let video = capture.video.take().expect("a new capture has its video");
+                let (w, h) = (capture.width, capture.height);
+                let (events_tx, events_rx) = mpsc::channel(256);
+                let runner = self.clone().start_input_runner(udid);
+                tokio::spawn(ios::input_task(runner, (w, h), events_rx, udid.to_string()));
+                (
+                    Source::Ios(capture),
+                    video,
+                    Control::Ios { events: events_tx },
+                    w,
+                    h,
+                )
+            }
+        };
 
         let mut request = format!("{}{}", self.media_base, stream_id).into_client_request()?;
         request
@@ -140,28 +234,20 @@ impl Streams {
             .await
             .context("opening the media channel")?;
         let (mut sink, mut inbound) = socket.split();
-
         let meta = MediaMeta {
             codec: "h264".into(),
-            width: session.width,
-            height: session.height,
+            width,
+            height,
         };
         sink.send(WsMessage::Text(serde_json::to_string(&meta)?))
             .await?;
-        let (width, height) = (session.width, session.height);
-        info!(device = udid, stream_id, width, height, "stream started");
+        info!(device = udid, platform = ?device.platform, stream_id, width, height, "stream started");
 
-        let udid = udid.to_string();
-        let stream_key = stream_id.to_string();
-        let streams = self.clone();
         // read_frame is not cancellation-safe: dropped mid-frame it loses bytes and the stream
         // desynchronizes. It runs in its own task and hands over whole frames, so the select
         // below can wake for input at any time.
-        let mut video = session
-            .video
-            .take()
-            .expect("a new session has its video socket");
-        let (frames_tx, mut frames) = tokio::sync::mpsc::channel(120);
+        let mut video = video;
+        let (frames_tx, mut frames) = mpsc::channel(120);
         let reader = tokio::spawn(async move {
             loop {
                 let frame = scrcpy::read_frame(&mut video).await;
@@ -171,6 +257,11 @@ impl Streams {
                 }
             }
         });
+
+        let udid = udid.to_string();
+        let stream_key = stream_id.to_string();
+        let streams = self.clone();
+        let mut control = control;
         let task = tokio::spawn(async move {
             let _reader = AbortOnDrop(reader);
             let outcome: Result<()> = async {
@@ -185,8 +276,16 @@ impl Streams {
                             None | Some(Ok(WsMessage::Close(_))) => return Ok(()),
                             Some(Err(e)) => return Err(e.into()),
                             Some(Ok(WsMessage::Text(text))) => {
-                                if let Some(bytes) = streams.control_bytes(&udid, &text, session.width, session.height) {
-                                    session.control.write_all(&bytes).await?;
+                                let Some(event) = streams.authorized_event(&udid, &text) else { continue };
+                                match &mut control {
+                                    Control::Android { socket } => {
+                                        socket.write_all(&android_bytes(event, width, height)).await?;
+                                    }
+                                    Control::Ios { events } => {
+                                        if events.try_send(event).is_err() {
+                                            warn!(device = udid, "iOS input queue full; dropping input");
+                                        }
+                                    }
                                 }
                             }
                             Some(Ok(_)) => {}
@@ -200,7 +299,10 @@ impl Streams {
                 Err(e) => warn!(device = udid, error = %e, "stream stopped"),
             }
             streams.running.lock().unwrap().remove(&stream_key);
-            // Dropping the session stops scrcpy and removes its port forward.
+            // Dropping the source stops capture (and, on Android, removes the port forward);
+            // dropping the iOS event sender ends the input task and its runner.
+            drop(control);
+            drop(source);
         });
         self.running
             .lock()
@@ -209,8 +311,37 @@ impl Streams {
         Ok((width, height))
     }
 
-    /// Turn a forwarded input event into scrcpy control bytes, if the lease allows it.
-    fn control_bytes(&self, udid: &str, text: &str, width: u32, height: u32) -> Option<Vec<u8>> {
+    /// Start the iOS input runner in the background; the receiver yields it once it is ready.
+    /// It stops when the stream's input task ends and drops the last handle.
+    fn start_input_runner(
+        self: Arc<Self>,
+        udid: &str,
+    ) -> watch::Receiver<Option<Arc<InputRunner>>> {
+        let (tx, rx) = watch::channel(None);
+        let Some(xctestrun) = self.ios_input_xctestrun.clone() else {
+            return rx;
+        };
+        let port = self.ios_port(udid);
+        let udid = udid.to_string();
+        tokio::spawn(async move {
+            match InputRunner::start(&xctestrun, &udid, port).await {
+                Ok(runner) => {
+                    let runner = Arc::new(runner);
+                    let _ = tx.send(Some(runner.clone()));
+                    // Hold the runner until no one is listening: the input task ended.
+                    tx.closed().await;
+                    info!(udid, "stopping the iOS input runner");
+                }
+                Err(e) => {
+                    warn!(udid, error = %e, "iOS input runner failed to start; stream is view-only")
+                }
+            }
+        });
+        rx
+    }
+
+    /// Parse a forwarded input event and check it carries the current lease's token.
+    fn authorized_event(&self, udid: &str, text: &str) -> Option<InputEvent> {
         let input: MediaInput = match serde_json::from_str(text) {
             Ok(input) => input,
             Err(e) => {
@@ -227,26 +358,31 @@ impl Streams {
             );
             return None;
         }
-        Some(match input.event {
-            InputEvent::Touch { action, x, y } => {
-                let action = match action {
-                    TouchAction::Down => ACTION_DOWN,
-                    TouchAction::Move => ACTION_MOVE,
-                    TouchAction::Up => ACTION_UP,
-                };
-                let clamp =
-                    |v: f64, max: u32| v.round().clamp(0.0, max.saturating_sub(1) as f64) as i32;
-                scrcpy::touch(
-                    action,
-                    clamp(x, width),
-                    clamp(y, height),
-                    width as u16,
-                    height as u16,
-                )
-            }
-            InputEvent::Key { keycode } => scrcpy::key_press(keycode),
-            InputEvent::Text { text } => scrcpy::text(&text.chars().take(300).collect::<String>()),
-        })
+        Some(input.event)
+    }
+}
+
+/// scrcpy control bytes for one input event, with touches clamped to the screen.
+fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
+    match event {
+        InputEvent::Touch { action, x, y } => {
+            let action = match action {
+                TouchAction::Down => ACTION_DOWN,
+                TouchAction::Move => ACTION_MOVE,
+                TouchAction::Up => ACTION_UP,
+            };
+            let clamp =
+                |v: f64, max: u32| v.round().clamp(0.0, max.saturating_sub(1) as f64) as i32;
+            scrcpy::touch(
+                action,
+                clamp(x, width),
+                clamp(y, height),
+                width as u16,
+                height as u16,
+            )
+        }
+        InputEvent::Key { keycode } => scrcpy::key_press(keycode),
+        InputEvent::Text { text } => scrcpy::text(&text.chars().take(300).collect::<String>()),
     }
 }
 
@@ -282,6 +418,20 @@ mod tests {
         }
     }
 
+    fn streams(book: Arc<Mutex<LeaseBook>>) -> Streams {
+        let config = Config {
+            hub_url: "ws://hub/ws/nodes".into(),
+            name: "test".into(),
+            enrollment_token: None,
+            state_path: "/tmp/unused.json".into(),
+            adb: "adb".into(),
+            ios_capture_app: None,
+            ios_input_xctestrun: None,
+            ios_input_port_base: 8200,
+        };
+        Streams::new(&config, book, watch::channel(Vec::new()).1)
+    }
+
     #[test]
     fn derives_the_media_prefix_from_the_node_endpoint() {
         assert_eq!(
@@ -297,35 +447,36 @@ mod tests {
     #[test]
     fn applies_input_only_under_the_current_lease() {
         let book = Arc::new(Mutex::new(LeaseBook::default()));
-        let streams = Streams::new("adb".into(), "ws://hub/ws/nodes", book.clone());
+        let streams = streams(book.clone());
         let touch = |token: u64| {
             format!(
                 r#"{{"type":"input","fencing_token":"{token}","event":{{"kind":"touch","action":"down","x":5000,"y":-3}}}}"#
             )
         };
         // No lease at all: refused.
-        assert!(streams
-            .control_bytes("pixel", &touch(1), 576, 1280)
-            .is_none());
+        assert!(streams.authorized_event("pixel", &touch(1)).is_none());
 
         book.lock().unwrap().apply(&grant(5));
-        let bytes = streams
-            .control_bytes("pixel", &touch(5), 576, 1280)
+        let event = streams
+            .authorized_event("pixel", &touch(5))
             .expect("current lease");
+        let bytes = android_bytes(event, 576, 1280);
         // Coordinates are clamped to the screen.
         assert_eq!(&bytes[10..14], &575i32.to_be_bytes());
         assert_eq!(&bytes[14..18], &0i32.to_be_bytes());
 
         // A newer lease supersedes the old token.
         book.lock().unwrap().apply(&grant(6));
-        assert!(streams
-            .control_bytes("pixel", &touch(5), 576, 1280)
-            .is_none());
-        assert!(streams
-            .control_bytes("pixel", &touch(6), 576, 1280)
-            .is_some());
-        assert!(streams
-            .control_bytes("pixel", "not json", 576, 1280)
-            .is_none());
+        assert!(streams.authorized_event("pixel", &touch(5)).is_none());
+        assert!(streams.authorized_event("pixel", &touch(6)).is_some());
+        assert!(streams.authorized_event("pixel", "not json").is_none());
+    }
+
+    #[test]
+    fn gives_each_ios_device_its_own_runner_ports() {
+        let streams = streams(Arc::new(Mutex::new(LeaseBook::default())));
+        assert_eq!(streams.ios_port("a"), 8200);
+        assert_eq!(streams.ios_port("b"), 8202);
+        assert_eq!(streams.ios_port("a"), 8200);
     }
 }
