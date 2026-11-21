@@ -42,6 +42,29 @@ export class LastAdminError extends Error {
 export const LAST_ORG_ADMIN = 'organization needs at least one org admin';
 export const LAST_PLATFORM_ADMIN = 'the Hub needs at least one active platform admin';
 
+/*
+ * Lock order, the same in every path so no two transactions wait on each other in a cycle:
+ *   1. the platform-admin advisory lock (setStatus disable, setPlatformAdmin only);
+ *   2. the user row being changed (FOR UPDATE: it also waits out a concurrent membership insert,
+ *      whose foreign key takes KEY SHARE on that row);
+ *   3. organisation rows, in id order.
+ * Everything that decides is read after the locks it depends on are held (READ COMMITTED: each
+ * statement sees what committed before it started).
+ */
+
+/** Advisory lock key serialising every change to who is an active platform admin. */
+export const PLATFORM_ADMIN_LOCK_KEY = 7243100516;
+
+async function lockPlatformAdmins(tx: any): Promise<void> {
+  await tx.$queryRawUnsafe(
+    `SELECT pg_advisory_xact_lock(${PLATFORM_ADMIN_LOCK_KEY})::text AS locked`,
+  );
+}
+
+async function lockUser(tx: any, userId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+}
+
 /**
  * Takes the organisation's row lock for the rest of the transaction, so every change to its
  * org admins is serialised: the count read after it cannot be overtaken by a concurrent demotion.
@@ -64,8 +87,10 @@ async function assertAnotherOrgAdmin(tx: any, orgId: string, userId: string): Pr
 }
 
 /**
- * Before disabling `userId`: locks every organisation they administer (in id order, the same lock
- * changeRole and removeMembership take) and refuses when one of them would keep no active org admin.
+ * Before disabling `userId`, whose row the caller has locked: locks every organisation they
+ * administer (in id order) and refuses when one of them would keep no active org admin. The list
+ * is read after the user lock, so a promotion (which locks the same user row first) either
+ * committed before and is in it, or waits until this transaction ends.
  */
 async function assertOrgsKeepAnAdmin(tx: any, userId: string): Promise<void> {
   const administered = await tx.membership.findMany({
@@ -84,12 +109,10 @@ async function assertOrgsKeepAnAdmin(tx: any, userId: string): Promise<void> {
 }
 
 /**
- * Locks every platform admin's row (in id order, so two callers cannot deadlock), then refuses when `userId` is an active platform admin and
- * no other active one exists. Under READ COMMITTED the count runs after the lock is granted, so it
- * sees any concurrent change that committed first.
+ * Refuses when `userId` is an active platform admin and no other active one exists. The caller
+ * holds the platform-admin advisory lock, so the count cannot be overtaken by a concurrent change.
  */
 async function assertAnotherPlatformAdmin(tx: any, userId: string): Promise<void> {
-  await tx.$queryRaw`SELECT id FROM users WHERE platform_admin = true ORDER BY id FOR UPDATE`;
   const target = await tx.user.findUnique({ where: { id: userId } });
   if (!target || !target.platformAdmin || target.status !== 'active') return;
   const others = await tx.user.count({
@@ -204,6 +227,7 @@ export class UserService {
   async changeRole(orgId: string, userId: string, role: MembershipRole): Promise<void> {
     assertRole(role);
     await this.db.$transaction(async (tx: any) => {
+      await lockUser(tx, userId);
       await lockOrganization(tx, orgId);
       const member = await tx.membership.findUnique({
         where: { userId_organizationId: { userId, organizationId: orgId } },
@@ -223,6 +247,7 @@ export class UserService {
   /** Refuses (LastAdminError) to remove the organisation's last org admin. */
   async removeMembership(orgId: string, userId: string): Promise<void> {
     await this.db.$transaction(async (tx: any) => {
+      await lockUser(tx, userId);
       await lockOrganization(tx, orgId);
       const member = await tx.membership.findUnique({
         where: { userId_organizationId: { userId, organizationId: orgId } },
@@ -246,7 +271,9 @@ export class UserService {
     }
     await this.db.$transaction(async (tx: any) => {
       if (status === 'disabled') {
-        // Organisations first, then platform admins: every caller takes them in this order.
+        // The lock order above: platform admins, this user, then their organisations.
+        await lockPlatformAdmins(tx);
+        await lockUser(tx, userId);
         await assertOrgsKeepAnAdmin(tx, userId);
         await assertAnotherPlatformAdmin(tx, userId);
       }
@@ -261,6 +288,8 @@ export class UserService {
    */
   async setPlatformAdmin(userId: string, platformAdmin: boolean): Promise<void> {
     await this.db.$transaction(async (tx: any) => {
+      await lockPlatformAdmins(tx);
+      await lockUser(tx, userId);
       if (!platformAdmin) await assertAnotherPlatformAdmin(tx, userId);
       await tx.user.update({ where: { id: userId }, data: { platformAdmin } });
     });

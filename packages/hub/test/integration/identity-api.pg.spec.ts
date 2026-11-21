@@ -10,7 +10,7 @@ import request from 'supertest';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
 import { ALL_PERMISSIONS, DEFAULT_ORG_ID, ROLE_PERMISSIONS } from '../../src/auth/principal';
-import { LastAdminError, UserService } from '../../src/auth/UserService';
+import { LastAdminError, PLATFORM_ADMIN_LOCK_KEY, UserService } from '../../src/auth/UserService';
 import { createHubServer } from '../../src/server';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -502,6 +502,99 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
           where: { organizationId: org.id, role: 'org_admin', user: { status: 'active' } },
         });
         expect(activeAdmins).to.equal(1);
+      });
+
+      it('a promotion committing while a disable of the same user waits: the org keeps an active admin', async () => {
+        const users: UserService = (server as any).userService;
+        const { org, admin: a } = await orgWithAdmin();
+        const x = await person(org.id, 'engineer');
+        const pa = await person(null, 'viewer', { platformAdmin: true });
+
+        // Holds the platform-admin locks (a platform admin's row and the advisory lock), so the
+        // disable below pauses at its platform-admin check, wherever that sits in the transaction.
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        let held!: () => void;
+        const holding = new Promise<void>((r) => (held = r));
+        const holder = db.$transaction(
+          async (tx: any) => {
+            await tx.$queryRaw`SELECT id FROM users WHERE id = ${pa.id} FOR UPDATE`;
+            await tx.$queryRawUnsafe(
+              `SELECT pg_advisory_xact_lock(${PLATFORM_ADMIN_LOCK_KEY})::text AS locked`,
+            );
+            held();
+            await gate;
+          },
+          { timeout: 30_000 },
+        );
+        await holding;
+
+        const failure = (p: Promise<unknown>) =>
+          p.then(
+            () => undefined,
+            (e: Error) => e,
+          );
+        const disabling = failure(users.setStatus(x.id, 'disabled'));
+        await new Promise((r) => setTimeout(r, 300));
+        // Meanwhile x becomes an org admin and the old admin steps down (x counts as the other).
+        await users.changeRole(org.id, x.id, 'org_admin');
+        await users.changeRole(org.id, a.id, 'engineer');
+        release();
+        await holder;
+        const outcome = await disabling;
+
+        const activeAdmins = await db.membership.count({
+          where: { organizationId: org.id, role: 'org_admin', user: { status: 'active' } },
+        });
+        expect(activeAdmins).to.be.greaterThan(0);
+        expect(outcome).to.be.instanceOf(LastAdminError);
+      });
+    });
+
+    describe('role grants never exceed the grantor', () => {
+      /** An org admin's key narrowed to member management plus a viewer's permissions. */
+      async function narrowAdmin() {
+        const { org, admin } = await orgWithAdmin();
+        const key = await keyFor(admin.id, org.id, [
+          'members:manage',
+          'devices:read',
+          'streams:view',
+        ]);
+        return { org, key };
+      }
+
+      it('invite: only roles whose permissions the key holds', async () => {
+        const { key } = await narrowAdmin();
+        await as(key)
+          .post('/members/invite', { email: email('g'), role: 'org_admin' })
+          .expect(403);
+        await as(key)
+          .post('/members/invite', { email: email('g'), role: 'engineer' })
+          .expect(403);
+        await as(key)
+          .post('/members/invite', { email: email('g'), role: 'viewer' })
+          .expect(200);
+      });
+
+      it('PATCH /members/:id: cannot promote beyond the key', async () => {
+        const { org, key } = await narrowAdmin();
+        const v = await person(org.id, 'viewer');
+        await as(key).patch(`/members/${v.id}`, { role: 'org_admin' }).expect(403);
+        await as(key).patch(`/members/${v.id}`, { role: 'engineer' }).expect(403);
+        const m = await db.membership.findUnique({
+          where: { userId_organizationId: { userId: v.id, organizationId: org.id } },
+        });
+        expect(m.role).to.equal('viewer');
+      });
+
+      it('service accounts: create and re-role only within the key', async () => {
+        const { key } = await narrowAdmin();
+        await as(key).post('/service-accounts', { name: 'x', role: 'org_admin' }).expect(403);
+        const sa = (
+          await as(key).post('/service-accounts', { name: 'v', role: 'viewer' }).expect(201)
+        ).body.serviceAccount;
+        await as(key).patch(`/service-accounts/${sa.id}`, { role: 'engineer' }).expect(403);
+        await as(key).patch(`/service-accounts/${sa.id}`, { disabled: true }).expect(200);
       });
     });
 

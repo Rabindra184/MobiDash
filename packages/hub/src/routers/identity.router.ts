@@ -5,7 +5,13 @@ import type { ApiKeyService, Owner } from '../auth/ApiKeyService';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
 import type {} from '../auth/middleware';
 import { requirePermission } from '../auth/middleware';
-import { ALL_PERMISSIONS, can, type Permission, type Principal } from '../auth/principal';
+import {
+  ALL_PERMISSIONS,
+  ROLE_PERMISSIONS,
+  can,
+  type Permission,
+  type Principal,
+} from '../auth/principal';
 import {
   LastAdminError,
   MEMBERSHIP_ROLES,
@@ -46,6 +52,17 @@ const isRole = (role: unknown): role is MembershipRole =>
   typeof role === 'string' && (MEMBERSHIP_ROLES as readonly string[]).includes(role);
 
 const NOT_A_MEMBER = /not a member/;
+
+/**
+ * Answers 403 and returns true when `role` grants a permission the grantor does not hold. The same
+ * ceiling as key creation: inviting, re-roling a member and creating or re-roling a service account
+ * can never hand out more than the caller (a narrowed key included) can do itself.
+ */
+function refuseRoleBeyondGrantor(p: Principal, role: MembershipRole, res: Response): boolean {
+  if (ROLE_PERMISSIONS[role].every((perm) => can(p, perm))) return false;
+  res.status(403).json({ error: 'A role cannot grant more than its grantor holds' });
+  return true;
+}
 
 /** What the principal can actually do: its role's (or platform admin's) grants within its scopes. */
 function effectivePermissions(p: Principal): Permission[] {
@@ -297,6 +314,7 @@ export function makeIdentityRouter({
         res.status(400).json({ error: `role must be one of ${MEMBERSHIP_ROLES.join(', ')}` });
         return;
       }
+      if (refuseRoleBeyondGrantor(p, role, res)) return;
       try {
         const link = await tokens.createInvite(p.orgId, email, role, p.actor.id, {
           baseUrl: requestOrigin(req),
@@ -322,6 +340,7 @@ export function makeIdentityRouter({
         res.status(400).json({ error: `role must be one of ${MEMBERSHIP_ROLES.join(', ')}` });
         return;
       }
+      if (refuseRoleBeyondGrantor(p, role, res)) return;
       try {
         await users.changeRole(p.orgId, req.params.userId, role);
       } catch (err) {
@@ -413,6 +432,7 @@ export function makeIdentityRouter({
         res.status(400).json({ error: `role must be one of ${MEMBERSHIP_ROLES.join(', ')}` });
         return;
       }
+      if (refuseRoleBeyondGrantor(p, role, res)) return;
       const serviceAccount = await users.createServiceAccount(
         p.orgId,
         name.trim(),
@@ -436,6 +456,7 @@ export function makeIdentityRouter({
         res.status(400).json({ error: 'disabled must be true or false' });
         return;
       }
+      if (role !== undefined && refuseRoleBeyondGrantor(req.principal!, role, res)) return;
       const serviceAccount = await users.updateServiceAccount(req.principal!.orgId, req.params.id, {
         role,
         disabled,
