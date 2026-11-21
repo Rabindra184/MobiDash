@@ -9,3 +9,8 @@ coverage/
 .DS_Store
 .claude/
 eng.traineddata
+
+# Phase 0 spikes
+spikes/**/.build/
+spikes/**/target/
+selfIdentity.plist

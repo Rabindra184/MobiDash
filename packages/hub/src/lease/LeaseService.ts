@@ -1,0 +1,305 @@
+import { DeviceEvent, DeviceState, canTransition, createLogger, transition } from '@xenon/core';
+
+const log = createLogger('LeaseService');
+
+/**
+ * Postgres-owned device leases with fencing tokens (docs/adr/0004).
+ *
+ * A row in `device_leases` is the only statement of who owns a device. Every decision is made
+ * inside one transaction against the database clock, so the service is correct with several
+ * Hub processes and survives restarts.
+ */
+
+/** Stored timestamps are UTC without a zone, matching what Prisma writes. */
+const NOW = `(now() AT TIME ZONE 'utc')`;
+const OWNERSHIP = 'OWNERSHIP';
+const TX_OPTIONS = { maxWait: 10_000, timeout: 10_000 };
+
+const LEASE_COLUMNS = `
+  id, device_id AS "deviceId", kind, state, fencing_token AS "fencingToken",
+  owner_type AS "ownerType", owner_id AS "ownerId", acquired_at AS "acquiredAt",
+  renewed_at AS "renewedAt", expires_at AS "expiresAt", released_at AS "releasedAt",
+  release_reason AS "releaseReason"`;
+
+export interface LeaseTx {
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
+}
+
+export interface LeaseDb extends LeaseTx {
+  $transaction<T>(fn: (tx: LeaseTx) => Promise<T>, options?: typeof TX_OPTIONS): Promise<T>;
+}
+
+export interface Lease {
+  id: string;
+  deviceId: string;
+  kind: string;
+  state: 'ACTIVE' | 'RELEASED' | 'EXPIRED' | 'REVOKED';
+  /** Monotonic across all leases. Compare as bigint, never as number. */
+  fencingToken: bigint;
+  ownerType: string;
+  ownerId: string;
+  acquiredAt: Date;
+  renewedAt: Date;
+  expiresAt: Date;
+  releasedAt: Date | null;
+  releaseReason: string | null;
+}
+
+export interface LeasedDevice {
+  id: string;
+  udid: string;
+  host: string;
+  nodeId: string | null;
+  platform: string | null;
+  sdk: string | null;
+  name: string | null;
+}
+
+export interface LeaseOwner {
+  /** What holds the lease: "session", "execution", "user". */
+  type: string;
+  id: string;
+}
+
+export interface AcquireRequest {
+  owner: LeaseOwner;
+  ttlMs: number;
+  platform?: string;
+  /** Matches devices whose OS version starts with this, e.g. "17" or "17.4". */
+  versionPrefix?: string;
+  udid?: string;
+  /** Device must carry every tag. */
+  tags?: string[];
+  organizationId?: string;
+}
+
+export interface AcquireResult {
+  lease: Lease;
+  device: LeasedDevice;
+}
+
+/** The caller no longer holds the lease: wrong token, released, or expired. */
+export class LeaseNotHeldError extends Error {
+  constructor(
+    readonly leaseId: string,
+    readonly fencingToken: bigint,
+  ) {
+    super(`Lease ${leaseId} is not held with fencing token ${fencingToken}`);
+    this.name = 'LeaseNotHeldError';
+  }
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  const e = err as { meta?: { code?: unknown }; message?: string };
+  return String(e?.meta?.code) === '23505' || /23505|unique constraint/i.test(e?.message ?? '');
+}
+
+export class LeaseService {
+  private sweepTimer: NodeJS.Timeout | null = null;
+
+  constructor(private readonly db: LeaseDb) {}
+
+  /**
+   * Grant the least-recently-used matching device, or return null when none is free.
+   * Concurrent callers never receive the same device.
+   */
+  async acquire(request: AcquireRequest): Promise<AcquireResult | null> {
+    if (!(request.ttlMs > 0)) throw new Error('ttlMs must be positive');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.db.$transaction((tx) => this.acquireTx(tx, request), TX_OPTIONS);
+      } catch (err) {
+        // The partial unique index is the backstop if two transactions pick one device.
+        if (!isUniqueViolation(err) || attempt >= 2) throw err;
+      }
+    }
+  }
+
+  private async acquireTx(tx: LeaseTx, request: AcquireRequest): Promise<AcquireResult | null> {
+    // An overdue lease the sweeper has not reached yet must not block a new grant.
+    await this.expireDueTx(tx);
+
+    const tags = request.tags?.length ? JSON.stringify(request.tags) : null;
+    const candidates = await tx.$queryRawUnsafe<(LeasedDevice & { lifecycleState: string })[]>(
+      `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
+              d.lifecycle_state AS "lifecycleState"
+         FROM "Device" d
+        WHERE d.lifecycle_state = $1
+          AND ($2::text IS NULL OR lower(d.platform) = lower($2))
+          AND ($3::text IS NULL OR starts_with(d.sdk, $3))
+          AND ($4::text IS NULL OR d.udid = $4)
+          AND ($5::text IS NULL OR d.organization_id = $5)
+          AND ($6::text IS NULL OR CASE WHEN pg_input_is_valid(d.tags, 'jsonb')
+                                        THEN d.tags::jsonb @> $6::jsonb ELSE false END)
+          AND NOT EXISTS (SELECT 1 FROM device_leases l
+                           WHERE l.device_id = d.id AND l.kind = $7 AND l.state = 'ACTIVE')
+        ORDER BY d.last_leased_at ASC NULLS FIRST, d.udid ASC
+        LIMIT 1
+          FOR UPDATE OF d SKIP LOCKED`,
+      DeviceState.AVAILABLE,
+      request.platform ?? null,
+      request.versionPrefix ?? null,
+      request.udid ?? null,
+      request.organizationId ?? null,
+      tags,
+      OWNERSHIP,
+    );
+    const candidate = candidates[0];
+    if (!candidate) return null;
+
+    const { lifecycleState, ...device } = candidate;
+    const [lease] = await tx.$queryRawUnsafe<Lease[]>(
+      `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id,
+                                  organization_id, expires_at)
+       VALUES (gen_random_uuid()::text, $1, $2, 'ACTIVE', $3, $4, $5,
+               ${NOW} + ($6::double precision * interval '1 millisecond'))
+       RETURNING ${LEASE_COLUMNS}`,
+      device.id,
+      OWNERSHIP,
+      request.owner.type,
+      request.owner.id,
+      request.organizationId ?? null,
+      request.ttlMs,
+    );
+    // Updating the device row in the same transaction is what makes a concurrent acquire,
+    // which locked this row after we committed, re-check its state and skip it.
+    await tx.$queryRawUnsafe(
+      `UPDATE "Device" SET lifecycle_state = $2, last_leased_at = ${NOW}, "updatedAt" = ${NOW}
+        WHERE id = $1`,
+      device.id,
+      transition(lifecycleState as DeviceState, DeviceEvent.LEASE),
+    );
+    log.info(
+      `Leased device ${device.udid} to ${request.owner.type}:${request.owner.id} (token ${lease.fencingToken})`,
+    );
+    return { lease, device };
+  }
+
+  /** Extend a lease the caller still holds. Throws LeaseNotHeldError otherwise. */
+  async renew(leaseId: string, fencingToken: bigint, ttlMs: number): Promise<Lease> {
+    if (!(ttlMs > 0)) throw new Error('ttlMs must be positive');
+    const rows = await this.db.$queryRawUnsafe<Lease[]>(
+      `UPDATE device_leases
+          SET renewed_at = ${NOW},
+              expires_at = ${NOW} + ($3::double precision * interval '1 millisecond')
+        WHERE id = $1 AND fencing_token = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}
+        RETURNING ${LEASE_COLUMNS}`,
+      leaseId,
+      fencingToken,
+      ttlMs,
+    );
+    if (!rows[0]) throw new LeaseNotHeldError(leaseId, fencingToken);
+    return rows[0];
+  }
+
+  /**
+   * Give the device back. Returns false when this exact lease was already ended (safe to
+   * retry); throws LeaseNotHeldError when the token does not match the lease.
+   */
+  async release(leaseId: string, fencingToken: bigint, reason = 'released'): Promise<boolean> {
+    return this.db.$transaction(async (tx) => {
+      const ended = await tx.$queryRawUnsafe<{ deviceId: string }[]>(
+        `UPDATE device_leases
+            SET state = 'RELEASED', released_at = ${NOW}, release_reason = $3
+          WHERE id = $1 AND fencing_token = $2 AND state = 'ACTIVE'
+          RETURNING device_id AS "deviceId"`,
+        leaseId,
+        fencingToken,
+        reason,
+      );
+      if (ended[0]) {
+        await this.freeDeviceTx(tx, ended[0].deviceId);
+        return true;
+      }
+      const known = await tx.$queryRawUnsafe<{ id: string }[]>(
+        `SELECT id FROM device_leases WHERE id = $1 AND fencing_token = $2`,
+        leaseId,
+        fencingToken,
+      );
+      if (!known[0]) throw new LeaseNotHeldError(leaseId, fencingToken);
+      return false;
+    }, TX_OPTIONS);
+  }
+
+  /** True while `fencingToken` is the live owner of the device. The check Nodes rely on. */
+  async isCurrent(deviceId: string, fencingToken: bigint): Promise<boolean> {
+    const rows = await this.db.$queryRawUnsafe<{ id: string }[]>(
+      `SELECT id FROM device_leases
+        WHERE device_id = $1 AND fencing_token = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}`,
+      deviceId,
+      fencingToken,
+    );
+    return rows.length > 0;
+  }
+
+  async getActiveLease(deviceId: string): Promise<Lease | null> {
+    const rows = await this.db.$queryRawUnsafe<Lease[]>(
+      `SELECT ${LEASE_COLUMNS} FROM device_leases
+        WHERE device_id = $1 AND kind = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}`,
+      deviceId,
+      OWNERSHIP,
+    );
+    return rows[0] ?? null;
+  }
+
+  /** End every overdue lease and free its device. Returns how many were expired. */
+  async expireDue(): Promise<number> {
+    return this.db.$transaction((tx) => this.expireDueTx(tx), TX_OPTIONS);
+  }
+
+  private async expireDueTx(tx: LeaseTx): Promise<number> {
+    // SKIP LOCKED lets several Hub processes sweep at once without waiting on each other.
+    const expired = await tx.$queryRawUnsafe<{ id: string; deviceId: string }[]>(
+      `WITH due AS (
+         SELECT id FROM device_leases
+          WHERE state = 'ACTIVE' AND expires_at <= ${NOW}
+            FOR UPDATE SKIP LOCKED)
+       UPDATE device_leases l
+          SET state = 'EXPIRED', released_at = ${NOW}, release_reason = 'expired'
+         FROM due
+        WHERE l.id = due.id
+        RETURNING l.id, l.device_id AS "deviceId"`,
+    );
+    for (const lease of expired) {
+      await this.freeDeviceTx(tx, lease.deviceId);
+      log.warn(`Lease ${lease.id} expired; device ${lease.deviceId} freed`);
+    }
+    return expired.length;
+  }
+
+  /**
+   * Move a device out of its owned state after its lease ended.
+   * Cleanup is treated as instantly successful until the Node agent performs and reports it.
+   */
+  private async freeDeviceTx(tx: LeaseTx, deviceId: string): Promise<void> {
+    const rows = await tx.$queryRawUnsafe<{ lifecycleState: string }[]>(
+      `SELECT lifecycle_state AS "lifecycleState" FROM "Device" WHERE id = $1 FOR UPDATE`,
+      deviceId,
+    );
+    let state = rows[0]?.lifecycleState as DeviceState | undefined;
+    // A device that was unplugged or quarantined meanwhile keeps that state.
+    if (!state || !canTransition(state, DeviceEvent.RELEASE)) return;
+    state = transition(state, DeviceEvent.RELEASE);
+    if (canTransition(state, DeviceEvent.CLEANUP_SUCCEEDED)) {
+      state = transition(state, DeviceEvent.CLEANUP_SUCCEEDED);
+    }
+    await tx.$queryRawUnsafe(
+      `UPDATE "Device" SET lifecycle_state = $2, "updatedAt" = ${NOW} WHERE id = $1`,
+      deviceId,
+      state,
+    );
+  }
+
+  startSweep(intervalMs = 5_000): void {
+    if (this.sweepTimer) return;
+    this.sweepTimer = setInterval(() => {
+      this.expireDue().catch((err) => log.error(`Lease sweep failed: ${err}`));
+    }, intervalMs);
+    this.sweepTimer.unref();
+  }
+
+  stopSweep(): void {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
+  }
+}

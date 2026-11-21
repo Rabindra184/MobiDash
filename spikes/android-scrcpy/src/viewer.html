@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>scrcpy spike</title>
+    <style>
+      body { margin: 0; background: #0c0e14; color: #cbd5e1; font: 13px system-ui, sans-serif;
+             display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px; }
+      canvas { max-height: 85vh; max-width: 95vw; border-radius: 12px; background: #000;
+               touch-action: none; cursor: crosshair; }
+      button { background: #181b25; color: inherit; border: 1px solid #2a2f40; border-radius: 6px;
+               padding: 6px 14px; cursor: pointer; }
+      .row { display: flex; gap: 8px; align-items: center; }
+    </style>
+  </head>
+  <body>
+    <div class="row"><span id="stats">connecting…</span></div>
+    <canvas id="screen" tabindex="0"></canvas>
+    <div class="row">
+      <button data-key="4">Back</button>
+      <button data-key="3">Home</button>
+      <button data-key="187">Recents</button>
+    </div>
+    <script>
+      const canvas = document.getElementById('screen');
+      const ctx = canvas.getContext('2d');
+      const stats = document.getElementById('stats');
+      const ws = new WebSocket(`ws://${location.host}/ws`);
+      ws.binaryType = 'arraybuffer';
+
+      let decoder = null;
+      let config = null; // latest SPS/PPS, prepended to each keyframe (Annex B, no description)
+      let needKey = true;
+      let shown = 0;
+
+      const hex = (b) => b.toString(16).padStart(2, '0');
+      function codecFromSps(u8) {
+        for (let i = 0; i + 7 < u8.length; i++) {
+          if (u8[i] === 0 && u8[i + 1] === 0 && u8[i + 2] === 0 && u8[i + 3] === 1 && (u8[i + 4] & 0x1f) === 7) {
+            return 'avc1.' + hex(u8[i + 5]) + hex(u8[i + 6]) + hex(u8[i + 7]);
+          }
+        }
+        return 'avc1.42e01e';
+      }
+
+      function resetDecoder() {
+        if (decoder && decoder.state !== 'closed') decoder.close();
+        decoder = new VideoDecoder({
+          output: (frame) => {
+            if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+              canvas.width = frame.displayWidth;
+              canvas.height = frame.displayHeight;
+            }
+            ctx.drawImage(frame, 0, 0);
+            frame.close();
+            shown++;
+          },
+          error: (e) => console.error('decoder', e),
+        });
+        decoder.configure({ codec: codecFromSps(config), optimizeForLatency: true });
+        needKey = true;
+      }
+
+      ws.onmessage = (event) => {
+        if (typeof event.data === 'string') {
+          const hello = JSON.parse(event.data);
+          canvas.width = hello.w;
+          canvas.height = hello.h;
+          return;
+        }
+        const bytes = new Uint8Array(event.data);
+        const flags = bytes[0];
+        const pts = Number(new DataView(event.data).getBigUint64(1));
+        const data = bytes.subarray(9);
+        if (flags & 1) {
+          config = data.slice();
+          resetDecoder();
+          return;
+        }
+        if (!decoder) return;
+        const isKey = (flags & 2) !== 0;
+        if (needKey && !isKey) return;
+        let payload = data;
+        if (isKey) {
+          payload = new Uint8Array(config.length + data.length);
+          payload.set(config);
+          payload.set(data, config.length);
+          needKey = false;
+        }
+        decoder.decode(new EncodedVideoChunk({ type: isKey ? 'key' : 'delta', timestamp: pts, data: payload }));
+      };
+      ws.onclose = () => (stats.textContent = 'disconnected');
+
+      setInterval(() => {
+        stats.textContent = `${canvas.width}×${canvas.height} · ${shown} fps · decode queue ${decoder ? decoder.decodeQueueSize : 0}`;
+        shown = 0;
+      }, 1000);
+
+      const send = (message) => ws.readyState === 1 && ws.send(JSON.stringify(message));
+      function point(e) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: Math.round(((e.clientX - rect.left) * canvas.width) / rect.width),
+          y: Math.round(((e.clientY - rect.top) * canvas.height) / rect.height),
+        };
+      }
+      let pressed = false;
+      canvas.addEventListener('pointerdown', (e) => {
+        pressed = true;
+        canvas.setPointerCapture(e.pointerId);
+        canvas.focus();
+        send({ t: 'touch', a: 0, ...point(e) });
+      });
+      canvas.addEventListener('pointermove', (e) => pressed && send({ t: 'touch', a: 2, ...point(e) }));
+      canvas.addEventListener('pointerup', (e) => {
+        pressed = false;
+        send({ t: 'touch', a: 1, ...point(e) });
+      });
+      canvas.addEventListener('keydown', (e) => {
+        if (e.key.length === 1) send({ t: 'text', s: e.key });
+        else if (e.key === 'Backspace') send({ t: 'key', code: 67 });
+        else if (e.key === 'Enter') send({ t: 'key', code: 66 });
+        else return;
+        e.preventDefault();
+      });
+      document.querySelectorAll('button[data-key]').forEach((button) =>
+        button.addEventListener('click', () => send({ t: 'key', code: Number(button.dataset.key) })),
+      );
+    </script>
+  </body>
+</html>

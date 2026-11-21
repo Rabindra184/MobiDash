@@ -1,0 +1,49 @@
+# Spikes
+
+Throwaway experiments for phase 0 of the standalone device farm
+(`docs/superpowers/specs/2026-11-21-standalone-device-farm-design.md`). Nothing here is product
+code: no tests, not part of the pnpm workspace, not linted. Results are written up as ADRs in
+`docs/adr/`; the code is rewritten, not promoted.
+
+| Spike | Question                                                                 | Directory         |
+| ----- | ------------------------------------------------------------------------ | ----------------- |
+| S2    | Can an iPhone screen be captured at 30 FPS without WebDriverAgent?       | `ios-capture/`    |
+| S3    | Can manual input reach an iPhone separately from the automation session? | `ios-input/`      |
+| S1    | Can Rust drive scrcpy video and control sockets directly?                | `android-scrcpy/` |
+
+## Status
+
+- **S1**: measured on two phones, passes. Results in `docs/adr/0005-spike-s1-android-scrcpy-from-rust.md`.
+- **S2**: capture works without WDA at 50–61 FPS on an iPhone 17 Pro Max over USB, including
+  while a WebDriverAgent session is active. Not yet run with several iPhones or after a replug.
+  Results in `docs/adr/0006-spike-s2-ios-capture-without-wda.md`.
+- **S3**: a second XCTest runner works alongside WebDriverAgent and its input takes effect.
+  Through direct event synthesis a swipe shows on screen about 180 ms after the request; through
+  the WebDriver gesture endpoints it takes about 0.9 s. Results in
+  `docs/adr/0007-spike-s3-ios-input-second-xctest-runner.md`. Runners must be started with
+  `xcodebuild test`; launching by bundle id crashes on iOS 27.2 (see ADR-0006).
+
+## Running
+
+```bash
+# S1 — live viewer at http://localhost:8700, or statistics with --measure
+cd spikes/android-scrcpy && cargo run --release -- --serial <adb serial>
+cd spikes/android-scrcpy && cargo run --release -- --serial <adb serial> --measure 15
+
+# S2 — list capture devices, measure, or pipe H.264 to a player
+cd spikes/ios-capture && swift build -c release
+./.build/release/ios-capture list
+./.build/release/ios-capture measure --seconds 20
+./.build/release/ios-capture stream | ffplay -f h264 -fflags nobuffer -
+```
+
+macOS only grants camera access (which this capture path needs) to something with its own
+permission identity. From Terminal the commands above prompt for Terminal. From any other parent,
+wrap the binary in an app bundle and start it with `open`:
+
+```bash
+APP=.build/XenonCapture.app && mkdir -p $APP/Contents/MacOS && cp .build/release/ios-capture $APP/Contents/MacOS/
+# add Contents/Info.plist with CFBundleExecutable, CFBundleIdentifier and NSCameraUsageDescription
+codesign --force --sign - $APP
+open -W -n $APP --stdout out.json --stderr err.log --args measure --seconds 20
+```

@@ -181,7 +181,63 @@ model Device {
   totalHealedCount         Int?      @default(0) @map("total_healed_count")
   ip                       String?   @default("")
 
+  // Standalone device farm (docs/adr/0004). `id` is the stable handle leases point at;
+  // `lifecycleState` holds a DeviceState from @xenon/core and replaces the busy/offline flags
+  // once the allocator is moved onto leases.
+  id                       String    @unique @default(uuid())
+  lifecycleState           String    @default("DISCOVERED") @map("lifecycle_state")
+  lastLeasedAt             DateTime? @map("last_leased_at")
+  organizationId           String?   @map("organization_id")
+  leases                   DeviceLease[]
+
   @@id([udid, host])
+  @@index([lifecycleState, platform])
+}
+
+/// A Node agent host. One row per enrolled Node; the credential is stored hashed.
+model Node {
+  id              String    @id @default(uuid())
+  name            String    @unique
+  host            String?
+  port            Int?
+  hostPlatform    String?   @map("host_platform")
+  agentVersion    String?   @map("agent_version")
+  protocolVersion Int?      @map("protocol_version")
+  credentialHash  String?   @map("credential_hash")
+  status          String    @default("OFFLINE")
+  lastHeartbeatAt DateTime? @map("last_heartbeat_at")
+  organizationId  String?   @map("organization_id")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@map("nodes")
+}
+
+/// The only statement of who owns a device. At most one ACTIVE lease per (device, kind),
+/// enforced by a partial unique index created in the migration SQL.
+model DeviceLease {
+  id             String    @id @default(uuid())
+  deviceId       String    @map("device_id")
+  /// OWNERSHIP (automation or reservation) or CONTROL (manual input).
+  kind           String    @default("OWNERSHIP")
+  /// ACTIVE, RELEASED, EXPIRED or REVOKED.
+  state          String    @default("ACTIVE")
+  /// Monotonic across all leases; every Node command for the device carries it.
+  fencingToken   BigInt    @unique @default(autoincrement()) @map("fencing_token")
+  ownerType      String    @map("owner_type")
+  ownerId        String    @map("owner_id")
+  organizationId String?   @map("organization_id")
+  acquiredAt     DateTime  @default(now()) @map("acquired_at")
+  renewedAt      DateTime  @default(now()) @map("renewed_at")
+  expiresAt      DateTime  @map("expires_at")
+  releasedAt     DateTime? @map("released_at")
+  releaseReason  String?   @map("release_reason")
+  device         Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([state, expiresAt])
+  @@index([deviceId, state])
+  @@index([ownerType, ownerId])
+  @@map("device_leases")
 }
 
 model PendingSession {

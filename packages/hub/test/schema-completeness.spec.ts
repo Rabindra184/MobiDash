@@ -16,6 +16,7 @@ describe('Prisma Schema Completeness', () => {
     'Build', 'Session', 'SessionLog', 'Log', 'Profiling',
     'App', 'Device', 'PendingSession', 'CLIArgs',
     'WebhookConfig', 'WebConfig', 'LocatorEtalon',
+    'Node', 'DeviceLease',
   ];
 
   for (const model of requiredModels) {

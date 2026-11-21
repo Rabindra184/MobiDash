@@ -1,0 +1,15 @@
+[package]
+name = "android-scrcpy"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+futures-util = "0.3"
+libc = "0.2"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.24"
+
+[workspace]
