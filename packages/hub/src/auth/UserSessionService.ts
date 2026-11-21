@@ -58,7 +58,8 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
 
   /**
    * The principal for a session token, or null when it is unknown, revoked, idle for more than
-   * 12 hours, older than 7 days, its user is disabled, or the user no longer belongs to the
+   * 12 hours, older than 7 days, older than the user's last password change, its user is
+   * disabled, or the user no longer belongs to the
    * selected organisation (platform admins keep it, as org admin). Slides the idle window.
    */
   async verify(token: string): Promise<Principal | null> {
@@ -73,6 +74,10 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
     if (now - row.lastSeenAt.getTime() > SESSION_IDLE_MS) return null;
     const user = row.user;
     if (!user || user.status !== 'active') return null;
+    // Signed in before the password last changed: refused even if revoking it failed.
+    if (user.passwordChangedAt && row.createdAt.getTime() < user.passwordChangedAt.getTime()) {
+      return null;
+    }
 
     const membership = await this.db.membership.findUnique({
       where: { userId_organizationId: { userId: user.id, organizationId: row.organizationId } },

@@ -184,13 +184,28 @@ export class UserService {
     return (await this.db.user.findUnique({ where: { email: normalizeEmail(email) } })) ?? null;
   }
 
+  /**
+   * Sets a new password. Every sign-in session created before the change is refused from then on
+   * (`UserSessionService.verify` compares it with `passwordChangedAt`), so the other sessions end
+   * even if the revocation hook fails. `opts.exceptSessionId`, the session making the change, is
+   * re-stamped in the same transaction and stays valid.
+   */
   async setPassword(userId: string, password: string, opts?: RevokeOptions): Promise<void> {
     const problem = checkPasswordPolicy(password);
     if (problem) throw new Error(problem);
     const passwordHash = await hashPassword(password);
-    await this.db.user.update({
-      where: { id: userId },
-      data: { passwordHash, passwordChangedAt: new Date() },
+    const changedAt = new Date();
+    await this.db.$transaction(async (tx: any) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash, passwordChangedAt: changedAt },
+      });
+      if (opts?.exceptSessionId) {
+        await tx.userSession.updateMany({
+          where: { id: opts.exceptSessionId, userId, revokedAt: null },
+          data: { createdAt: changedAt },
+        });
+      }
     });
     await this.revoke(userId, 'password', opts);
   }

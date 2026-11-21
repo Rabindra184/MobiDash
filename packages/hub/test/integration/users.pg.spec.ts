@@ -1,6 +1,7 @@
 /** Users, memberships and service accounts against a real Postgres. */
 import { expect } from 'chai';
 import { UserService } from '../../src/auth/UserService';
+import { UserSessionService } from '../../src/auth/UserSessionService';
 import { verifyPassword } from '../../src/auth/passwords';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -131,6 +132,32 @@ import type { TestDb } from '../support/testDb';
     await svc.setPassword(u.id, 'another long passphrase');
     await svc.setStatus(u.id, 'disabled');
     expect((await db.user.findUnique({ where: { id: u.id } })).status).to.equal('disabled');
+  });
+
+  it('a password change refuses older sessions even when revoking them failed (keeps the changing one)', async () => {
+    const u = await svc.createUser({ email: 'stamp@example.com', password: 'first long passphrase' });
+    await svc.addMembership(u.id, 'org_a', 'engineer');
+    const sessions = new UserSessionService(db);
+    const changing = await sessions.create(u.id, 'org_a', {});
+    const other = await sessions.create(u.id, 'org_a', {});
+    const changingId = (await sessions.verify(changing.token))!.sessionId!;
+    expect(await sessions.verify(other.token)).to.not.equal(null);
+
+    failRevoke = true; // the hook that would revoke the other session fails
+    await svc.setPassword(u.id, 'second long passphrase', { exceptSessionId: changingId });
+
+    expect(await sessions.verify(other.token), 'other session').to.equal(null);
+    expect((await sessions.verify(changing.token))?.sessionId, 'changing session').to.equal(
+      changingId,
+    );
+    // A session signed in after the change is fine.
+    const later = await sessions.create(u.id, 'org_a', {});
+    expect(await sessions.verify(later.token)).to.not.equal(null);
+
+    // A reset (no session kept) refuses every earlier session, the changing one included.
+    await svc.setPassword(u.id, 'third long passphrase');
+    expect(await sessions.verify(changing.token)).to.equal(null);
+    expect(await sessions.verify(later.token)).to.equal(null);
   });
 
   it('setStatus disables and re-enables, revokes, and rejects other values', async () => {
