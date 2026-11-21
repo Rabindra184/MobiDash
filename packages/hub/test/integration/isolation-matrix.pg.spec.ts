@@ -1,4 +1,7 @@
 /**
+ * Note: the /dashboard and webhook rows exercise the delivery path (broadcaster rooms, EventBus →
+ * WebhookDispatcher), not v1 emit sites: no v1 code emits dashboard or webhook events yet.
+ *
  * The cross-organisation isolation matrix, on the real Hub (multi-node, real Postgres, two fake
  * Nodes). Two organisations, A and B, neither of them the default one, each with an org-admin key
  * (scopes 'all', so a refusal is never a missing permission). For every route in the table, org B

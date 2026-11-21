@@ -29,7 +29,9 @@ XEN-060–063).
   `/xenon/api/v1` route has no row.
 - **One role table.** Membership roles `viewer`, `engineer`, `org_admin`; platform admin is a flag on
   the user. Permissions live in `auth/principal.ts` and are checked by `requirePermission` at the
-  route and again inside services where ownership matters (reservations, stream control, WebDriver).
+  route and again inside services where ownership matters (reservations and stream control, which
+  also bind to the session's creator; WebDriver checks organisation and `sessions:create` but not
+  the creating user, see Consequences).
   Keys may narrow a role, never widen it; a grant (invite, role change, service account, key) can
   never exceed the grantor's own permissions. Reservations and `xenon:reservedBy` are bound to the
   caller's actor, never to a name taken from the request.
@@ -93,3 +95,6 @@ create-key | create-user | reset-link`) mints the first real credentials so it c
 - Nodes enrolled with the global token join the default organisation; moving one is a database
   update until per-organisation enrollment (XEN-066).
 - Key-mode viewers still pass the key in the stream URL until signed stream tokens (XEN-065).
+- `/wd/hub` commands are not bound to the session's creator: an engineer of the same organisation
+  who knows a WebDriver session id can drive or end it (`security.md` gap 15). Planned fix: the
+  creator check stream control already uses.
