@@ -15,6 +15,9 @@ export {
   LEASABLE_STATES,
 } from './device/DeviceStateMachine';
 
+// Hub <-> Node protocol v1
+export * as nodeProtocol from './protocol';
+
 // Interfaces
 export type { IDevice } from './interfaces/IDevice';
 export type { ISession } from './interfaces/ISession';

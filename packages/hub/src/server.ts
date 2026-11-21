@@ -218,6 +218,35 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── REST API ───
   mountRouters(app, { nodeRegistry, sessionRouter, buildService, apiKey: config.apiKey });
 
+  // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
+  // Runs beside the Socket.io /nodes namespace until the Rust Node replaces the TypeScript one.
+  if (config.isMultiNode) {
+    try {
+      const { getDbClient } = await import('@xenon/core');
+      const { LeaseService } = await import('./lease/LeaseService');
+      const { NodeGateway } = await import('./node-gateway/NodeGateway');
+      const { LeasedSessionService } = await import('./session/LeasedSessionService');
+      const { makeV1SessionRouter } = await import('./routers/v1-session.router');
+      const db = getDbClient();
+      const leases = new LeaseService(db as any);
+      const gateway = new NodeGateway({ db, enrollmentToken: config.nodeToken });
+      gateway.attach(server);
+      leases.startSweep();
+      app.use(
+        '/xenon/api/v1/sessions',
+        makeApiKeyMiddleware(config.apiKey ?? null),
+        makeV1SessionRouter(new LeasedSessionService({ leases, gateway })),
+      );
+      server.on('close', () => {
+        leases.stopSweep();
+        void gateway.close();
+      });
+      log.info('Node protocol v1 gateway listening on /ws/nodes');
+    } catch (err: any) {
+      log.warn('Node protocol v1 gateway not started: ' + err.message);
+    }
+  }
+
   // ── Dashboard services + router ───
   try {
     const { getDbClient } = await import('@xenon/core');

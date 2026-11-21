@@ -116,6 +116,25 @@ Browser/test-client control requests hit Hub at `CONTROL_BASE_PATH` (exported fr
 - `@xenon/hub` — `isMultiNode` is derived from `XENON_NODE_TOKEN` being set. In single-machine mode, Socket.io `/nodes` auth middleware is not installed.
 - `@xenon/node` — `isStandalone` is derived from `XENON_HUB_URL` being unset. In standalone, `HubClient` is never constructed; device discovery still runs. Setting `XENON_HUB_URL` without `XENON_NODE_TOKEN` throws at config parse.
 
+### Standalone device farm work (in progress)
+
+Direction and decisions: `docs/superpowers/specs/2026-11-21-standalone-device-farm-design.md` and
+`docs/adr/`. Two Hub↔Node paths exist side by side until the Rust Node replaces the TypeScript one:
+
+- **Legacy**: Socket.io `/nodes` namespace, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`.
+- **v1**: plain WebSocket at `/ws/nodes` (`packages/hub/src/node-gateway/NodeGateway.ts`), started only
+  when `XENON_NODE_TOKEN` is set (it doubles as the Node enrollment token). Devices are persisted by
+  `DeviceRegistry`, owned through `LeaseService` (Postgres leases with fencing tokens), and allocated by
+  `LeasedSessionService` behind `POST /xenon/api/v1/sessions`.
+
+Protocol v1 source of truth is `proto/node-v1/protocol.schema.json`. After editing it run
+`pnpm --filter @xenon/core proto:gen`; a core test fails if `v1.generated.ts` is stale. Never edit the
+generated file. Device lifecycle changes go through `DeviceStateMachine` in `@xenon/core`.
+
+Suites named `*.pg.spec.ts` need a real Postgres and are skipped unless `XENON_TEST_DATABASE_URL` is
+set (command in the header of `packages/hub/test/integration/lease-service.pg.spec.ts`). Use
+`packages/hub/test/support/FakeNode.ts` to exercise the Hub without a real agent.
+
 ## Gotchas
 
 - **Prisma schema provider is hardcoded `postgresql`** (`packages/core/prisma/schema.prisma`), but `HubConfig` defaults `XENON_DB_PROVIDER=sqlite`. The schema does not currently switch via env. Design doc (`docs/design.md`) still describes the dual-provider intent. Treat postgres as the actual supported DB until schema is parameterized.

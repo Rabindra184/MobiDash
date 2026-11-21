@@ -8,18 +8,17 @@
  * Each run migrates a throwaway schema and drops it afterwards.
  */
 import { expect } from 'chai';
-import { execFileSync } from 'child_process';
-import * as path from 'path';
-import { DeviceState, disconnectDb, getDbClient } from '@xenon/core';
+import { DeviceState } from '@xenon/core';
 import { LeaseNotHeldError, LeaseService } from '../../src/lease/LeaseService';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
 
-const baseUrl = process.env.XENON_TEST_DATABASE_URL;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-(baseUrl ? describe : describe.skip)('LeaseService (real Postgres)', function () {
+(TEST_DATABASE_URL ? describe : describe.skip)('LeaseService (real Postgres)', function () {
   this.timeout(120_000);
 
-  const schema = `lease_test_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let testDb: TestDb;
   const owner = (id: string) => ({ type: 'session', id });
   let db: any;
   let leases: LeaseService;
@@ -42,25 +41,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     (await db.device.findUnique({ where: { id } })).lifecycleState;
 
   before(() => {
-    const url = new URL(baseUrl!);
-    url.searchParams.set('schema', schema);
-    process.env.DATABASE_URL = url.toString();
-    execFileSync(
-      'pnpm',
-      ['exec', 'prisma', 'migrate', 'deploy', '--schema', 'prisma/schema.prisma'],
-      {
-        cwd: path.resolve(process.cwd(), '../core'),
-        env: process.env,
-        stdio: 'pipe',
-      },
-    );
-    db = getDbClient();
+    testDb = createTestDb('lease_test');
+    db = testDb.db;
     leases = new LeaseService(db);
   });
 
   after(async () => {
-    if (db) await db.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
-    await disconnectDb();
+    if (testDb) await testDb.drop();
   });
 
   beforeEach(async () => {

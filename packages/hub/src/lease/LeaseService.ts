@@ -15,11 +15,23 @@ const NOW = `(now() AT TIME ZONE 'utc')`;
 const OWNERSHIP = 'OWNERSHIP';
 const TX_OPTIONS = { maxWait: 10_000, timeout: 10_000 };
 
-const LEASE_COLUMNS = `
-  id, device_id AS "deviceId", kind, state, fencing_token AS "fencingToken",
-  owner_type AS "ownerType", owner_id AS "ownerId", acquired_at AS "acquiredAt",
-  renewed_at AS "renewedAt", expires_at AS "expiresAt", released_at AS "releasedAt",
-  release_reason AS "releaseReason"`;
+const LEASE_FIELDS: [column: string, property: string][] = [
+  ['id', 'id'],
+  ['device_id', 'deviceId'],
+  ['kind', 'kind'],
+  ['state', 'state'],
+  ['fencing_token', 'fencingToken'],
+  ['owner_type', 'ownerType'],
+  ['owner_id', 'ownerId'],
+  ['acquired_at', 'acquiredAt'],
+  ['renewed_at', 'renewedAt'],
+  ['expires_at', 'expiresAt'],
+  ['released_at', 'releasedAt'],
+  ['release_reason', 'releaseReason'],
+];
+const leaseColumns = (prefix = ''): string =>
+  LEASE_FIELDS.map(([column, property]) => `${prefix}${column} AS "${property}"`).join(', ');
+const LEASE_COLUMNS = leaseColumns();
 
 export interface LeaseTx {
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -240,6 +252,26 @@ export class LeaseService {
       OWNERSHIP,
     );
     return rows[0] ?? null;
+  }
+
+  /** The live lease an owner holds, with its device. Survives Hub restarts: read from the DB. */
+  async findActiveByOwner(owner: LeaseOwner): Promise<AcquireResult | null> {
+    const rows = await this.db.$queryRawUnsafe<(Lease & { device: LeasedDevice })[]>(
+      `SELECT ${leaseColumns('l.')},
+              json_build_object('id', d.id, 'udid', d.udid, 'host', d.host, 'nodeId', d.node_id,
+                                'platform', d.platform, 'sdk', d.sdk, 'name', d.name) AS device
+         FROM device_leases l JOIN "Device" d ON d.id = l.device_id
+        WHERE l.owner_type = $1 AND l.owner_id = $2 AND l.kind = $3
+          AND l.state = 'ACTIVE' AND l.expires_at > ${NOW}
+        ORDER BY l.fencing_token DESC
+        LIMIT 1`,
+      owner.type,
+      owner.id,
+      OWNERSHIP,
+    );
+    if (!rows[0]) return null;
+    const { device, ...lease } = rows[0];
+    return { lease, device };
   }
 
   /** End every overdue lease and free its device. Returns how many were expired. */
