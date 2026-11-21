@@ -67,6 +67,15 @@ describe('extractCredential', () => {
     ).to.include({ source: 'bearer' });
   });
 
+  it('keeps the key beside a session cookie as its fallback', () => {
+    const c = extractCredential(req({ cookie: 'xenon_session=tok', 'x-xenon-api-key': 'xk_k' }));
+    expect(c).to.deep.equal({
+      kind: 'cookie',
+      token: 'tok',
+      fallback: { kind: 'key', key: 'xk_k', source: 'header' },
+    });
+  });
+
   it('ignores empty and malformed values', () => {
     expect(extractCredential(req({ authorization: 'Bearer ' }))).to.equal(null);
     expect(extractCredential(req({ authorization: 'Basic !!!' }))).to.equal(null);

@@ -42,6 +42,47 @@ describe('socketAuth', () => {
   });
 });
 
+describe('socketAuth Origin check for cookie sign-ins', () => {
+  const cookiePrincipal = { ...BOOTSTRAP_PRINCIPAL, via: 'cookie' as const, sessionId: 's1' };
+  const resolver = new PrincipalResolver({
+    bootstrapKey: 'boot',
+    devMode: false,
+    sessions: { verify: async (t) => (t === 'good' ? cookiePrincipal : null) },
+  });
+  const mw = socketAuth(resolver, { allowedOrigins: ['https://dash.example'] });
+  const sock = (headers: Record<string, string>, transport = 'websocket') => {
+    const s = fakeSocket({}, { host: 'hub:4723', ...headers });
+    s.conn = { transport: { name: transport } };
+    return s;
+  };
+
+  it('refuses a cookie handshake from a foreign Origin', async () => {
+    const s = sock({ cookie: 'xenon_session=good', origin: 'https://evil.example' });
+    expect((await run(mw, s))?.message).to.equal('FORBIDDEN_ORIGIN');
+    expect(s.data.principal).to.equal(undefined);
+  });
+
+  it("admits a cookie handshake from the Hub's own origin or an allowed one", async () => {
+    for (const origin of ['http://hub:4723', 'https://dash.example']) {
+      const s = sock({ cookie: 'xenon_session=good', origin });
+      expect(await run(mw, s), origin).to.equal(undefined);
+      expect(s.data.principal).to.deep.equal(cookiePrincipal);
+    }
+  });
+
+  it('refuses a cookie WebSocket handshake with no Origin; allows a polling one', async () => {
+    expect((await run(mw, sock({ cookie: 'xenon_session=good' })))?.message).to.equal(
+      'FORBIDDEN_ORIGIN',
+    );
+    expect(await run(mw, sock({ cookie: 'xenon_session=good' }, 'polling'))).to.equal(undefined);
+  });
+
+  it('does not check the Origin of a key handshake', async () => {
+    const s = sock({ 'x-xenon-api-key': 'boot', origin: 'https://evil.example' });
+    expect(await run(mw, s)).to.equal(undefined);
+  });
+});
+
 describe('nodeTokenAuth (legacy /nodes namespace)', () => {
   const run2 = (auth: Record<string, unknown>) =>
     new Promise<Error | undefined>((resolve) => nodeTokenAuth('enroll')(fakeSocket(auth), resolve));

@@ -11,6 +11,7 @@ import {
   EventBus,
   WebhookEventTypes,
   CONTROL_BASE_PATH,
+  getDbClient,
 } from '@xenon/core';
 import type {
   RegisterPayload,
@@ -26,7 +27,10 @@ import { BuildService } from './build/BuildService';
 import { mountRouters } from './routers';
 import { ApiKeyService } from './auth/ApiKeyService';
 import { PrincipalResolver } from './auth/PrincipalResolver';
-import { requireAuth } from './auth/middleware';
+import { csrfGuard, requireAuth } from './auth/middleware';
+import { LoginRateLimiter } from './auth/LoginRateLimiter';
+import { UserSessionService } from './auth/UserSessionService';
+import { makeAuthRouter, makeLoginRouter } from './routers/auth.router';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
 import { DEFAULT_ORG_ID } from './auth/principal';
@@ -86,11 +90,25 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       return apiKeys.verify(key);
     },
   };
+  // Resolves the Prisma client on each property access, so nothing connects before first use.
+  const lazyDb: any = new Proxy(
+    {},
+    {
+      get: (_target, prop) => (getDbClient() as any)[prop],
+    },
+  );
+  const userSessions = new UserSessionService(lazyDb);
   const resolver = new PrincipalResolver({
     bootstrapKey: config.apiKey ?? null,
     devMode: config.devMode,
     keys: lazyApiKeys,
+    sessions: userSessions,
   });
+  const authDeps = { db: lazyDb, sessions: userSessions, limiter: new LoginRateLimiter() };
+  const csrf = csrfGuard(userSessions);
+  // Signing in needs no principal yet: the one route mounted ahead of the guard. Logout and
+  // password change are mounted behind it (and behind csrfGuard) below.
+  app.use('/xenon/api/v1/auth', makeLoginRouter(authDeps));
   // Mounted on the whole prefix before any router and outside every try block, so a lazily
   // imported router that fails to load can never leave a /xenon/api route open. `?apiKey=` stays
   // accepted here for <img>/<video> elements, which cannot send headers.
@@ -99,11 +117,16 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Legacy instance-wide routes need `legacy:access` (platform admins); the organisation-scoped
   // ones are exempted by path inside the guard. Unknown paths are restricted by default.
   app.use('/xenon/api', restrictLegacyRoutes);
+  // Cookie-authenticated POST/PUT/PATCH/DELETE need X-Xenon-CSRF; API-key requests are exempt.
+  app.use('/xenon/api', csrf);
+  app.use('/xenon/api/v1/auth', makeAuthRouter(authDeps));
 
   // ── Socket.io ───
   const io = new Server(server, { cors: { origin: config.allowedOrigins } });
+  // Cookie sign-ins must come from the Hub's own origin or XENON_ALLOWED_ORIGINS.
+  const socketGuard = socketAuth(resolver, { allowedOrigins: config.allowedOrigins });
   // The root namespace has no handlers; guard it anyway so nothing is reachable without a principal.
-  io.use(socketAuth(resolver));
+  io.use(socketGuard);
 
   // ── Core services ───
   const nodeRegistry = new NodeRegistry();
@@ -253,7 +276,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
   // ── /dashboard namespace (Hub ↔ Browser) ───
   const dashboardNs = io.of('/dashboard');
-  dashboardNs.use(socketAuth(resolver));
+  dashboardNs.use(socketGuard);
 
   // ── Node dead handler ───
   nodeRegistry.on('node:dead', (node) => {
@@ -304,11 +327,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         gateway,
         leases,
         resolver,
+        allowedOrigins: config.allowedOrigins,
       });
       relay.attach(server);
       const automation = new AutomationService({ db, gateway, sessions });
       automation.attach(server);
-      app.use('/wd/hub', makeWebDriverRouter(automation, resolver));
+      app.use('/wd/hub', makeWebDriverRouter(automation, resolver, csrf));
       app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
       app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
       server.on('close', () => {

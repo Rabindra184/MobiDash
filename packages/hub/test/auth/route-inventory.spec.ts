@@ -89,9 +89,13 @@ function walk(stack: any[], prefix: string, out: Probe[], mounts: Set<string>): 
   }
 }
 
+/** The only routes under /xenon/api reachable without a principal: signing in needs none yet. */
+const UNAUTHENTICATED = new Set(['POST /xenon/api/v1/auth/login']);
+const isUnauthenticated = (p: Probe) => UNAUTHENTICATED.has(`${p.method.toUpperCase()} ${p.path}`);
+
 async function expectAllRefused(base: string, probes: Probe[]): Promise<void> {
   const open: string[] = [];
-  for (const { method, path: p } of probes) {
+  for (const { method, path: p } of probes.filter((x) => !isUnauthenticated(x))) {
     const res = await (request(base) as any)[method](p);
     if (res.status !== 401) open.push(`${method.toUpperCase()} ${p} -> ${res.status}`);
   }
@@ -156,6 +160,20 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const api = probes.filter((p) => p.path.startsWith('/xenon/api'));
       expect(api.length).to.be.greaterThan(20);
       await expectAllRefused(base, api);
+    });
+
+    it('leaves exactly the sign-in route open, and nothing else under /v1/auth', async () => {
+      const probes: Probe[] = [];
+      walk(app._router.stack, '', probes, new Set());
+      const open = probes.filter(isUnauthenticated).map((p) => `${p.method} ${p.path}`);
+      expect(open).to.deep.equal(['post /xenon/api/v1/auth/login']);
+      // Without a body it is refused before anything else happens.
+      await request(base).post('/xenon/api/v1/auth/login').expect(400);
+      await expectAllRefused(base, [
+        { method: 'post', path: '/xenon/api/v1/auth/logout' },
+        { method: 'post', path: '/xenon/api/v1/auth/password' },
+        { method: 'get', path: '/xenon/api/v1/auth/login' },
+      ]);
     });
 
     it('answers 401 on the control proxy, v1 routes and unknown /xenon/api paths', async () => {

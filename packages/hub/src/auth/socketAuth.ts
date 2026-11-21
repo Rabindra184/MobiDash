@@ -1,14 +1,19 @@
 import type { Socket } from 'socket.io';
 import { extractCredential, type Credential } from './credentials';
+import { originAllowed } from './origin';
 import type { PrincipalResolver } from './PrincipalResolver';
 import { safeEqual } from './secrets';
 
 /**
  * Socket.io middleware: the handshake's `auth.key`, else the upgrade request's own credentials
  * (session cookie, `X-Xenon-API-Key`, Bearer), must resolve to a principal, which is kept on
- * `socket.data.principal`. Refusals carry the message `UNAUTHORIZED`.
+ * `socket.data.principal`. Refusals carry the message `UNAUTHORIZED`, or `FORBIDDEN_ORIGIN` for a
+ * cookie sign-in from an origin that is neither the Hub's own nor in `allowedOrigins`.
  */
-export function socketAuth(resolver: PrincipalResolver) {
+export function socketAuth(
+  resolver: PrincipalResolver,
+  opts: { allowedOrigins?: readonly string[] } = {},
+) {
   return (socket: Socket, next: (err?: Error) => void): void => {
     const key = socket.handshake.auth?.key;
     // A non-string key counts as no credential at all, never as the request's own headers.
@@ -21,6 +26,16 @@ export function socketAuth(resolver: PrincipalResolver) {
     resolver.resolve(credential).then(
       (principal) => {
         if (!principal) return next(new Error('UNAUTHORIZED'));
+        // A cookie rides along on any request the browser makes, so a cookie sign-in is only
+        // accepted from an allowed origin. Polling handshakes may lack Origin (same-origin GET).
+        if (principal.via === 'cookie') {
+          const polling = (socket as any).conn?.transport?.name === 'polling';
+          if (
+            !originAllowed(socket.request, opts.allowedOrigins ?? [], { allowMissing: polling })
+          ) {
+            return next(new Error('FORBIDDEN_ORIGIN'));
+          }
+        }
         socket.data.principal = principal;
         next();
       },

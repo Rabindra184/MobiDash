@@ -1,6 +1,6 @@
 import { createLogger } from '@xenon/core';
 import express, { Router } from 'express';
-import type { Request, Response, NextFunction } from 'express';
+import type { Request, RequestHandler, Response, NextFunction } from 'express';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
 import type {} from '../auth/middleware';
@@ -22,6 +22,7 @@ const log = createLogger('WebDriverRouter');
 export function makeWebDriverRouter(
   automation: AutomationService,
   resolver: PrincipalResolver,
+  csrf?: RequestHandler,
 ): Router {
   const router = Router();
   router.use(express.json({ limit: '64mb', type: () => true }));
@@ -37,6 +38,9 @@ export function makeWebDriverRouter(
           );
         }
         req.principal = principal;
+        // A cookie (Path=/xenon) is not sent here by browsers; if a client sends one anyway,
+        // state-changing commands need its CSRF token like everywhere else.
+        if (principal.via === 'cookie' && csrf) return csrf(req, res, next);
         next();
       })
       .catch((err: Error) => {

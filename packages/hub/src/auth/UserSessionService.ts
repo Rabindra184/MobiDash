@@ -1,0 +1,159 @@
+import { createLogger } from '@xenon/core';
+import type { CsrfTokenSource } from './middleware';
+import type { SessionVerifier } from './PrincipalResolver';
+import type { Principal, Role } from './principal';
+import { randomToken, sha256Hex } from './secrets';
+
+const log = createLogger('UserSessionService');
+
+export const SESSION_IDLE_MS = 12 * 60 * 60_000;
+export const SESSION_ABSOLUTE_MS = 7 * 24 * 60 * 60_000;
+/** `last_seen_at` is written at most this often per session; the idle check tolerates the lag. */
+const TOUCH_INTERVAL_MS = 60_000;
+
+export interface UserSessionServiceOptions {
+  /** The clock every expiry decision uses; injectable so tests need not sleep. */
+  now?: () => Date;
+}
+
+/**
+ * Browser sign-in sessions (`user_sessions`). The cookie holds a random 32-byte token; only its
+ * SHA-256 is stored. Every `verify` reads the database, so a revocation, a disabled user or a
+ * changed or removed membership takes effect on the next request.
+ */
+export class UserSessionService implements SessionVerifier, CsrfTokenSource {
+  private readonly now: () => Date;
+
+  constructor(
+    private readonly db: any,
+    options: UserSessionServiceOptions = {},
+  ) {
+    this.now = options.now ?? (() => new Date());
+  }
+
+  async create(
+    userId: string,
+    orgId: string,
+    meta: { userAgent?: string; ip?: string },
+  ): Promise<{ token: string; csrfToken: string; expiresAt: Date }> {
+    const token = randomToken();
+    const csrfToken = randomToken();
+    const now = this.now();
+    const expiresAt = new Date(now.getTime() + SESSION_ABSOLUTE_MS);
+    await this.db.userSession.create({
+      data: {
+        userId,
+        organizationId: orgId,
+        tokenHash: sha256Hex(token),
+        csrfToken,
+        createdAt: now,
+        lastSeenAt: now,
+        expiresAt,
+        userAgent: meta.userAgent ? meta.userAgent.slice(0, 512) : null,
+        ipHash: meta.ip ? sha256Hex(meta.ip) : null,
+      },
+    });
+    return { token, csrfToken, expiresAt };
+  }
+
+  /**
+   * The principal for a session token, or null when it is unknown, revoked, idle for more than
+   * 12 hours, older than 7 days, its user is disabled, or the user no longer belongs to the
+   * selected organisation (platform admins keep it, as org admin). Slides the idle window.
+   */
+  async verify(token: string): Promise<Principal | null> {
+    if (typeof token !== 'string' || token.length === 0 || token.length > 256) return null;
+    const row = await this.db.userSession.findUnique({
+      where: { tokenHash: sha256Hex(token) },
+      include: { user: true },
+    });
+    if (!row || row.revokedAt) return null;
+    const now = this.now().getTime();
+    if (now >= row.expiresAt.getTime()) return null;
+    if (now - row.lastSeenAt.getTime() > SESSION_IDLE_MS) return null;
+    const user = row.user;
+    if (!user || user.status !== 'active') return null;
+
+    const membership = await this.db.membership.findUnique({
+      where: { userId_organizationId: { userId: user.id, organizationId: row.organizationId } },
+    });
+    let role: Role;
+    if (membership) role = membership.role as Role;
+    else if (user.platformAdmin) role = 'org_admin';
+    else return null;
+
+    await this.touch(row, now);
+    return {
+      orgId: row.organizationId,
+      actor: { type: 'user', id: user.id },
+      role,
+      platformAdmin: !!user.platformAdmin,
+      scopes: 'all',
+      sessionId: row.id,
+      via: 'cookie',
+    };
+  }
+
+  /** The session's CSRF token while it is live (not revoked, not past its absolute expiry). */
+  async csrfTokenFor(sessionId: string): Promise<string | null> {
+    const row = await this.db.userSession.findUnique({
+      where: { id: sessionId },
+      select: { csrfToken: true, revokedAt: true, expiresAt: true },
+    });
+    if (!row || row.revokedAt || this.now().getTime() >= row.expiresAt.getTime()) return null;
+    return row.csrfToken;
+  }
+
+  async revoke(sessionId: string): Promise<void> {
+    await this.db.userSession.updateMany({
+      where: { id: sessionId, revokedAt: null },
+      data: { revokedAt: this.now() },
+    });
+  }
+
+  /** Ends every live session of the user, except `exceptSessionId` when given. */
+  async revokeAllForUser(userId: string, exceptSessionId?: string): Promise<void> {
+    await this.db.userSession.updateMany({
+      where: {
+        userId,
+        revokedAt: null,
+        ...(exceptSessionId ? { id: { not: exceptSessionId } } : {}),
+      },
+      data: { revokedAt: this.now() },
+    });
+  }
+
+  /** Switches the session's organisation; the user must belong to it or be a platform admin. */
+  async selectOrganization(sessionId: string, orgId: string): Promise<void> {
+    const row = await this.db.userSession.findUnique({
+      where: { id: sessionId },
+      include: { user: true },
+    });
+    if (!row || row.revokedAt) throw new Error('Unknown session');
+    if (!row.user?.platformAdmin) {
+      const membership = await this.db.membership.findUnique({
+        where: { userId_organizationId: { userId: row.userId, organizationId: orgId } },
+      });
+      if (!membership) throw new Error('User is not a member of this organisation');
+    } else if (!(await this.db.organization.findUnique({ where: { id: orgId } }))) {
+      throw new Error('Unknown organisation');
+    }
+    await this.db.userSession.update({ where: { id: sessionId }, data: { organizationId: orgId } });
+  }
+
+  /**
+   * Slides `last_seen_at`, at most once a minute. Awaited, so the next request sees the new value;
+   * a failed write is only logged (the session stays valid until its old idle limit).
+   */
+  private async touch(row: any, now: number): Promise<void> {
+    if (now - row.lastSeenAt.getTime() < TOUCH_INTERVAL_MS) return;
+    try {
+      await this.db.userSession.updateMany({
+        where: { id: row.id, lastSeenAt: { lt: new Date(now) } },
+        data: { lastSeenAt: new Date(now) },
+      });
+    } catch (err) {
+      log.warn(`Could not record use of a session: ${(err as Error).message}`);
+    }
+  }
+}

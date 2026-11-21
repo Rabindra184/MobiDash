@@ -1,0 +1,92 @@
+import { expect } from 'chai';
+import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
+
+const MIN = 60_000;
+
+function limiter() {
+  let now = 1_000_000;
+  const l = new LoginRateLimiter({ now: () => now });
+  return { l, advance: (ms: number) => (now += ms) };
+}
+
+describe('LoginRateLimiter', () => {
+  it('allows the first five failures for an email, then blocks the sixth attempt', () => {
+    const { l } = limiter();
+    for (let i = 0; i < 5; i++) {
+      expect(l.check('a@example.com', '10.0.0.1').allowed, `attempt ${i + 1}`).to.equal(true);
+      l.recordFailure('a@example.com', '10.0.0.1');
+    }
+    const sixth = l.check('a@example.com', '10.0.0.1');
+    expect(sixth.allowed).to.equal(false);
+    expect(sixth.retryAfterMs).to.equal(1_000);
+  });
+
+  it('doubles the delay with every further failure, up to 15 minutes', () => {
+    const { l, advance } = limiter();
+    const delays: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      l.recordFailure('a@example.com', `10.0.0.${i}`);
+      const c = l.check('a@example.com', '10.0.0.99');
+      delays.push(c.allowed ? 0 : c.retryAfterMs);
+      advance(c.retryAfterMs);
+    }
+    expect(delays.slice(0, 4)).to.deep.equal([0, 0, 0, 0]);
+    expect(delays.slice(4, 9)).to.deep.equal([1_000, 2_000, 4_000, 8_000, 16_000]);
+    expect(Math.max(...delays)).to.equal(15 * MIN);
+    expect(delays[19]).to.equal(15 * MIN);
+  });
+
+  it('allows again once the delay has passed', () => {
+    const { l, advance } = limiter();
+    for (let i = 0; i < 5; i++) l.recordFailure('a@example.com', '10.0.0.1');
+    expect(l.check('a@example.com', '10.0.0.1').allowed).to.equal(false);
+    advance(999);
+    expect(l.check('a@example.com', '10.0.0.1').retryAfterMs).to.equal(1);
+    advance(1);
+    expect(l.check('a@example.com', '10.0.0.1').allowed).to.equal(true);
+  });
+
+  it('treats emails case-insensitively and counts them apart from each other', () => {
+    const { l } = limiter();
+    for (let i = 0; i < 5; i++) l.recordFailure(' A@Example.com ', '10.0.0.1');
+    expect(l.check('a@example.com', '10.0.0.2').allowed).to.equal(false);
+    expect(l.check('b@example.com', '10.0.0.1').allowed).to.equal(true);
+  });
+
+  it('blocks an IP after twenty failures across different emails', () => {
+    const { l } = limiter();
+    for (let i = 0; i < 19; i++) l.recordFailure(`u${i}@example.com`, '10.0.0.1');
+    expect(l.check('new@example.com', '10.0.0.1').allowed).to.equal(true);
+    l.recordFailure('u19@example.com', '10.0.0.1');
+    const c = l.check('new@example.com', '10.0.0.1');
+    expect(c.allowed).to.equal(false);
+    expect(c.retryAfterMs).to.equal(1_000);
+    expect(l.check('new@example.com', '10.0.0.2').allowed).to.equal(true);
+  });
+
+  it('forgets failures after 15 quiet minutes', () => {
+    const { l, advance } = limiter();
+    for (let i = 0; i < 4; i++) l.recordFailure('a@example.com', '10.0.0.1');
+    advance(15 * MIN + 1);
+    l.recordFailure('a@example.com', '10.0.0.1');
+    expect(l.check('a@example.com', '10.0.0.1').allowed).to.equal(true);
+  });
+
+  it('clears the email count on success', () => {
+    const { l } = limiter();
+    for (let i = 0; i < 4; i++) l.recordFailure('a@example.com', '10.0.0.1');
+    l.recordSuccess('a@example.com', '10.0.0.1');
+    l.recordFailure('a@example.com', '10.0.0.1');
+    expect(l.check('a@example.com', '10.0.0.1').allowed).to.equal(true);
+  });
+
+  it('keeps its memory bounded', () => {
+    const { l, advance } = limiter();
+    for (let i = 0; i < 1_000; i++)
+      l.recordFailure(`u${i}@example.com`, `10.0.${i >> 8}.${i & 255}`);
+    expect(l.size()).to.be.greaterThan(0);
+    advance(16 * MIN);
+    l.recordFailure('late@example.com', '10.9.9.9');
+    expect(l.size()).to.equal(2);
+  });
+});

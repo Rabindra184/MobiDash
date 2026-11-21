@@ -7,6 +7,7 @@ import type { NodeGateway } from '../node-gateway/NodeGateway';
 import { safeEqual } from '../auth/secrets';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
 import { extractCredential, type Credential } from '../auth/credentials';
+import { originAllowed } from '../auth/origin';
 import { can, type Principal } from '../auth/principal';
 import { hashCredential } from '../node-gateway/NodeGateway';
 
@@ -29,6 +30,11 @@ export interface StreamRelayOptions {
   leases: Pick<LeaseService, 'findActiveByOwner'>;
   /** Authenticates viewers: header, cookie or `?apiKey=` (browsers cannot set WebSocket headers). */
   resolver: PrincipalResolver;
+  /**
+   * XENON_ALLOWED_ORIGINS. A viewer signed in by cookie must come from the Hub's own origin or one
+   * of these; key-authenticated viewers are not checked.
+   */
+  allowedOrigins?: readonly string[];
   maxSize?: number;
   /** How long a stream stays open after its last viewer leaves. */
   idleCloseMs?: number;
@@ -87,6 +93,7 @@ export class StreamRelay {
   private readonly gateway: StreamRelayOptions['gateway'];
   private readonly leases: StreamRelayOptions['leases'];
   private readonly resolver: PrincipalResolver;
+  private readonly allowedOrigins: readonly string[];
   private readonly maxSize: number;
   private readonly idleCloseMs: number;
   private readonly openTimeoutMs: number;
@@ -129,6 +136,7 @@ export class StreamRelay {
     this.gateway = options.gateway;
     this.leases = options.leases;
     this.resolver = options.resolver;
+    this.allowedOrigins = options.allowedOrigins ?? [];
     this.maxSize = options.maxSize ?? 1280;
     this.idleCloseMs = options.idleCloseMs ?? 10_000;
     // iOS needs the longest: finding the capture device and the first frame take several seconds.
@@ -185,6 +193,9 @@ export class StreamRelay {
         return this.refuse(socket, 503, 'Authentication unavailable');
       }
       if (!principal) return this.refuse(socket, 401, 'Unauthorized');
+      if (principal.via === 'cookie' && !originAllowed(req, this.allowedOrigins)) {
+        return this.refuse(socket, 403, 'Forbidden origin');
+      }
       if (!can(principal, 'streams:view')) return this.refuse(socket, 403, 'Forbidden');
 
       const device = await this.db.device.findFirst({

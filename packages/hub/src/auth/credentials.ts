@@ -1,8 +1,18 @@
 import type * as http from 'http';
 
+export type KeyCredential = {
+  kind: 'key';
+  key: string;
+  source: 'header' | 'bearer' | 'basic' | 'query' | 'handshake';
+};
+
+/**
+ * A session cookie carries the key found beside it on the same request, if any, as `fallback`:
+ * a cookie that no longer verifies (signed out, expired) then falls through to the key.
+ */
 export type Credential =
-  | { kind: 'cookie'; token: string }
-  | { kind: 'key'; key: string; source: 'header' | 'bearer' | 'basic' | 'query' | 'handshake' };
+  | { kind: 'cookie'; token: string; fallback?: KeyCredential }
+  | KeyCredential;
 
 export const SESSION_COOKIE = 'xenon_session';
 
@@ -30,16 +40,27 @@ function cookieValue(header: string | undefined, name: string): string | undefin
 /**
  * Finds the credential on a request. Order: session cookie, `X-Xenon-API-Key`, Bearer, Basic
  * password (the username is ignored), then `?apiKey=` only when `allowQuery` is set (for `<img>`
- * and `<video>` elements, which cannot send headers).
+ * and `<video>` elements, which cannot send headers). A cookie keeps the first key as fallback.
  */
 export function extractCredential(
   req: http.IncomingMessage,
   opts: { allowQuery?: boolean } = {},
 ): Credential | null {
   const headers = req.headers ?? {};
-
+  const key = extractKey(req, opts);
   const cookie = cookieValue(headerValue(headers.cookie), SESSION_COOKIE);
-  if (cookie) return { kind: 'cookie', token: cookie };
+  if (cookie)
+    return key
+      ? { kind: 'cookie', token: cookie, fallback: key }
+      : { kind: 'cookie', token: cookie };
+  return key;
+}
+
+function extractKey(
+  req: http.IncomingMessage,
+  opts: { allowQuery?: boolean },
+): KeyCredential | null {
+  const headers = req.headers ?? {};
 
   const apiKey = headerValue(headers['x-xenon-api-key']);
   if (apiKey) return { kind: 'key', key: apiKey, source: 'header' };

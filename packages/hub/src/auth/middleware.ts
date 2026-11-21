@@ -2,6 +2,7 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@xenon/core';
 import type { PrincipalResolver } from './PrincipalResolver';
 import { can, type Permission, type Principal } from './principal';
+import { safeEqual } from './secrets';
 
 const log = createLogger('Auth');
 
@@ -53,5 +54,48 @@ export function requirePermission(perm: Permission): RequestHandler {
       return;
     }
     next();
+  };
+}
+
+export const CSRF_HEADER = 'x-xenon-csrf';
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/** Where `csrfGuard` reads a sign-in session's CSRF token; null once the session has ended. */
+export interface CsrfTokenSource {
+  csrfTokenFor(sessionId: string): Promise<string | null>;
+}
+
+/**
+ * Cookie-authenticated POST, PUT, PATCH and DELETE must carry `X-Xenon-CSRF` equal to the
+ * session's token (compared in constant time), else 403. Requests authenticated by an API key or
+ * the bootstrap principal are exempt: a browser never adds those on its own. Mount after
+ * `requireAuth`.
+ */
+export function csrfGuard(tokens: CsrfTokenSource): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const p = req.principal;
+    if (!p || p.via !== 'cookie' || !UNSAFE_METHODS.has(req.method.toUpperCase())) {
+      next();
+      return;
+    }
+    const sent = req.headers[CSRF_HEADER];
+    const header = Array.isArray(sent) ? sent[0] : sent;
+    if (!header || !p.sessionId) {
+      res.status(403).json({ error: 'CSRF token missing or invalid' });
+      return;
+    }
+    tokens
+      .csrfTokenFor(p.sessionId)
+      .then((expected) => {
+        if (!expected || !safeEqual(header, expected)) {
+          res.status(403).json({ error: 'CSRF token missing or invalid' });
+          return;
+        }
+        next();
+      })
+      .catch((err: Error) => {
+        log.error(`CSRF check unavailable: ${err?.message ?? 'unknown error'}`);
+        res.status(503).json({ error: 'Authentication unavailable' });
+      });
   };
 }
