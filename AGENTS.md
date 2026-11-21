@@ -102,6 +102,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Ownership:** only `LeaseService` creates, renews or ends leases. Nothing else decides who owns a
   device.
 - Exercise the Hub without a real agent through `packages/hub/test/support/FakeNode.ts`.
+- **UI changes** (`packages/hub/web`, or any page the Hub serves): follow
+  `docs/spec/design-system.md` and run its checklist. Chrome is ink and grey in light and dark
+  themes; color only for data or state, always beside a word or shape; Geist Sans, with Geist Mono
+  only for identifiers; borders before shadows; no gradients, glows, eyebrows or label pills. Use
+  tokens, never hard-coded colors. Never use Vercel's logos, wordmark or brand stylesheet.
 
 ## Commands
 
