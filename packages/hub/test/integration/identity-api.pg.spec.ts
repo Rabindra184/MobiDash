@@ -660,6 +660,69 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
         await as(key).patch(`/service-accounts/${sa.id}`, { role: 'engineer' }).expect(403);
         await as(key).patch(`/service-accounts/${sa.id}`, { disabled: true }).expect(200);
       });
+
+      it('service accounts: cannot disable or demote an account that holds more than the key', async () => {
+        const { org, key } = await narrowAdmin();
+        const account = (role: string) =>
+          db.serviceAccount.create({
+            data: { organizationId: org.id, name: `${role} sa`, role, createdBy: 'test' },
+          });
+        const adminSa = await account('org_admin');
+        const engSa = await account('engineer');
+        for (const sa of [adminSa, engSa]) {
+          await as(key).patch(`/service-accounts/${sa.id}`, { disabled: true }).expect(403);
+          await as(key).patch(`/service-accounts/${sa.id}`, { role: 'viewer' }).expect(403);
+          const row = await db.serviceAccount.findUnique({ where: { id: sa.id } });
+          expect(row.disabledAt).to.equal(null);
+          expect(row.role).to.equal(sa.role);
+        }
+        const viewerSa = await account('viewer');
+        await as(key).patch(`/service-accounts/${viewerSa.id}`, { disabled: true }).expect(200);
+        await as(key).patch('/service-accounts/sa_unknown', { disabled: true }).expect(404);
+      });
+
+      it('DELETE /api-keys/:id: cannot revoke a key whose owner holds more than the caller', async () => {
+        const { org, admin } = await orgWithAdmin();
+        const narrow = await keyFor(admin.id, org.id, [
+          'keys:manage',
+          'members:manage',
+          'devices:read',
+          'streams:view',
+        ]);
+        const keyId = async (ownerType: 'user' | 'service_account', ownerId: string) =>
+          (
+            await keys.create({
+              orgId: org.id,
+              owner: { type: ownerType, id: ownerId },
+              name: 'target',
+              scopes: 'all',
+            })
+          ).record.id;
+        const admin2 = await person(org.id, 'org_admin');
+        const eng = await person(org.id, 'engineer');
+        const viewer = await person(org.id, 'viewer');
+        const adminSa = await db.serviceAccount.create({
+          data: { organizationId: org.id, name: 'admin sa', role: 'org_admin', createdBy: 'test' },
+        });
+        const refused = [
+          await keyId('user', admin2.id),
+          await keyId('user', eng.id),
+          await keyId('service_account', adminSa.id),
+        ];
+        for (const id of refused) {
+          await as(narrow).delete(`/api-keys/${id}`).expect(403);
+          const row = await db.apiKey.findUnique({ where: { id } });
+          expect(row.revokedAt).to.equal(null);
+        }
+        await as(narrow)
+          .delete(`/api-keys/${await keyId('user', viewer.id)}`)
+          .expect(204);
+        // The caller's own keys, even one holding more than the narrowed key.
+        await as(narrow)
+          .delete(`/api-keys/${await keyId('user', admin.id)}`)
+          .expect(204);
+        await as(narrow).delete('/api-keys/key_unknown').expect(404);
+      });
     });
 
     describe('reset links', () => {

@@ -65,18 +65,20 @@ function refuseRoleBeyondGrantor(p: Principal, role: MembershipRole, res: Respon
 }
 
 /**
- * Answers 403 and returns true when `held`, what the target member holds, includes a permission the
- * caller does not hold. Removing, re-roling or resetting a member is acting on everything they can
- * do, so a narrowed key can never do it to someone who holds more than the key.
+ * Answers 403 and returns true when `held`, what the target holds, includes a permission the caller
+ * does not hold. Removing, re-roling or resetting a member, re-roling or disabling a service account
+ * and revoking someone else's key are acting on everything the target can do, so a narrowed key can
+ * never do it to someone who holds more than the key.
  */
 function refuseTargetBeyondCaller(
   p: Principal,
   held: Iterable<Permission>,
   res: Response,
+  message = 'This member holds permissions the caller does not',
 ): boolean {
   for (const perm of held) {
     if (!can(p, perm)) {
-      res.status(403).json({ error: 'This member holds permissions the caller does not' });
+      res.status(403).json({ error: message });
       return true;
     }
   }
@@ -215,6 +217,36 @@ export function makeIdentityRouter({
       ? { type: p.actor.type, id: p.actor.id }
       : null;
 
+  /**
+   * What a key's owner holds in the key's organisation, whatever the key's own scopes: a user's
+   * membership role there (and everything, for a platform admin), or a service account's role
+   * (disabled or not).
+   */
+  async function keyOwnerPermissions(row: {
+    organizationId: string;
+    ownerType: string;
+    ownerId: string;
+  }): Promise<Set<Permission>> {
+    const held = new Set<Permission>();
+    if (row.ownerType === 'service_account') {
+      const account = await db.serviceAccount.findFirst({
+        where: { id: row.ownerId, organizationId: row.organizationId },
+        select: { role: true },
+      });
+      const role: unknown = account?.role;
+      if (isRole(role)) for (const perm of ROLE_PERMISSIONS[role]) held.add(perm);
+      return held;
+    }
+    const user = await db.user.findUnique({
+      where: { id: row.ownerId },
+      select: { platformAdmin: true },
+    });
+    if (user?.platformAdmin) for (const perm of ALL_PERMISSIONS) held.add(perm);
+    const role = await memberRole(row.organizationId, row.ownerId);
+    if (role) for (const perm of ROLE_PERMISSIONS[role]) held.add(perm);
+    return held;
+  }
+
   router.get(
     '/api-keys',
     keysAccess,
@@ -304,7 +336,23 @@ export function makeIdentityRouter({
       });
       const owner = selfOwner(p);
       const mine = !!row && !!owner && row.ownerType === owner.type && row.ownerId === owner.id;
-      if (!row || (!canManageAll(p) && !mine) || !(await keys.revoke(p.orgId, row.id))) {
+      if (!row || (!canManageAll(p) && !mine)) {
+        res.status(404).json({ error: 'API key not found' });
+        return;
+      }
+      // Revoking your own key always works; someone else's only when they hold nothing more.
+      if (
+        !mine &&
+        refuseTargetBeyondCaller(
+          p,
+          await keyOwnerPermissions(row),
+          res,
+          "This key's owner holds permissions the caller does not",
+        )
+      ) {
+        return;
+      }
+      if (!(await keys.revoke(p.orgId, row.id))) {
         res.status(404).json({ error: 'API key not found' });
         return;
       }
@@ -504,8 +552,30 @@ export function makeIdentityRouter({
         res.status(400).json({ error: 'disabled must be true or false' });
         return;
       }
-      if (role !== undefined && refuseRoleBeyondGrantor(req.principal!, role, res)) return;
-      const serviceAccount = await users.updateServiceAccount(req.principal!.orgId, req.params.id, {
+      const p = req.principal!;
+      if (role !== undefined && refuseRoleBeyondGrantor(p, role, res)) return;
+      // Disabling or re-roling an account acts on everything it holds now.
+      const current = await db.serviceAccount.findFirst({
+        where: { id: req.params.id, organizationId: p.orgId },
+        select: { role: true },
+      });
+      if (!current) {
+        res.status(404).json({ error: 'Service account not found' });
+        return;
+      }
+      const currentRole: unknown = current.role;
+      if (
+        isRole(currentRole) &&
+        refuseTargetBeyondCaller(
+          p,
+          ROLE_PERMISSIONS[currentRole],
+          res,
+          'This service account holds permissions the caller does not',
+        )
+      ) {
+        return;
+      }
+      const serviceAccount = await users.updateServiceAccount(p.orgId, req.params.id, {
         role,
         disabled,
       });
