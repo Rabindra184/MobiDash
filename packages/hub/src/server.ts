@@ -27,6 +27,7 @@ import { mountRouters } from './routers';
 import { ApiKeyService } from './auth/ApiKeyService';
 import { PrincipalResolver } from './auth/PrincipalResolver';
 import { requireAuth } from './auth/middleware';
+import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
 import { DEFAULT_ORG_ID } from './auth/principal';
 import { DashboardBroadcaster } from './dashboard/DashboardBroadcaster';
@@ -95,6 +96,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // accepted here for <img>/<video> elements, which cannot send headers.
   const apiAuth = requireAuth(resolver, { allowQuery: true });
   app.use('/xenon/api', apiAuth);
+  // Legacy instance-wide routes need `legacy:access` (platform admins); the organisation-scoped
+  // ones are exempted by path inside the guard. Unknown paths are restricted by default.
+  app.use('/xenon/api', restrictLegacyRoutes);
 
   // ── Socket.io ───
   const io = new Server(server, { cors: { origin: config.allowedOrigins } });
