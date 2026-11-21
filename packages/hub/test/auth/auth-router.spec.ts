@@ -3,8 +3,10 @@
  * forwarded protocol for the cookie's Secure flag) and the plain-HTTP warning.
  */
 import { expect } from 'chai';
+import type http from 'http';
 import express from 'express';
 import request from 'supertest';
+import { listenLocal } from '../support/listenLocal';
 import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
 import { hashPassword } from '../../src/auth/passwords';
 import { makeLoginRouter, trustProxySetting } from '../../src/routers/auth.router';
@@ -63,26 +65,28 @@ describe('login route and proxy trust', function () {
     return a;
   }
 
-  const fail = (a: express.Express, email: string, xff?: string) => {
+  const fail = (a: http.Server, email: string, xff?: string) => {
     const r = request(a).post('/auth/login').send({ email, password: 'wrong password!!' });
     return xff ? r.set('X-Forwarded-For', xff) : r;
   };
 
   it('ignores X-Forwarded-For for the per-address limit when proxy trust is off', async () => {
-    const a = app(false);
+    const a = await listenLocal(app(false));
     for (let i = 0; i < 20; i++) await fail(a, `u${i}@example.com`, `203.0.113.${i}`).expect(401);
     await fail(a, 'another@example.com', '198.51.100.1').expect(429);
   });
 
   it('limits two forwarded addresses separately when proxy trust is on', async () => {
-    const a = app(true);
+    const a = await listenLocal(app(true));
     for (let i = 0; i < 20; i++) await fail(a, `u${i}@example.com`, '203.0.113.1').expect(401);
     await fail(a, 'another@example.com', '203.0.113.1').expect(429);
     await fail(a, 'another@example.com', '203.0.113.2').expect(401);
   });
 
   const cookieOf = async (a: express.Express, headers: Record<string, string>) => {
-    let r = request(a).post('/auth/login').send({ email: 'ok@example.com', password: PASSWORD });
+    let r = request(await listenLocal(a))
+      .post('/auth/login')
+      .send({ email: 'ok@example.com', password: PASSWORD });
     for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
     const res = await r.expect(200);
     return (res.headers['set-cookie'] as any)[0].split(';').map((s: string) => s.trim());
@@ -146,7 +150,7 @@ describe('login route and proxy trust', function () {
       });
       await new Promise((r) => setImmediate(r));
       for (let i = 0; i < 2; i++) {
-        const res = await request(a)
+        const res = await request(await listenLocal(a))
           .post('/auth/login')
           .send({ email: `nobody${i}@example.com`, password: 'whatever it is' });
         expect(res.status).to.equal(401);
@@ -163,7 +167,7 @@ describe('login route and proxy trust', function () {
         throw new Error('sync failure');
       }) as any);
       await new Promise((r) => setImmediate(r));
-      const res = await request(a)
+      const res = await request(await listenLocal(a))
         .post('/auth/login')
         .send({ email: 'nobody@example.com', password: 'whatever it is' });
       expect(res.status).to.equal(401);

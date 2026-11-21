@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import express from 'express';
 import request from 'supertest';
+import { listenLocal } from '../support/listenLocal';
 import type { Principal } from '../../src/auth/principal';
 import { makeV1SessionRouter } from '../../src/routers/v1-session.router';
 
@@ -50,7 +51,7 @@ function appAs(orgId: string, service: unknown) {
 describe('v1 session router organisation scoping', () => {
   it("creates the session for the caller's principal", async () => {
     const { calls, service } = fakeSessions();
-    await request(appAs(MINE, service))
+    await request(await listenLocal(appAs(MINE, service)))
       .post('/v1/sessions')
       .send({ capabilities: { platformName: 'Android' } })
       .expect(201);
@@ -61,13 +62,27 @@ describe('v1 session router organisation scoping', () => {
   it("answers 404 for another organisation's session on get, renew and delete", async () => {
     const { service } = fakeSessions();
     const theirs = appAs('org_other', service);
-    await request(theirs).get('/v1/sessions/s1').expect(404);
-    await request(theirs).post('/v1/sessions/s1/renew').send({}).expect(404);
-    await request(theirs).delete('/v1/sessions/s1').expect(404);
+    await request(await listenLocal(theirs))
+      .get('/v1/sessions/s1')
+      .expect(404);
+    await request(await listenLocal(theirs))
+      .post('/v1/sessions/s1/renew')
+      .send({})
+      .expect(404);
+    await request(await listenLocal(theirs))
+      .delete('/v1/sessions/s1')
+      .expect(404);
 
     const mine = appAs(MINE, service);
-    await request(mine).get('/v1/sessions/s1').expect(200);
-    await request(mine).post('/v1/sessions/s1/renew').send({}).expect(200);
-    await request(mine).delete('/v1/sessions/s1').expect(204);
+    await request(await listenLocal(mine))
+      .get('/v1/sessions/s1')
+      .expect(200);
+    await request(await listenLocal(mine))
+      .post('/v1/sessions/s1/renew')
+      .send({})
+      .expect(200);
+    await request(await listenLocal(mine))
+      .delete('/v1/sessions/s1')
+      .expect(204);
   });
 });

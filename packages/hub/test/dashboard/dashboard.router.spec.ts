@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import express from 'express';
 import request from 'supertest';
+import { listenLocal } from '../support/listenLocal';
 import { createDashboardRouter } from '../../src/routers/dashboard.router';
 
 describe('Dashboard Router', () => {
@@ -45,7 +46,7 @@ describe('Dashboard Router', () => {
       app = express();
       app.use('/xenon/api/dashboard', createDashboardRouter(mockPrisma));
 
-      const res = await request(app).get('/xenon/api/dashboard/session');
+      const res = await request(await listenLocal(app)).get('/xenon/api/dashboard/session');
       expect(res.status).to.equal(200);
       expect(res.body).to.have.length(2);
       expect(res.body[0].id).to.equal('s1');
@@ -57,7 +58,7 @@ describe('Dashboard Router', () => {
       app = express();
       app.use('/xenon/api/dashboard', createDashboardRouter(mockPrisma));
 
-      await request(app).get('/xenon/api/dashboard/session?status=failed');
+      await request(await listenLocal(app)).get('/xenon/api/dashboard/session?status=failed');
 
       const where = mockPrisma.session.findMany.firstCall.args[0].where;
       expect(where.status).to.equal('failed');
@@ -69,7 +70,7 @@ describe('Dashboard Router', () => {
       app = express();
       app.use('/xenon/api/dashboard', createDashboardRouter(mockPrisma));
 
-      await request(app).get('/xenon/api/dashboard/session?platform=ios');
+      await request(await listenLocal(app)).get('/xenon/api/dashboard/session?platform=ios');
 
       const where = mockPrisma.session.findMany.firstCall.args[0].where;
       expect(where.devicePlatform).to.equal('ios');
@@ -81,7 +82,7 @@ describe('Dashboard Router', () => {
       app = express();
       app.use('/xenon/api/dashboard', createDashboardRouter(mockPrisma));
 
-      await request(app).get('/xenon/api/dashboard/session?buildId=b1');
+      await request(await listenLocal(app)).get('/xenon/api/dashboard/session?buildId=b1');
 
       const where = mockPrisma.session.findMany.firstCall.args[0].where;
       expect(where.buildId).to.equal('b1');
@@ -93,7 +94,7 @@ describe('Dashboard Router', () => {
       app = express();
       app.use('/xenon/api/dashboard', createDashboardRouter(mockPrisma));
 
-      await request(app).get('/xenon/api/dashboard/session?query=login');
+      await request(await listenLocal(app)).get('/xenon/api/dashboard/session?query=login');
 
       const where = mockPrisma.session.findMany.firstCall.args[0].where;
       expect(where.OR).to.be.an('array');
@@ -108,18 +109,14 @@ describe('Dashboard Router', () => {
           id: 'b1',
           name: 'Build 1',
           _count: { sessions: 3 },
-          sessions: [
-            { status: 'success' },
-            { status: 'failed' },
-            { status: 'running' },
-          ],
+          sessions: [{ status: 'success' }, { status: 'failed' }, { status: 'running' }],
         },
       ]);
 
       app = express();
       app.use('/xenon/api/dashboard', createDashboardRouter(mockPrisma));
 
-      const res = await request(app).get('/xenon/api/dashboard/build');
+      const res = await request(await listenLocal(app)).get('/xenon/api/dashboard/build');
       expect(res.status).to.equal(200);
       expect(res.body[0].sessionCount).to.equal(3);
       expect(res.body[0].passedCount).to.equal(1);
@@ -136,7 +133,9 @@ describe('Dashboard Router', () => {
       app = express();
       app.use('/xenon/api/dashboard', createDashboardRouter(mockPrisma));
 
-      const res = await request(app).get('/xenon/api/dashboard/session/invalid-id/session_log');
+      const res = await request(await listenLocal(app)).get(
+        '/xenon/api/dashboard/session/invalid-id/session_log',
+      );
       expect(res.status).to.equal(404);
       expect(res.body.error).to.be.true;
     });
@@ -147,7 +146,9 @@ describe('Dashboard Router', () => {
       app = express();
       app.use('/xenon/api/dashboard', createDashboardRouter(mockPrisma));
 
-      const res = await request(app).get('/xenon/api/dashboard/session/manual_abc/session_log');
+      const res = await request(await listenLocal(app)).get(
+        '/xenon/api/dashboard/session/manual_abc/session_log',
+      );
       expect(res.status).to.equal(200);
     });
   });

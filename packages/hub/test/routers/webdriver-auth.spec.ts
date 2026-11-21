@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import express from 'express';
 import request from 'supertest';
+import { listenLocal } from '../support/listenLocal';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
 
@@ -17,7 +18,9 @@ describe('/wd/hub authentication failures', () => {
     });
     const app = express();
     app.use('/wd/hub', makeWebDriverRouter({} as any, resolver));
-    const res = await request(app).get('/wd/hub/status').set('X-Xenon-API-Key', 'xk_secretsecret');
+    const res = await request(await listenLocal(app))
+      .get('/wd/hub/status')
+      .set('X-Xenon-API-Key', 'xk_secretsecret');
     expect(res.status).to.equal(503);
     expect(res.body.value.error).to.equal('unknown error');
     expect(res.body.value.message).to.match(/unavailable/i);

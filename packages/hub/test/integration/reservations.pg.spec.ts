@@ -2,9 +2,11 @@
  * Reservations as leases, against a real Postgres. Skipped unless XENON_TEST_DATABASE_URL is
  * set (see lease-service.pg.spec.ts).
  */
+import type http from 'http';
 import { expect } from 'chai';
 import express from 'express';
 import request from 'supertest';
+import { listenLocal } from '../support/listenLocal';
 import { DeviceState } from '@xenon/core';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { DeviceRegistry } from '../../src/node-gateway/DeviceRegistry';
@@ -269,6 +271,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   describe('over REST, bound to the caller', () => {
     let keys: ApiKeyService;
     let app: express.Express;
+    /** `app` served on 127.0.0.1 (see listenLocal). */
+    let server: http.Server;
     const as = {} as Record<'alice' | 'alice2' | 'bob' | 'admin', Record<string, string>>;
 
     async function user(name: string, role: string): Promise<string> {
@@ -288,14 +292,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       return { 'X-Xenon-API-Key': key };
     }
     const reserve = (who: Record<string, string>, udid: string, body: object = {}) =>
-      request(app)
+      request(server)
         .post(`/xenon/api/reservation/${udid}/reserve`)
         .set(who)
         .send({ duration: '1h', ...body });
     const release = (who: Record<string, string>, udid: string) =>
-      request(app).post(`/xenon/api/reservation/${udid}/release`).set(who).send({});
+      request(server).post(`/xenon/api/reservation/${udid}/release`).set(who).send({});
     const open = (who: Record<string, string>, capabilities: object) =>
-      request(app)
+      request(server)
         .post('/xenon/api/v1/sessions')
         .set(who)
         .send({ capabilities: { ...ANDROID, ...capabilities } });
@@ -320,6 +324,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       });
       app.use('/xenon/api/reservation', createReservationRouter(reservations));
       app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
+      server = await listenLocal(app);
       await addDevice('a');
     });
 
@@ -334,7 +339,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     });
 
     it('still needs a duration', async () => {
-      await request(app)
+      await request(server)
         .post('/xenon/api/reservation/a/reserve')
         .set(as.alice)
         .send({ reservedBy: 'alice' })
@@ -397,7 +402,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       await reserve(as.bob, 'a').expect(409);
       await reserve(as.bob, 'zzz').expect(404);
 
-      const list = await request(app).get('/xenon/api/reservation').set(as.bob).expect(200);
+      const list = await request(server).get('/xenon/api/reservation').set(as.bob).expect(200);
       expect(list.body.reservations).to.have.length(1);
       expect(list.body.reservations[0]).to.include({
         udid: 'a',

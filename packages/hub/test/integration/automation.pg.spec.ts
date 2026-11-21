@@ -257,7 +257,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     it('ends a session whose client went quiet past its lease', async () => {
       await start({ leaseTtlMs: 300, sweepIntervalMs: 100 });
       await wd().post('/wd/hub/session').set('Authorization', BASIC).send(ANDROID).expect(200);
-      for (let i = 0; i < 100 && automation.activeSessions().length > 0; i++) await sleep(20);
+      // The sweep ends the session, then tells the Node and closes the tunnel: wait for all three.
+      const settled = () =>
+        automation.activeSessions().length === 0 &&
+        commandsOf('automation.stop').length > 0 &&
+        node.tunnels.size === 0;
+      for (let i = 0; i < 150 && !settled(); i++) await sleep(20);
       expect(automation.activeSessions()).to.deep.equal([]);
       expect(commandsOf('automation.stop')).to.have.length(1);
       expect(node.tunnels.size).to.equal(0);

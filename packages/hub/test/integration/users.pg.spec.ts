@@ -135,7 +135,10 @@ import type { TestDb } from '../support/testDb';
   });
 
   it('a password change refuses older sessions even when revoking them failed (keeps the changing one)', async () => {
-    const u = await svc.createUser({ email: 'stamp@example.com', password: 'first long passphrase' });
+    const u = await svc.createUser({
+      email: 'stamp@example.com',
+      password: 'first long passphrase',
+    });
     await svc.addMembership(u.id, 'org_a', 'engineer');
     const sessions = new UserSessionService(db);
     const changing = await sessions.create(u.id, 'org_a', {});

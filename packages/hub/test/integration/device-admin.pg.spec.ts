@@ -5,6 +5,7 @@
 import { expect } from 'chai';
 import express from 'express';
 import request from 'supertest';
+import { listenLocal } from '../support/listenLocal';
 import { DeviceState } from '@xenon/core';
 import {
   DeviceAdminService,
@@ -306,8 +307,9 @@ const reported = (udid: string) => ({
         next();
       });
       app.use('/xenon/api/devices', createDeviceMgmtRouter(new DeviceBlockManager(db)));
+      const server = await listenLocal(app);
       const post = (path: string, body: object = {}) =>
-        request(app).post(`/xenon/api/devices/${path}`).send(body);
+        request(server).post(`/xenon/api/devices/${path}`).send(body);
 
       await post('a/block', { reason: 'battery swap' }).expect(200);
       expect(await device('a')).to.include({
@@ -335,7 +337,7 @@ const reported = (udid: string) => ({
 
       await post('a/tags', { tags: ['smoke'] }).expect(200);
       expect(
-        (await request(app).get('/xenon/api/devices/a/tags').expect(200)).body.tags,
+        (await request(server).get('/xenon/api/devices/a/tags').expect(200)).body.tags,
       ).to.deep.equal(['smoke']);
     });
   },

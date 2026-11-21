@@ -254,7 +254,10 @@ function copyUpToPrevious(): string {
       const created = await request(server)
         .post('/xenon/api/v1/sessions')
         .set(asKey)
-        .send({ capabilities: { platformName: 'Android', 'xenon:reservedBy': 'alice' }, waitMs: 10_000 })
+        .send({
+          capabilities: { platformName: 'Android', 'xenon:reservedBy': 'alice' },
+          waitMs: 10_000,
+        })
         .expect(201);
       expect(created.body.device).to.include({ id: 'dev-reserved', udid: 'pixel-reserved' });
       await request(server)

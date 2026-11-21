@@ -5,6 +5,7 @@
 import { expect } from 'chai';
 import express from 'express';
 import request from 'supertest';
+import { listenLocal } from '../support/listenLocal';
 import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
 import { makeTokenRouter } from '../../src/routers/auth.router';
 
@@ -42,7 +43,7 @@ describe('token routes logging', () => {
 
   for (const route of ['token', 'accept-invite', 'reset-password']) {
     it(`never logs the token when POST /${route} fails`, async () => {
-      const res = await request(app())
+      const res = await request(await listenLocal(app()))
         .post(`/auth/${route}`)
         .send({ token: SECRET, password: 'whatever password here' });
       expect(res.status).to.equal(500);
@@ -53,7 +54,7 @@ describe('token routes logging', () => {
   }
 
   it('does not route a token in the URL path any more', async () => {
-    const res = await request(app()).get(`/auth/token/${SECRET}`);
+    const res = await request(await listenLocal(app())).get(`/auth/token/${SECRET}`);
     expect(res.status).to.equal(404);
     expect(lines.join('\n')).to.not.include(SECRET);
   });
