@@ -302,3 +302,28 @@ model LocatorEtalon {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 }
+
+/// A request for a device on the v1 path. Doubles as the persisted allocation queue: QUEUED
+/// rows are retried in priority then arrival order until a device is leased or the deadline
+/// passes. The row id is the session id and the owner id of its lease.
+model SessionRequest {
+  id             String    @id
+  /// QUEUED, DISPATCHING, ALLOCATED, FAILED, TIMED_OUT, CANCELLED, ENDED or EXPIRED.
+  state          String    @default("QUEUED")
+  capabilities   Json
+  priority       Int       @default(0)
+  leaseTtlMs     Int       @map("lease_ttl_ms")
+  /// Grants a Node refused or did not answer.
+  attempts       Int       @default(0)
+  failureReason  String?   @map("failure_reason")
+  leaseId        String?   @map("lease_id")
+  organizationId String?   @map("organization_id")
+  queuedAt       DateTime  @default(now()) @map("queued_at")
+  deadlineAt     DateTime  @map("deadline_at")
+  /// Set while one Hub process is trying to allocate this request.
+  claimedAt      DateTime? @map("claimed_at")
+  settledAt      DateTime? @map("settled_at")
+
+  @@index([state, priority, queuedAt])
+  @@map("session_requests")
+}

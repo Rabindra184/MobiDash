@@ -100,6 +100,8 @@ export class NodeGateway extends EventEmitter {
   private readonly helloTimeoutMs: number;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   private readonly connections = new Map<string, Connection>();
+  /** Every open socket, registered or not, so shutdown can wait for each to finish. */
+  private readonly sockets = new Set<Connection>();
   private readonly pending = new Map<string, PendingCommand>();
   private livenessTimer: NodeJS.Timeout | null = null;
   private server: http.Server | null = null;
@@ -134,7 +136,19 @@ export class NodeGateway extends EventEmitter {
     if (this.livenessTimer) clearInterval(this.livenessTimer);
     this.livenessTimer = null;
     this.server?.off('upgrade', this.onUpgrade);
-    for (const client of this.wss.clients) client.terminate();
+    const open = [...this.sockets];
+    await Promise.all(
+      open.map(
+        (connection) =>
+          new Promise<void>((resolve) => {
+            if (connection.ws.readyState === WebSocket.CLOSED) return resolve();
+            connection.ws.once('close', () => resolve());
+            connection.ws.terminate();
+          }),
+      ),
+    );
+    // Let each connection finish recording its disconnect before the caller tears down.
+    await Promise.all(open.map((connection) => connection.queue));
     await new Promise<void>((resolve) => this.wss.close(() => resolve()));
   }
 
@@ -212,6 +226,7 @@ export class NodeGateway extends EventEmitter {
       queue: Promise.resolve(),
       helloTimer: null,
     };
+    this.sockets.add(connection);
     connection.helloTimer = setTimeout(
       () => this.refuse(connection, 'hello_required', 'no node.hello received'),
       this.helloTimeoutMs,
@@ -226,7 +241,9 @@ export class NodeGateway extends EventEmitter {
     ws.on('close', () => {
       connection.queue = connection.queue
         .then(() => this.onClose(connection))
-        .catch((err) => log.error(`Node close handling failed: ${err?.stack ?? err}`));
+        .catch((err) => log.error(`Node close handling failed: ${err?.stack ?? err}`))
+        // Forgotten only once its disconnect is fully recorded; close() waits on this.
+        .finally(() => this.sockets.delete(connection));
     });
     ws.on('error', (err) => log.warn(`Node socket error: ${err.message}`));
   }
@@ -280,7 +297,7 @@ export class NodeGateway extends EventEmitter {
       case 'node.hello':
         break; // already registered on this connection
       case 'node.heartbeat':
-        await this.db.node.update({
+        await this.db.node.updateMany({
           where: { id: connection.nodeId },
           data: { lastHeartbeatAt: new Date() },
         });
@@ -387,7 +404,8 @@ export class NodeGateway extends EventEmitter {
       if (pending.nodeId !== nodeId) continue;
       pending.reject(new CommandError('node_disconnected', `Node went away during ${commandId}`));
     }
-    await this.db.node.update({ where: { id: nodeId }, data: { status: 'OFFLINE' } });
+    // updateMany: a Node row removed meanwhile must not turn a disconnect into an error.
+    await this.db.node.updateMany({ where: { id: nodeId }, data: { status: 'OFFLINE' } });
     const devices = await this.registry.markNodeDisconnected(nodeId);
     log.warn(`Node ${connection.name} (${nodeId}) disconnected; ${devices} device(s) unreachable`);
     this.emit('node:down', { nodeId, name: connection.name, devices });

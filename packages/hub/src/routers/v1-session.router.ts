@@ -1,19 +1,53 @@
 import { Router } from 'express';
-import type { LeasedSessionService } from '../session/LeasedSessionService';
+import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
+
+const MAX_WAIT_MS = 120_000;
+
+const HTTP_STATUS: Record<SessionOutcome['status'], number> = {
+  ALLOCATED: 201,
+  QUEUED: 202,
+  FAILED: 503,
+  TIMED_OUT: 408,
+  CANCELLED: 200,
+  ENDED: 200,
+  EXPIRED: 200,
+};
+
+const optionalNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
 /**
  * Lease-backed sessions on the Node protocol v1 path. Mounted at /xenon/api/v1/sessions.
+ *
+ *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }
+ *   GET    /:sessionId       poll a queued request, or read an allocated one
+ *   POST   /:sessionId/renew { ttlMs? }
+ *   DELETE /:sessionId       cancel a queued request or end an allocated session
  */
 export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
   const router = Router();
 
   router.post('/', async (req, res) => {
     try {
-      const capabilities = req.body?.capabilities ?? {};
-      const ttlMs = typeof req.body?.ttlMs === 'number' ? req.body.ttlMs : undefined;
-      const outcome = await sessions.create(capabilities, { ttlMs });
-      const status = { ALLOCATED: 201, QUEUED: 202, FAILED: 503 }[outcome.status];
-      res.status(status).json(outcome);
+      const body = req.body ?? {};
+      const waitMs = optionalNumber(body.waitMs);
+      const outcome = await sessions.create(body.capabilities ?? {}, {
+        ttlMs: optionalNumber(body.ttlMs),
+        queueTimeoutMs: optionalNumber(body.queueTimeoutMs),
+        priority: optionalNumber(body.priority),
+        waitMs: waitMs === undefined ? undefined : Math.min(waitMs, MAX_WAIT_MS),
+      });
+      res.status(HTTP_STATUS[outcome.status]).json(outcome);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.get('/:sessionId', async (req, res) => {
+    try {
+      const outcome = await sessions.get(req.params.sessionId);
+      if (!outcome) return res.status(404).json({ error: 'unknown session' });
+      res.json(outcome);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
@@ -21,8 +55,7 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
 
   router.post('/:sessionId/renew', async (req, res) => {
     try {
-      const ttlMs = typeof req.body?.ttlMs === 'number' ? req.body.ttlMs : undefined;
-      const expiresAt = await sessions.renew(req.params.sessionId, ttlMs);
+      const expiresAt = await sessions.renew(req.params.sessionId, optionalNumber(req.body?.ttlMs));
       if (!expiresAt) return res.status(409).json({ error: 'lease is no longer held' });
       res.json({ sessionId: req.params.sessionId, expiresAt });
     } catch (err: any) {

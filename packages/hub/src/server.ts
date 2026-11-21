@@ -226,19 +226,27 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { LeaseService } = await import('./lease/LeaseService');
       const { NodeGateway } = await import('./node-gateway/NodeGateway');
       const { LeasedSessionService } = await import('./session/LeasedSessionService');
+      const { SessionQueue } = await import('./session/SessionQueue');
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
       const db = getDbClient();
       const leases = new LeaseService(db as any);
       const gateway = new NodeGateway({ db, enrollmentToken: config.nodeToken });
       gateway.attach(server);
       leases.startSweep();
+      const sessions = new LeasedSessionService({
+        leases,
+        queue: new SessionQueue(db as any),
+        gateway,
+      });
+      sessions.start(gateway);
       app.use(
         '/xenon/api/v1/sessions',
         makeApiKeyMiddleware(config.apiKey ?? null),
-        makeV1SessionRouter(new LeasedSessionService({ leases, gateway })),
+        makeV1SessionRouter(sessions),
       );
       server.on('close', () => {
         leases.stopSweep();
+        sessions.stop();
         void gateway.close();
       });
       log.info('Node protocol v1 gateway listening on /ws/nodes');

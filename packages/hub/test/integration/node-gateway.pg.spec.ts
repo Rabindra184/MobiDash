@@ -10,6 +10,7 @@ import { DeviceState } from '@xenon/core';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { CommandError, NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
+import { SessionQueue } from '../../src/session/SessionQueue';
 import type { AllocatedSession } from '../../src/session/LeasedSessionService';
 import { FakeNode, HubRefused } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -69,6 +70,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
   });
 
   beforeEach(async () => {
+    await db.sessionRequest.deleteMany();
     await db.deviceLease.deleteMany();
     await db.device.deleteMany();
     await db.node.deleteMany();
@@ -84,7 +86,13 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
     });
     gateway.attach(server);
     leases = new LeaseService(db);
-    sessions = new LeasedSessionService({ leases, gateway, commandTimeoutMs: 1_000 });
+    sessions = new LeasedSessionService({
+      leases,
+      queue: new SessionQueue(db),
+      gateway,
+      commandTimeoutMs: 1_000,
+      maxGrantAttempts: 1,
+    });
   });
 
   afterEach(async () => {

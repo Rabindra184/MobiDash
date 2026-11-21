@@ -1,6 +1,6 @@
 import { expect } from 'chai';
-import * as fs    from 'fs';
-import * as path  from 'path';
+import * as fs from 'fs';
+import * as path from 'path';
 
 // Resolved relative to the hub package cwd (mocha runs from packages/hub).
 // From packages/hub, the schema lives at ../core/prisma/schema.prisma.
@@ -13,10 +13,21 @@ describe('Prisma Schema Completeness', () => {
   });
 
   const requiredModels = [
-    'Build', 'Session', 'SessionLog', 'Log', 'Profiling',
-    'App', 'Device', 'PendingSession', 'CLIArgs',
-    'WebhookConfig', 'WebConfig', 'LocatorEtalon',
-    'Node', 'DeviceLease',
+    'Build',
+    'Session',
+    'SessionLog',
+    'Log',
+    'Profiling',
+    'App',
+    'Device',
+    'PendingSession',
+    'CLIArgs',
+    'WebhookConfig',
+    'WebConfig',
+    'LocatorEtalon',
+    'Node',
+    'DeviceLease',
+    'SessionRequest',
   ];
 
   for (const model of requiredModels) {
@@ -26,10 +37,22 @@ describe('Prisma Schema Completeness', () => {
   }
 
   const sessionFields = [
-    'buildId', 'name', 'hasLiveVideo', 'videoRecordingEnabled', 'videoRecording',
-    'isProfilingAvailable', 'deviceInfo', 'deviceUdid', 'devicePlatform',
-    'deviceVersion', 'deviceName', 'performanceTrace', 'failureCategory',
-    'aiAnalysis', 'tags', 'traceId',
+    'buildId',
+    'name',
+    'hasLiveVideo',
+    'videoRecordingEnabled',
+    'videoRecording',
+    'isProfilingAvailable',
+    'deviceInfo',
+    'deviceUdid',
+    'devicePlatform',
+    'deviceVersion',
+    'deviceName',
+    'performanceTrace',
+    'failureCategory',
+    'aiAnalysis',
+    'tags',
+    'traceId',
   ];
 
   for (const field of sessionFields) {
@@ -41,9 +64,17 @@ describe('Prisma Schema Completeness', () => {
   }
 
   const deviceFields = [
-    'dashboardLink', 'totalSessionCount', 'tags', 'totalHealedCount',
-    'thermalStatus', 'batteryLevel', 'reservedBy', 'reservedUntil',
-    'reservationReason', 'lastCmdExecutedAt', 'totalUtilizationTimeMs',
+    'dashboardLink',
+    'totalSessionCount',
+    'tags',
+    'totalHealedCount',
+    'thermalStatus',
+    'batteryLevel',
+    'reservedBy',
+    'reservedUntil',
+    'reservationReason',
+    'lastCmdExecutedAt',
+    'totalUtilizationTimeMs',
   ];
 
   for (const field of deviceFields) {

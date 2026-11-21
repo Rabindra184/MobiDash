@@ -38,11 +38,10 @@ import type { TestDb } from '../support/testDb';
   after(async () => {
     await node?.crash();
     // Let the Hub finish recording the disconnect before the schema goes away.
-    for (
-      let i = 0;
-      i < 50 && (await testDb.db.node.count({ where: { status: 'ONLINE' } })) > 0;
-      i++
-    ) {
+    const settled = async () =>
+      (await testDb.db.node.count({ where: { status: 'ONLINE' } })) === 0 &&
+      (await testDb.db.device.count({ where: { lifecycleState: { not: 'DISCONNECTED' } } })) === 0;
+    for (let i = 0; i < 50 && !(await settled()); i++) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     if (server) await new Promise((resolve) => server.close(resolve));
@@ -79,17 +78,28 @@ import type { TestDb } from '../support/testDb';
       .expect(202);
     expect(queued.body.status).to.equal('QUEUED');
 
-    const sessionUrl = `/xenon/api/v1/sessions/${created.body.sessionId}`;
-    await request(server).post(`${sessionUrl}/renew`).set('X-Xenon-API-Key', API_KEY).expect(200);
-    await request(server).delete(sessionUrl).set('X-Xenon-API-Key', API_KEY).expect(204);
-    await request(server).delete(sessionUrl).set('X-Xenon-API-Key', API_KEY).expect(404);
-    await request(server).post(`${sessionUrl}/renew`).set('X-Xenon-API-Key', API_KEY).expect(409);
-    expect(node.commands.map((c) => c.command_type)).to.deep.equal(['lease.grant', 'lease.end']);
+    // Freeing the device hands it to the waiting request without the client asking again.
+    const key = { 'X-Xenon-API-Key': API_KEY };
+    const firstUrl = `/xenon/api/v1/sessions/${created.body.sessionId}`;
+    const waitingUrl = `/xenon/api/v1/sessions/${queued.body.sessionId}`;
+    await request(server).post(`${firstUrl}/renew`).set(key).expect(200);
+    await request(server).delete(firstUrl).set(key).expect(204);
+    await request(server).delete(firstUrl).set(key).expect(404);
+    await request(server).post(`${firstUrl}/renew`).set(key).expect(409);
+    expect((await request(server).get(firstUrl).set(key).expect(200)).body.status).to.equal(
+      'ENDED',
+    );
 
-    await request(server)
-      .post('/xenon/api/v1/sessions')
-      .set('X-Xenon-API-Key', API_KEY)
-      .send(body)
-      .expect(201);
+    const served = await request(server).get(waitingUrl).set(key).expect(200);
+    expect(served.body).to.include({ status: 'ALLOCATED' });
+    expect(BigInt(served.body.fencingToken) > BigInt(created.body.fencingToken)).to.equal(true);
+    expect(node.commands.map((c) => c.command_type)).to.deep.equal([
+      'lease.grant',
+      'lease.end',
+      'lease.grant',
+    ]);
+
+    await request(server).get('/xenon/api/v1/sessions/no-such-session').set(key).expect(404);
+    await request(server).delete(waitingUrl).set(key).expect(204);
   });
 });
