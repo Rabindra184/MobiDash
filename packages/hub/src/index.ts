@@ -1,16 +1,25 @@
 #!/usr/bin/env node
-import { startHubTelemetry, shutdownTelemetry } from './telemetry';
-startHubTelemetry();
-import { parseConfig } from './config';
-import { createHubServer } from './server';
 import { createLogger } from '@xenon/core';
-import { checkAuthStartup } from './auth/startup';
 
 const log = createLogger('Hub');
 
 async function main(): Promise<void> {
+  const { startHubTelemetry, shutdownTelemetry } = await import('./telemetry');
+  startHubTelemetry();
+  const { parseConfig } = await import('./config');
+  const { createHubServer } = await import('./server');
+  const { checkAuthStartup } = await import('./auth/startup');
+
   const config = parseConfig();
-  const auth = checkAuthStartup(config);
+  const auth = await checkAuthStartup(
+    config,
+    // Only consulted in production with no XENON_API_KEY; opens the database lazily.
+    async () => {
+      const { getDbClient } = await import('@xenon/core');
+      const { ApiKeyService } = await import('./auth/ApiKeyService');
+      return new ApiKeyService(getDbClient()).hasUsableAdminKey();
+    },
+  );
   if (auth.refuse) {
     log.error(auth.refuse);
     process.exit(1);
@@ -48,10 +57,21 @@ async function main(): Promise<void> {
   process.on('SIGINT', shutdown);
 }
 
-main().catch((err) => {
-  console.error('Hub startup failed:', err);
-  process.exit(1);
-});
+if (process.argv[2] === 'admin') {
+  // `xenon-hub admin ...` never starts the server or telemetry: stdout carries the result only.
+  import('./cli/admin').then(
+    ({ runAdminCli }) => runAdminCli(process.argv.slice(3)).then((code) => process.exit(code)),
+    (err) => {
+      process.stderr.write(`${(err as Error).message}\n`);
+      process.exit(1);
+    },
+  );
+} else {
+  main().catch((err) => {
+    console.error('Hub startup failed:', err);
+    process.exit(1);
+  });
+}
 
 // ── Exported helpers ──
 export { createControlProxyRouter } from './routers/control-proxy';

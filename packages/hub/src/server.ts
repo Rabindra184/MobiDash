@@ -24,6 +24,7 @@ import { DeviceAllocator } from './allocation/DeviceAllocator';
 import { SessionRouter } from './session/SessionRouter';
 import { BuildService } from './build/BuildService';
 import { mountRouters } from './routers';
+import { ApiKeyService } from './auth/ApiKeyService';
 import { PrincipalResolver } from './auth/PrincipalResolver';
 import { requireAuth } from './auth/middleware';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
@@ -70,9 +71,22 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   app.get('/xenon', (_req, res) => res.redirect('/xenon/'));
 
   // ── Auth: one resolver for every surface (REST, /wd/hub, stream viewers, Socket.io) ───
+  // The database client is created on first use, so a Hub started without one still serves the
+  // bootstrap key.
+  let apiKeys: ApiKeyService | undefined;
+  const lazyApiKeys = {
+    verify: async (key: string) => {
+      if (!apiKeys) {
+        const { getDbClient } = await import('@xenon/core');
+        apiKeys = new ApiKeyService(getDbClient());
+      }
+      return apiKeys.verify(key);
+    },
+  };
   const resolver = new PrincipalResolver({
     bootstrapKey: config.apiKey ?? null,
     devMode: config.devMode,
+    keys: lazyApiKeys,
   });
   // Mounted on the whole prefix before any router and outside every try block, so a lazily
   // imported router that fails to load can never leave a /xenon/api route open. `?apiKey=` stays

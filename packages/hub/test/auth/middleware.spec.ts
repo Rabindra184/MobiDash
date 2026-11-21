@@ -58,4 +58,23 @@ describe('auth middleware', () => {
   it('requirePermission passes a permitted principal', async () => {
     await request(app()).get('/devices').set('Authorization', 'Bearer xk_eng').expect(200);
   });
+
+  it('answers 503 JSON, without the credential, when the verifier throws', async () => {
+    const resolver = new PrincipalResolver({
+      bootstrapKey: 'boot',
+      devMode: false,
+      keys: {
+        verify: async () => {
+          throw new Error('db down');
+        },
+      },
+    });
+    const a = express();
+    a.use(requireAuth(resolver));
+    a.get('/who', (_req, res) => res.json({ ok: true }));
+    const res = await request(a).get('/who').set('X-Xenon-API-Key', 'xk_secretsecret');
+    expect(res.status).to.equal(503);
+    expect(res.body).to.deep.equal({ error: 'Authentication unavailable' });
+    expect(res.text).to.not.include('secretsecret');
+  });
 });

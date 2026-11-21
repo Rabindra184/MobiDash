@@ -34,10 +34,26 @@ describe('PrincipalResolver', () => {
     expect(await r.resolve(null)).to.deep.equal(BOOTSTRAP_PRINCIPAL);
   });
 
-  it('in dev mode with no key, admits an unrecognised key or cookie as today', async () => {
+  it('in dev mode with no key, a legacy (non xk_) key string is the bootstrap principal', async () => {
     const r = new PrincipalResolver({ bootstrapKey: null, devMode: true });
     expect(await r.resolve(key('stale'))).to.deep.equal(BOOTSTRAP_PRINCIPAL);
-    expect(await r.resolve({ kind: 'cookie', token: 'stale' })).to.deep.equal(BOOTSTRAP_PRINCIPAL);
+  });
+
+  it('in dev mode with no key, an xk_ key goes strictly to the verifier', async () => {
+    const none = new PrincipalResolver({ bootstrapKey: null, devMode: true });
+    expect(await none.resolve(key('xk_revoked'))).to.equal(null);
+    const keys = { verify: async () => null };
+    const r = new PrincipalResolver({ bootstrapKey: null, devMode: true, keys });
+    expect(await r.resolve(key('xk_revoked'))).to.equal(null);
+  });
+
+  it('in dev mode with no key, a cookie goes strictly to the session verifier', async () => {
+    const none = new PrincipalResolver({ bootstrapKey: null, devMode: true });
+    expect(await none.resolve({ kind: 'cookie', token: 'stale' })).to.equal(null);
+    const sessions = { verify: async (t: string) => (t === 'good' ? user : null) };
+    const r = new PrincipalResolver({ bootstrapKey: null, devMode: true, sessions });
+    expect(await r.resolve({ kind: 'cookie', token: 'stale' })).to.equal(null);
+    expect(await r.resolve({ kind: 'cookie', token: 'good' })).to.equal(user);
   });
 
   it('in dev mode with no key, still prefers a key the verifier knows', async () => {

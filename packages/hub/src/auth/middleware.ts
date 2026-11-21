@@ -1,6 +1,9 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import { createLogger } from '@xenon/core';
 import type { PrincipalResolver } from './PrincipalResolver';
 import { can, type Permission, type Principal } from './principal';
+
+const log = createLogger('Auth');
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -11,7 +14,10 @@ declare global {
   }
 }
 
-/** Resolves the caller and sets `req.principal`; answers 401 when there is none. */
+/**
+ * Resolves the caller and sets `req.principal`; answers 401 when there is none, and 503 when a
+ * verifier fails (the database is down, say).
+ */
 export function requireAuth(
   resolver: PrincipalResolver,
   opts: { allowQuery?: boolean } = {},
@@ -27,7 +33,11 @@ export function requireAuth(
         req.principal = principal;
         next();
       })
-      .catch(next);
+      .catch((err: Error) => {
+        // The message only: a verifier error must never echo the credential back into logs.
+        log.error(`Authentication unavailable: ${err?.message ?? 'unknown error'}`);
+        res.status(503).json({ error: 'Authentication unavailable' });
+      });
   };
 }
 

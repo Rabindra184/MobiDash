@@ -65,6 +65,9 @@ const PLATFORM_ADMIN_PERMISSIONS: Permission[] = [
   'legacy:access',
 ];
 
+/** Every permission; what a platform admin holds. */
+export const ALL_PERMISSIONS: readonly Permission[] = PLATFORM_ADMIN_PERMISSIONS;
+
 /** True when the role (or platform admin) grants `perm` and the principal's scopes include it. */
 export function can(p: Principal, perm: Permission): boolean {
   const granted =

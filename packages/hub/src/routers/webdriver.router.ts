@@ -1,8 +1,11 @@
+import { createLogger } from '@xenon/core';
 import express, { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
 import { webdriverError } from '../automation/AutomationService';
+
+const log = createLogger('WebDriverRouter');
 
 /**
  * W3C WebDriver endpoint for Appium clients, mounted at /wd/hub. Point a test's remote URL at
@@ -29,7 +32,10 @@ export function makeWebDriverRouter(
         req.principal = principal;
         next();
       })
-      .catch(next);
+      .catch((err: Error) => {
+        log.error(`Authentication unavailable: ${err?.message ?? 'unknown error'}`);
+        send(res, webdriverError(503, 'unknown error', 'Authentication unavailable'));
+      });
   });
 
   router.get('/status', (_req, res) => {
