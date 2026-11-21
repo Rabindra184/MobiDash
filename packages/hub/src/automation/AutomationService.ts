@@ -101,12 +101,16 @@ export class AutomationService {
   private readonly onUpgrade = (req: http.IncomingMessage, socket: any, head: Buffer) => {
     const path = (req.url ?? '').split('?')[0];
     if (!path.startsWith(nodeProtocol.NODE_TUNNEL_WS_PREFIX)) return;
-    void this.acceptTunnel(
-      req,
-      socket,
-      head,
-      decodeURIComponent(path.slice(nodeProtocol.NODE_TUNNEL_WS_PREFIX.length)),
-    );
+    let tunnelId: string;
+    try {
+      tunnelId = decodeURIComponent(path.slice(nodeProtocol.NODE_TUNNEL_WS_PREFIX.length));
+    } catch {
+      // A malformed escape must not throw out of the upgrade handler and take the Hub down.
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    void this.acceptTunnel(req, socket, head, tunnelId);
   };
 
   constructor(options: AutomationOptions) {

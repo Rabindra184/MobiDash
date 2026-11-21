@@ -4,6 +4,7 @@
  */
 import { expect } from 'chai';
 import type http from 'http';
+import net from 'net';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { WebSocket } from 'ws';
@@ -133,5 +134,28 @@ import type { TestDb } from '../support/testDb';
     expect(await screen('')).to.equal('401');
     expect(await screen('apiKey=wrong')).to.equal('401');
     expect(await screen(`apiKey=${API_KEY}`)).to.equal('404'); // authenticated; no such device
+  });
+
+  it('survives upgrade requests whose URL cannot be parsed or decoded', async () => {
+    const port = (server.address() as AddressInfo).port;
+    const raw = (path: string) =>
+      new Promise<void>((resolve) => {
+        const sock = net.connect(port, '127.0.0.1', () => {
+          sock.write(
+            `GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+              'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+          );
+        });
+        sock.on('data', () => sock.destroy());
+        sock.on('close', () => resolve());
+        sock.on('error', () => resolve());
+        setTimeout(() => sock.destroy(), 1_000);
+      });
+    await raw('//');
+    await raw('/xenon/api/v1/devices/%E0%A4%A/screen');
+    await raw('/ws/nodes/tunnel/%E0%A4%A');
+    await raw('/ws/nodes/media/%E0%A4%A');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await request(server).get('/xenon/health').expect(200);
   });
 });

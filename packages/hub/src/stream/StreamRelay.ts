@@ -85,17 +85,32 @@ export class StreamRelay {
   private readonly streams = new Map<string, Stream>();
   private server: http.Server | null = null;
   private readonly onUpgrade = (req: http.IncomingMessage, socket: any, head: Buffer) => {
-    const url = new URL(req.url ?? '/', 'http://hub');
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://hub');
+    } catch {
+      // No upgrade handler can serve a URL that does not parse; never let it throw here.
+      return this.refuse(socket, 400, 'Bad request');
+    }
+    const decode = (s: string): string | null => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return null;
+      }
+    };
     if (url.pathname.startsWith(nodeProtocol.NODE_MEDIA_WS_PREFIX)) {
-      const streamId = decodeURIComponent(
-        url.pathname.slice(nodeProtocol.NODE_MEDIA_WS_PREFIX.length),
-      );
+      const streamId = decode(url.pathname.slice(nodeProtocol.NODE_MEDIA_WS_PREFIX.length));
+      if (streamId === null) return this.refuse(socket, 400, 'Bad request');
       void this.acceptMedia(req, socket, head, streamId);
       return;
     }
     const viewer = VIEWER_PATH.exec(url.pathname);
-    if (viewer)
-      void this.acceptViewer(req, socket, head, decodeURIComponent(viewer[1]), url.searchParams);
+    if (viewer) {
+      const udid = decode(viewer[1]);
+      if (udid === null) return this.refuse(socket, 400, 'Bad request');
+      void this.acceptViewer(req, socket, head, udid, url.searchParams);
+    }
   };
 
   constructor(options: StreamRelayOptions) {

@@ -134,6 +134,22 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       }
     });
 
+    it('mounts nothing outside /xenon/api except the known open paths', () => {
+      const probes: Probe[] = [];
+      const mounts = new Set<string>();
+      walk(app._router.stack, '', probes, mounts);
+      // /xenon is the dashboard redirect, /xenon/health is open by design, /wd/hub authenticates
+      // itself (WebDriver-shaped 401). Anything else must sit under the /xenon/api guard.
+      const allowed = (p: string) =>
+        p === '/xenon' ||
+        p.startsWith('/xenon/api/') ||
+        p === '/xenon/api' ||
+        p.startsWith('/xenon/health') ||
+        p.startsWith('/wd/hub');
+      const outside = [...mounts, ...probes.map((x) => x.path)].filter((p) => !allowed(p));
+      expect(outside).to.deep.equal([]);
+    });
+
     it('answers 401 on every walked route under /xenon/api', async () => {
       const probes: Probe[] = [];
       walk(app._router.stack, '', probes, new Set());
@@ -164,6 +180,30 @@ describe('route inventory: no /xenon/api route without a principal', function ()
 
     it('leaves /xenon/health open', async () => {
       await request(base).get('/xenon/health').expect(200);
+    });
+  });
+
+  describe('with no API key', () => {
+    it('admits every REST request in dev mode, as before, even with a stale key', async () => {
+      const { server, base } = await boot({ ...baseConfig, apiKey: null, devMode: true });
+      try {
+        await request(base).get('/xenon/api/nodes').expect(200);
+        await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'stale').expect(200);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+        await disconnectDb();
+      }
+    });
+
+    it('refuses every REST request outside dev mode', async () => {
+      const { server, base } = await boot({ ...baseConfig, apiKey: null, devMode: false });
+      try {
+        await request(base).get('/xenon/api/nodes').expect(401);
+        await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'any').expect(401);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+        await disconnectDb();
+      }
     });
   });
 
