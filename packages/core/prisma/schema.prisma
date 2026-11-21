@@ -17,41 +17,50 @@ model Build {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   sessions  Session[]
+
+  organizationId String       @default("org_default") @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@index([organizationId])
 }
 
 model Session {
-  id                    String       @id
-  buildId               String?      @map("build_id")
+  id                    String    @id
+  buildId               String?   @map("build_id")
   name                  String?
-  status                String       @default("running")
-  desiredCapabilities   String       @map("desired_capabilities")
-  sessionCapabilities   String       @map("session_capabilities")
-  nodeId                String       @map("node_id")
-  hasLiveVideo          Boolean      @map("has_live_video")
-  videoRecordingEnabled Boolean      @default(true) @map("video_recording_enabled")
-  videoRecording        String?      @map("video_recording")
-  startTime             DateTime     @default(now())
+  status                String    @default("running")
+  desiredCapabilities   String    @map("desired_capabilities")
+  sessionCapabilities   String    @map("session_capabilities")
+  nodeId                String    @map("node_id")
+  hasLiveVideo          Boolean   @map("has_live_video")
+  videoRecordingEnabled Boolean   @default(true) @map("video_recording_enabled")
+  videoRecording        String?   @map("video_recording")
+  startTime             DateTime  @default(now())
   endTime               DateTime?
-  failureReason         String?      @map("failure_reason")
-  isProfilingAvailable  Boolean      @default(false) @map("is_profiling_available")
-  deviceInfo            String?      @map("device_info")
-  deviceUdid            String       @map("device_udid")
-  devicePlatform        String       @map("device_platform")
-  deviceVersion         String       @map("device_version")
-  deviceName            String?      @map("device_name")
-  performanceTrace      String?      @map("performance_trace")
-  failureCategory       String?      @map("failure_category")
-  aiAnalysis            String?      @map("ai_analysis")
+  failureReason         String?   @map("failure_reason")
+  isProfilingAvailable  Boolean   @default(false) @map("is_profiling_available")
+  deviceInfo            String?   @map("device_info")
+  deviceUdid            String    @map("device_udid")
+  devicePlatform        String    @map("device_platform")
+  deviceVersion         String    @map("device_version")
+  deviceName            String?   @map("device_name")
+  performanceTrace      String?   @map("performance_trace")
+  failureCategory       String?   @map("failure_category")
+  aiAnalysis            String?   @map("ai_analysis")
   tags                  String?
-  traceId               String?      @map("trace_id")
-  createdAt             DateTime     @default(now())
-  updatedAt             DateTime     @updatedAt
+  traceId               String?   @map("trace_id")
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
-  build                 Build?       @relation(fields: [buildId], references: [id])
-  sessionLogs           SessionLog[]
-  logs                  Log[]
-  profiling             Profiling[]
+  organizationId String @default("org_default") @map("organization_id")
 
+  build        Build?       @relation(fields: [buildId], references: [id])
+  organization Organization @relation(fields: [organizationId], references: [id])
+  sessionLogs  SessionLog[]
+  logs         Log[]
+  profiling    Profiling[]
+
+  @@index([organizationId])
   @@index([buildId])
   @@index([status])
   @@index([deviceUdid])
@@ -80,7 +89,7 @@ model SessionLog {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  session           Session  @relation(fields: [sessionId], references: [id])
+  session Session @relation(fields: [sessionId], references: [id])
 
   @@index([sessionId, createdAt])
 }
@@ -94,7 +103,7 @@ model Log {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  session   Session  @relation(fields: [sessionId], references: [id])
+  session Session @relation(fields: [sessionId], references: [id])
 
   @@index([sessionId, timestamp])
 }
@@ -112,7 +121,7 @@ model Profiling {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  session         Session  @relation(fields: [sessionId], references: [id])
+  session Session @relation(fields: [sessionId], references: [id])
 
   @@index([sessionId, timestamp])
 }
@@ -130,131 +139,143 @@ model App {
   md5         String?  @unique
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  organizationId String       @default("org_default") @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@index([organizationId])
 }
 
 model Device {
-  udid                     String
-  host                     String
-  systemPort               Int?
-  proxyPort                Int?
-  proxyHost                String?
-  wdaLocalPort             Int?
-  name                     String?   @default("unknown")
-  state                    String?   @default("available")
-  sdk                      String?   @default("unknown")
-  platform                 String?   @default("unknown")
-  deviceType               String?   @default("real")
-  busy                     Boolean?  @default(false)
-  userBlocked              Boolean?  @default(false)
-  realDevice               Boolean?  @default(true)
-  sessionId                String?   @map("session_id")
-  offline                  Boolean?  @default(false)
-  mjpegServerPort          Int?
-  lastCmdExecutedAt        Float?    @map("last_cmd_executed_at")
-  totalUtilizationTimeMs   Float     @default(0) @map("total_utilization_time_ms")
-  sessionStartTime         Float     @default(0)
-  newCommandTimeout        Int?
-  cloud                    String?
-  derivedDataPath          String?
-  chromeDriverPath         String?
-  capability               String?
-  adbRemoteHost            String?
-  adbPort                  Int?
-  nodeId                   String?   @map("node_id")
-  screenWidth              String?
-  screenHeight             String?
-  dashboardLink            String?   @map("dashboard_link")
-  totalSessionCount        Int?      @default(0) @map("total_session_count")
-  createdAt                DateTime  @default(now())
-  updatedAt                DateTime  @updatedAt
-  healthCheckError         String?
-  healthStatus             String?   @default("Healthy")
-  lastHealthCheckAt        Float?
-  batteryLevel             Int?      @map("battery_level")
-  reservationReason        String?   @map("reservation_reason")
-  reservedBy               String?   @map("reserved_by")
-  reservedUntil            Float?    @map("reserved_until")
-  storageFree              String?
-  tags                     String?
-  thermalStatus            String?   @map("thermal_status")
-  sessionProgress          String?   @default("")
-  totalHealedCount         Int?      @default(0) @map("total_healed_count")
-  ip                       String?   @default("")
+  udid                   String
+  host                   String
+  systemPort             Int?
+  proxyPort              Int?
+  proxyHost              String?
+  wdaLocalPort           Int?
+  name                   String?  @default("unknown")
+  state                  String?  @default("available")
+  sdk                    String?  @default("unknown")
+  platform               String?  @default("unknown")
+  deviceType             String?  @default("real")
+  busy                   Boolean? @default(false)
+  userBlocked            Boolean? @default(false)
+  realDevice             Boolean? @default(true)
+  sessionId              String?  @map("session_id")
+  offline                Boolean? @default(false)
+  mjpegServerPort        Int?
+  lastCmdExecutedAt      Float?   @map("last_cmd_executed_at")
+  totalUtilizationTimeMs Float    @default(0) @map("total_utilization_time_ms")
+  sessionStartTime       Float    @default(0)
+  newCommandTimeout      Int?
+  cloud                  String?
+  derivedDataPath        String?
+  chromeDriverPath       String?
+  capability             String?
+  adbRemoteHost          String?
+  adbPort                Int?
+  nodeId                 String?  @map("node_id")
+  screenWidth            String?
+  screenHeight           String?
+  dashboardLink          String?  @map("dashboard_link")
+  totalSessionCount      Int?     @default(0) @map("total_session_count")
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  healthCheckError       String?
+  healthStatus           String?  @default("Healthy")
+  lastHealthCheckAt      Float?
+  batteryLevel           Int?     @map("battery_level")
+  reservationReason      String?  @map("reservation_reason")
+  reservedBy             String?  @map("reserved_by")
+  reservedUntil          Float?   @map("reserved_until")
+  storageFree            String?
+  tags                   String?
+  thermalStatus          String?  @map("thermal_status")
+  sessionProgress        String?  @default("")
+  totalHealedCount       Int?     @default(0) @map("total_healed_count")
+  ip                     String?  @default("")
 
   // Standalone device farm (docs/adr/0004). `id` is the stable handle leases point at;
   // `lifecycleState` holds a DeviceState from @xenon/core and replaces the busy/offline flags
   // once the allocator is moved onto leases.
-  id                       String    @unique @default(uuid())
-  lifecycleState           String    @default("DISCOVERED") @map("lifecycle_state")
-  lastLeasedAt             DateTime? @map("last_leased_at")
+  id             String        @unique @default(uuid())
+  lifecycleState String        @default("DISCOVERED") @map("lifecycle_state")
+  lastLeasedAt   DateTime?     @map("last_leased_at")
   /// Why the device is in MAINTENANCE or QUARANTINED; cleared when it leaves that state.
-  stateReason              String?   @map("state_reason")
+  stateReason    String?       @map("state_reason")
   /// Whether the owning Node last reported the device attached and usable.
-  reportedReady            Boolean   @default(false) @map("reported_ready")
+  reportedReady  Boolean       @default(false) @map("reported_ready")
   /// Grants in a row that failed on the device itself; reset by a successful grant.
-  grantFailures            Int       @default(0) @map("grant_failures")
-  organizationId           String?   @map("organization_id")
-  leases                   DeviceLease[]
+  grantFailures  Int           @default(0) @map("grant_failures")
+  organizationId String        @default("org_default") @map("organization_id")
+  organization   Organization  @relation(fields: [organizationId], references: [id])
+  leases         DeviceLease[]
 
   @@id([udid, host])
   @@index([lifecycleState, platform])
+  @@index([organizationId])
 }
 
 /// A Node agent host. One row per enrolled Node; the credential is stored hashed.
 model Node {
-  id              String    @id @default(uuid())
-  name            String    @unique
+  id              String       @id @default(uuid())
+  name            String       @unique
   host            String?
   port            Int?
-  hostPlatform    String?   @map("host_platform")
-  agentVersion    String?   @map("agent_version")
-  protocolVersion Int?      @map("protocol_version")
-  credentialHash  String?   @map("credential_hash")
-  status          String    @default("OFFLINE")
-  lastHeartbeatAt DateTime? @map("last_heartbeat_at")
-  organizationId  String?   @map("organization_id")
-  createdAt       DateTime  @default(now()) @map("created_at")
-  updatedAt       DateTime  @updatedAt @map("updated_at")
+  hostPlatform    String?      @map("host_platform")
+  agentVersion    String?      @map("agent_version")
+  protocolVersion Int?         @map("protocol_version")
+  credentialHash  String?      @map("credential_hash")
+  status          String       @default("OFFLINE")
+  lastHeartbeatAt DateTime?    @map("last_heartbeat_at")
+  organizationId  String       @default("org_default") @map("organization_id")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+  organization    Organization @relation(fields: [organizationId], references: [id])
 
+  @@index([organizationId])
   @@map("nodes")
 }
 
 /// The only statement of who owns a device. At most one ACTIVE lease per (device, kind),
 /// enforced by a partial unique index created in the migration SQL.
 model DeviceLease {
-  id             String    @id @default(uuid())
-  deviceId       String    @map("device_id")
+  id             String       @id @default(uuid())
+  deviceId       String       @map("device_id")
   /// OWNERSHIP (the session using the device), RESERVATION (who it is set aside for) or
   /// CONTROL (manual input).
-  kind           String    @default("OWNERSHIP")
+  kind           String       @default("OWNERSHIP")
   /// ACTIVE, RELEASED, EXPIRED or REVOKED.
-  state          String    @default("ACTIVE")
+  state          String       @default("ACTIVE")
   /// Monotonic across all leases; every Node command for the device carries it.
-  fencingToken   BigInt    @unique @default(autoincrement()) @map("fencing_token")
-  ownerType      String    @map("owner_type")
-  ownerId        String    @map("owner_id")
-  organizationId String?   @map("organization_id")
-  acquiredAt     DateTime  @default(now()) @map("acquired_at")
-  renewedAt      DateTime  @default(now()) @map("renewed_at")
-  expiresAt      DateTime  @map("expires_at")
-  releasedAt     DateTime? @map("released_at")
-  releaseReason  String?   @map("release_reason")
+  fencingToken   BigInt       @unique @default(autoincrement()) @map("fencing_token")
+  ownerType      String       @map("owner_type")
+  ownerId        String       @map("owner_id")
+  /// No database default: v1 code always says which organisation the lease is for.
+  organizationId String       @map("organization_id")
+  acquiredAt     DateTime     @default(now()) @map("acquired_at")
+  renewedAt      DateTime     @default(now()) @map("renewed_at")
+  expiresAt      DateTime     @map("expires_at")
+  releasedAt     DateTime?    @map("released_at")
+  releaseReason  String?      @map("release_reason")
   /// Free text from whoever took the lease, e.g. why a device is reserved.
   note           String?
-  device         Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  device         Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@index([state, expiresAt])
   @@index([deviceId, state])
   @@index([ownerType, ownerId])
+  @@index([organizationId])
   @@map("device_leases")
 }
 
 model PendingSession {
-  id           Int      @id @default(autoincrement())
-  capabilityId String   @unique @map("capability_id")
+  id           Int    @id @default(autoincrement())
+  capabilityId String @unique @map("capability_id")
   capability   String
   createdAt    Float
-  timeoutAt    Float?   @map("timeout_at")
+  timeoutAt    Float? @map("timeout_at")
 }
 
 model CLIArgs {
@@ -264,15 +285,20 @@ model CLIArgs {
 }
 
 model WebhookConfig {
-  id              String   @id @default(uuid())
+  id              String            @id @default(uuid())
   url             String
-  type            String   @default("slack")
+  type            String            @default("slack")
   events          String
-  active          Boolean  @default(true)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  payloadTemplate String?  @map("payload_template")
+  active          Boolean           @default(true)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  payloadTemplate String?           @map("payload_template")
   deliveries      WebhookDelivery[]
+
+  organizationId String       @default("org_default") @map("organization_id")
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@index([organizationId])
 }
 
 model WebhookDelivery {
@@ -316,23 +342,169 @@ model LocatorEtalon {
 /// rows are retried in priority then arrival order until a device is leased or the deadline
 /// passes. The row id is the session id and the owner id of its lease.
 model SessionRequest {
-  id             String    @id
+  id             String       @id
   /// QUEUED, DISPATCHING, ALLOCATED, FAILED, TIMED_OUT, CANCELLED, ENDED or EXPIRED.
-  state          String    @default("QUEUED")
+  state          String       @default("QUEUED")
   capabilities   Json
-  priority       Int       @default(0)
-  leaseTtlMs     Int       @map("lease_ttl_ms")
+  priority       Int          @default(0)
+  leaseTtlMs     Int          @map("lease_ttl_ms")
   /// Grants a Node refused or did not answer.
-  attempts       Int       @default(0)
-  failureReason  String?   @map("failure_reason")
-  leaseId        String?   @map("lease_id")
-  organizationId String?   @map("organization_id")
-  queuedAt       DateTime  @default(now()) @map("queued_at")
-  deadlineAt     DateTime  @map("deadline_at")
+  attempts       Int          @default(0)
+  failureReason  String?      @map("failure_reason")
+  leaseId        String?      @map("lease_id")
+  /// No database default: v1 code always says which organisation the request is for.
+  organizationId String       @map("organization_id")
+  /// The principal that made the request (`user`, `service_account`, `bootstrap`) and its id.
+  createdByType  String?      @map("created_by_type")
+  createdById    String?      @map("created_by_id")
+  queuedAt       DateTime     @default(now()) @map("queued_at")
+  deadlineAt     DateTime     @map("deadline_at")
   /// Set while one Hub process is trying to allocate this request.
-  claimedAt      DateTime? @map("claimed_at")
-  settledAt      DateTime? @map("settled_at")
+  claimedAt      DateTime?    @map("claimed_at")
+  settledAt      DateTime?    @map("settled_at")
+  organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@index([state, priority, queuedAt])
+  @@index([organizationId])
   @@map("session_requests")
+}
+
+// Identity and tenancy (docs/superpowers/specs/2026-11-21-identity-and-tenancy-design.md).
+// The migration creates the default organisation `org_default`; rows written by legacy code
+// without an organisation land in it through the column default.
+
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+
+  memberships     Membership[]
+  serviceAccounts ServiceAccount[]
+  apiKeys         ApiKey[]
+  userSessions    UserSession[]
+  userTokens      UserToken[]
+  devices         Device[]
+  nodes           Node[]
+  deviceLeases    DeviceLease[]
+  sessionRequests SessionRequest[]
+  sessions        Session[]
+  apps            App[]
+  builds          Build[]
+  webhookConfigs  WebhookConfig[]
+
+  @@map("organizations")
+}
+
+model User {
+  id                String    @id @default(uuid())
+  /// Stored case-folded.
+  email             String    @unique
+  name              String
+  /// `scrypt$N$r$p$salt$hash`; null until the user sets a password from an invite.
+  passwordHash      String?   @map("password_hash")
+  /// active or disabled.
+  status            String    @default("active")
+  platformAdmin     Boolean   @default(false) @map("platform_admin")
+  passwordChangedAt DateTime? @map("password_changed_at")
+  lastLoginAt       DateTime? @map("last_login_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  memberships  Membership[]
+  userSessions UserSession[]
+  userTokens   UserToken[]
+
+  @@map("users")
+}
+
+model Membership {
+  userId         String       @map("user_id")
+  organizationId String       @map("organization_id")
+  /// org_admin, engineer or viewer.
+  role           String
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([userId, organizationId])
+  @@index([organizationId])
+  @@map("memberships")
+}
+
+model ServiceAccount {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  name           String
+  /// org_admin, engineer or viewer.
+  role           String
+  /// Id of the user who created it.
+  createdBy      String       @map("created_by")
+  disabledAt     DateTime?    @map("disabled_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("service_accounts")
+}
+
+/// `xk_<prefix>_<secret>`; `hash` is the SHA-256 hex of the whole key.
+model ApiKey {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  /// user or service_account; `ownerId` is that row's id.
+  ownerType      String       @map("owner_type")
+  ownerId        String       @map("owner_id")
+  prefix         String       @unique
+  hash           String
+  scopes         String[]
+  name           String
+  expiresAt      DateTime?    @map("expires_at")
+  revokedAt      DateTime?    @map("revoked_at")
+  lastUsedAt     DateTime?    @map("last_used_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([ownerType, ownerId])
+  @@map("api_keys")
+}
+
+/// A signed-in dashboard session (`xenon_session` cookie); `tokenHash` is SHA-256 hex.
+model UserSession {
+  id             String       @id @default(uuid())
+  userId         String       @map("user_id")
+  /// The organisation selected for this session.
+  organizationId String       @map("organization_id")
+  tokenHash      String       @unique @map("token_hash")
+  csrfToken      String       @map("csrf_token")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  lastSeenAt     DateTime     @default(now()) @map("last_seen_at")
+  expiresAt      DateTime     @map("expires_at")
+  revokedAt      DateTime?    @map("revoked_at")
+  userAgent      String?      @map("user_agent")
+  ipHash         String?      @map("ip_hash")
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([organizationId])
+  @@map("user_sessions")
+}
+
+/// A one-time link token (invite or password reset); `tokenHash` is SHA-256 hex.
+model UserToken {
+  id             String        @id @default(uuid())
+  userId         String        @map("user_id")
+  /// invite or password_reset.
+  purpose        String
+  tokenHash      String        @unique @map("token_hash")
+  /// For invites: the organisation and role the user joins.
+  organizationId String?       @map("organization_id")
+  role           String?
+  expiresAt      DateTime      @map("expires_at")
+  usedAt         DateTime?     @map("used_at")
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([organizationId])
+  @@map("user_tokens")
 }

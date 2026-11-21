@@ -28,6 +28,13 @@ describe('Prisma Schema Completeness', () => {
     'Node',
     'DeviceLease',
     'SessionRequest',
+    'Organization',
+    'User',
+    'Membership',
+    'ServiceAccount',
+    'ApiKey',
+    'UserSession',
+    'UserToken',
   ];
 
   for (const model of requiredModels) {

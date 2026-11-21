@@ -19,7 +19,7 @@ Postgres (`now() AT TIME ZONE 'utc'`), never by a Hub process clock.
 | `status`                                             | `ONLINE` / `OFFLINE`                                                        |
 | `host_platform`, `agent_version`, `protocol_version` | from `node.hello`                                                           |
 | `last_heartbeat_at`                                  | updated on every heartbeat                                                  |
-| `organization_id`                                    | nullable until multi-tenancy                                                |
+| `organization_id`                                    | FK → `organizations`, default `org_default`                                 |
 
 ### `Device` (legacy table, extended)
 
@@ -35,7 +35,7 @@ Primary key `(udid, host)` (legacy). v1 code addresses devices by the unique `id
 | `reported_ready`                                                                             | the Node's last report: attached and usable                                       |
 | `grant_failures`                                                                             | consecutive grants that failed on the device; reset on success                    |
 | `last_leased_at`                                                                             | for least-recently-used allocation                                                |
-| `organization_id`                                                                            | nullable                                                                          |
+| `organization_id`                                                                            | FK → `organizations`, default `org_default`                                       |
 | `busy`, `offline`, `userBlocked`, `sessionId`, `reservedBy`, `reservedUntil`, …              | legacy; `userBlocked` is mirrored for old queries, the rest are not written by v1 |
 
 Index: `(lifecycle_state, platform)`.
@@ -52,7 +52,7 @@ Index: `(lifecycle_state, platform)`.
 | `owner_type`, `owner_id`                                                   | e.g. `session` + session id, `reservation` + user name                                                           |
 | `acquired_at`, `renewed_at`, `expires_at`, `released_at`, `release_reason` |                                                                                                                  |
 | `note`                                                                     | free text, e.g. reservation reason                                                                               |
-| `organization_id`                                                          | nullable                                                                                                         |
+| `organization_id`                                                          | FK → `organizations`, required, no default (the caller's organisation)                                           |
 
 Constraints:
 
@@ -80,6 +80,8 @@ lease's `owner_id`.
 | `lease_ttl_ms`, `deadline_at`          | lease length once granted; give-up time while queued                                         |
 | `attempts`, `failure_reason`           | failed grants (3 → `FAILED`)                                                                 |
 | `lease_id`, `claimed_at`, `settled_at` | `claimed_at` older than 60 s with `DISPATCHING` = abandoned by a dead Hub                    |
+| `organization_id`                      | FK → `organizations`, required, no default                                                   |
+| `created_by_type`, `created_by_id`     | the principal that made the request (nullable)                                               |
 
 Index: `(state, priority, queued_at)`.
 
@@ -89,17 +91,31 @@ One row per allocated v1 session (`SessionHistory`): device fields inline, `stat
 `success` / `failed`, `failure_reason`, `desired_capabilities`, `session_capabilities` (Appium's
 reply for automation sessions), `build_id` from `xenon:build`, `name` from `xenon:name`.
 
+## Identity and tenancy
+
+`organizations` (id, name, slug unique), `users` (email unique, case-folded; `password_hash`,
+`status` `active`/`disabled`, `platform_admin`), `memberships` (`(user_id, organization_id)` key,
+`role`), `service_accounts`, `api_keys` (`prefix` unique, `hash` = SHA-256 hex of the whole key,
+`scopes` text[], owner `user`/`service_account`), `user_sessions` (`token_hash` unique,
+`csrf_token`), `user_tokens` (invite / password_reset, `token_hash` unique). Design:
+`docs/superpowers/specs/2026-11-21-identity-and-tenancy-design.md`.
+
+Every tenant-scoped table has a required `organization_id` FK and index: `Device`, `nodes`,
+`device_leases`, `session_requests`, `Session`, `App`, `Build`, `WebhookConfig`. The migration
+creates the default organisation `org_default` ("Default") and moves existing rows into it. Tables
+legacy code writes default to `org_default`; `device_leases` and `session_requests` have no
+default.
+
 ## Planned entities
 
-| Table                                                        | Purpose                                                                     |
-| ------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `organizations`, `users`, `memberships`, `teams`, `projects` | tenancy and RBAC (`docs/spec/security.md`)                                  |
-| `api_keys`                                                   | scoped keys and service accounts, stored hashed                             |
-| `audit_events`                                               | who did what to which resource                                              |
-| `executions`                                                 | a test run grouping sessions and evidence                                   |
-| `artifacts`                                                  | video, screenshots, logs in object storage (key, size, checksum, retention) |
-| `node_heartbeats`                                            | health history (CPU, memory, USB)                                           |
-| `policies`                                                   | allocation and access rules                                                 |
+| Table               | Purpose                                                                     |
+| ------------------- | --------------------------------------------------------------------------- |
+| `teams`, `projects` | finer tenancy inside an organisation                                        |
+| `audit_events`      | who did what to which resource                                              |
+| `executions`        | a test run grouping sessions and evidence                                   |
+| `artifacts`         | video, screenshots, logs in object storage (key, size, checksum, retention) |
+| `node_heartbeats`   | health history (CPU, memory, USB)                                           |
+| `policies`          | allocation and access rules                                                 |
 
 Every new table carries `organization_id` from the start.
 
@@ -118,6 +134,7 @@ Every new table carries `organization_id` from the start.
 | `20261121010000_session_requests`        | `session_requests`                                                              |
 | `20261121020000_lease_note`              | `device_leases.note`                                                            |
 | `20261121030000_device_admin_state`      | `state_reason`, `reported_ready`, `grant_failures`                              |
+| `20261122000000_identity_and_tenancy`    | identity tables, default organisation, required `organization_id` + backfill    |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

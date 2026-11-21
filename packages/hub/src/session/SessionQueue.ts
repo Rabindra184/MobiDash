@@ -6,6 +6,8 @@
  * request to two of them. Nothing here touches leases or Nodes.
  */
 
+import { DEFAULT_ORG_ID } from '../auth/principal';
+
 const NOW = `(now() AT TIME ZONE 'utc')`;
 
 export type SessionRequestState =
@@ -55,15 +57,17 @@ export class SessionQueue {
   async enqueue(request: EnqueueRequest): Promise<SessionRequest> {
     const [row] = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `INSERT INTO session_requests (id, state, capabilities, priority, lease_ttl_ms, queued_at,
-                                     deadline_at)
+                                     deadline_at, organization_id)
        VALUES ($1, 'QUEUED', $2::jsonb, $3, $4, ${NOW},
-               ${NOW} + ($5::double precision * interval '1 millisecond'))
+               ${NOW} + ($5::double precision * interval '1 millisecond'), $6)
        RETURNING ${COLUMNS}`,
       request.id,
       JSON.stringify(request.capabilities),
       request.priority ?? 0,
       Math.round(request.leaseTtlMs),
       request.queueTimeoutMs,
+      // Until requests carry their caller's organisation (identity task 6).
+      DEFAULT_ORG_ID,
     );
     return row;
   }

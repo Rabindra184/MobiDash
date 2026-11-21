@@ -186,6 +186,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
           deviceId: id,
           ownerType: 'session',
           ownerId: 'rogue',
+          organizationId: 'org_default',
           expiresAt: new Date(Date.now() + 60_000),
         },
       })

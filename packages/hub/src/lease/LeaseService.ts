@@ -1,4 +1,5 @@
 import { DeviceEvent, DeviceState, canTransition, createLogger, transition } from '@xenon/core';
+import { DEFAULT_ORG_ID } from '../auth/principal';
 
 const log = createLogger('LeaseService');
 
@@ -202,7 +203,8 @@ export class LeaseService {
       OWNERSHIP,
       request.owner.type,
       request.owner.id,
-      request.organizationId ?? null,
+      // Until callers always pass their organisation (identity task 6), leases go to the default.
+      request.organizationId ?? DEFAULT_ORG_ID,
       request.ttlMs,
     );
     // Updating the device row in the same transaction is what makes a concurrent acquire,
@@ -244,8 +246,8 @@ export class LeaseService {
         if (!device) return null;
         const [lease] = await tx.$queryRawUnsafe<Lease[]>(
           `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id, note,
-                                      expires_at)
-           VALUES (gen_random_uuid()::text, $1, $2, 'ACTIVE', 'reservation', $3, $4,
+                                      organization_id, expires_at)
+           VALUES (gen_random_uuid()::text, $1, $2, 'ACTIVE', 'reservation', $3, $4, $6,
                    ${NOW} + ($5::double precision * interval '1 millisecond'))
            RETURNING ${LEASE_COLUMNS}`,
           device.id,
@@ -253,6 +255,7 @@ export class LeaseService {
           request.reservedBy,
           request.note ?? null,
           request.ttlMs,
+          DEFAULT_ORG_ID,
         );
         await tx.$queryRawUnsafe(
           `UPDATE "Device" SET lifecycle_state = $2, "updatedAt" = ${NOW} WHERE id = $1`,
