@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Btn, Panel, Platform as PlatformBadge, StatusDot, Tag } from '../primitives';
+import {
+  Btn,
+  EmptyState,
+  FieldError,
+  IconAlert,
+  IconDevices,
+  Panel,
+  Platform as PlatformBadge,
+  Status,
+} from '../primitives';
+import type { StateTone } from '../primitives';
 import {
   fetchFarmDevices,
   releaseControl,
@@ -18,15 +28,23 @@ const KEY_RECENTS = 187;
 const KEY_DEL = 67;
 const KEY_ENTER = 66;
 
-const STATE_COLOR: Record<string, string> = {
-  AVAILABLE: 'var(--pass)',
-  RESERVED: 'var(--acc-400)',
-  LEASED: 'var(--warn)',
-  EXECUTING: 'var(--warn)',
-  DISCONNECTED: 'var(--fg-3)',
-  MAINTENANCE: 'var(--fg-3)',
-  QUARANTINED: 'var(--fail)',
+/** Lifecycle state → design-system state color and the word shown beside it. */
+export const DEVICE_STATE: Record<string, { tone: StateTone; label: string }> = {
+  AVAILABLE: { tone: 'ok', label: 'Available' },
+  LEASED: { tone: 'busy', label: 'Leased' },
+  EXECUTING: { tone: 'busy', label: 'Executing' },
+  RESERVED: { tone: 'held', label: 'Reserved' },
+  MAINTENANCE: { tone: 'warn', label: 'Maintenance' },
+  RECOVERING: { tone: 'warn', label: 'Recovering' },
+  QUARANTINED: { tone: 'error', label: 'Quarantined' },
+  DISCONNECTED: { tone: 'off', label: 'Disconnected' },
 };
+
+export const deviceState = (state: string): { tone: StateTone; label: string } =>
+  DEVICE_STATE[state] ?? {
+    tone: 'off',
+    label: state.charAt(0) + state.slice(1).toLowerCase(),
+  };
 
 const PLATFORM_LABEL: Record<string, string> = { android: 'Android', ios: 'iOS' };
 
@@ -47,72 +65,111 @@ export const RemoteControlScreen = () => {
   }, [selected]);
 
   return (
-    <div style={{ flex: 1, overflow: 'auto', padding: 16, display: 'flex', gap: 16, minHeight: 0 }}>
+    <div
+      style={{
+        flex: 1,
+        overflow: 'auto',
+        padding: 24,
+        display: 'flex',
+        gap: 24,
+        minHeight: 0,
+        alignItems: 'flex-start',
+      }}
+    >
       <Panel
         title="Devices"
-        subtitle={`${devices.filter(viewable).length} viewable`}
-        style={{ width: 300, flex: 'none', alignSelf: 'flex-start' }}
+        subtitle={`${devices.filter(viewable).length} of ${devices.length} can be viewed`}
+        style={{ width: 320, flex: 'none' }}
         noPad
       >
-        {devices.length === 0 && (
-          <div style={{ padding: 16, fontSize: 12, color: 'var(--fg-2)' }}>
-            No devices. Start a Node agent and connect a phone.
-          </div>
+        {devices.length === 0 ? (
+          <EmptyState
+            compact
+            icon={IconDevices}
+            title="No devices yet"
+            note="Start a Node agent and connect a phone; it appears here."
+          />
+        ) : (
+          <ul aria-label="Devices" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            {devices.map((d, i) => {
+              const st = deviceState(d.state);
+              const isSelected = d.udid === selected;
+              return (
+                <li key={d.id} style={{ borderTop: i === 0 ? 0 : '1px solid var(--line)' }}>
+                  <button
+                    onClick={() => setSelected(d.udid)}
+                    disabled={!viewable(d)}
+                    aria-pressed={isSelected}
+                    className={viewable(d) ? 'hover:bg-inset' : undefined}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      width: '100%',
+                      gap: 2,
+                      padding: '12px 16px',
+                      textAlign: 'left',
+                      background: isSelected ? 'var(--surface-inset)' : undefined,
+                      opacity: viewable(d) ? 1 : 0.55,
+                      cursor: viewable(d) ? 'pointer' : 'not-allowed',
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                      <span
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: 14,
+                          fontWeight: isSelected ? 500 : 400,
+                          color: 'var(--text-primary)',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {d.name ?? d.udid}
+                      </span>
+                      <Status tone={st.tone} size="sm">
+                        {st.label}
+                      </Status>
+                    </span>
+                    <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>
+                      {PLATFORM_LABEL[d.platform ?? ''] ?? d.platform} {d.osVersion} ·{' '}
+                      {d.nodeName ?? 'unknown Node'}
+                    </span>
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 12,
+                        lineHeight: '16px',
+                        color: 'var(--text-muted)',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {d.udid}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
         )}
-        {devices.map((d) => (
-          <button
-            key={d.id}
-            onClick={() => setSelected(d.udid)}
-            disabled={!viewable(d)}
-            style={{
-              display: 'flex',
-              width: '100%',
-              gap: 10,
-              alignItems: 'center',
-              padding: '10px 14px',
-              textAlign: 'left',
-              background: d.udid === selected ? 'var(--bg-3)' : 'transparent',
-              borderTop: '1px solid var(--line-1)',
-              opacity: viewable(d) ? 1 : 0.5,
-              cursor: viewable(d) ? 'pointer' : 'not-allowed',
-            }}
-          >
-            <StatusDot color={STATE_COLOR[d.state] ?? 'var(--fg-2)'} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div
-                style={{
-                  fontSize: 13,
-                  color: 'var(--fg-0)',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                {d.name ?? d.udid}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--fg-2)' }}>
-                {PLATFORM_LABEL[d.platform ?? ''] ?? d.platform} {d.osVersion} ·{' '}
-                {d.nodeName ?? 'unknown node'}
-              </div>
-            </div>
-            <Tag tone={d.state === 'AVAILABLE' ? 'accent' : 'muted'}>{d.state.toLowerCase()}</Tag>
-          </button>
-        ))}
       </Panel>
 
       {device && viewable(device) ? (
         <DeviceViewer key={device.udid} device={device} onChanged={refetch} />
       ) : (
-        <div
-          style={{
-            flex: 1,
-            display: 'grid',
-            placeItems: 'center',
-            color: 'var(--fg-2)',
-            fontSize: 13,
-          }}
-        >
-          {device ? 'This device cannot be viewed right now.' : 'Pick a device to see its screen.'}
+        <div style={{ flex: 1, alignSelf: 'stretch', display: 'grid', placeItems: 'center' }}>
+          <EmptyState
+            icon={IconDevices}
+            title={device ? 'This device cannot be viewed right now' : 'No device selected'}
+            note={
+              device
+                ? 'Its Node is offline or the device is not ready. Pick another device.'
+                : 'Pick a device from the list to see its screen.'
+            }
+          />
         </div>
       )}
     </div>
@@ -343,79 +400,137 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
     error: 'Not connected',
   };
 
+  const hint = control
+    ? 'You are in control. Click and drag on the screen; type to send text.'
+    : mayControl
+      ? 'View only. Take control to interact.'
+      : 'View only. Your role can watch but not control devices.';
+
   return (
     <Panel
       title={device.name ?? device.udid}
       subtitle={
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <PlatformBadge os={device.platform === 'ios' ? 'ios' : 'android'} />
-          {statusText[state]}
-          {device.viewers > 1 && ` · ${device.viewers} watching`}
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <PlatformBadge os={device.platform === 'ios' ? 'ios' : 'android'} showLabel />
+          <span>{device.osVersion}</span>
+          <span className="mono">{device.udid}</span>
         </span>
       }
       right={
-        mayControl ? (
-          <Btn
-            variant={control ? 'outline' : 'primary'}
-            size="sm"
-            onClick={toggleControl}
-            disabled={busy}
-          >
-            {control ? 'Release control' : 'Take control'}
-          </Btn>
-        ) : undefined
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            {state === 'streaming' ? (
+              <Status tone="busy" size="sm">
+                Live
+              </Status>
+            ) : state === 'ended' || state === 'error' ? (
+              <Status tone="off" size="sm">
+                {statusText[state]}
+              </Status>
+            ) : (
+              <Status tone="warn" size="sm">
+                {statusText[state]}
+              </Status>
+            )}
+            {state === 'streaming' && (
+              <span className="tabnum" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                {statusText.streaming}
+              </span>
+            )}
+            {device.viewers > 1 && (
+              <span className="tabnum" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                · {device.viewers} watching
+              </span>
+            )}
+          </span>
+          {mayControl && (
+            <Btn
+              variant={control ? 'secondary' : 'primary'}
+              size="md"
+              onClick={toggleControl}
+              disabled={busy}
+            >
+              {control ? 'Release control' : 'Take control'}
+            </Btn>
+          )}
+        </div>
       }
-      style={{ flex: 1, minWidth: 0, alignSelf: 'flex-start' }}
+      style={{ flex: 1, minWidth: 0 }}
     >
       {!supported ? (
-        <div style={{ padding: 16, fontSize: 13, color: 'var(--fail)' }}>
+        <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>
           This browser cannot decode the stream (WebCodecs is missing). Use a current Chrome, Edge
           or Safari.
-        </div>
+        </FieldError>
       ) : (
         <div
           style={{
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            gap: 12,
-            padding: 12,
+            gap: 16,
           }}
         >
-          {(state === 'ended' || state === 'error') && (
-            <Btn variant="secondary" size="sm" onClick={() => setAttempt((n) => n + 1)}>
-              Reconnect
-            </Btn>
-          )}
           <div
-            style={{ fontSize: 12, color: message ? 'var(--warn)' : 'var(--fg-2)', minHeight: 16 }}
-          >
-            {message ??
-              (control
-                ? 'You are in control. Click and drag on the screen.'
-                : mayControl
-                  ? 'View only. Take control to interact.'
-                  : 'View only. Your role can watch but not control devices.')}
-          </div>
-          <canvas
-            ref={canvasRef}
-            tabIndex={0}
-            aria-label={`Screen of ${device.name ?? device.udid}`}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
-            onKeyDown={onKeyDown}
+            role={message ? 'status' : undefined}
             style={{
-              maxHeight: 'calc(100vh - 260px)',
-              maxWidth: '100%',
-              borderRadius: 14,
-              background: '#000',
-              outline: control ? '2px solid var(--acc-500)' : '1px solid var(--line-2)',
-              cursor: control ? 'crosshair' : 'default',
-              touchAction: 'none',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 14,
+              color: 'var(--text-secondary)',
+              minHeight: 20,
             }}
-          />
+          >
+            {message && <IconAlert size={16} style={{ color: 'var(--state-warn)' }} />}
+            <span>{message ?? hint}</span>
+            {(state === 'ended' || state === 'error') && (
+              <Btn
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setAttempt((n) => n + 1)}
+              >
+                Reconnect
+              </Btn>
+            )}
+          </div>
+          {/* The inset frame lives on this wrapper: a border or padding on the canvas itself
+              would skew the pointer-to-device mapping in point(). */}
+          <div
+            style={{
+              padding: 12,
+              background: 'var(--surface-inset)',
+              border: '1px solid var(--line)',
+              borderRadius: 12,
+              outline: control ? '2px solid var(--text-primary)' : 'none',
+              outlineOffset: 2,
+              lineHeight: 0,
+              maxWidth: '100%',
+            }}
+          >
+            <canvas
+              ref={canvasRef}
+              tabIndex={0}
+              aria-label={`Screen of ${device.name ?? device.udid}${control ? ', you are in control' : ''}`}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerUp}
+              onKeyDown={onKeyDown}
+              style={{
+                display: 'block',
+                height: 'min(calc(100vh - 380px), 760px)',
+                width: 'auto',
+                maxWidth: '100%',
+                aspectRatio: size ? `${size.w} / ${size.h}` : '9 / 19.5',
+                borderRadius: 8,
+                background: 'var(--surface-raised)',
+                cursor: control ? 'crosshair' : 'default',
+                touchAction: 'none',
+              }}
+            />
+          </div>
           <div style={{ display: 'flex', gap: 8 }}>
             {(device.platform === 'ios'
               ? // iOS has no Back key; Recents opens the app switcher.
@@ -432,7 +547,7 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
               <Btn
                 key={label}
                 variant="secondary"
-                size="sm"
+                size="md"
                 disabled={!control}
                 onClick={() => send({ t: 'key', code })}
               >
