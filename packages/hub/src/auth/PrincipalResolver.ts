@@ -105,6 +105,8 @@ export class PrincipalResolver {
   async resolve(c: Credential | null, opts: ResolveOptions = {}): Promise<Principal | null> {
     const { bootstrapKey, keys, sessions } = this.opts;
     if (!c) return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
+    // A malformed explicit credential: fail closed, never the cookie or open dev mode.
+    if (c.kind === 'invalid') return null;
     if (c.kind === 'cookie') {
       // A verifier error propagates (503).
       return sessions ? sessions.verify(c.token, opts) : null;

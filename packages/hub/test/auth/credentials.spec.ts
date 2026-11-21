@@ -86,7 +86,7 @@ describe('extractCredential', () => {
       ({ headers: {}, url, method, originalUrl }) as unknown as http.IncomingMessage;
     const q = '?apiKey=k&session=s';
 
-    it('accepts it on the stream WebSocket, the control MJPEG stream and session video', () => {
+    it('accepts it (GET only) on the stream WebSocket, the control MJPEG stream and session video', () => {
       for (const path of [
         '/xenon/api/v1/devices/emulator-5554/screen',
         '/xenon/api/control/00008110-ABC/stream',
@@ -97,7 +97,7 @@ describe('extractCredential', () => {
           key: 'k',
           source: 'query',
         });
-        expect(extractCredential(at(path + q, 'HEAD')), path).to.include({ source: 'query' });
+        expect(extractCredential(at(path + q, 'HEAD')), path).to.equal(null);
       }
     });
 
@@ -140,10 +140,29 @@ describe('extractCredential', () => {
     });
   });
 
-  it('ignores empty and malformed values', () => {
-    expect(extractCredential(req({ authorization: 'Bearer ' }))).to.equal(null);
-    expect(extractCredential(req({ authorization: 'Basic !!!' }))).to.equal(null);
+  it('ignores an empty session cookie', () => {
     expect(extractCredential(req({ cookie: 'xenon_session=' }))).to.equal(null);
+  });
+
+  describe('a present but malformed explicit credential is a failed credential, never the cookie', () => {
+    const cookie = 'xenon_session=good';
+    const basic = (raw: string) => `Basic ${Buffer.from(raw).toString('base64')}`;
+    for (const [name, headers] of [
+      ['an empty X-Xenon-API-Key', { 'x-xenon-api-key': '' }],
+      ['an empty Bearer', { authorization: 'Bearer ' }],
+      ['Bearer with two tokens', { authorization: 'Bearer a b' }],
+      ['Basic with an empty password', { authorization: basic('user:') }],
+      ['Basic with no colon', { authorization: basic('justuser') }],
+      ['Basic that is not base64 text', { authorization: 'Basic !!!' }],
+      ['an unknown scheme', { authorization: 'Digest username="x"' }],
+      ['a bare Authorization value', { authorization: 'xk_abc' }],
+    ] as const) {
+      it(name, () => {
+        const c = extractCredential(req({ ...headers, cookie }));
+        expect(c, name).to.deep.include({ kind: 'invalid' });
+        expect(extractCredential(req({ ...headers }))).to.deep.include({ kind: 'invalid' });
+      });
+    }
   });
 
   it('treats a URL that cannot be parsed as having no query credential', () => {

@@ -234,7 +234,9 @@ export function makeIdentityRouter({
         select: { role: true },
       });
       const role: unknown = account?.role;
-      if (isRole(role)) for (const perm of ROLE_PERMISSIONS[role]) held.add(perm);
+      // A role the Hub does not know counts as holding everything (fail closed).
+      if (account)
+        for (const perm of isRole(role) ? ROLE_PERMISSIONS[role] : ALL_PERMISSIONS) held.add(perm);
       return held;
     }
     const user = await db.user.findUnique({
@@ -563,12 +565,12 @@ export function makeIdentityRouter({
         res.status(404).json({ error: 'Service account not found' });
         return;
       }
+      // A role the Hub does not know counts as holding everything (fail closed).
       const currentRole: unknown = current.role;
       if (
-        isRole(currentRole) &&
         refuseTargetBeyondCaller(
           p,
-          ROLE_PERMISSIONS[currentRole],
+          isRole(currentRole) ? ROLE_PERMISSIONS[currentRole] : ALL_PERMISSIONS,
           res,
           'This service account holds permissions the caller does not',
         )

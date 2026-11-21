@@ -679,6 +679,13 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
         const viewerSa = await account('viewer');
         await as(key).patch(`/service-accounts/${viewerSa.id}`, { disabled: true }).expect(200);
         await as(key).patch('/service-accounts/sa_unknown', { disabled: true }).expect(404);
+        // A role the Hub does not know counts as holding everything (fail closed).
+        const odd = await account('org_admin');
+        await db.$executeRawUnsafe(
+          `UPDATE service_accounts SET role = 'mystery' WHERE id = $1`,
+          odd.id,
+        );
+        await as(key).patch(`/service-accounts/${odd.id}`, { disabled: true }).expect(403);
       });
 
       it('DELETE /api-keys/:id: cannot revoke a key whose owner holds more than the caller', async () => {

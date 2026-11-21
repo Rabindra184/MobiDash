@@ -485,6 +485,31 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       }
     });
 
+    it('a malformed explicit credential beside a valid cookie is 401, not the cookie', async () => {
+      const { cookie } = await cookieAndOtherKey();
+      const basic = (raw: string) => `Basic ${Buffer.from(raw).toString('base64')}`;
+      for (const [name, value] of [
+        ['x-xenon-api-key', ''],
+        ['authorization', 'Bearer a b'],
+        ['authorization', 'Bearer '],
+        ['authorization', basic('xenon:')],
+        ['authorization', basic('nocolon')],
+        ['authorization', 'Digest username="x"'],
+      ]) {
+        await request(server)
+          .get('/xenon/api/v1/me')
+          .set('Cookie', cookie)
+          .set(name, value)
+          .expect(401);
+        await request(server)
+          .get('/wd/hub/status')
+          .set('Cookie', cookie)
+          .set(name, value)
+          .expect(401);
+      }
+      await request(server).get('/xenon/api/v1/me').set('Cookie', cookie).expect(200);
+    });
+
     it('CSRF: needed when the cookie authenticates, not when a key beside it does', async () => {
       const { cookie, csrf, key } = await cookieAndOtherKey();
       const mint = () =>

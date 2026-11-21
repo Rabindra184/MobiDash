@@ -6,8 +6,15 @@ export type KeyCredential = {
   source: 'header' | 'bearer' | 'basic' | 'query' | 'handshake';
 };
 
+/**
+ * An explicit credential that was present but could not be read (an empty `X-Xenon-API-Key`,
+ * `Bearer a b`, Basic without a password, an unknown scheme). It resolves to no principal: the
+ * request is 401, never authenticated by the cookie beside it nor by open dev mode.
+ */
+export type InvalidCredential = { kind: 'invalid'; source: 'header' | 'authorization' };
+
 /** One credential per request: an explicit key, else the ambient session cookie. */
-export type Credential = { kind: 'cookie'; token: string } | KeyCredential;
+export type Credential = { kind: 'cookie'; token: string } | KeyCredential | InvalidCredential;
 
 export const SESSION_COOKIE = 'xenon_session';
 
@@ -36,7 +43,7 @@ function cookieValue(header: string | undefined, name: string): string | undefin
  * The only paths where `?apiKey=` is a credential: what a browser loads by itself and so cannot
  * give a header (the stream viewer WebSocket, the control MJPEG stream an `<img>` shows, a session
  * recording a `<video>` plays). Anchored at both ends and matched on the full raw path (before
- * any dot-segment or percent decoding), method GET or HEAD only; anywhere else a query key is ignored. Keep it in step with the dashboard's
+ * any dot-segment or percent decoding), method GET only; anywhere else a query key is ignored. Keep it in step with the dashboard's
  * `mediaUrl`/`screenUrl` (web/src/api.ts) and docs/spec/api-contracts.md.
  */
 export const QUERY_KEY_PATHS: readonly RegExp[] = [
@@ -45,7 +52,8 @@ export const QUERY_KEY_PATHS: readonly RegExp[] = [
   /^\/xenon\/api\/dashboard\/session\/[^/]+\/video$/,
 ];
 
-const QUERY_KEY_METHODS = new Set(['GET', 'HEAD']);
+// GET only: a HEAD goes through the same handlers, and the media paths need nothing else.
+const QUERY_KEY_METHODS = new Set(['GET']);
 
 /**
  * The request's full URL: Express strips a mount prefix from `req.url` (and keeps the original in
@@ -81,7 +89,8 @@ function queryKey(req: http.IncomingMessage): string | null {
 /**
  * Finds the credential on a request. An explicit credential wins over the ambient session cookie:
  * `X-Xenon-API-Key`, then Bearer, then the Basic password (the username is ignored), then
- * `?apiKey=` on the media paths of `QUERY_KEY_PATHS` only; only a request carrying none of them is
+ * `?apiKey=` on the media paths of `QUERY_KEY_PATHS` only; only a request carrying none of them (not
+ * even a malformed one, which is an `InvalidCredential`) is
  * authenticated by the `xenon_session` cookie. The cookie is then not consulted at all, so a key
  * that fails is 401, never the cookie's user.
  */
@@ -92,14 +101,20 @@ export function extractCredential(req: http.IncomingMessage): Credential | null 
   return cookie ? { kind: 'cookie', token: cookie } : null;
 }
 
-function extractKey(req: http.IncomingMessage): KeyCredential | null {
+function extractKey(req: http.IncomingMessage): KeyCredential | InvalidCredential | null {
   const headers = req.headers ?? {};
 
-  const apiKey = headerValue(headers['x-xenon-api-key']);
-  if (apiKey) return { kind: 'key', key: apiKey, source: 'header' };
+  const rawApiKey = headers['x-xenon-api-key'];
+  if (rawApiKey !== undefined) {
+    const apiKey = headerValue(rawApiKey)?.trim();
+    return apiKey
+      ? { kind: 'key', key: apiKey, source: 'header' }
+      : { kind: 'invalid', source: 'header' };
+  }
 
-  const auth = headerValue(headers.authorization);
-  if (auth) {
+  const rawAuth = headers.authorization;
+  if (rawAuth !== undefined) {
+    const auth = headerValue(rawAuth) ?? '';
     const bearer = /^Bearer\s+(\S+)\s*$/i.exec(auth);
     if (bearer) return { kind: 'key', key: bearer[1], source: 'bearer' };
     const basic = /^Basic\s+(\S+)\s*$/i.exec(auth);
@@ -109,6 +124,8 @@ function extractKey(req: http.IncomingMessage): KeyCredential | null {
       const password = colon < 0 ? '' : decoded.slice(colon + 1);
       if (password) return { kind: 'key', key: password, source: 'basic' };
     }
+    // Present but unreadable: an explicit credential that failed.
+    return { kind: 'invalid', source: 'authorization' };
   }
 
   const q = queryKey(req);
