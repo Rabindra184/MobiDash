@@ -85,11 +85,11 @@ export const DevicesScreen = () => {
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
-      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
+    <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
+      <div className="flex items-center gap-2 flex-wrap flex-none">
         <Input
-          placeholder="Search name, UDID, node…"
-          icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
+          placeholder="Search name, UDID, Node…"
+          icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           style={{ width: 260 }}
@@ -110,71 +110,80 @@ export const DevicesScreen = () => {
           setValue={setStatus}
           options={[
             ['all', `All · ${counts.all}`],
-            ['free', `Free · ${counts.free}`],
+            ['free', `Available · ${counts.free}`],
             ['busy', `Busy · ${counts.busy}`],
             ['offline', `Offline · ${counts.offline}`],
             ['reserved', `Reserved · ${counts.reserved}`],
             ['blocked', `Blocked · ${counts.blocked}`],
           ]}
         />
-        <FilterPill label="node" value="all" options={[['all', 'All nodes']]} />
+        <FilterPill label="Node" value="all" options={[['all', 'All Nodes']]} />
         <FilterPill label="tags" value="all" options={[['all', 'Any tag']]} />
 
         <div className="ml-auto flex gap-2 items-center">
-          <span className="text-xs text-text-muted tabnum">
-            {filtered.length} / {devices.length}
+          <span className="text-sm text-text-muted tabnum">
+            {filtered.length} of {devices.length}
           </span>
           <div
+            role="group"
+            aria-label="Layout"
             style={{
               display: 'inline-flex',
-              background: 'var(--bg-2-solid)',
-              border: '1px solid var(--line-1)',
-              borderRadius: 4,
+              background: 'var(--surface-inset)',
+              border: '1px solid var(--line)',
+              borderRadius: 6,
+              padding: 2,
             }}
           >
-            <button
-              onClick={() => setView('grid')}
-              style={{
-                padding: 4,
-                color: view === 'grid' ? 'var(--fg-0)' : 'var(--fg-3)',
-                background: view === 'grid' ? 'var(--bg-3)' : 'transparent',
-                borderRadius: 3,
-              }}
-            >
-              <IconGrid size={12} />
-            </button>
-            <button
-              onClick={() => setView('list')}
-              style={{
-                padding: 4,
-                color: view === 'list' ? 'var(--fg-0)' : 'var(--fg-3)',
-                background: view === 'list' ? 'var(--bg-3)' : 'transparent',
-                borderRadius: 3,
-              }}
-            >
-              <IconList size={12} />
-            </button>
+            {(
+              [
+                ['grid', 'Grid view', IconGrid],
+                ['list', 'List view', IconList],
+              ] as const
+            ).map(([key, label, Ic]) => (
+              <button
+                key={key}
+                onClick={() => setView(key)}
+                aria-label={label}
+                title={label}
+                aria-pressed={view === key}
+                style={{
+                  display: 'inline-flex',
+                  padding: 6,
+                  color: view === key ? 'var(--text-primary)' : 'var(--text-muted)',
+                  background: view === key ? 'var(--surface-raised)' : 'transparent',
+                  boxShadow: view === key ? '0 0 0 1px var(--line)' : 'none',
+                  borderRadius: 4,
+                }}
+              >
+                <Ic size={16} />
+              </button>
+            ))}
           </div>
         </div>
       </div>
 
       {selected.size > 0 && (
         <div
+          role="region"
+          aria-label="Selection"
           style={{
-            padding: '6px 16px',
-            background: 'var(--acc-900)44',
-            borderBottom: '1px solid var(--acc-600)44',
+            padding: '6px 6px 6px 12px',
+            background: 'var(--surface-inset)',
+            border: '1px solid var(--line)',
+            borderRadius: 6,
             display: 'flex',
-            gap: 10,
+            gap: 8,
             alignItems: 'center',
-            fontSize: 11.5,
+            fontSize: 14,
+            flex: 'none',
           }}
         >
-          <span className="tabnum" style={{ color: 'var(--acc-400)' }}>
+          <span className="tabnum" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
             {selected.size} selected
           </span>
           {can('reservations:own') && (
-            <Btn variant="outline" size="sm" icon={<IconReserve size={11} />}>
+            <Btn variant="outline" size="sm" icon={<IconReserve size={14} />}>
               Reserve
             </Btn>
           )}
@@ -191,12 +200,11 @@ export const DevicesScreen = () => {
               </Btn>
             </>
           )}
-          <button
-            onClick={() => setSelected(new Set())}
-            style={{ marginLeft: 'auto', color: 'var(--fg-2)', fontSize: 11 }}
-          >
-            Clear
-          </button>
+          <span style={{ marginLeft: 'auto' }}>
+            <Btn variant="ghost" size="sm" onClick={() => setSelected(new Set())}>
+              Clear selection
+            </Btn>
+          </span>
         </div>
       )}
 
@@ -209,8 +217,8 @@ export const DevicesScreen = () => {
             title={devices.length === 0 ? 'No devices attached' : 'No devices match this filter'}
             note={
               devices.length === 0
-                ? 'Start a Node (@xenon/node) and attach Android / iOS devices or simulators.'
-                : 'Try clearing filters or adjusting the search.'
+                ? 'Start a Node and attach Android or iOS devices or simulators.'
+                : 'Clear the filters or change the search.'
             }
             action={
               devices.length > 0 && (
@@ -232,8 +240,8 @@ export const DevicesScreen = () => {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-              gap: 10,
+              gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+              gap: 16,
             }}
           >
             {filtered.map((d) => (
@@ -258,18 +266,22 @@ interface DeviceCardProps {
 }
 
 export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
-  const statusFgMap: Record<DashboardDevice['status'], string> = {
-    free: 'var(--ok)',
-    busy: 'var(--run)',
-    offline: 'var(--off)',
-    reserved: 'var(--heal)',
-    blocked: 'var(--fail)',
-  };
-  const statusFg = statusFgMap[d.status];
   const battery = d.battery ?? 0;
-  const batteryColor = battery < 25 ? 'var(--fail)' : battery < 50 ? 'var(--warn)' : 'var(--ok)';
+  const batteryColor =
+    d.battery == null
+      ? 'var(--text-muted)'
+      : battery < 25
+        ? 'var(--state-error)'
+        : battery < 50
+          ? 'var(--state-warn)'
+          : 'var(--text-muted)';
   const thermalColor =
-    d.thermal === 'serious' ? 'var(--fail)' : d.thermal === 'fair' ? 'var(--warn)' : 'var(--ok)';
+    d.thermal === 'serious'
+      ? 'var(--state-error)'
+      : d.thermal === 'fair'
+        ? 'var(--state-warn)'
+        : 'var(--text-muted)';
+  const caption = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' } as const;
 
   return (
     <div
@@ -284,82 +296,88 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
           onToggle();
         }
       }}
-      className={`bg-card rounded-xl p-3 cursor-pointer flex flex-col gap-1.5 transition-all duration-150 hover:bg-elevated ${
-        selected ? 'border border-emerald-500' : 'border border-border-subtle'
+      className={`rounded-card p-4 cursor-pointer flex flex-col gap-2 border transition-colors duration-150 ease-out ${
+        selected ? 'bg-inset border-ink' : 'bg-raised border-line hover:border-line-strong'
       }`}
-      style={{ borderLeft: `2px solid ${statusFg}` }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+        <span
+          style={{
+            flex: 1,
+            minWidth: 0,
+            fontSize: 14,
+            fontWeight: 500,
+            color: 'var(--text-primary)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {d.name}
+        </span>
+        <StatusBadge status={d.status} size="sm" />
+      </div>
+      <div style={{ ...caption, display: 'flex', alignItems: 'center', gap: 6 }}>
         <Platform os={d.platform} size={12} />
-        <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--fg-0)' }}>{d.name}</span>
-        <span style={{ fontSize: 10.5, color: 'var(--fg-3)' }}>{d.version}</span>
-        <span style={{ marginLeft: 'auto' }}>
-          <StatusBadge status={d.status} size="sm" />
+        <span>
+          {d.platform === 'ios' ? 'iOS' : 'Android'} {d.version}
+        </span>
+        <span>·</span>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {d.node_host ? d.node_host.split('.')[0] : 'no Node'}
         </span>
       </div>
       <div
-        style={{
-          fontSize: 10,
-          color: 'var(--fg-3)',
-          fontFamily: 'var(--font-mono)',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-        }}
+        className="mono"
+        title={d.udid}
+        style={{ ...caption, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
       >
-        {d.udid.slice(0, 28)}…
+        {d.udid}
       </div>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 10.5 }}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: batteryColor }}>
-          <IconBattery size={11} /> {d.battery != null ? `${d.battery}%` : '—'}
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', fontSize: 12 }}>
+        <span
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+          title="Battery"
+          className="tabnum"
+        >
+          <span style={{ color: batteryColor, display: 'inline-flex' }}>
+            <IconBattery size={14} />
+          </span>
+          <span style={{ color: 'var(--text-secondary)' }}>
+            {d.battery != null ? `${d.battery}%` : '—'}
+          </span>
         </span>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: thermalColor }}>
-          <IconThermal size={11} /> {d.thermal ?? '—'}
-        </span>
-        <span style={{ marginLeft: 'auto', color: 'var(--fg-3)' }}>
-          {d.node_host ? d.node_host.split('.')[0] : '—'}
+        <span
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+          title="Thermal state"
+        >
+          <span style={{ color: thermalColor, display: 'inline-flex' }}>
+            <IconThermal size={14} />
+          </span>
+          <span style={{ color: 'var(--text-secondary)' }}>{d.thermal ?? '—'}</span>
         </span>
       </div>
       {d.current_session && (
-        <div
-          style={{
-            padding: '3px 6px',
-            background: 'var(--run-bg)',
-            borderRadius: 3,
-            fontSize: 10,
-            color: 'var(--run)',
-            display: 'flex',
-            gap: 5,
-            alignItems: 'center',
-          }}
-        >
-          <StatusDot color="var(--run)" pulse size={5} />
-          <span style={{ fontFamily: 'var(--font-mono)' }}>
+        <div style={{ ...caption, display: 'flex', gap: 6, alignItems: 'center' }}>
+          <span>Session</span>
+          <span className="mono" style={{ color: 'var(--text-secondary)' }}>
             sess_{d.current_session.slice(5, 15)}
           </span>
-          <IconExternal size={9} style={{ marginLeft: 'auto' }} />
+          <IconExternal size={12} style={{ marginLeft: 'auto' }} />
         </div>
       )}
       {d.reserved_by && (
-        <div
-          style={{
-            padding: '3px 6px',
-            background: 'var(--heal-bg)',
-            borderRadius: 3,
-            fontSize: 10,
-            color: 'var(--heal)',
-          }}
-        >
-          reserved by {d.reserved_by}
+        <div style={caption}>
+          Reserved by <span style={{ color: 'var(--text-secondary)' }}>{d.reserved_by}</span>
         </div>
       )}
-      <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
-        {(d.tags ?? []).map((t) => (
-          <Tag key={t} tone="muted">
-            {t}
-          </Tag>
-        ))}
-      </div>
+      {(d.tags ?? []).length > 0 && (
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          {(d.tags ?? []).map((t) => (
+            <Tag key={t}>{t}</Tag>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
