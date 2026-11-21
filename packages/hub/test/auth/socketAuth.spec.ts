@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
 import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
-import { socketAuth } from '../../src/auth/socketAuth';
+import { nodeTokenAuth, socketAuth } from '../../src/auth/socketAuth';
 
 function fakeSocket(auth: Record<string, unknown>, headers: Record<string, string> = {}) {
   return { handshake: { auth }, request: { headers, url: '/socket.io/' }, data: {} as any } as any;
@@ -39,5 +39,20 @@ describe('socketAuth', () => {
     const broken = { resolve: () => Promise.reject(new Error('db down')) } as any;
     const err = await run(socketAuth(broken), fakeSocket({ key: 'boot' }));
     expect(err?.message).to.equal('UNAUTHORIZED');
+  });
+});
+
+describe('nodeTokenAuth (legacy /nodes namespace)', () => {
+  const run2 = (auth: Record<string, unknown>) =>
+    new Promise<Error | undefined>((resolve) => nodeTokenAuth('enroll')(fakeSocket(auth), resolve));
+
+  it('admits the node token', async () => {
+    expect(await run2({ token: 'enroll' })).to.equal(undefined);
+  });
+
+  it('refuses a wrong, differently sized, missing or non-string token', async () => {
+    for (const token of ['enrolx', 'e', undefined, 42, { t: 1 }]) {
+      expect((await run2({ token }))?.message, String(token)).to.equal('UNAUTHORIZED');
+    }
   });
 });

@@ -26,7 +26,7 @@ import { BuildService } from './build/BuildService';
 import { mountRouters } from './routers';
 import { PrincipalResolver } from './auth/PrincipalResolver';
 import { requireAuth } from './auth/middleware';
-import { socketAuth } from './auth/socketAuth';
+import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
 
 const log = createLogger('HubServer');
 
@@ -117,10 +117,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   const nodesNs = io.of('/nodes');
 
   if (config.isMultiNode && config.nodeToken) {
-    nodesNs.use((socket, next) => {
-      if (socket.handshake.auth?.token === config.nodeToken) return next();
-      next(new Error('UNAUTHORIZED'));
-    });
+    nodesNs.use(nodeTokenAuth(config.nodeToken));
   }
 
   nodesNs.on('connection', (socket) => {

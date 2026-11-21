@@ -1,6 +1,7 @@
 import type { Socket } from 'socket.io';
 import { extractCredential, type Credential } from './credentials';
 import type { PrincipalResolver } from './PrincipalResolver';
+import { safeEqual } from './secrets';
 
 /**
  * Socket.io middleware: the handshake's `auth.key`, else the upgrade request's own credentials
@@ -25,5 +26,17 @@ export function socketAuth(resolver: PrincipalResolver) {
       },
       () => next(new Error('UNAUTHORIZED')),
     );
+  };
+}
+
+/**
+ * Legacy `/nodes` namespace: the handshake's `auth.token` must equal `XENON_NODE_TOKEN`,
+ * compared in constant time. Only installed in multi-node mode (see docs/spec/security.md).
+ */
+export function nodeTokenAuth(nodeToken: string) {
+  return (socket: Socket, next: (err?: Error) => void): void => {
+    const token = socket.handshake.auth?.token;
+    if (typeof token === 'string' && safeEqual(token, nodeToken)) return next();
+    next(new Error('UNAUTHORIZED'));
   };
 }

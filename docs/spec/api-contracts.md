@@ -12,7 +12,8 @@ External APIs of the Hub. Hub↔Node messages are in `docs/spec/node-protocol.md
 | Socket.io           | `auth: { key }` in the handshake, or the header                                                          |
 | Node channels       | see `node-protocol.md`                                                                                   |
 
-Only `/xenon/health` and the dashboard bundle under `/xenon/` are open. With no `XENON_API_KEY`
+Only `/xenon/health`, the dashboard bundle under `/xenon/` and, in single-machine mode (no
+`XENON_NODE_TOKEN`), the legacy Socket.io `/nodes` namespace are open (`security.md` gap 10). With no `XENON_API_KEY`
 outside production every caller is the default organisation's admin; in production the Hub refuses
 to start without it.
 
