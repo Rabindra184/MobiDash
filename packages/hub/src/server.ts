@@ -30,7 +30,7 @@ import { PrincipalResolver } from './auth/PrincipalResolver';
 import { csrfGuard, requireAuth } from './auth/middleware';
 import { LoginRateLimiter } from './auth/LoginRateLimiter';
 import { UserSessionService } from './auth/UserSessionService';
-import { makeAuthRouter, makeLoginRouter } from './routers/auth.router';
+import { makeAuthRouter, makeLoginRouter, trustProxySetting } from './routers/auth.router';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
 import { DEFAULT_ORG_ID } from './auth/principal';
@@ -43,6 +43,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   const server = http.createServer(app);
 
   // ── Middleware ───
+  // XENON_TRUST_PROXY: only then are X-Forwarded-For/-Proto believed (req.ip, req.secure).
+  app.set('trust proxy', trustProxySetting(config.trustProxy === true));
   app.use(helmet({ contentSecurityPolicy: false }));
   // The WebDriver endpoint parses its own bodies with a much larger limit (apps, files).
   const jsonBody = express.json();
@@ -124,7 +126,10 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── Socket.io ───
   const io = new Server(server, { cors: { origin: config.allowedOrigins } });
   // Cookie sign-ins must come from the Hub's own origin or XENON_ALLOWED_ORIGINS.
-  const socketGuard = socketAuth(resolver, { allowedOrigins: config.allowedOrigins });
+  const socketGuard = socketAuth(resolver, {
+    allowedOrigins: config.allowedOrigins,
+    trustProxy: config.trustProxy === true,
+  });
   // The root namespace has no handlers; guard it anyway so nothing is reachable without a principal.
   io.use(socketGuard);
 
@@ -328,6 +333,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         leases,
         resolver,
         allowedOrigins: config.allowedOrigins,
+        trustProxy: config.trustProxy === true,
       });
       relay.attach(server);
       const automation = new AutomationService({ db, gateway, sessions });

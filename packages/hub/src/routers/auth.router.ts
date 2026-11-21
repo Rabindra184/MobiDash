@@ -24,38 +24,43 @@ export interface AuthRouterDeps {
   db: any;
   sessions: UserSessionService;
   limiter: LoginRateLimiter;
+  /** Where the one-time plain-HTTP warning goes; the logger by default (tests capture it). */
+  warn?: (message: string) => void;
 }
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
+/**
+ * Express's `trust proxy` value for XENON_TRUST_PROXY. One hop: `req.ip` is the address the
+ * nearest proxy appended to X-Forwarded-For, not whatever the client put first.
+ */
+export function trustProxySetting(trustProxy: boolean): number | false {
+  return trustProxy ? 1 : false;
+}
 
 function first(v: string | string[] | undefined): string | undefined {
   return Array.isArray(v) ? v[0] : v;
 }
 
 /**
- * `Secure` unless the request reached a localhost Hub over plain HTTP. `X-Forwarded-Proto: https`
- * can only add `Secure`, never remove it, so honouring it here trusts the proxy for nothing.
+ * `Secure` follows the connection: set when the request is HTTPS (a TLS socket, or
+ * `X-Forwarded-Proto: https` when `trust proxy` is on, which Express folds into `req.secure`).
+ * Plain HTTP on any host gets no Secure flag, so a Hub without TLS can still sign people in.
  */
 export function cookieIsSecure(req: Request): boolean {
-  const host = first(req.headers.host) ?? '';
-  let hostname = '';
-  try {
-    hostname = new URL(`http://${host}`).hostname.toLowerCase();
-  } catch {
-    return true;
-  }
-  const proto = first(req.headers['x-forwarded-proto'])?.split(',')[0].trim().toLowerCase();
-  const https = (req.socket as any)?.encrypted === true || proto === 'https';
-  return !(LOCAL_HOSTS.has(hostname) && !https);
+  return req.secure === true;
 }
 
 function cookieOptions(req: Request): CookieOptions {
-  return { httpOnly: true, sameSite: 'lax', path: '/xenon', secure: cookieIsSecure(req) };
+  // Path=/ so the cookie also reaches /socket.io (the /dashboard namespace) and /wd/hub.
+  return { httpOnly: true, sameSite: 'lax', path: '/', secure: cookieIsSecure(req) };
 }
 
-/** The address the request came from; the Hub trusts no forwarding header for it. */
+/** The client's address: the socket's, or X-Forwarded-For's only when `trust proxy` is on. */
 function clientIp(req: Request): string {
-  return req.socket?.remoteAddress ?? '';
+  return req.ip ?? req.socket?.remoteAddress ?? '';
+}
+
+function isLoopback(ip: string): boolean {
+  return ip === '::1' || /^(::ffff:)?127\./.test(ip);
 }
 
 function wrap(handler: (req: Request, res: Response) => Promise<void>): RequestHandler {
@@ -102,9 +107,11 @@ async function organizationsOf(
  * the authentication guard. Unknown email, wrong password, disabled user and user without a
  * password all answer the same 401 after the same scrypt work.
  */
-export function makeLoginRouter({ db, sessions, limiter }: AuthRouterDeps): Router {
+export function makeLoginRouter({ db, sessions, limiter, warn }: AuthRouterDeps): Router {
   const router = Router();
   const users = new UserService(db);
+  const warnOnce = warn ?? ((m: string) => log.warn(m));
+  let warnedPlainHttp = false;
 
   router.post(
     '/login',
@@ -148,6 +155,13 @@ export function makeLoginRouter({ db, sessions, limiter }: AuthRouterDeps): Rout
         ip,
       });
       await db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+      if (!req.secure && !isLoopback(ip) && !warnedPlainHttp) {
+        warnedPlainHttp = true;
+        warnOnce(
+          'A sign-in succeeded over plain HTTP from another machine: the session cookie travels ' +
+            'unencrypted. Put the Hub behind TLS (and set XENON_TRUST_PROXY if a proxy terminates it).',
+        );
+      }
       res.cookie(SESSION_COOKIE, session.token, {
         ...cookieOptions(req),
         expires: session.expiresAt,

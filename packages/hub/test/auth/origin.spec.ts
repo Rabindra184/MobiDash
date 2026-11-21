@@ -38,4 +38,14 @@ describe('originAllowed', () => {
   it('refuses when there is no Host to compare with', () => {
     expect(originAllowed(req({ origin: 'http://hub' }), [])).to.equal(false);
   });
+
+  it('uses X-Forwarded-Host for the own origin only when proxy trust is on', () => {
+    const r = req({
+      host: '10.0.0.5:4723',
+      'x-forwarded-host': 'hub.example.com',
+      origin: 'https://hub.example.com',
+    });
+    expect(originAllowed(r, [])).to.equal(false);
+    expect(originAllowed(r, [], { trustProxy: true })).to.equal(true);
+  });
 });

@@ -162,7 +162,8 @@ real device; say so if you could not do one.
   per-router key checks. It accepts the `X-Xenon-API-Key` header, Bearer, or `?apiKey=` (for
   `<img>`/`<video>`, which can't set headers). Reverse proxies should scrub query strings from logs.
   People sign in at `POST /xenon/api/v1/auth/login` (the one route mounted before the guard), which
-  sets the `xenon_session` cookie (`UserSessionService`). Cookie-authenticated POST/PUT/PATCH/DELETE
+  sets the `xenon_session` cookie (`UserSessionService`; `Path=/`, `Secure` only over HTTPS).
+  `X-Forwarded-For/-Proto/-Host` are believed only with `XENON_TRUST_PROXY` set. Cookie-authenticated POST/PUT/PATCH/DELETE
   need `X-Xenon-CSRF` (`csrfGuard`), and cookie WebSocket/Socket.io upgrades need an allowed
   `Origin` (`auth/origin.ts`); API keys are exempt from both. `test/auth/route-inventory.spec.ts`
   fails if any other `/xenon/api` route answers without credentials.

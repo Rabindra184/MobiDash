@@ -12,7 +12,7 @@ import { safeEqual } from './secrets';
  */
 export function socketAuth(
   resolver: PrincipalResolver,
-  opts: { allowedOrigins?: readonly string[] } = {},
+  opts: { allowedOrigins?: readonly string[]; trustProxy?: boolean } = {},
 ) {
   return (socket: Socket, next: (err?: Error) => void): void => {
     const key = socket.handshake.auth?.key;
@@ -31,7 +31,10 @@ export function socketAuth(
         if (principal.via === 'cookie') {
           const polling = (socket as any).conn?.transport?.name === 'polling';
           if (
-            !originAllowed(socket.request, opts.allowedOrigins ?? [], { allowMissing: polling })
+            !originAllowed(socket.request, opts.allowedOrigins ?? [], {
+              allowMissing: polling,
+              trustProxy: opts.trustProxy,
+            })
           ) {
             return next(new Error('FORBIDDEN_ORIGIN'));
           }

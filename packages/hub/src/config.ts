@@ -5,6 +5,11 @@ export interface HubConfig {
   nodeToken: string | null;
   apiKey: string | null;
   allowedOrigins: string[];
+  /**
+   * XENON_TRUST_PROXY: believe X-Forwarded-For/-Proto/-Host from one proxy hop (client address
+   * for the sign-in limiter, HTTPS for the cookie, the Hub's own origin). Off unless set.
+   */
+  trustProxy?: boolean;
   isMultiNode: boolean;
   /** True unless NODE_ENV is 'production'. With no API key, dev mode admits every request. */
   devMode: boolean;
@@ -30,6 +35,7 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     nodeToken,
     apiKey,
     allowedOrigins: origins,
+    trustProxy: ['1', 'true', 'yes'].includes((env.XENON_TRUST_PROXY ?? '').trim().toLowerCase()),
     isMultiNode: nodeToken !== null,
     devMode: env.NODE_ENV !== 'production',
   };

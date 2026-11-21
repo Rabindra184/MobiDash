@@ -37,6 +37,14 @@ describe('Hub Config', () => {
     expect(parseConfig({ ...env, NODE_ENV: 'production' }).devMode).to.be.false;
   });
 
+  it('trusts forwarded headers only when XENON_TRUST_PROXY is set', () => {
+    const env = { DATABASE_URL: 'file:./test.db' };
+    expect(parseConfig(env).trustProxy).to.equal(false);
+    expect(parseConfig({ ...env, XENON_TRUST_PROXY: 'false' }).trustProxy).to.equal(false);
+    expect(parseConfig({ ...env, XENON_TRUST_PROXY: 'true' }).trustProxy).to.equal(true);
+    expect(parseConfig({ ...env, XENON_TRUST_PROXY: '1' }).trustProxy).to.equal(true);
+  });
+
   it('should throw if DATABASE_URL is missing', () => {
     const env = { XENON_PORT: '4723', XENON_DB_PROVIDER: 'sqlite' };
     expect(() => parseConfig(env as any)).to.throw('DATABASE_URL');

@@ -132,7 +132,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(parts[0]).to.match(/^xenon_session=[A-Za-z0-9_-]{43}$/);
       expect(parts).to.include('HttpOnly');
       expect(parts).to.include('SameSite=Lax');
-      expect(parts).to.include('Path=/xenon');
+      // Path=/ so the cookie also reaches /socket.io (the /dashboard namespace) and /wd/hub.
+      expect(parts).to.include('Path=/');
       expect(parts).to.not.include('Secure');
 
       const token = parts[0].slice('xenon_session='.length);
@@ -149,7 +150,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       );
     });
 
-    it('marks the cookie Secure except on plain-HTTP localhost', async () => {
+    it('marks the cookie Secure only over HTTPS; forwarded headers are ignored without proxy trust', async () => {
       const u = await person('viewer');
       const secure = async (headers: Record<string, string>) => {
         let req = login(u.email);
@@ -157,15 +158,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         const res = await req.expect(200);
         return (res.headers['set-cookie'] as any)[0].split(';').map((s: string) => s.trim());
       };
+      // Plain HTTP on any host: no Secure (a LAN Hub without TLS can still sign people in).
       expect(await secure({ Host: `127.0.0.1:${port}` })).to.not.include('Secure');
-      expect(await secure({ Host: `localhost:${port}` })).to.not.include('Secure');
-      expect(await secure({ Host: 'hub.example.com', 'X-Forwarded-Proto': 'https' })).to.include(
-        'Secure',
-      );
-      expect(await secure({ Host: 'hub.example.com' })).to.include('Secure');
-      expect(await secure({ Host: `localhost:${port}`, 'X-Forwarded-Proto': 'https' })).to.include(
-        'Secure',
-      );
+      expect(await secure({ Host: '192.168.1.5:4723' })).to.not.include('Secure');
+      expect(await secure({ Host: 'hub.example.com' })).to.not.include('Secure');
+      // XENON_TRUST_PROXY is off here, so X-Forwarded-Proto is not believed.
+      expect(
+        await secure({ Host: 'hub.example.com', 'X-Forwarded-Proto': 'https' }),
+      ).to.not.include('Secure');
     });
 
     it('answers the same for an unknown email, a wrong password, a disabled user and no password', async () => {
@@ -350,7 +350,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         .expect(204);
       const cleared: string = (res.headers['set-cookie'] as any)[0];
       expect(cleared).to.match(/^xenon_session=;/);
-      expect(cleared).to.include('Path=/xenon');
+      expect(cleared).to.match(/Path=\/(;|$)/);
       expect(cleared).to.match(/Expires=Thu, 01 Jan 1970/);
       await request(server).get('/xenon/api/v1/devices').set('Cookie', cookie).expect(401);
     });
@@ -425,7 +425,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
     it('refuses a cookie /dashboard Socket.io connection from a foreign Origin', async () => {
       const u = await person('viewer');
-      const { cookie } = await signIn(u.email);
+      // The Cookie header sent is the pair from the login response's Set-Cookie, as a browser
+      // would send it: Path=/ covers /socket.io.
+      const { cookie, res } = await signIn(u.email);
+      expect((res.headers['set-cookie'] as any)[0]).to.match(/Path=\/(;|$)/);
       const connect = (origin: string) =>
         new Promise<string>((resolve) => {
           const c = clientIo(`http://127.0.0.1:${port}/dashboard`, {

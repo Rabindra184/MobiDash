@@ -1,0 +1,112 @@
+/**
+ * The sign-in route against a fake database: proxy trust (client address for the rate limiter,
+ * forwarded protocol for the cookie's Secure flag) and the plain-HTTP warning.
+ */
+import { expect } from 'chai';
+import express from 'express';
+import request from 'supertest';
+import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
+import { hashPassword } from '../../src/auth/passwords';
+import { makeLoginRouter, trustProxySetting } from '../../src/routers/auth.router';
+
+const PASSWORD = 'correct horse battery staple';
+
+describe('login route and proxy trust', function () {
+  this.timeout(60_000);
+  let hash: string;
+
+  before(async () => {
+    hash = await hashPassword(PASSWORD);
+  });
+
+  function app(trustProxy: boolean, warnings: string[] = []) {
+    const db = {
+      user: {
+        findUnique: async ({ where }: any) =>
+          where.email === 'ok@example.com'
+            ? {
+                id: 'u1',
+                email: 'ok@example.com',
+                name: 'Ok',
+                passwordHash: hash,
+                status: 'active',
+                platformAdmin: false,
+              }
+            : null,
+        update: async () => ({}),
+      },
+      membership: {
+        findMany: async () => [
+          { organizationId: 'org_default', role: 'engineer', organization: { name: 'Default' } },
+        ],
+      },
+    };
+    const sessions = {
+      create: async () => ({
+        token: 't'.repeat(43),
+        csrfToken: 'c',
+        expiresAt: new Date(Date.now() + 60_000),
+      }),
+    } as any;
+    const a = express();
+    a.set('trust proxy', trustProxySetting(trustProxy));
+    a.use(express.json());
+    a.use(
+      '/auth',
+      makeLoginRouter({
+        db,
+        sessions,
+        limiter: new LoginRateLimiter(),
+        warn: (m: string) => warnings.push(m),
+      }),
+    );
+    return a;
+  }
+
+  const fail = (a: express.Express, email: string, xff?: string) => {
+    const r = request(a).post('/auth/login').send({ email, password: 'wrong password!!' });
+    return xff ? r.set('X-Forwarded-For', xff) : r;
+  };
+
+  it('ignores X-Forwarded-For for the per-address limit when proxy trust is off', async () => {
+    const a = app(false);
+    for (let i = 0; i < 20; i++) await fail(a, `u${i}@example.com`, `203.0.113.${i}`).expect(401);
+    await fail(a, 'another@example.com', '198.51.100.1').expect(429);
+  });
+
+  it('limits two forwarded addresses separately when proxy trust is on', async () => {
+    const a = app(true);
+    for (let i = 0; i < 20; i++) await fail(a, `u${i}@example.com`, '203.0.113.1').expect(401);
+    await fail(a, 'another@example.com', '203.0.113.1').expect(429);
+    await fail(a, 'another@example.com', '203.0.113.2').expect(401);
+  });
+
+  const cookieOf = async (a: express.Express, headers: Record<string, string>) => {
+    let r = request(a).post('/auth/login').send({ email: 'ok@example.com', password: PASSWORD });
+    for (const [k, v] of Object.entries(headers)) r = r.set(k, v);
+    const res = await r.expect(200);
+    return (res.headers['set-cookie'] as any)[0].split(';').map((s: string) => s.trim());
+  };
+
+  it('sets Secure for a forwarded https request only when proxy trust is on', async () => {
+    expect(await cookieOf(app(true), { 'X-Forwarded-Proto': 'https' })).to.include('Secure');
+    expect(await cookieOf(app(false), { 'X-Forwarded-Proto': 'https' })).to.not.include('Secure');
+    const plain = await cookieOf(app(true), {});
+    expect(plain).to.not.include('Secure');
+    expect(plain).to.include('Path=/');
+  });
+
+  it('warns once when a sign-in succeeds over plain HTTP from a non-loopback address', async () => {
+    const warnings: string[] = [];
+    const a = app(true, warnings);
+    await cookieOf(a, {}); // loopback: no warning
+    expect(warnings).to.deep.equal([]);
+    await cookieOf(a, { 'X-Forwarded-For': '198.51.100.7', 'X-Forwarded-Proto': 'https' });
+    expect(warnings).to.deep.equal([]);
+    await cookieOf(a, { 'X-Forwarded-For': '198.51.100.7' });
+    await cookieOf(a, { 'X-Forwarded-For': '198.51.100.8' });
+    expect(warnings).to.have.length(1);
+    expect(warnings[0]).to.match(/plain HTTP/);
+    expect(warnings[0]).to.not.include('198.51.100');
+  });
+});
