@@ -1,9 +1,10 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
+import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
 import { DeviceRegistry } from './DeviceRegistry';
+import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';
 
 const log = createLogger('NodeGateway');
 
@@ -82,14 +83,7 @@ interface PendingCommand {
 }
 
 /** How a Node credential is stored. Shared with the media channel, which authenticates Nodes too. */
-export const hashCredential = (credential: string): string =>
-  createHash('sha256').update(credential).digest('hex');
-
-export function safeEqual(a: string, b: string): boolean {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  return left.length === right.length && timingSafeEqual(left, right);
-}
+export const hashCredential = sha256Hex;
 
 export class NodeGateway extends EventEmitter {
   readonly registry: DeviceRegistry;
@@ -355,7 +349,7 @@ export class NodeGateway extends EventEmitter {
         return;
       }
       // Enrolling an existing name replaces its credential: the old holder is locked out.
-      issuedCredential = randomBytes(32).toString('base64url');
+      issuedCredential = randomToken();
       const credentialHash = hashCredential(issuedCredential);
       node = await this.db.node.upsert({
         where: { name: hello.name },

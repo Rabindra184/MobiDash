@@ -4,7 +4,8 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
 import type { LeaseService } from '../lease/LeaseService';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
-import { hashCredential, safeEqual } from '../node-gateway/NodeGateway';
+import { safeEqual } from '../auth/secrets';
+import { hashCredential } from '../node-gateway/NodeGateway';
 
 const log = createLogger('StreamRelay');
 

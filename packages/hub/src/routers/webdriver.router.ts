@@ -1,6 +1,6 @@
 import express, { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
-import { safeEqual } from '../node-gateway/NodeGateway';
+import { safeEqual } from '../auth/secrets';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
 import { webdriverError } from '../automation/AutomationService';
 
