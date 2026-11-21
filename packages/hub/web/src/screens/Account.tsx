@@ -158,9 +158,8 @@ export function RevealOnce({
       role="status"
       style={{
         padding: 16,
-        border: '1px solid var(--line-strong)',
         background: 'var(--surface-inset)',
-        borderRadius: 12,
+        borderRadius: 6,
         display: 'flex',
         flexDirection: 'column',
         gap: 12,

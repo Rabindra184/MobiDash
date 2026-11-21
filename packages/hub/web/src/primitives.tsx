@@ -291,7 +291,8 @@ const STATUS_MAP: Record<StatusKey, { tone: StateTone; label: string }> = {
   free: { tone: 'ok', label: 'Available' },
   busy: { tone: 'busy', label: 'Busy' },
   offline: { tone: 'off', label: 'Offline' },
-  blocked: { tone: 'error', label: 'Blocked' },
+  // Blocking puts a device in maintenance, which the spec colors as a warning.
+  blocked: { tone: 'warn', label: 'Blocked' },
   reserved: { tone: 'held', label: 'Reserved' },
   healed: { tone: 'held', label: 'Healed' },
   degraded: { tone: 'warn', label: 'Degraded' },
@@ -395,9 +396,9 @@ const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
   danger: 'bg-raised text-state-error border border-line hover:bg-inset hover:border-line-strong',
 };
 
-// 32px is the default control height; 36px for form rows, 28px for dense table rows.
+// 32px controls (sm is the tighter-padded variant for table rows); 36px in forms.
 const BTN_SIZE: Record<NonNullable<BtnProps['size']>, string> = {
-  sm: 'h-7 px-2.5 text-[13px]',
+  sm: 'h-8 px-2.5 text-sm',
   md: 'h-8 px-3 text-sm',
   lg: 'h-9 px-4 text-sm',
 };
@@ -505,16 +506,17 @@ export interface InputProps {
 /** A compact (32px) text input for toolbars such as search. */
 export const Input = ({ icon, placeholder, value, onChange, style, kbd }: InputProps) => (
   <label
-    className="inline-flex items-center gap-2 h-8 px-2.5 bg-raised border border-line rounded-control text-text-muted focus-within:border-line-strong"
+    className="inline-flex items-center gap-2 h-8 px-2.5 bg-raised border border-line rounded-control text-text-muted focus-within:border-line-strong has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-focus"
     style={style}
   >
     {icon}
+    {/* The ring is drawn on the bordered box above, not inside it. */}
     <input
       placeholder={placeholder}
       aria-label={placeholder}
       value={value}
       onChange={onChange}
-      className="bg-transparent border-0 text-ink placeholder:text-text-faint w-full text-sm min-w-0"
+      className="bg-transparent border-0 text-ink placeholder:text-text-faint w-full text-sm min-w-0 focus-visible:outline-none"
     />
     {kbd && <Kbd>{kbd}</Kbd>}
   </label>

@@ -16,6 +16,7 @@ import {
   EmptyState,
   ErrorBanner,
   LoadingBar,
+  Skeleton,
   IconSearch,
   IconGrid,
   IconList,
@@ -208,10 +209,23 @@ export const DevicesScreen = () => {
         </div>
       )}
 
-      <LoadingBar active={loading} />
       {error && <ErrorBanner error={error} onRetry={refetch} />}
       <div className="flex-1 overflow-auto">
-        {!loading && filtered.length === 0 ? (
+        {loading && devices.length === 0 ? (
+          <div
+            aria-busy="true"
+            aria-label="Loading devices"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+              gap: 16,
+            }}
+          >
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} height={160} style={{ borderRadius: 12 }} />
+            ))}
+          </div>
+        ) : !loading && filtered.length === 0 ? (
           <EmptyState
             icon={IconGrid}
             title={devices.length === 0 ? 'No devices attached' : 'No devices match this filter'}

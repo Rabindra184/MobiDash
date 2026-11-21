@@ -351,8 +351,7 @@ function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
             style={{
               padding: 16,
               background: 'var(--surface-inset)',
-              border: '1px solid var(--line)',
-              borderRadius: 12,
+              borderRadius: 6,
             }}
           >
             <div

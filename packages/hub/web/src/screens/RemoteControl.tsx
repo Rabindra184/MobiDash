@@ -488,7 +488,7 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
               <Btn
                 type="button"
                 variant="secondary"
-                size="sm"
+                size="md"
                 onClick={() => setAttempt((n) => n + 1)}
               >
                 Reconnect
@@ -509,8 +509,12 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
               maxWidth: '100%',
             }}
           >
+            {/* Constant width/height attributes give a phone-shaped placeholder before the first
+                frame; React never rewrites them, so the decoder's own sizing wins afterwards. */}
             <canvas
               ref={canvasRef}
+              width={360}
+              height={780}
               tabIndex={0}
               aria-label={`Screen of ${device.name ?? device.udid}${control ? ', you are in control' : ''}`}
               onPointerDown={onPointerDown}
@@ -520,10 +524,8 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
               onKeyDown={onKeyDown}
               style={{
                 display: 'block',
-                height: 'min(calc(100vh - 380px), 760px)',
-                width: 'auto',
+                maxHeight: 'calc(100vh - 380px)',
                 maxWidth: '100%',
-                aspectRatio: size ? `${size.w} / ${size.h}` : '9 / 19.5',
                 borderRadius: 8,
                 background: 'var(--surface-raised)',
                 cursor: control ? 'crosshair' : 'default',
