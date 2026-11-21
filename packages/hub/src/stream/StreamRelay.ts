@@ -190,7 +190,7 @@ export class StreamRelay {
     params: URLSearchParams,
   ): Promise<void> {
     try {
-      const credential = extractCredential(req, { allowQuery: true });
+      const credential = extractCredential(req);
       let principal: Principal | null;
       try {
         principal = await this.resolver.resolve(credential);

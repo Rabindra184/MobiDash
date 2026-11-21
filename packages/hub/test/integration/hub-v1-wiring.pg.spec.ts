@@ -109,7 +109,8 @@ import type { TestDb } from '../support/testDb';
   it('authenticates the v1 routes, /wd/hub and stream viewers with the bootstrap key', async () => {
     await request(server).get('/xenon/api/v1/devices').expect(401);
     await request(server).get('/xenon/api/v1/devices').set('X-Xenon-API-Key', API_KEY).expect(200);
-    await request(server).get(`/xenon/api/v1/devices?apiKey=${API_KEY}`).expect(200);
+    // ?apiKey= is only for media paths; a JSON route ignores it.
+    await request(server).get(`/xenon/api/v1/devices?apiKey=${API_KEY}`).expect(401);
 
     const refused = await request(server).get('/wd/hub/status').expect(401);
     expect(refused.body.value.error).to.equal('invalid argument');

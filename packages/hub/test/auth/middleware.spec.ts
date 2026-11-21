@@ -15,15 +15,16 @@ const engineer: Principal = {
   via: 'key',
 };
 
-function app(allowQuery = false) {
+function app() {
   const resolver = new PrincipalResolver({
     bootstrapKey: 'boot',
     devMode: false,
     keys: { verify: async (k) => (k === 'xk_eng' ? engineer : null) },
   });
   const a = express();
-  a.use(requireAuth(resolver, { allowQuery }));
+  a.use(requireAuth(resolver));
   a.get('/who', (req, res) => res.json({ actor: req.principal?.actor }));
+  a.get('/xenon/api/control/:udid/stream', (req, res) => res.json({ actor: req.principal?.actor }));
   a.get('/nodes', requirePermission('nodes:manage'), (_req, res) => res.json({ ok: true }));
   a.get('/devices', requirePermission('devices:read'), (_req, res) => res.json({ ok: true }));
   return a;
@@ -51,12 +52,12 @@ describe('auth middleware', () => {
     expect(res.body.actor).to.deep.equal({ type: 'bootstrap', id: 'bootstrap' });
   });
 
-  it('honours the query key only when allowQuery', async () => {
+  it('honours the query key only on a media path', async () => {
     await request(await listenLocal(app()))
       .get('/who?apiKey=boot')
       .expect(401);
-    await request(await listenLocal(app(true)))
-      .get('/who?apiKey=boot')
+    await request(await listenLocal(app()))
+      .get('/xenon/api/control/u1/stream?apiKey=boot')
       .expect(200);
   });
 

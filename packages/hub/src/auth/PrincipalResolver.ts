@@ -116,10 +116,7 @@ export class PrincipalResolver {
     return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
   }
 
-  resolveRequest(
-    req: http.IncomingMessage,
-    opts?: { allowQuery?: boolean },
-  ): Promise<Principal | null> {
-    return this.resolve(extractCredential(req, opts));
+  resolveRequest(req: http.IncomingMessage): Promise<Principal | null> {
+    return this.resolve(extractCredential(req));
   }
 }

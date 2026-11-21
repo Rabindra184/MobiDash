@@ -186,9 +186,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     }),
   );
   // Mounted on the whole prefix before any router and outside every try block, so a lazily
-  // imported router that fails to load can never leave a /xenon/api route open. `?apiKey=` stays
-  // accepted here for <img>/<video> elements, which cannot send headers.
-  const apiAuth = requireAuth(resolver, { allowQuery: true });
+  // imported router that fails to load can never leave a /xenon/api route open. `?apiKey=` is a
+  // credential only on the media paths <img>/<video> load (QUERY_KEY_PATHS in auth/credentials.ts).
+  const apiAuth = requireAuth(resolver);
   app.use('/xenon/api', apiAuth);
   // Legacy instance-wide routes need `legacy:access` (platform admins); the organisation-scoped
   // ones are exempted by path inside the guard. Unknown paths are restricted by default.

@@ -41,10 +41,9 @@ describe('extractCredential', () => {
     });
   });
 
-  it('ignores ?apiKey= unless allowQuery', () => {
-    const r = req({}, '/x?apiKey=k3');
-    expect(extractCredential(r)).to.equal(null);
-    expect(extractCredential(r, { allowQuery: true })).to.deep.equal({
+  it('reads ?apiKey= only on a media path', () => {
+    expect(extractCredential(req({}, '/x?apiKey=k3'))).to.equal(null);
+    expect(extractCredential(req({}, '/xenon/api/control/u1/stream?apiKey=k3'))).to.deep.equal({
       kind: 'key',
       key: 'k3',
       source: 'query',
@@ -57,17 +56,19 @@ describe('extractCredential', () => {
       'x-xenon-api-key': 'h',
       authorization: 'Bearer b',
     };
-    expect(extractCredential(req(all, '/x?apiKey=q'), { allowQuery: true })).to.deep.equal({
+    expect(extractCredential(req(all, '/xenon/api/control/u1/stream?apiKey=q'))).to.deep.equal({
       kind: 'key',
       key: 'h',
       source: 'header',
     });
     const { 'x-xenon-api-key': _h, ...noHeader } = all;
-    expect(extractCredential(req(noHeader, '/x?apiKey=q'), { allowQuery: true })).to.include({
+    expect(extractCredential(req(noHeader, '/xenon/api/control/u1/stream?apiKey=q'))).to.include({
       source: 'bearer',
     });
     expect(
-      extractCredential(req({ cookie: 'xenon_session=c' }, '/x?apiKey=q'), { allowQuery: true }),
+      extractCredential(
+        req({ cookie: 'xenon_session=c' }, '/xenon/api/control/u1/stream?apiKey=q'),
+      ),
     ).to.include({ source: 'query' });
     expect(extractCredential(req({ cookie: 'xenon_session=c' }, '/x?apiKey=q'))).to.deep.equal({
       kind: 'cookie',
@@ -80,6 +81,52 @@ describe('extractCredential', () => {
     expect(c).to.deep.equal({ kind: 'key', key: 'xk_k', source: 'header' });
   });
 
+  describe('?apiKey= only on media paths (anchored allow-list)', () => {
+    const at = (url: string, method = 'GET', originalUrl?: string) =>
+      ({ headers: {}, url, method, originalUrl }) as unknown as http.IncomingMessage;
+    const q = '?apiKey=k&session=s';
+
+    it('accepts it on the stream WebSocket, the control MJPEG stream and session video', () => {
+      for (const path of [
+        '/xenon/api/v1/devices/emulator-5554/screen',
+        '/xenon/api/control/00008110-ABC/stream',
+        '/xenon/api/dashboard/session/s1/video',
+      ]) {
+        expect(extractCredential(at(path + q)), path).to.deep.equal({
+          kind: 'key',
+          key: 'k',
+          source: 'query',
+        });
+        expect(extractCredential(at(path + q, 'HEAD')), path).to.include({ source: 'query' });
+      }
+    });
+
+    it('matches the full path when mounted under a prefix (Express originalUrl)', () => {
+      const r = at(`/control/u1/stream${q}`, 'GET', `/xenon/api/control/u1/stream${q}`);
+      expect(extractCredential(r)).to.include({ source: 'query' });
+      const other = at(`/v1/me${q}`, 'GET', `/xenon/api/v1/me${q}`);
+      expect(extractCredential(other)).to.equal(null);
+    });
+
+    it('ignores it anywhere else, on other methods and on look-alike paths', () => {
+      for (const url of [
+        '/xenon/api/v1/me',
+        '/xenon/api/v1/api-keys',
+        '/xenon/api/nodes',
+        '/xenon/api/control/u1/stream/start',
+        '/xenon/api/control/u1/stream/',
+        '/xenon/api/v1/devices/u1/screen/extra',
+        '/xenon/api/v1/devices//screen',
+        '/prefix/xenon/api/control/u1/stream',
+        '/wd/hub/session',
+        '/socket.io/',
+      ]) {
+        expect(extractCredential(at(url + q)), url).to.equal(null);
+      }
+      expect(extractCredential(at('/xenon/api/control/u1/stream' + q, 'POST'))).to.equal(null);
+    });
+  });
+
   it('ignores empty and malformed values', () => {
     expect(extractCredential(req({ authorization: 'Bearer ' }))).to.equal(null);
     expect(extractCredential(req({ authorization: 'Basic !!!' }))).to.equal(null);
@@ -87,9 +134,14 @@ describe('extractCredential', () => {
   });
 
   it('treats a URL that cannot be parsed as having no query credential', () => {
-    for (const url of ['//?apiKey=x', 'http://[?apiKey=x']) {
+    for (const url of [
+      '//?apiKey=x',
+      'http://[?apiKey=x',
+      '//xenon/api/control/u1/stream?apiKey=x',
+      'http://hub/xenon/api/control/u1/stream?apiKey=x',
+    ]) {
       const r = { headers: {}, url } as any;
-      expect(extractCredential(r, { allowQuery: true })).to.equal(null);
+      expect(extractCredential(r), url).to.equal(null);
     }
   });
 });

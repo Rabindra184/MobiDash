@@ -37,15 +37,13 @@ export function describeFailedRequest(req: Request, res: Response): string {
 
 /**
  * Resolves the caller and sets `req.principal`; answers 401 when there is none, and 503 when a
- * verifier fails (the database is down, say).
+ * verifier fails (the database is down, say). `?apiKey=` counts only on the media paths of
+ * `QUERY_KEY_PATHS` (auth/credentials.ts).
  */
-export function requireAuth(
-  resolver: PrincipalResolver,
-  opts: { allowQuery?: boolean } = {},
-): RequestHandler {
+export function requireAuth(resolver: PrincipalResolver): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
     resolver
-      .resolveRequest(req, opts)
+      .resolveRequest(req)
       .then((principal) => {
         if (!principal) {
           res.status(401).json({ error: 'Unauthorized' });

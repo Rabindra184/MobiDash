@@ -33,26 +33,61 @@ function cookieValue(header: string | undefined, name: string): string | undefin
 }
 
 /**
+ * The only paths where `?apiKey=` is a credential: what a browser loads by itself and so cannot
+ * give a header (the stream viewer WebSocket, the control MJPEG stream an `<img>` shows, a session
+ * recording a `<video>` plays). Anchored at both ends and matched on the full path, method GET or
+ * HEAD only; anywhere else a query key is ignored. Keep it in step with the dashboard's
+ * `mediaUrl`/`screenUrl` (web/src/api.ts) and docs/spec/api-contracts.md.
+ */
+export const QUERY_KEY_PATHS: readonly RegExp[] = [
+  /^\/xenon\/api\/v1\/devices\/[^/]+\/screen$/,
+  /^\/xenon\/api\/control\/[^/]+\/stream$/,
+  /^\/xenon\/api\/dashboard\/session\/[^/]+\/video$/,
+];
+
+const QUERY_KEY_METHODS = new Set(['GET', 'HEAD']);
+
+/**
+ * The request's full URL: Express strips a mount prefix from `req.url` (and keeps the original in
+ * `originalUrl`); a raw upgrade request has only `url`.
+ */
+function fullUrl(req: http.IncomingMessage): string | undefined {
+  return (req as { originalUrl?: string }).originalUrl ?? req.url;
+}
+
+/** The `?apiKey=` value when this request is on an allow-listed media path, else null. */
+function queryKey(req: http.IncomingMessage): string | null {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const url = fullUrl(req);
+  if (!url || !QUERY_KEY_METHODS.has(method)) return null;
+  // Paths only from the request itself, never a URL with its own host ('//evil/...').
+  if (!url.startsWith('/') || url.startsWith('//')) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url, 'http://localhost');
+  } catch {
+    // A URL that cannot be parsed carries no query credential.
+    return null;
+  }
+  if (!QUERY_KEY_PATHS.some((re) => re.test(parsed.pathname))) return null;
+  return parsed.searchParams.get('apiKey') || null;
+}
+
+/**
  * Finds the credential on a request. An explicit credential wins over the ambient session cookie:
  * `X-Xenon-API-Key`, then Bearer, then the Basic password (the username is ignored), then
- * `?apiKey=` only when `allowQuery` is set (for `<img>` and `<video>` elements, which cannot send
- * headers); only a request carrying none of them is authenticated by the `xenon_session` cookie.
- * The cookie is then not consulted at all, so a key that fails is 401, never the cookie's user.
+ * `?apiKey=` on the media paths of `QUERY_KEY_PATHS` only; only a request carrying none of them is
+ * authenticated by the `xenon_session` cookie. The cookie is then not consulted at all, so a key
+ * that fails is 401, never the cookie's user.
  */
-export function extractCredential(
-  req: http.IncomingMessage,
-  opts: { allowQuery?: boolean } = {},
-): Credential | null {
-  const key = extractKey(req, opts);
+export function extractCredential(req: http.IncomingMessage): Credential | null {
+  const key = extractKey(req);
   if (key) return key;
   const cookie = cookieValue(headerValue((req.headers ?? {}).cookie), SESSION_COOKIE);
   return cookie ? { kind: 'cookie', token: cookie } : null;
 }
 
-function extractKey(
-  req: http.IncomingMessage,
-  opts: { allowQuery?: boolean },
-): KeyCredential | null {
+function extractKey(req: http.IncomingMessage): KeyCredential | null {
   const headers = req.headers ?? {};
 
   const apiKey = headerValue(headers['x-xenon-api-key']);
@@ -71,14 +106,7 @@ function extractKey(
     }
   }
 
-  if (opts.allowQuery && req.url) {
-    let q: string | null = null;
-    try {
-      q = new URL(req.url, 'http://localhost').searchParams.get('apiKey');
-    } catch {
-      // A URL that cannot be parsed carries no query credential.
-    }
-    if (q) return { kind: 'key', key: q, source: 'query' };
-  }
+  const q = queryKey(req);
+  if (q) return { kind: 'key', key: q, source: 'query' };
   return null;
 }

@@ -203,10 +203,31 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'wrong').expect(401);
     });
 
-    it('lets the bootstrap key through by header, bearer and query string', async () => {
+    it('lets the bootstrap key through by header and bearer', async () => {
       await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', KEY).expect(200);
       await request(base).get('/xenon/api/nodes').set('Authorization', `Bearer ${KEY}`).expect(200);
-      await request(base).get(`/xenon/api/nodes?apiKey=${KEY}`).expect(200);
+    });
+
+    it('ignores ?apiKey= everywhere except the media paths <img>/<video> load', async () => {
+      // Identity, legacy and mutating routes: the query key is not a credential there.
+      await request(base).get(`/xenon/api/nodes?apiKey=${KEY}`).expect(401);
+      await request(base).get(`/xenon/api/v1/me?apiKey=${KEY}`).expect(401);
+      await request(base)
+        .post(`/xenon/api/v1/api-keys?apiKey=${KEY}`)
+        .send({ name: 'x', scopes: 'all' })
+        .expect(401);
+      await request(base).get(`/xenon/api/control/u1/stream/status?apiKey=${KEY}`).expect(401);
+      await request(base).post(`/xenon/api/control/u1/stream?apiKey=${KEY}`).send({}).expect(401);
+      await request(base).get(`/xenon/api/control/u1/stream/?apiKey=${KEY}`).expect(401);
+      // Media: authenticated (whatever the route then answers, it is not 401).
+      for (const media of [
+        '/xenon/api/control/u1/stream',
+        '/xenon/api/dashboard/session/s1/video',
+      ]) {
+        const res = await request(base).get(`${media}?apiKey=${KEY}`);
+        expect(res.status, media).to.not.equal(401);
+        await request(base).get(media).expect(401);
+      }
     });
 
     it('leaves /xenon/health open', async () => {
