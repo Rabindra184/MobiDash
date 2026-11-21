@@ -125,6 +125,19 @@ describe('extractCredential', () => {
       }
       expect(extractCredential(at('/xenon/api/control/u1/stream' + q, 'POST'))).to.equal(null);
     });
+
+    it('matches the raw path the router sees, never a dot-segment-normalised one', () => {
+      for (const url of [
+        '/wd/hub/session/x/../../../../xenon/api/control/u1/stream',
+        '/xenon/api/v1/me/../../control/u1/stream',
+        '/xenon/api/v1/me/%2e%2e/%2e%2e/control/u1/stream',
+        '/xenon/api/v1/me/%2E%2E/%2E%2E/control/u1/stream',
+        '/xenon/api/v1/me\\..\\..\\control/u1/stream',
+        '/xenon/api/control/./u1/stream',
+      ]) {
+        expect(extractCredential(at(url + q)), url).to.equal(null);
+      }
+    });
   });
 
   it('ignores empty and malformed values', () => {

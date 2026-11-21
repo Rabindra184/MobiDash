@@ -35,8 +35,8 @@ function cookieValue(header: string | undefined, name: string): string | undefin
 /**
  * The only paths where `?apiKey=` is a credential: what a browser loads by itself and so cannot
  * give a header (the stream viewer WebSocket, the control MJPEG stream an `<img>` shows, a session
- * recording a `<video>` plays). Anchored at both ends and matched on the full path, method GET or
- * HEAD only; anywhere else a query key is ignored. Keep it in step with the dashboard's
+ * recording a `<video>` plays). Anchored at both ends and matched on the full raw path (before
+ * any dot-segment or percent decoding), method GET or HEAD only; anywhere else a query key is ignored. Keep it in step with the dashboard's
  * `mediaUrl`/`screenUrl` (web/src/api.ts) and docs/spec/api-contracts.md.
  */
 export const QUERY_KEY_PATHS: readonly RegExp[] = [
@@ -55,22 +55,27 @@ function fullUrl(req: http.IncomingMessage): string | undefined {
   return (req as { originalUrl?: string }).originalUrl ?? req.url;
 }
 
-/** The `?apiKey=` value when this request is on an allow-listed media path, else null. */
+/**
+ * The `?apiKey=` value when this request is on an allow-listed media path, else null. The path is
+ * matched as the router sees it, raw and undecoded: a normalised path (`URL` collapses `..`,
+ * `%2e%2e` and backslashes) could name a media path while Express routes the request elsewhere.
+ */
 function queryKey(req: http.IncomingMessage): string | null {
   const method = (req.method ?? 'GET').toUpperCase();
   const url = fullUrl(req);
   if (!url || !QUERY_KEY_METHODS.has(method)) return null;
   // Paths only from the request itself, never a URL with its own host ('//evil/...').
   if (!url.startsWith('/') || url.startsWith('//')) return null;
-  let parsed: URL;
+  const q = url.indexOf('?');
+  if (q < 0) return null;
+  const rawPath = url.slice(0, q);
+  if (!QUERY_KEY_PATHS.some((re) => re.test(rawPath))) return null;
   try {
-    parsed = new URL(url, 'http://localhost');
+    return new URLSearchParams(url.slice(q + 1).split('#')[0]).get('apiKey') || null;
   } catch {
-    // A URL that cannot be parsed carries no query credential.
+    // A query that cannot be parsed carries no credential.
     return null;
   }
-  if (!QUERY_KEY_PATHS.some((re) => re.test(parsed.pathname))) return null;
-  return parsed.searchParams.get('apiKey') || null;
 }
 
 /**
