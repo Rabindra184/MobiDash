@@ -5,6 +5,7 @@
 import { expect } from 'chai';
 import express from 'express';
 import request from 'supertest';
+import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
 import { makeTokenRouter } from '../../src/routers/auth.router';
 
 const SECRET = 'S3cretTokenValueThatMustNeverBeLogged_0123456789';
@@ -33,6 +34,7 @@ describe('token routes logging', () => {
         sessions: {} as any,
         users: {} as any,
         tokens: { peek: boom, consume: boom } as any,
+        accountLimiter: new LoginRateLimiter(),
       }),
     );
     return a;

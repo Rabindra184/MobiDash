@@ -38,6 +38,14 @@ const BASE = '/xenon/api/v1/auth';
     let n = 0;
     // The Hub's token limiter is this delegate, so a test can swap in a limiter of its own.
     const limiterRef = { current: new LoginRateLimiter({ emailLimit: 20 }) };
+    const loginRef = { current: new LoginRateLimiter() };
+    const loginLimiter: any = {
+      check: (...a: [string, string]) => loginRef.current.check(...a),
+      begin: (...a: [string, string]) => loginRef.current.begin(...a),
+      end: (t: any) => loginRef.current.end(t),
+      recordFailure: (...a: [string, string]) => loginRef.current.recordFailure(...a),
+      recordSuccess: (...a: [string, string]) => loginRef.current.recordSuccess(...a),
+    };
     const tokenLimiter: any = {
       check: (...a: [string, string]) => limiterRef.current.check(...a),
       recordFailure: (...a: [string, string]) => limiterRef.current.recordFailure(...a),
@@ -88,6 +96,7 @@ const BASE = '/xenon/api/v1/auth';
         devMode: false,
         publicUrl: PUBLIC_URL,
         tokenLimiter,
+        loginLimiter,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       tokens = (server as any).userTokens;
@@ -467,6 +476,55 @@ const BASE = '/xenon/api/v1/auth';
             ?.message,
         ).to.match(/No user/);
         expect((await failure(runAdmin(['reset-link'], db, cli)))?.message).to.match(/--email/);
+      });
+    });
+
+    describe('shared sign-in allowance for the account password check', () => {
+      const wrongLogin = (address: string) =>
+        request(server)
+          .post(`${BASE}/login`)
+          .send({ email: address, password: 'not the password!!' });
+
+      async function pending() {
+        limiterRef.current = new LoginRateLimiter({ emailLimit: 20 });
+        const admin = await person('org_admin');
+        const victim = await person('viewer');
+        const orgId = `org_rl${++n}`;
+        await db.organization.create({ data: { id: orgId, name: orgId, slug: orgId } });
+        const link = tokenOf(
+          (await tokens.createInvite(orgId, victim.email, 'viewer', admin.id)).url,
+        );
+        return { victim, link, orgId };
+      }
+
+      it("wrong passwords on accept use up the account's sign-in allowance: login is refused too, and the link still works later", async () => {
+        loginRef.current = new LoginRateLimiter();
+        const { victim, link, orgId } = await pending();
+        for (let i = 0; i < 5; i++) {
+          await accept(link, { password: 'not the password!!' }).expect(401);
+        }
+        const blocked = await accept(link, { password: PASSWORD }).expect(429);
+        expect(Number(blocked.headers['retry-after'])).to.be.at.least(1);
+        await request(server)
+          .post(`${BASE}/login`)
+          .send({ email: victim.email, password: PASSWORD })
+          .expect(429);
+        expect(
+          await db.membership.count({ where: { userId: victim.id, organizationId: orgId } }),
+        ).to.equal(0);
+        await getToken(link).expect(200);
+        loginRef.current = new LoginRateLimiter();
+        await accept(link, { password: PASSWORD }).expect(200);
+      });
+
+      it('wrong sign-ins use up the allowance accept-invite draws on', async () => {
+        loginRef.current = new LoginRateLimiter();
+        const { victim, link } = await pending();
+        for (let i = 0; i < 5; i++) await wrongLogin(victim.email).expect(401);
+        await accept(link, { password: PASSWORD }).expect(429);
+        await getToken(link).expect(200);
+        loginRef.current = new LoginRateLimiter();
+        await accept(link, { password: PASSWORD }).expect(200);
       });
     });
 

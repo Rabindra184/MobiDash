@@ -302,6 +302,11 @@ export interface TokenRouterDeps {
   /** The Hub's user service (its revocation hook ends live connections); never built per request. */
   users: UserService;
   tokens: UserTokenService;
+  /**
+   * The sign-in limiter, the very instance `/login` uses: accept-invite verifies an account's
+   * password, so it draws on the same per-email allowance and cannot be used to guess around it.
+   */
+  accountLimiter: LoginRateLimiter;
   /** Counts failed token attempts per client address; a generous per-address one by default. */
   limiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
 }
@@ -319,6 +324,7 @@ export function makeTokenRouter({
   sessions,
   users,
   tokens,
+  accountLimiter,
   limiter: limiterDep,
 }: TokenRouterDeps): Router {
   const router = Router();
@@ -337,6 +343,38 @@ export function makeTokenRouter({
   const notFound = (req: Request, res: Response): void => {
     limiter.recordFailure(key(req), clientIp(req));
     res.status(404).json(TOKEN_NOT_FOUND);
+  };
+
+  /**
+   * Checks `password` against the account's hash under the sign-in limiter, keyed by the account's
+   * email. Answers 429 (blocked) or 401 (wrong) itself and returns false; true when it matches.
+   */
+  const verifyAccount = async (
+    req: Request,
+    res: Response,
+    accountEmail: string,
+    hash: string,
+    password: string,
+  ): Promise<boolean> => {
+    const ip = clientIp(req);
+    const gate = accountLimiter.begin(accountEmail, ip);
+    if (!gate.allowed) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
+      res.status(429).json({ error: 'Too many sign-in attempts; try again later' });
+      return false;
+    }
+    try {
+      if (await verifyPassword(password, hash)) {
+        accountLimiter.recordSuccess(accountEmail, ip);
+        return true;
+      }
+      accountLimiter.recordFailure(accountEmail, ip);
+      limiter.recordFailure(key(req), ip);
+      res.status(401).json({ error: LOGIN_FAILED });
+      return false;
+    } finally {
+      accountLimiter.end(gate.ticket);
+    }
   };
 
   router.post(
@@ -373,11 +411,8 @@ export function makeTokenRouter({
       // the link is for. Checked before the link is used up, so a mistake never burns it.
       const claimed = !!t.user.passwordHash;
       if (claimed) {
-        if (!(await verifyPassword(password, t.user.passwordHash!))) {
-          limiter.recordFailure(key(req), clientIp(req));
-          res.status(401).json({ error: LOGIN_FAILED });
-          return;
-        }
+        // A blocked or wrong password answers here, before the link is used up.
+        if (!(await verifyAccount(req, res, t.user.email, t.user.passwordHash!, password))) return;
       } else {
         const problem = checkPasswordPolicy(password);
         if (problem) {
@@ -396,9 +431,13 @@ export function makeTokenRouter({
           }
         } else {
           const owner = await db.user.findUnique({ where: { id: t.user.id } });
-          if (!owner?.passwordHash || !(await verifyPassword(password, owner.passwordHash))) {
-            limiter.recordFailure(key(req), clientIp(req));
-            res.status(401).json({ error: LOGIN_FAILED });
+          // By design this caller's link is spent: they lost the race to set the first password
+          // and must prove they know it. A wrong or blocked answer leaves the link used.
+          if (
+            !owner?.passwordHash ||
+            !(await verifyAccount(req, res, owner.email, owner.passwordHash, password))
+          ) {
+            if (!res.headersSent) res.status(401).json({ error: LOGIN_FAILED });
             return;
           }
         }

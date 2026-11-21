@@ -129,11 +129,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     publicUrl: config.publicUrl,
   });
   (server as any).userTokens = userTokens;
+  const loginLimiter = config.loginLimiter ?? new LoginRateLimiter();
   const authDeps = {
     db: lazyDb,
     sessions: userSessions,
     users: userService,
-    limiter: new LoginRateLimiter(),
+    limiter: loginLimiter,
   };
   const csrf = csrfGuard(userSessions);
   // Signing in needs no principal yet: the one route mounted ahead of the guard. Logout and
@@ -147,6 +148,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       sessions: userSessions,
       users: userService,
       tokens: userTokens,
+      accountLimiter: loginLimiter,
       limiter: config.tokenLimiter,
     }),
   );

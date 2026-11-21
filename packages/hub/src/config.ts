@@ -15,6 +15,8 @@ export interface HubConfig {
   /** XENON_PUBLIC_URL: the Hub's public base URL, used in invite and password-reset links. */
   publicUrl?: string;
   /** Counts failed one-time-link attempts per address; tests inject their own. */
+  /** The sign-in limiter, shared with accept-invite's password check; tests inject their own. */
+  loginLimiter?: LoginRateLimiter;
   tokenLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   isMultiNode: boolean;
   /** True unless NODE_ENV is 'production'. With no API key, dev mode admits every request. */
