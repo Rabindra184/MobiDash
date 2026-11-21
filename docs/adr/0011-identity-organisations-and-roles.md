@@ -29,12 +29,14 @@ XEN-060–063).
   `/xenon/api/v1` route has no row.
 - **One role table.** Membership roles `viewer`, `engineer`, `org_admin`; platform admin is a flag on
   the user. Permissions live in `auth/principal.ts` and are checked by `requirePermission` at the
-  route and again inside services where ownership matters (reservations and stream control, which
-  also bind to the session's creator; WebDriver checks organisation and `sessions:create` but not
-  the creating user, see Consequences).
+  route and again inside services where ownership matters. Sessions are bound to their creator
+  (amended during the build): stream control, `/wd/hub` commands and v1 session renew/end refuse a
+  caller who did not create the session (403) unless its role is on an allow-list (`org_admin`;
+  platform admins and the bootstrap key always), one rule in `auth/sessionOwnership.ts`.
   Keys may narrow a role, never widen it; a grant (invite, role change, service account, key) can
-  never exceed the grantor's own permissions. Reservations and `xenon:reservedBy` are bound to the
-  caller's actor, never to a name taken from the request.
+  never exceed the grantor's own permissions, and acting on a target (member, service account,
+  someone else's key) is refused when the target holds more than the caller. Reservations and
+  `xenon:reservedBy` are bound to the caller's actor, never to a name taken from the request.
 - **Hashed API keys.** `xk_<prefix>_<secret>` with a 32-byte random secret, owned by a user or a
   service account of one organisation; stored as SHA-256 of the whole key (a slow hash adds nothing
   for 256 bits of entropy), looked up by prefix, compared in constant time, shown once, optionally
@@ -52,7 +54,10 @@ XEN-060–063).
   plain HTTP on a LAN can still sign in, with a one-time warning, since API keys travel the same way
   there. `X-Forwarded-For/-Proto/-Host` are believed only with `XENON_TRUST_PROXY`. Cookie
   `POST/PUT/PATCH/DELETE` need `X-Xenon-CSRF`; cookie WebSocket and Socket.io upgrades need an
-  allowed `Origin`; API keys are exempt from both. One-time tokens are inspected by
+  allowed `Origin`; API keys are exempt from both. One credential per request, one precedence on
+  every surface: an explicit credential (Socket.io `auth.key`, key header, Bearer, Basic password,
+  `?apiKey=` on the media paths that cannot send headers) wins over the cookie, and a failing one
+  is 401 without trying the cookie. `?apiKey=` is ignored on every other route. One-time tokens are inspected by
   `POST /auth/token`, never in a URL path, and auth routes log route patterns only.
 - **Rate limiting in the Hub process.** Per email (from the 5th failure) and per client address
   (from the 20th) the delay doubles from 1 s to 15 min; the map is bounded, blocked entries are never
@@ -98,7 +103,10 @@ create-key | create-user | reset-link`) mints the first real credentials so it c
   shared limiter, and admin CLI changes cannot close the running Hub's sockets today.
 - Nodes enrolled with the global token join the default organisation; moving one is a database
   update until per-organisation enrollment (XEN-066).
-- Key-mode viewers still pass the key in the stream URL until signed stream tokens (XEN-065).
-- `/wd/hub` commands are not bound to the session's creator: an engineer of the same organisation
-  who knows a WebDriver session id can drive or end it (`security.md` gap 15). Planned fix: the
-  creator check stream control already uses.
+- Key-mode viewers still pass the key in the stream URL (and the MJPEG/video media URLs) until
+  signed stream tokens (XEN-065); nowhere else accepts a query key.
+- An engineer can no longer drive, renew or end a colleague's session; a team that shares runs needs
+  an org admin (or the run's own key) to stop them. Sessions recorded without a creator can only be
+  acted on by org admins.
+- A browser that sends a stored key and a cookie is answered as the key; a stale stored key gets 401
+  even beside a valid cookie (the dashboard then returns to the sign-in form).

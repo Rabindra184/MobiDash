@@ -199,8 +199,12 @@ real device; say so if you could not do one.
 - **Dashboard caching**: the Hub serves `/xenon/` HTML with `Cache-Control: no-store` and no ETag;
   otherwise browsers keep HTML pointing at bundle hashes that no longer exist.
 - **Auth** is mounted once on `/xenon/api` in `createHubServer`, before and outside the lazy-import
-  try blocks; don't add per-router key checks. `?apiKey=` is accepted on REST and the stream
-  WebSocket for media elements (reverse proxies should scrub query strings from logs). Sign-in rate
+  try blocks; don't add per-router key checks. An explicit credential (key header, Bearer, Basic,
+  Socket.io `auth.key`) wins over the session cookie everywhere, and a failing one is 401 with no
+  cookie fallback. `?apiKey=` counts only on the media paths in `QUERY_KEY_PATHS`
+  (`auth/credentials.ts`: stream WebSocket, control MJPEG stream, session video; reverse proxies
+  should scrub query strings from logs). Session renew/end, `/wd/hub` commands and stream input are
+  bound to the session's creator (`auth/sessionOwnership.ts`). Sign-in rate
   limiting and live-socket revocation are in-process: one Hub only (`docs/spec/security.md` gaps).
 - **Appium plugin handlers** receive `(next, driver, ...payloadFields, sessionId)`: the session id
   is last. More legacy plugin traps in `docs/legacy-path.md`.
