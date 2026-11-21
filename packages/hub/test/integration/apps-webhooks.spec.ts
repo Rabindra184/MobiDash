@@ -36,7 +36,9 @@ describe('Integration: Apps + Webhooks + Reservations', () => {
       };
 
       const registry = new WebhookRegistry(registryPrisma);
-      const dispatcher = new WebhookDispatcher(registry, httpPost, deliveryLog as any, { backoffBaseMs: 0 });
+      const dispatcher = new WebhookDispatcher(registry, httpPost, deliveryLog as any, {
+        backoffBaseMs: 0,
+      });
 
       // Simulate wiring dispatcher to the event bus
       EventBus.on(WebhookEventTypes.SESSION_START, (payload: any) => {
@@ -85,19 +87,15 @@ describe('Integration: Apps + Webhooks + Reservations', () => {
   });
 
   describe('Block prevents allocation', () => {
-    it('blocked device must have userBlocked=true', async () => {
-      const prismaStub = {
-        device: {
-          findFirst: sinon.stub().resolves({ id: 'db-1', udid: 'dev-1', userBlocked: false }),
-          update: sinon.stub().resolves({ id: 'db-1', udid: 'dev-1', userBlocked: true }),
-        },
-      };
+    it('blocking a device puts it in maintenance', async () => {
+      // Blocking is the MAINTENANCE lifecycle state now; the admin service is stubbed here and
+      // exercised against a real database in device-admin.pg.spec.ts.
+      const admin = { enterMaintenance: sinon.stub().resolves('MAINTENANCE') };
 
-      const blockMgr = new DeviceBlockManager(prismaStub);
+      const blockMgr = new DeviceBlockManager({}, admin as any);
       await blockMgr.blockDevice('dev-1');
 
-      const updateArg = prismaStub.device.update.firstCall.args[0];
-      expect(updateArg.data.userBlocked).to.be.true;
+      expect(admin.enterMaintenance.firstCall.args[0]).to.equal('dev-1');
     });
   });
 });

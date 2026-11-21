@@ -5,6 +5,7 @@ import type { AcquireResult, LeaseService } from '../lease/LeaseService';
 import { LeaseNotHeldError } from '../lease/LeaseService';
 import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
+import type { DeviceAdminService } from '../device/DeviceAdminService';
 import type { SessionQueue, SessionRequest } from './SessionQueue';
 
 const log = createLogger('LeasedSessionService');
@@ -58,6 +59,8 @@ export interface LeasedSessionOptions {
   leases: LeaseService;
   queue: SessionQueue;
   gateway: Pick<NodeGateway, 'sendCommand'>;
+  /** When given, devices whose grants keep failing on the device itself are quarantined. */
+  deviceAdmin?: Pick<DeviceAdminService, 'recordGrantFailure' | 'recordGrantSuccess'>;
   defaultTtlMs?: number;
   defaultQueueTimeoutMs?: number;
   commandTimeoutMs?: number;
@@ -71,6 +74,7 @@ export class LeasedSessionService {
   private readonly leases: LeaseService;
   private readonly queue: SessionQueue;
   private readonly gateway: Pick<NodeGateway, 'sendCommand'>;
+  private readonly deviceAdmin: LeasedSessionOptions['deviceAdmin'];
   private readonly defaultTtlMs: number;
   private readonly defaultQueueTimeoutMs: number;
   private readonly commandTimeoutMs: number;
@@ -85,6 +89,7 @@ export class LeasedSessionService {
     this.leases = options.leases;
     this.queue = options.queue;
     this.gateway = options.gateway;
+    this.deviceAdmin = options.deviceAdmin;
     this.defaultTtlMs = options.defaultTtlMs ?? 5 * 60_000;
     this.defaultQueueTimeoutMs = options.defaultQueueTimeoutMs ?? 5 * 60_000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 10_000;
@@ -283,6 +288,11 @@ export class LeasedSessionService {
       // this device carries a larger fencing token, which makes the Node drop this one.
       const reason = err instanceof CommandError ? err.code : 'internal_error';
       await this.leases.release(lease.id, lease.fencingToken, `grant_failed:${reason}`);
+      // Only a failure the Node reported after trying the device counts against the device;
+      // an unreachable or unresponsive Node says nothing about it.
+      if (reason === 'failed') {
+        await this.deviceAdmin?.recordGrantFailure(device.id, (err as Error).message);
+      }
       const state = await this.queue.recordFailedGrant(request.id, reason, this.maxGrantAttempts);
       log.warn(
         `Session ${request.id}: Node did not accept the lease (${(err as Error).message}); ${state}`,
@@ -292,6 +302,7 @@ export class LeasedSessionService {
     }
 
     await this.queue.markAllocated(request.id, lease.id);
+    await this.deviceAdmin?.recordGrantSuccess(device.id);
     log.info(`Session ${request.id} allocated device ${device.udid} (token ${lease.fencingToken})`);
     this.settled.emit(request.id);
   }

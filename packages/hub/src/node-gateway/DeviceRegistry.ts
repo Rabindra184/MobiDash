@@ -77,6 +77,7 @@ export class DeviceRegistry {
           deviceType,
           realDevice: deviceType === 'real',
           nodeId: node.id,
+          reportedReady: reported.ready,
         };
 
         if (!current) {
@@ -120,6 +121,10 @@ export class DeviceRegistry {
       const reportedUdids = new Set(devices.map((d) => d.udid));
       const missing = known.filter((d) => !reportedUdids.has(d.udid)).map((d) => d.id);
       if (missing.length > 0) {
+        await tx.device.updateMany({
+          where: { id: { in: missing } },
+          data: { reportedReady: false },
+        });
         const result = await tx.device.updateMany({
           where: { id: { in: missing }, lifecycleState: { in: ATTACHED_STATES } },
           data: { lifecycleState: DeviceState.DISCONNECTED },
@@ -136,6 +141,7 @@ export class DeviceRegistry {
 
   /** The Node went away: none of its devices can be reached. Leases are left to expire. */
   async markNodeDisconnected(nodeId: string): Promise<number> {
+    await this.db.device.updateMany({ where: { nodeId }, data: { reportedReady: false } });
     const result = await this.db.device.updateMany({
       where: { nodeId, lifecycleState: { in: ATTACHED_STATES } },
       data: { lifecycleState: DeviceState.DISCONNECTED },

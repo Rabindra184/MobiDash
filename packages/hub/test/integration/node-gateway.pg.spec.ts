@@ -159,8 +159,11 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
 
       const node = newNode();
       await node.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      // Wait for the Hub's own record of the disconnect, not just the client socket closing.
+      const down = once(gateway, 'node:down');
       node.sendRaw('{"protocol_version":1,"seq":5,"type":"node.shell","payload":{}}');
       await node.whenClosed();
+      await down;
       expect(gateway.isConnected(node.nodeId!)).to.equal(false);
     });
   });

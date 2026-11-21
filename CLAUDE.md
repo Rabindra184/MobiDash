@@ -136,6 +136,12 @@ session whose capabilities carry `xenon:reservedBy` matching the reservation own
 returns to `RESERVED` between that owner's sessions. The `Device.reservedBy` / `reservedUntil` columns
 are no longer written.
 
+Blocking a device (`POST /xenon/api/devices/:udid/block`) puts it in `MAINTENANCE` through
+`DeviceAdminService` (`packages/hub/src/device/`); it is refused with 409 while the device is leased or
+reserved. A device whose Node reports three failed grants in a row is moved to `QUARANTINED`
+automatically; failures of the Node itself (offline, silent, timed out) are not counted against the
+device. `userBlocked` is still mirrored for the legacy queries that read it.
+
 Protocol v1 source of truth is `proto/node-v1/protocol.schema.json`. After editing it run
 `pnpm --filter @xenon/core proto:gen`; a core test fails if `v1.generated.ts` is stale. Never edit the
 generated file. Device lifecycle changes go through `DeviceStateMachine` in `@xenon/core`.
