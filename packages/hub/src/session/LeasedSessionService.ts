@@ -118,8 +118,14 @@ export class LeasedSessionService {
     const sessionId = randomUUID();
     const orgId = principal.orgId;
     // A reservation is the caller's own: naming someone else's is refused before anything is queued.
+    // The bootstrap key (XENON_API_KEY) is the one subject of a pre-identity install, whose CI named
+    // reservations by free text: it keeps that contract and may name any owner.
     const named = asString(capabilities['xenon:reservedBy']);
-    if (named !== undefined && named !== principal.actor.id) {
+    if (
+      named !== undefined &&
+      principal.actor.type !== 'bootstrap' &&
+      named !== principal.actor.id
+    ) {
       throw new ReservationOwnerError('reservation belongs to another user');
     }
     await this.queue.enqueue({
@@ -293,8 +299,7 @@ export class LeasedSessionService {
       versionPrefix: asString(capabilities['appium:platformVersion']),
       udid: asString(capabilities['appium:udid']),
       tags: Array.isArray(tags) ? tags.map(String) : undefined,
-      // The caller's own reservations are used automatically; create() has refused anyone else's.
-      reservedBy: request.createdById ?? undefined,
+      reservedBy: reservationOwnerFor(request),
     });
     if (!acquired) {
       await this.queue.unclaim(request.id);
@@ -368,6 +373,19 @@ export class LeasedSessionService {
       });
     }
   }
+}
+
+/**
+ * Whose reservations a request may use: the caller's own, found automatically (create() has refused
+ * a user naming anyone else's). A request of the bootstrap key uses the owner its
+ * `xenon:reservedBy` names, read from the stored request so it holds after a Hub restart.
+ */
+function reservationOwnerFor(request: SessionRequest): string | undefined {
+  if (request.createdByType === 'bootstrap') {
+    const named = asString(request.capabilities['xenon:reservedBy']);
+    if (named !== undefined) return named;
+  }
+  return request.createdById ?? undefined;
 }
 
 function asString(value: unknown): string | undefined {

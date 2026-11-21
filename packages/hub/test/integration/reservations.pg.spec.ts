@@ -122,6 +122,28 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(((await sessions.create(ALICE, mine)) as AllocatedSession).device.udid).to.equal('free');
   });
 
+  it('the bootstrap key may name any reservation owner, as before identities (important 2)', async () => {
+    await addDevice('a');
+    await addDevice('free');
+    // A legacy reservation made under a free-text name, as single-key CI did before upgrading.
+    await reservations.reserve(ORG, 'a', 'ci-bot', '1h');
+    const BOOTSTRAP = { orgId: ORG, actor: { type: 'bootstrap' as const, id: 'bootstrap' } };
+    const ci = { ...ANDROID, 'xenon:reservedBy': 'ci-bot' };
+
+    const first = (await sessions.create(BOOTSTRAP, ci)) as AllocatedSession;
+    expect(first.device.udid).to.equal('a');
+    await sessions.end(first.sessionId, ORG);
+    expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
+
+    // Without the capability the bootstrap key gets the general pool, not ci-bot's device.
+    const plain = (await sessions.create(BOOTSTRAP, ANDROID)) as AllocatedSession;
+    expect(plain.device.udid).to.equal('free');
+    await sessions.end(plain.sessionId, ORG);
+
+    // A user (or user key) naming someone else's reservation is still refused.
+    expect(await failure(sessions.create(ME, ci))).to.equal('reservation belongs to another user');
+  });
+
   it('releasing a reservation returns the device to everyone and serves the queue', async () => {
     await addDevice('a');
     await reservations.reserve(ORG, 'a', 'alice', '1h');

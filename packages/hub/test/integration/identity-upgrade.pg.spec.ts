@@ -249,5 +249,21 @@ function copyUpToPrevious(): string {
       const kept = await db.deviceLease.findUnique({ where: { id: 'lease-reserved' } });
       expect(kept).to.include({ state: 'ACTIVE', ownerId: 'alice' });
     });
+
+    it("the bootstrap key's xenon:reservedBy still reaches alice's old reservation", async () => {
+      const created = await request(server)
+        .post('/xenon/api/v1/sessions')
+        .set(asKey)
+        .send({ capabilities: { platformName: 'Android', 'xenon:reservedBy': 'alice' }, waitMs: 10_000 })
+        .expect(201);
+      expect(created.body.device).to.include({ id: 'dev-reserved', udid: 'pixel-reserved' });
+      await request(server)
+        .delete(`/xenon/api/v1/sessions/${created.body.sessionId}`)
+        .set(asKey)
+        .expect(204);
+      // Back to alice's reservation between her sessions.
+      const device = await db.device.findFirst({ where: { id: 'dev-reserved' } });
+      expect(device.lifecycleState).to.equal('RESERVED');
+    });
   },
 );
