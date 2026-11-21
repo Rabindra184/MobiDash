@@ -67,14 +67,16 @@ This document states what protects that today, what does not yet, and the target
 The feature catalogue makes organisations, users, RBAC, API keys with expiry and revocation
 (IAM-001–003, 010, 011), TLS, mTLS, encrypted artifacts, tenant isolation, artifact access control
 and secure device reset (SEC-001–005, 008, 009) **P0**: required for a credible first release, not
-later hardening.
+later hardening. Identity, roles, keys and tenant isolation are now built (ADR-0011); items below
+are marked where they are.
 
 ### Identity
 
-- OIDC sign-in for people (SSO); local accounts only for small self-hosted installs (Built).
+- OIDC sign-in for people (SSO) (Planned).
+- Local accounts only for small self-hosted installs (Built).
 - API keys and service accounts per organisation, scoped (e.g. `sessions:create`, `devices:read`),
   stored hashed, shown once, revocable, with last-used time (Built).
-- Short-lived tokens for stream viewers (browser sessions are Built).
+- Short-lived tokens for stream viewers (Planned; browser sessions are Built).
 
 ### Roles
 
@@ -95,11 +97,14 @@ Authorisation is enforced in the Hub at the API, in `LeaseService` (who may leas
 
 ### Multi-tenancy
 
-- Every resource row carries `organization_id`; every query filters by it.
-- Devices and Nodes belong to one organisation (or a shared pool explicitly granted to several).
-- Artifacts are fetched only through short-lived signed URLs scoped to the requester's organisation.
+- Every resource row carries `organization_id`; every query filters by it (Built for the v1 path).
+- Devices and Nodes belong to one organisation (Built; assignment by database update until
+  XEN-066); shared pools explicitly granted to several (Planned).
+- Artifacts are fetched only through short-lived signed URLs scoped to the requester's organisation
+  (Planned, with artifacts).
 - Tests: a user of organisation A cannot list, view, stream, control, lease, or read the evidence of
-  organisation B — at every surface.
+  organisation B — at every surface (Built: `isolation-matrix.pg.spec.ts`; evidence comes with
+  artifacts).
 
 ### Node security
 

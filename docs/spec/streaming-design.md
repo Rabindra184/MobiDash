@@ -58,9 +58,10 @@ Hard-won rules:
 
 ## Input authorisation
 
-- Viewing needs only the API key.
-- A viewer connects with `session=<id>`; the Hub forwards its input only while that session holds the
-  device's ownership lease (re-checked at most every 2 s), attaching the lease's fencing token.
+- Viewing needs `streams:view` in the device's organisation (cookie or API key; ADR-0011).
+- A viewer connects with `session=<id>`; the Hub forwards its input only when the caller has
+  `devices:control`, the session belongs to the caller's organisation (an engineer's own session) and
+  holds the device's ownership lease (re-checked at most every 2 s), attaching the lease's fencing token.
 - The Node applies input only when the token is the device's current lease token.
 - Inputs from one viewer are handled in order.
 

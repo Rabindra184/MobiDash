@@ -46,7 +46,8 @@ viewers and clients never reach a Node.
 | `routers/*`                                                                                        | HTTP surface (`docs/spec/api-contracts.md`)                                              | Built                           |
 | `web/`                                                                                             | React dashboard (Vite, Tailwind)                                                         | Built (remote control; history) |
 | Legacy: `allocation/DeviceAllocator`, `node-registry`, `session/SessionRouter`, Socket.io `/nodes` | Previous in-memory path                                                                  | To be retired                   |
-| Identity, organisations, audit                                                                     |                                                                                          | Planned                         |
+| `auth/*`, `routers/auth`, `routers/identity`                                                       | Principal resolver, users, sessions, roles, API keys, organisation scoping (ADR-0011)    | Built                           |
+| Audit                                                                                              |                                                                                          | Planned                         |
 | Artifacts (object storage), recordings                                                             |                                                                                          | Planned                         |
 
 The Hub is a modular monolith. All modules that decide ownership work against Postgres with

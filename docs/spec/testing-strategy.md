@@ -5,15 +5,15 @@ at the level it can fail (constitution §19).
 
 ## Layers
 
-| Layer                     | What                                                                            | Where                                                                 | Runs in the pre-push hook                  |
-| ------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------ |
-| Unit (TS)                 | state machine, protocol validation, routers with stubs, helpers                 | `packages/*/test/**/*.spec.ts` (mocha)                                | yes                                        |
-| Unit (Rust)               | fencing rules, frame parsing, control encoding, gesture building, config        | `crates/*/src/**` `#[cfg(test)]`, `crates/xenon-proto/tests`          | **no** — run `cargo test`                  |
-| Contract                  | the same protocol fixtures through TS and Rust                                  | `proto/node-v1/fixtures/*.json`; `protocol-v1.spec.ts`; `fixtures.rs` | TS yes, Rust no                            |
-| Real-Postgres integration | leases, queue, gateway, reservations, maintenance, streams, automation, history | `packages/hub/test/integration/*.pg.spec.ts` with `FakeNode`          | only when `XENON_TEST_DATABASE_URL` is set |
-| Real device               | scrcpy, iOS capture and input, Appium sessions, unplug and replug               | manual today; documented in ADRs                                      | no                                         |
-| Load / soak               | many devices, long sessions                                                     | Planned                                                               | —                                          |
-| Security                  | tenant isolation, auth on every surface                                         | Planned (partly in integration suites)                                | —                                          |
+| Layer                     | What                                                                            | Where                                                                                                       | Runs in the pre-push hook                        |
+| ------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Unit (TS)                 | state machine, protocol validation, routers with stubs, helpers                 | `packages/*/test/**/*.spec.ts` (mocha)                                                                      | yes                                              |
+| Unit (Rust)               | fencing rules, frame parsing, control encoding, gesture building, config        | `crates/*/src/**` `#[cfg(test)]`, `crates/xenon-proto/tests`                                                | **no** — run `cargo test`                        |
+| Contract                  | the same protocol fixtures through TS and Rust                                  | `proto/node-v1/fixtures/*.json`; `protocol-v1.spec.ts`; `fixtures.rs`                                       | TS yes, Rust no                                  |
+| Real-Postgres integration | leases, queue, gateway, reservations, maintenance, streams, automation, history | `packages/hub/test/integration/*.pg.spec.ts` with `FakeNode`                                                | only when `XENON_TEST_DATABASE_URL` is set       |
+| Real device               | scrcpy, iOS capture and input, Appium sessions, unplug and replug               | manual today; documented in ADRs                                                                            | no                                               |
+| Load / soak               | many devices, long sessions                                                     | Planned                                                                                                     | —                                                |
+| Security                  | tenant isolation, auth on every surface                                         | `isolation-matrix.pg.spec.ts`, `test/auth/route-inventory.spec.ts`, `rbac.pg.spec.ts`, `sign-in.pg.spec.ts` | route inventory yes; the rest only with Postgres |
 
 ## Running
 
@@ -36,17 +36,19 @@ is first tested against it, then on a real Node.
 
 ## What each area must prove
 
-| Area                     | Must prove                                                                                                              | Suite                        |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| Leases                   | one owner per device under 50 concurrent requests; LRU; filters; expired owner cannot act                               | `lease-service.pg.spec.ts`   |
-| Gateway                  | enrollment, credential checks, takeover, malformed messages, liveness, reconnect keeps leases                           | `node-gateway.pg.spec.ts`    |
-| Queue                    | order, priority, non-blocking, restart survival, deadlines, cancel, waitMs, retries, two Hubs, abandoned claims, expiry | `session-queue.pg.spec.ts`   |
-| Reservations             | holding, owner use, release, expiry, concurrent reserves, reconnect, REST contract                                      | `reservations.pg.spec.ts`    |
-| Maintenance / quarantine | refused while leased, survives outages, auto-quarantine counts only device faults                                       | `device-admin.pg.spec.ts`    |
-| Streams                  | auth, late viewers, read-only, lease-gated input, idle close, failure paths, channel auth                               | `stream-relay.pg.spec.ts`    |
-| Automation               | full session, auth, no device, Appium failures, dropped tunnel, idle lease                                              | `automation.pg.spec.ts`      |
-| History                  | rows on allocate and end, failed runs, expiry                                                                           | `session-history.pg.spec.ts` |
-| Real server wiring       | enroll → lease over REST → free                                                                                         | `hub-v1-wiring.pg.spec.ts`   |
+| Area                     | Must prove                                                                                                                                            | Suite                         |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| Leases                   | one owner per device under 50 concurrent requests; LRU; filters; expired owner cannot act                                                             | `lease-service.pg.spec.ts`    |
+| Gateway                  | enrollment, credential checks, takeover, malformed messages, liveness, reconnect keeps leases                                                         | `node-gateway.pg.spec.ts`     |
+| Queue                    | order, priority, non-blocking, restart survival, deadlines, cancel, waitMs, retries, two Hubs, abandoned claims, expiry                               | `session-queue.pg.spec.ts`    |
+| Reservations             | holding, owner use, release, expiry, concurrent reserves, reconnect, REST contract                                                                    | `reservations.pg.spec.ts`     |
+| Maintenance / quarantine | refused while leased, survives outages, auto-quarantine counts only device faults                                                                     | `device-admin.pg.spec.ts`     |
+| Streams                  | auth, late viewers, read-only, lease-gated input, idle close, failure paths, channel auth                                                             | `stream-relay.pg.spec.ts`     |
+| Automation               | full session, auth, no device, Appium failures, dropped tunnel, idle lease                                                                            | `automation.pg.spec.ts`       |
+| History                  | rows on allocate and end, failed runs, expiry                                                                                                         | `session-history.pg.spec.ts`  |
+| Real server wiring       | enroll → lease over REST → free                                                                                                                       | `hub-v1-wiring.pg.spec.ts`    |
+| Isolation                | org B on org A's resource → 404 like an unknown id on every v1 route, `/wd/hub`, streams, `/dashboard`, webhooks; guard fails on an unlisted v1 route | `isolation-matrix.pg.spec.ts` |
+| Upgrade                  | a populated pre-identity database, migrated and served with only `XENON_API_KEY`                                                                      | `identity-upgrade.pg.spec.ts` |
 
 ## Real-device checklist (before claiming a device feature works)
 

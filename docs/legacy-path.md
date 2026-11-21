@@ -95,5 +95,6 @@ persist to `LocatorEtalon`. `ResilioTreeHealingProvider` exists but is not in th
   are duplicated as CSS variables in `tokens.css`.
 - Data hooks: `useResource`, `useSidebarCounts`, `useEventStream`, `useRealtime`,
   `useDashboardEvent`, all on the `/dashboard` Socket.io namespace.
-- `LoginGate` probes `/xenon/api/nodes`, asks for the API key on 401, stores it in
-  `localStorage['xenon.apiKey']`, and returns to the form on a `xenon:unauthorized` event.
+- `LoginGate` now signs people in with email and password (cookie session) and offers API-key
+  sign-in as a fallback (key kept in `localStorage['xenon.apiKey']`); it returns to the form on a
+  `xenon:unauthorized` event. Legacy screens need `legacy:access` (platform admins).

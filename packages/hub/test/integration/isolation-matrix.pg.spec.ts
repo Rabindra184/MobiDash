@@ -658,24 +658,47 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
      * legacyGuard.ts). Not walked by the guard: they sit outside /xenon/api/v1.
      */
     const LEGACY_SCOPED: Row[] = [
-      ...(['block', 'unblock', 'quarantine', 'unquarantine', 'tags'] as const).map(
-        (action): Row => ({
+      ...(
+        [
+          // [action, state A puts the device in first, state after B's attempt, state after A's]
+          ['block', null, 'AVAILABLE', 'MAINTENANCE'],
+          ['unblock', 'block', 'MAINTENANCE', null],
+          ['quarantine', null, 'AVAILABLE', 'QUARANTINED'],
+          ['unquarantine', 'quarantine', 'QUARANTINED', null],
+          ['tags', null, 'AVAILABLE', 'AVAILABLE'],
+        ] as const
+      ).map(
+        ([action, setUp, afterB, afterA]): Row => ({
           method: 'post',
           path: `/xenon/api/devices/:udid/${action}`,
           kind: 'by-id',
           check: async () => {
-            const body = action === 'tags' ? { tags: ['x'] } : { reason: 'matrix' };
+            const bodyOf = (a: string) => (a === 'tags' ? { tags: ['x'] } : { reason: 'matrix' });
+            const device = async () =>
+              db.device.findUnique({ where: { udid_host: { udid: 'pixel-a', host: 'mac-a' } } });
+            if (setUp) {
+              await call('post', `/xenon/api/devices/pixel-a/${setUp}`, asA, bodyOf(setUp)).expect(
+                200,
+              );
+            }
             await expectHiddenFromB(
               'post',
               (x) => `/xenon/api/devices/${x}/${action}`,
               'pixel-a',
-              body,
+              bodyOf(action),
             );
-            const row = await db.device.findUnique({
-              where: { udid_host: { udid: 'pixel-a', host: 'mac-a' } },
-            });
-            expect(row.lifecycleState).to.not.equal('MAINTENANCE');
-            expect(row.lifecycleState).to.not.equal('QUARANTINED');
+            expect((await device()).lifecycleState, 'after B').to.equal(afterB);
+            expect((await device()).tags, 'tags after B').to.equal(null);
+            await call('post', `/xenon/api/devices/pixel-a/${action}`, asA, bodyOf(action)).expect(
+              200,
+            );
+            const after = await device();
+            if (afterA) expect(after.lifecycleState, 'after A').to.equal(afterA);
+            else expect(after.lifecycleState, 'after A').to.not.equal(afterB);
+            if (action === 'tags') {
+              expect(after.tags).to.contain('x');
+              await db.device.update({ where: { id: after.id }, data: { tags: null } });
+            }
           },
         }),
       ),
@@ -923,6 +946,17 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         expect(await screen('pixel-a', asA)).to.equal('open');
         expect(await screen('pixel-b', asA)).to.equal('404');
         expect(await screen('pixel-b', asB)).to.equal('open');
+      });
+
+      it('opens the caller’s own device when both organisations have the udid', async () => {
+        const opened = (node: FakeNode) =>
+          node.commands.filter(
+            (c) => c.command_type === 'stream.open' && c.device_udid === 'shared',
+          ).length;
+        const [beforeA, beforeB] = [opened(nodeA), opened(nodeB)];
+        expect(await screen('shared', asB)).to.equal('open');
+        await until('Node B asked to stream', async () => opened(nodeB) > beforeB);
+        expect(opened(nodeA), "A's Node was asked to stream for B").to.equal(beforeA);
       });
     });
 
