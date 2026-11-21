@@ -7,6 +7,11 @@ import { safeEqual } from '../auth/secrets';
 import { hashCredential } from '../node-gateway/NodeGateway';
 import type { AllocatedSession, LeasedSessionService } from '../session/LeasedSessionService';
 import type { Principal } from '../auth/principal';
+import {
+  SESSION_OWNED_BY_ANOTHER,
+  mayActOnSession,
+  type SessionCreator,
+} from '../auth/sessionOwnership';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
 
 const log = createLogger('AutomationService');
@@ -50,6 +55,8 @@ interface AutomationSession {
   leaseSession: AllocatedSession;
   /** Organisation of the principal that created it; only that organisation can use it. */
   orgId: string;
+  /** Who created it: the actor `LeasedSessionService.create` recorded on its session request. */
+  creator: SessionCreator;
   tunnel: Tunnel;
   lastRenewedAt: number;
 }
@@ -230,6 +237,7 @@ export class AutomationService {
       appiumId,
       leaseSession: outcome,
       orgId,
+      creator: { createdByType: principal.actor.type, createdById: principal.actor.id },
       tunnel,
       lastRenewedAt: Date.now(),
     });
@@ -245,7 +253,11 @@ export class AutomationService {
     return reply;
   }
 
-  /** Any command on an existing session. DELETE /session/:id ends it. */
+  /**
+   * Any command on an existing session. DELETE /session/:id ends it. Another organisation's
+   * session answers 404; someone else's of the same organisation 403, unless the caller's role may
+   * act on others' sessions (`auth/sessionOwnership.ts`).
+   */
   async command(
     principal: Principal,
     method: 'GET' | 'POST' | 'DELETE',
@@ -257,6 +269,11 @@ export class AutomationService {
     // Another organisation's session answers exactly like an unknown one.
     if (!session || session.orgId !== principal.orgId) {
       return webdriverError(404, 'invalid session id', `No active session ${appiumId}`);
+    }
+    // Bound to its creator (org admins and platform admins excepted), checked before the lease is
+    // renewed so a refused command never keeps someone else's device leased.
+    if (!mayActOnSession(principal, session.creator)) {
+      return webdriverError(403, 'unknown error', SESSION_OWNED_BY_ANOTHER);
     }
     // Every command keeps the device's lease alive; at most one renewal every 30 s.
     if (Date.now() - session.lastRenewedAt > 30_000) {

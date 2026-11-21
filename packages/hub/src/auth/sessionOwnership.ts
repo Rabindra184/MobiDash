@@ -1,0 +1,42 @@
+import type { Principal, Role } from './principal';
+
+/** Who created a session, as stored in `session_requests.created_by_type / created_by_id`. */
+export interface SessionCreator {
+  createdByType: string | null;
+  createdById: string | null;
+}
+
+/**
+ * Roles that may act on (control, renew, end, send WebDriver commands to) a session someone else
+ * of their organisation created. An allow-list: any role not named here, including one added later,
+ * acts only on its own sessions. Platform admins and the bootstrap principal are always allowed.
+ */
+export const ROLES_ACTING_ON_OTHERS_SESSIONS: readonly Role[] = ['org_admin', 'platform_admin'];
+
+/** The refusal message when a session belongs to someone else of the caller's organisation. */
+export const SESSION_OWNED_BY_ANOTHER = 'session belongs to another user';
+
+/** True when `p` may act on sessions of its organisation that it did not create. */
+export function actsOnOthersSessions(p: Principal): boolean {
+  return (
+    p.platformAdmin ||
+    p.actor.type === 'bootstrap' ||
+    ROLES_ACTING_ON_OTHERS_SESSIONS.includes(p.role)
+  );
+}
+
+/**
+ * Whether `p` may act on a session of its organisation created by `creator`. The caller has already
+ * checked the organisation (another organisation's session answers 404) and the permission. A
+ * session with no recorded creator belongs to nobody, so only roles that act on others' sessions
+ * may act on it.
+ */
+export function mayActOnSession(p: Principal, creator: SessionCreator | null | undefined): boolean {
+  if (actsOnOthersSessions(p)) return true;
+  return (
+    !!creator &&
+    creator.createdById !== null &&
+    creator.createdByType === p.actor.type &&
+    creator.createdById === p.actor.id
+  );
+}

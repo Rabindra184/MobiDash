@@ -304,6 +304,93 @@ class Viewer {
       });
     });
 
+    describe('Session ownership (security gap 15)', () => {
+      const OWNED = { error: 'session belongs to another user' };
+
+      it("refuses engineer B renewing or ending engineer A's v1 session", async () => {
+        const id = await session(key(as.engineerA));
+        try {
+          // Watching stays open to the organisation.
+          await request(server).get(`/xenon/api/v1/sessions/${id}`).set(as.viewer).expect(200);
+          await request(server).get(`/xenon/api/v1/sessions/${id}`).set(as.engineerB).expect(200);
+          const renew = await request(server)
+            .post(`/xenon/api/v1/sessions/${id}/renew`)
+            .set(as.engineerB)
+            .send({})
+            .expect(403);
+          expect(renew.body).to.deep.equal(OWNED);
+          const del = await request(server)
+            .delete(`/xenon/api/v1/sessions/${id}`)
+            .set(as.engineerB)
+            .expect(403);
+          expect(del.body).to.deep.equal(OWNED);
+          const still = await request(server)
+            .get(`/xenon/api/v1/sessions/${id}`)
+            .set(as.engineerA)
+            .expect(200);
+          expect(still.body.status).to.equal('ALLOCATED');
+          // Unknown and other-organisation sessions answer 404 before ownership is considered.
+          await request(server)
+            .post('/xenon/api/v1/sessions/not-a-session/renew')
+            .set(as.engineerB)
+            .send({})
+            .expect(404);
+          await request(server).delete(`/xenon/api/v1/sessions/${id}`).set(as.otherOrg).expect(404);
+
+          await request(server)
+            .post(`/xenon/api/v1/sessions/${id}/renew`)
+            .set(as.engineerA)
+            .send({})
+            .expect(200);
+          await request(server)
+            .post(`/xenon/api/v1/sessions/${id}/renew`)
+            .set(as.admin)
+            .send({})
+            .expect(200);
+          await request(server)
+            .post(`/xenon/api/v1/sessions/${id}/renew`)
+            .set(asBootstrap)
+            .send({})
+            .expect(200);
+          await request(server).delete(`/xenon/api/v1/sessions/${id}`).set(as.admin).expect(204);
+        } finally {
+          await end(id);
+        }
+      });
+
+      it("refuses engineer B sending commands to engineer A's WebDriver session", async () => {
+        const created = await request(server)
+          .post('/wd/hub/session')
+          .set(as.engineerA)
+          .send({
+            capabilities: {
+              alwaysMatch: { platformName: 'Android', 'appium:udid': 'pixel-2' },
+              firstMatch: [{}],
+            },
+          })
+          .expect(200);
+        const id = created.body.value.sessionId;
+        try {
+          const cmd = await request(server)
+            .get(`/wd/hub/session/${id}/source`)
+            .set(as.engineerB)
+            .expect(403);
+          expect(cmd.body.value.message).to.equal(OWNED.error);
+          const del = await request(server)
+            .delete(`/wd/hub/session/${id}`)
+            .set(as.engineerB)
+            .expect(403);
+          expect(del.body.value.message).to.equal(OWNED.error);
+          // The session is still A's and alive.
+          await request(server).get(`/wd/hub/session/${id}/source`).set(as.engineerA).expect(200);
+          await request(server).get(`/wd/hub/session/${id}/source`).set(as.admin).expect(200);
+          await request(server).get(`/wd/hub/session/${id}/source`).set(asBootstrap).expect(200);
+        } finally {
+          await request(server).delete(`/wd/hub/session/${id}`).set(as.admin).expect(200);
+        }
+      });
+    });
+
     describe('Streams', () => {
       it("never opens another organisation's device", async () => {
         expect(await watch(key(as.otherOrg)).opened.catch((e) => e.message)).to.equal('404');

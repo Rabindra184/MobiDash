@@ -30,6 +30,8 @@ function fakeSessions() {
         return allocated;
       },
       get: async (id: string, orgId: string) => (id === 's1' && orgId === MINE ? allocated : null),
+      creatorOf: async (id: string, orgId: string) =>
+        id === 's1' && orgId === MINE ? { createdByType: 'user', createdById: 'u1' } : null,
       renew: async (id: string, orgId: string) =>
         id === 's1' && orgId === MINE ? '2026-11-21T12:00:00.000Z' : null,
       end: async (id: string, orgId: string) => id === 's1' && orgId === MINE,

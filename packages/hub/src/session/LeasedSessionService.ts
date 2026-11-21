@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import { createLogger } from '@xenon/core';
+import type { SessionCreator } from '../auth/sessionOwnership';
 import type { AcquireResult, LeaseService } from '../lease/LeaseService';
 import { LeaseNotHeldError } from '../lease/LeaseService';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
@@ -170,6 +171,17 @@ export class LeasedSessionService {
       };
     }
     return { status: request.state, sessionId, reason: request.failureReason };
+  }
+
+  /**
+   * Who created the session request (`created_by_type / created_by_id`), or null when the id is
+   * unknown or belongs to another organisation than `orgId`.
+   */
+  async creatorOf(sessionId: string, orgId: string): Promise<SessionCreator | null> {
+    const request = await this.queue.get(sessionId, orgId);
+    return request
+      ? { createdByType: request.createdByType, createdById: request.createdById }
+      : null;
   }
 
   /**

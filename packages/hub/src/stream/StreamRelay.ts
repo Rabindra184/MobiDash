@@ -7,6 +7,7 @@ import type { NodeGateway } from '../node-gateway/NodeGateway';
 import { safeEqual } from '../auth/secrets';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
 import { extractCredential, type Credential } from '../auth/credentials';
+import { actsOnOthersSessions, mayActOnSession } from '../auth/sessionOwnership';
 import { originAllowed } from '../auth/origin';
 import { can, type Principal } from '../auth/principal';
 import { hashCredential } from '../node-gateway/NodeGateway';
@@ -380,9 +381,8 @@ export class StreamRelay {
 
   /**
    * Control needs `devices:control`, the session's lease on this device in the viewer's
-   * organisation and, for an engineer, being the one who created the session. Org admins and
-   * platform admins (the bootstrap principal included) may control any session of their
-   * organisation.
+   * organisation and, unless the role may act on others' sessions (`auth/sessionOwnership.ts`:
+   * org admins, platform admins, the bootstrap principal), being the one who created it.
    */
   private async controlTokenFor(
     stream: Stream,
@@ -396,17 +396,12 @@ export class StreamRelay {
       id: session,
     });
     if (!held || held.device.id !== stream.deviceId) return null;
-    if (principal.role === 'engineer' && !principal.platformAdmin) {
+    if (!actsOnOthersSessions(principal)) {
       const request = await this.db.sessionRequest.findFirst({
         where: { id: session, organizationId: principal.orgId },
         select: { createdByType: true, createdById: true },
       });
-      if (
-        request?.createdById !== principal.actor.id ||
-        request?.createdByType !== principal.actor.type
-      ) {
-        return null;
-      }
+      if (!mayActOnSession(principal, request)) return null;
     }
     return held.lease.fencingToken.toString();
   }
