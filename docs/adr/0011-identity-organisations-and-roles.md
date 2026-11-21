@@ -32,7 +32,9 @@ XEN-060–063).
   route and again inside services where ownership matters. Sessions are bound to their creator
   (amended during the build): stream control, `/wd/hub` commands and v1 session renew/end refuse a
   caller who did not create the session (403) unless its role is on an allow-list (`org_admin`;
-  platform admins and the bootstrap key always), one rule in `auth/sessionOwnership.ts`.
+  platform admins and the bootstrap key too) and the caller holds `devices:maintain` within its
+  scopes, so a narrowed admin key acts on its own sessions only; one rule in
+  `auth/sessionOwnership.ts`.
   Keys may narrow a role, never widen it; a grant (invite, role change, service account, key) can
   never exceed the grantor's own permissions, and acting on a target (member, service account,
   someone else's key) is refused when the target holds more than the caller. Reservations and

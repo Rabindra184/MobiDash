@@ -9,17 +9,18 @@ Every request resolves to a **principal** (organisation, actor, role, scopes) th
 credential wins over the ambient session cookie, in this order, on every surface (REST, `/wd/hub`,
 stream viewers, Socket.io):
 
-| Credential       | Where                                                                                                                                                                                                                                                           |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Socket.io        | `auth: { key }` in the handshake, ahead of the upgrade request's own headers and cookie                                                                                                                                                                         |
-| API key (header) | `X-Xenon-API-Key: <key>`, then `Authorization: Bearer <key>`                                                                                                                                                                                                    |
-| API key (basic)  | the basic-auth password, username ignored (`http://xenon:<key>@hub/wd/hub`)                                                                                                                                                                                     |
-| API key (query)  | `?apiKey=<key>`, only on `GET`/`HEAD` of the media paths a browser loads without headers: `/xenon/api/v1/devices/:udid/screen` (WebSocket), `/xenon/api/control/:udid/stream`, `/xenon/api/dashboard/session/:id/video` (security gap 2). Ignored anywhere else |
-| Session cookie   | `xenon_session` (browsers, after `POST /xenon/api/v1/auth/login`); sent to every path (`Path=/`). Used only when the request carries none of the above                                                                                                          |
-| Node channels    | see `node-protocol.md`                                                                                                                                                                                                                                          |
+| Credential       | Where                                                                                                                                                                                                                                                    |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Socket.io        | `auth: { key }` in the handshake, ahead of the upgrade request's own headers and cookie                                                                                                                                                                  |
+| API key (header) | `X-Xenon-API-Key: <key>`, then `Authorization: Bearer <key>`                                                                                                                                                                                             |
+| API key (basic)  | the basic-auth password, username ignored (`http://xenon:<key>@hub/wd/hub`)                                                                                                                                                                              |
+| API key (query)  | `?apiKey=<key>`, only on `GET` of the media paths a browser loads without headers: `/xenon/api/v1/devices/:udid/screen` (WebSocket), `/xenon/api/control/:udid/stream`, `/xenon/api/dashboard/session/:id/video` (security gap 2). Ignored anywhere else |
+| Session cookie   | `xenon_session` (browsers, after `POST /xenon/api/v1/auth/login`); sent to every path (`Path=/`). Used only when the request carries none of the above                                                                                                   |
+| Node channels    | see `node-protocol.md`                                                                                                                                                                                                                                   |
 
 When an explicit credential is present the cookie is not consulted: a key that fails is `401`, never
-the cookie's user. A cookie that fails, with no explicit credential, is `401` (never the open dev
+the cookie's user. So is one present but malformed: an empty `X-Xenon-API-Key`, `Bearer a b`, Basic
+with no password or no colon, or any other `Authorization` scheme. A cookie that fails, with no explicit credential, is `401` (never the open dev
 mode below).
 
 Keys are `xk_<prefix>_<secret>` and belong to one organisation. `XENON_API_KEY`, when set, is the
@@ -138,13 +139,14 @@ The current outcome (same shapes, plus `CANCELLED`, `ENDED`, `EXPIRED`). `404` i
 `200 { sessionId, expiresAt }`, or `409` when the lease is no longer held. `404` unknown or another
 organisation's; `403 { error: "session belongs to another user" }` when someone else of the
 organisation created it and the caller is not an org admin or platform admin (the bootstrap key
-included).
+included) holding `devices:maintain` in its scopes; a narrowed admin key acts on its own sessions
+only.
 
 ### `DELETE /:sessionId[?result=failed&reason=...]`
 
 Cancels a queued request or ends an allocated session, recording `result` in history. `204`, or
 `404` when there was nothing to end. Bound to the creator like renew (`403` for someone else's
-session unless org admin or platform admin). `GET` stays open to the whole organisation.
+session unless org admin or platform admin with `devices:maintain` in scope). `GET` stays open to the whole organisation.
 
 ## v1 devices — `/xenon/api/v1/devices` (Built)
 
@@ -171,7 +173,8 @@ session unless org admin or platform admin). `GET` stays open to the whole organ
 ### Live screen — WebSocket `/xenon/api/v1/devices/:udid/screen[?session=…]`
 
 - Authenticated by a key header or `?apiKey=`, else the cookie (with an allowed `Origin`). Needs
-  `streams:view`. Input needs `devices:control` and, unless org admin or platform admin, being the
+  `streams:view`. Input needs `devices:control` and, unless org admin or platform admin with `devices:maintain`
+  in scope, being the
   creator of `session`.
 - Refused at upgrade: `401` bad credential, `403` no `streams:view` or bad `Origin`, `404` unknown
   device or another organisation's, `409` Node offline, `503` credentials cannot be checked.
@@ -226,7 +229,7 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
 - `GET|POST|DELETE /session/:id/...` — forwarded to Appium unchanged; every command renews the
   lease. Unknown, ended or another organisation's session: `404 { value: { error: "invalid session id" } }`.
   Someone else's session of the organisation: `403 { value: { error: "unknown error", message:
-"session belongs to another user" } }` unless the caller is an org admin or platform admin (the
+"session belongs to another user" } }` unless the caller is an org admin or platform admin with `devices:maintain` in scope (the
   bootstrap key included); a refused command does not renew the lease. `DELETE /session/:id` ends
   the session and frees the device.
 - Request bodies up to 64 MB.
