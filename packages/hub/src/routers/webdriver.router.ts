@@ -3,7 +3,7 @@ import express, { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
-import { csrfGuard, type CsrfTokenSource } from '../auth/middleware';
+import { csrfGuard, describeFailedRequest, type CsrfTokenSource } from '../auth/middleware';
 import { can } from '../auth/principal';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
 import { webdriverError } from '../automation/AutomationService';
@@ -51,7 +51,8 @@ export function makeWebDriverRouter(
         next();
       })
       .catch((err: Error) => {
-        log.error(`Authentication unavailable: ${err?.message ?? 'unknown error'}`);
+        const where = describeFailedRequest(req, res);
+        log.error(`Authentication unavailable for ${where}: ${err?.message ?? 'unknown error'}`);
         send(res, webdriverError(503, 'unknown error', 'Authentication unavailable'));
       });
   });

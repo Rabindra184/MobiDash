@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@xenon/core';
 import type { PrincipalResolver } from './PrincipalResolver';
@@ -13,6 +14,25 @@ declare global {
       principal?: Principal;
     }
   }
+}
+
+/** A path segment kept as it is in logs: a word, maybe ending in one digit (`v1`). */
+const ROUTE_WORD = /^[a-z][a-z_-]{0,31}\d?$/i;
+
+/**
+ * For a log line about a failed request: its method, its path with every id-like segment masked
+ * (`/xenon/api/v1/devices/:id/screen`) and a short random request id, which is also sent back in
+ * `X-Xenon-Request-Id` so a client's report can be matched with the log. Never the query string
+ * (it may carry `?apiKey=`) and never a credential.
+ */
+export function describeFailedRequest(req: Request, res: Response): string {
+  const id = randomBytes(4).toString('hex');
+  if (!res.headersSent) res.setHeader('X-Xenon-Request-Id', id);
+  const path = `${req.baseUrl ?? ''}${req.path ?? ''}`
+    .split('/')
+    .map((seg) => (seg === '' || ROUTE_WORD.test(seg) ? seg : ':id'))
+    .join('/');
+  return `${req.method} ${path || '/'} [${id}]`;
 }
 
 /**
@@ -36,7 +56,8 @@ export function requireAuth(
       })
       .catch((err: Error) => {
         // The message only: a verifier error must never echo the credential back into logs.
-        log.error(`Authentication unavailable: ${err?.message ?? 'unknown error'}`);
+        const where = describeFailedRequest(req, res);
+        log.error(`Authentication unavailable for ${where}: ${err?.message ?? 'unknown error'}`);
         res.status(503).json({ error: 'Authentication unavailable' });
       });
   };
@@ -105,7 +126,8 @@ export function csrfGuard(
         next();
       })
       .catch((err: Error) => {
-        log.error(`CSRF check unavailable: ${err?.message ?? 'unknown error'}`);
+        const where = describeFailedRequest(req, res);
+        log.error(`CSRF check unavailable for ${where}: ${err?.message ?? 'unknown error'}`);
         refuse(res, 503, 'Authentication unavailable');
       });
   };

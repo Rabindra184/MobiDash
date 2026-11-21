@@ -10,7 +10,7 @@ const EXEMPT: RegExp[] = [
   /^\/v1(\/|$)/,
   /^\/reservation(\/|$)/,
   // Device management (device-mgmt.router.ts); the legacy device list and detail stay restricted.
-  /^\/devices\/[^/]+\/(block|unblock|quarantine|unquarantine|maintenance|tags)\/?$/,
+  /^\/devices\/[^/]+\/(block|unblock|quarantine|unquarantine|tags)\/?$/,
 ];
 
 const legacyAccess = requirePermission('legacy:access');
