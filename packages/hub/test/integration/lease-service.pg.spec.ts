@@ -119,6 +119,35 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     ).to.equal(null);
   });
 
+  it('reserve waits for a briefly locked device instead of calling it busy', async () => {
+    const id = await addDevice('locked');
+    // Another transaction (e.g. a Node reconcile) holds the device row for a moment.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const holder = db.$transaction(async (tx: any) => {
+      await tx.$queryRawUnsafe(`SELECT id FROM "Device" WHERE id = $1 FOR UPDATE`, id);
+      locked();
+      await held;
+    });
+    await isLocked;
+    const reserving = leases.reserve({
+      udid: 'locked',
+      reservedBy: 'alice',
+      ttlMs: 60_000,
+      organizationId: ORG,
+    });
+    await sleep(200);
+    release();
+    await holder;
+    const reserved = await reserving;
+    expect(reserved, 'a momentarily locked device must not be reported as busy').to.not.equal(
+      null,
+    );
+    expect(await stateOf(id)).to.equal(DeviceState.RESERVED);
+  });
+
   it('release frees the device, is safe to repeat and rejects a wrong token', async () => {
     const id = await addDevice('d1');
     const { lease } = (await leases.acquire({

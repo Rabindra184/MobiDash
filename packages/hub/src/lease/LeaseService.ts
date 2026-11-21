@@ -239,7 +239,9 @@ export class LeaseService {
               AND NOT EXISTS (SELECT 1 FROM device_leases l
                                WHERE l.device_id = d.id AND l.state = 'ACTIVE')
             LIMIT 1
-              FOR UPDATE OF d SKIP LOCKED`,
+              FOR UPDATE OF d`,
+          // Wait for the row rather than SKIP LOCKED: this names one device, so skipping it while
+          // a reconcile briefly holds the row would report a free device as busy.
           request.udid,
           DeviceState.AVAILABLE,
           request.organizationId,
