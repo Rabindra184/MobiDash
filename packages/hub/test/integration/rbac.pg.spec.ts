@@ -82,7 +82,11 @@ class Viewer {
     const as: Record<'viewer' | 'engineerA' | 'engineerB' | 'admin' | 'otherOrg', any> = {} as any;
 
     /** A service account with `role` in `orgId`, and a fresh key for it. */
-    async function mint(role: string, orgId = ORG): Promise<{ key: string; id: string }> {
+    async function mint(
+      role: string,
+      orgId = ORG,
+      scopes: any = 'all',
+    ): Promise<{ key: string; id: string }> {
       const account = await db.serviceAccount.create({
         data: { organizationId: orgId, name: `${role} account`, role, createdBy: 'test' },
       });
@@ -90,7 +94,7 @@ class Viewer {
         orgId,
         owner: { type: 'service_account', id: account.id },
         name: `${role} key`,
-        scopes: 'all',
+        scopes,
       });
       return { key, id: record.id };
     }
@@ -467,6 +471,104 @@ class Viewer {
         expect(closed, 'socket still open').to.not.equal(null);
         expect(closed!.code).to.equal(4401);
         expect(Date.now() - revokedAt).to.be.below(LEASE_CHECK_TTL_MS + 1_000);
+      });
+    });
+
+    describe("a narrowed org-admin key loses the right to act on others' sessions", () => {
+      const NARROW = ['sessions:create', 'devices:read', 'streams:view', 'devices:control'];
+      const OWNED = 'session belongs to another user';
+
+      it("v1 renew and DELETE: 403 on a colleague's session, allowed on its own", async () => {
+        const narrow = header((await mint('org_admin', ORG, NARROW)).key);
+        const theirs = await session(key(as.engineerA));
+        try {
+          for (const call of [
+            request(server).post(`/xenon/api/v1/sessions/${theirs}/renew`).set(narrow).send({}),
+            request(server).delete(`/xenon/api/v1/sessions/${theirs}`).set(narrow),
+          ]) {
+            const res = await call.expect(403);
+            expect(res.body).to.deep.equal({ error: OWNED });
+          }
+          // The full org-admin key still acts on others.
+          await request(server)
+            .post(`/xenon/api/v1/sessions/${theirs}/renew`)
+            .set(as.admin)
+            .send({})
+            .expect(200);
+        } finally {
+          await end(theirs);
+        }
+        const own = await session(key(narrow));
+        await request(server)
+          .post(`/xenon/api/v1/sessions/${own}/renew`)
+          .set(narrow)
+          .send({})
+          .expect(200);
+        await request(server).delete(`/xenon/api/v1/sessions/${own}`).set(narrow).expect(204);
+      });
+
+      it("/wd/hub: 403 on a colleague's session, allowed on its own", async () => {
+        const narrow = header((await mint('org_admin', ORG, NARROW)).key);
+        const caps = {
+          capabilities: {
+            alwaysMatch: { platformName: 'Android', 'appium:udid': 'pixel-2' },
+            firstMatch: [{}],
+          },
+        };
+        const theirs = (
+          await request(server).post('/wd/hub/session').set(as.engineerA).send(caps).expect(200)
+        ).body.value.sessionId;
+        try {
+          const res = await request(server)
+            .get(`/wd/hub/session/${theirs}/source`)
+            .set(narrow)
+            .expect(403);
+          expect(res.body.value.message).to.equal(OWNED);
+          await request(server).get(`/wd/hub/session/${theirs}/source`).set(as.admin).expect(200);
+        } finally {
+          await request(server).delete(`/wd/hub/session/${theirs}`).set(as.admin).expect(200);
+        }
+        const own = (
+          await request(server).post('/wd/hub/session').set(narrow).send(caps).expect(200)
+        ).body.value.sessionId;
+        await request(server).get(`/wd/hub/session/${own}/source`).set(narrow).expect(200);
+        await request(server).delete(`/wd/hub/session/${own}`).set(narrow).expect(200);
+      });
+
+      it("stream input: read-only on a colleague's session, control on its own", async () => {
+        const narrow = await mint('org_admin', ORG, NARROW);
+        const theirs = await session(key(as.engineerA));
+        try {
+          const v = watch(narrow.key, theirs);
+          await v.opened;
+          const media = await stream();
+          await v.until(() => v.messages.some((m) => m.type === 'meta'));
+          const before = media.inputs.length;
+          v.touch(0, 1, 1);
+          await v.until(() => v.messages.some((m) => m.type === 'error'));
+          expect(v.messages.find((m) => m.type === 'error').message).to.match(/Read-only/);
+          await sleep(100);
+          expect(media.inputs).to.have.length(before);
+        } finally {
+          await end(theirs);
+        }
+        for (const v of viewers.splice(0)) v.socket.terminate();
+        for (let i = 0; i < 100 && node.streams.size > 0; i++) await sleep(20);
+        const own = await session(narrow.key);
+        try {
+          const v = watch(narrow.key, own);
+          await v.opened;
+          const media = await stream();
+          await v.until(() => v.messages.some((m) => m.type === 'meta'));
+          const before = media.inputs.length;
+          v.touch(0, 2, 2);
+          for (let i = 0; i < 100 && media.inputs.length <= before; i++) await sleep(20);
+          expect(media.inputs.slice(before).map((i) => i.event)).to.deep.equal([
+            { kind: 'touch', action: 'down', x: 2, y: 2 },
+          ]);
+        } finally {
+          await end(own);
+        }
       });
     });
   },
