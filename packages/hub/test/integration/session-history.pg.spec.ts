@@ -10,6 +10,11 @@ import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+
+const ORG = DEFAULT_ORG_ID;
+/** Who creates the sessions in this suite. */
+const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -58,7 +63,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   });
 
   it('records a running session with its device and build, and closes it on end', async () => {
-    const created = await sessions.create({
+    const created = await sessions.create(ME, {
       platformName: 'Android',
       'xenon:build': 'nightly-42',
       'xenon:name': 'login flow',
@@ -80,37 +85,37 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       'nightly-42',
     );
 
-    await sessions.end(created.sessionId);
+    await sessions.end(created.sessionId, ORG);
     const ended = await db.session.findUnique({ where: { id: created.sessionId } });
     expect(ended.status).to.equal('success');
     expect(ended.endTime).to.be.instanceOf(Date);
   });
 
   it('records a failed run with its reason, and never rewrites a closed row', async () => {
-    const created = await sessions.create({ platformName: 'Android' });
-    await sessions.end(created.sessionId, 'assertion failed on checkout', 'failed');
-    await sessions.end(created.sessionId, 'late duplicate', 'success');
+    const created = await sessions.create(ME, { platformName: 'Android' });
+    await sessions.end(created.sessionId, ORG, 'assertion failed on checkout', 'failed');
+    await sessions.end(created.sessionId, ORG, 'late duplicate', 'success');
     const row = await db.session.findUnique({ where: { id: created.sessionId } });
     expect(row).to.include({ status: 'failed', failureReason: 'assertion failed on checkout' });
     expect(row.buildId).to.equal(null);
   });
 
   it('records nothing for a request that never got a device', async () => {
-    const queued = await sessions.create({ platformName: 'iOS' });
+    const queued = await sessions.create(ME, { platformName: 'iOS' });
     expect(queued.status).to.equal('QUEUED');
-    await sessions.end(queued.sessionId);
+    await sessions.end(queued.sessionId, ORG);
     grant = async () => {
       throw new Error('refused');
     };
-    const refused = await sessions.create({ platformName: 'Android' });
+    const refused = await sessions.create(ME, { platformName: 'Android' });
     expect(refused.status).to.equal('FAILED');
     expect(await db.session.count()).to.equal(0);
   });
 
   it('marks a session failed when its lease runs out', async () => {
-    const created = await sessions.create({ platformName: 'Android' }, { ttlMs: 150 });
+    const created = await sessions.create(ME, { platformName: 'Android' }, { ttlMs: 150 });
     await sleep(350);
-    expect((await sessions.get(created.sessionId))!.status).to.equal('EXPIRED');
+    expect((await sessions.get(created.sessionId, ORG))!.status).to.equal('EXPIRED');
     const row = await db.session.findUnique({ where: { id: created.sessionId } });
     expect(row).to.include({ status: 'failed', failureReason: 'lease expired' });
   });

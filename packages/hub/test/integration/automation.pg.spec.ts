@@ -18,6 +18,7 @@ import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
+import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
@@ -155,6 +156,32 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         'DELETE /session/appium-1',
       ]);
       await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(404);
+    });
+
+    it("answers another organisation's session as unknown", async () => {
+      await start();
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(200);
+      const sessionId = created.body.value.sessionId;
+      const outsider = {
+        ...BOOTSTRAP_PRINCIPAL,
+        orgId: 'org_other',
+        actor: { type: 'user' as const, id: 'eve' },
+      };
+      const reply = await automation.command(outsider, 'DELETE', sessionId, '');
+      expect(reply.status).to.equal(404);
+      expect(JSON.parse(reply.body).value.error).to.equal('invalid session id');
+      // Untouched: the session still runs for its own organisation.
+      expect(await stateOf('pixel')).to.equal(DeviceState.LEASED);
+      expect(node.tunnelRequests.map((r) => `${r.method} ${r.path}`)).to.deep.equal([
+        'POST /session',
+      ]);
+      await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(200);
+      const request = await db.sessionRequest.findFirst();
+      expect(request).to.include({ organizationId: 'org_default', createdByType: 'bootstrap' });
     });
 
     it('requires the API key, as a header or as basic auth', async () => {

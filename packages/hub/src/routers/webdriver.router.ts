@@ -2,6 +2,8 @@ import { createLogger } from '@xenon/core';
 import express, { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
+// Brings in the `req.principal` augmentation when this file is compiled on its own.
+import type {} from '../auth/middleware';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
 import { webdriverError } from '../automation/AutomationService';
 
@@ -44,7 +46,7 @@ export function makeWebDriverRouter(
 
   router.post('/session', async (req, res) => {
     try {
-      send(res, await automation.newSession(req.body));
+      send(res, await automation.newSession(req.principal!, req.body));
     } catch (err: any) {
       send(res, webdriverError(500, 'session not created', err.message));
     }
@@ -58,7 +60,10 @@ export function makeWebDriverRouter(
     const [, id, rest = ''] = /^\/session\/([^/]+)(\/.*)?$/.exec(req.path)!;
     try {
       const body = method === 'POST' ? JSON.stringify(req.body ?? {}) : undefined;
-      send(res, await automation.command(method, decodeURIComponent(id), rest, body));
+      send(
+        res,
+        await automation.command(req.principal!, method, decodeURIComponent(id), rest, body),
+      );
     } catch (err: any) {
       send(res, webdriverError(500, 'unknown error', err.message));
     }

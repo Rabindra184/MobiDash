@@ -12,6 +12,9 @@ import { DeviceState } from '@xenon/core';
 import { LeaseNotHeldError, LeaseService } from '../../src/lease/LeaseService';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+
+const ORG = DEFAULT_ORG_ID;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -57,12 +60,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it('grants a lease, marks the device LEASED and refuses a second owner', async () => {
     const id = await addDevice('d1');
-    const first = await leases.acquire({ owner: owner('s1'), ttlMs: 60_000 });
+    const first = await leases.acquire({ organizationId: ORG, owner: owner('s1'), ttlMs: 60_000 });
     expect(first!.device.udid).to.equal('d1');
     expect(first!.lease.state).to.equal('ACTIVE');
     expect(typeof first!.lease.fencingToken).to.equal('bigint');
     expect(await stateOf(id)).to.equal(DeviceState.LEASED);
-    expect(await leases.acquire({ owner: owner('s2'), ttlMs: 60_000 })).to.equal(null);
+    expect(
+      await leases.acquire({ organizationId: ORG, owner: owner('s2'), ttlMs: 60_000 }),
+    ).to.equal(null);
     expect(await leases.isCurrent(id, first!.lease.fencingToken)).to.equal(true);
   });
 
@@ -70,7 +75,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     for (let i = 0; i < 10; i++) await addDevice(`d${i}`);
     const results = await Promise.all(
       Array.from({ length: 50 }, (_, i) =>
-        leases.acquire({ owner: owner(`s${i}`), ttlMs: 60_000 }),
+        leases.acquire({ organizationId: ORG, owner: owner(`s${i}`), ttlMs: 60_000 }),
       ),
     );
     const granted = results.filter((r) => r !== null);
@@ -83,9 +88,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   it('prefers the least recently leased device', async () => {
     await addDevice('a');
     await addDevice('b');
-    const first = await leases.acquire({ owner: owner('s1'), ttlMs: 60_000 });
+    const first = await leases.acquire({ organizationId: ORG, owner: owner('s1'), ttlMs: 60_000 });
     await leases.release(first!.lease.id, first!.lease.fencingToken);
-    const second = await leases.acquire({ owner: owner('s2'), ttlMs: 60_000 });
+    const second = await leases.acquire({ organizationId: ORG, owner: owner('s2'), ttlMs: 60_000 });
     expect(first!.device.udid).to.equal('a');
     expect(second!.device.udid).to.equal('b');
   });
@@ -94,7 +99,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await addDevice('ios-1', { platform: 'ios', sdk: '17.4', tags: '["smoke","tablet"]' });
     await addDevice('and-1', { platform: 'android', sdk: '14', tags: 'not json' });
     const request = (extra: object) =>
-      leases.acquire({ owner: owner('s'), ttlMs: 60_000, ...extra });
+      leases.acquire({ organizationId: ORG, owner: owner('s'), ttlMs: 60_000, ...extra });
 
     expect(await request({ platform: 'iOS', versionPrefix: '18' })).to.equal(null);
     expect(await request({ tags: ['smoke', 'phone'] })).to.equal(null);
@@ -109,12 +114,18 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await addDevice('q', { lifecycleState: DeviceState.QUARANTINED });
     await addDevice('m', { lifecycleState: DeviceState.MAINTENANCE });
     await addDevice('x', { lifecycleState: DeviceState.DISCONNECTED });
-    expect(await leases.acquire({ owner: owner('s'), ttlMs: 60_000 })).to.equal(null);
+    expect(
+      await leases.acquire({ organizationId: ORG, owner: owner('s'), ttlMs: 60_000 }),
+    ).to.equal(null);
   });
 
   it('release frees the device, is safe to repeat and rejects a wrong token', async () => {
     const id = await addDevice('d1');
-    const { lease } = (await leases.acquire({ owner: owner('s1'), ttlMs: 60_000 }))!;
+    const { lease } = (await leases.acquire({
+      organizationId: ORG,
+      owner: owner('s1'),
+      ttlMs: 60_000,
+    }))!;
     let error: unknown;
     await leases.release(lease.id, lease.fencingToken + 1n).catch((e) => (error = e));
     expect(error).to.be.instanceOf(LeaseNotHeldError);
@@ -128,18 +139,27 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it('renew extends a held lease', async () => {
     await addDevice('d1');
-    const { lease } = (await leases.acquire({ owner: owner('s1'), ttlMs: 2_000 }))!;
+    const { lease } = (await leases.acquire({
+      organizationId: ORG,
+      owner: owner('s1'),
+      ttlMs: 2_000,
+    }))!;
     const renewed = await leases.renew(lease.id, lease.fencingToken, 60_000);
     expect(renewed.expiresAt.getTime()).to.be.greaterThan(lease.expiresAt.getTime() + 30_000);
   });
 
   it('an expired owner cannot renew, release or pass the fencing check', async () => {
     const id = await addDevice('d1');
-    const stale = (await leases.acquire({ owner: owner('old'), ttlMs: 150 }))!.lease;
+    const stale = (await leases.acquire({ organizationId: ORG, owner: owner('old'), ttlMs: 150 }))!
+      .lease;
     await sleep(400);
 
     // No sweep has run: acquiring expires the overdue lease itself.
-    const fresh = (await leases.acquire({ owner: owner('new'), ttlMs: 60_000 }))!.lease;
+    const fresh = (await leases.acquire({
+      organizationId: ORG,
+      owner: owner('new'),
+      ttlMs: 60_000,
+    }))!.lease;
     expect(fresh.fencingToken > stale.fencingToken).to.equal(true);
     expect(await leases.isCurrent(id, stale.fencingToken)).to.equal(false);
     expect(await leases.isCurrent(id, fresh.fencingToken)).to.equal(true);
@@ -157,8 +177,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   it('expireDue ends overdue leases and frees their devices', async () => {
     const a = await addDevice('a');
     const b = await addDevice('b');
-    await leases.acquire({ owner: owner('short'), ttlMs: 150, udid: 'a' });
-    await leases.acquire({ owner: owner('long'), ttlMs: 60_000, udid: 'b' });
+    await leases.acquire({ organizationId: ORG, owner: owner('short'), ttlMs: 150, udid: 'a' });
+    await leases.acquire({ organizationId: ORG, owner: owner('long'), ttlMs: 60_000, udid: 'b' });
     await sleep(400);
     expect(await leases.expireDue()).to.equal(1);
     expect(await leases.expireDue()).to.equal(0);
@@ -170,7 +190,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it('leaves a device that was unplugged during its lease in DISCONNECTED', async () => {
     const id = await addDevice('d1');
-    const { lease } = (await leases.acquire({ owner: owner('s1'), ttlMs: 60_000 }))!;
+    const { lease } = (await leases.acquire({
+      organizationId: ORG,
+      owner: owner('s1'),
+      ttlMs: 60_000,
+    }))!;
     await db.device.update({ where: { id }, data: { lifecycleState: DeviceState.DISCONNECTED } });
     await leases.release(lease.id, lease.fencingToken);
     expect(await stateOf(id)).to.equal(DeviceState.DISCONNECTED);
@@ -178,7 +202,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it('the database itself refuses a second active lease for one device', async () => {
     const id = await addDevice('d1');
-    await leases.acquire({ owner: owner('s1'), ttlMs: 60_000 });
+    await leases.acquire({ organizationId: ORG, owner: owner('s1'), ttlMs: 60_000 });
     let error: any;
     await db.deviceLease
       .create({

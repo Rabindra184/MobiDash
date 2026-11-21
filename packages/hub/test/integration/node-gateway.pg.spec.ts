@@ -15,6 +15,11 @@ import type { AllocatedSession } from '../../src/session/LeasedSessionService';
 import { FakeNode, HubRefused } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+
+const ORG = DEFAULT_ORG_ID;
+/** Who creates the sessions in this suite. */
+const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
 
 const ENROLLMENT_TOKEN = 'test-enrollment-token';
 
@@ -204,7 +209,12 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       expect((await db.node.findUnique({ where: { id: node.nodeId } })).status).to.equal('OFFLINE');
       expect(gateway.isConnected(other.nodeId!)).to.equal(true);
       expect(
-        await leases.acquire({ owner: { type: 'session', id: 's' }, ttlMs: 60_000, udid: 'a' }),
+        await leases.acquire({
+          organizationId: ORG,
+          owner: { type: 'session', id: 's' },
+          ttlMs: 60_000,
+          udid: 'a',
+        }),
       ).to.equal(null);
     });
 
@@ -227,7 +237,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
 
     it('a leased device stays owned across a Node reconnect', async () => {
       const node = await enrolled('mac-1', ['a']);
-      const session = (await sessions.create({ platformName: 'Android' })) as AllocatedSession;
+      const session = (await sessions.create(ME, { platformName: 'Android' })) as AllocatedSession;
       expect(session.status).to.equal('ALLOCATED');
 
       const down = once(gateway, 'node:down');
@@ -241,7 +251,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       expect(await leases.isCurrent(session.device.id, BigInt(session.fencingToken))).to.equal(
         true,
       );
-      expect((await sessions.create({ platformName: 'Android' })).status).to.equal('QUEUED');
+      expect((await sessions.create(ME, { platformName: 'Android' })).status).to.equal('QUEUED');
     });
   });
 
@@ -307,7 +317,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       const linux = await enrolled('linux-1', ['pixel']);
       await db.device.updateMany({ where: { udid: 'iphone' }, data: { platform: 'ios' } });
 
-      const session = (await sessions.create({ platformName: 'iOS' })) as AllocatedSession;
+      const session = (await sessions.create(ME, { platformName: 'iOS' })) as AllocatedSession;
       expect(session.status).to.equal('ALLOCATED');
       expect(session.device).to.include({ udid: 'iphone', nodeId: mac.nodeId });
       expect(linux.commands).to.have.length(0);
@@ -323,7 +333,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
 
     it('queues when nothing matches', async () => {
       await enrolled('mac-1', ['pixel']);
-      expect((await sessions.create({ platformName: 'iOS' })).status).to.equal('QUEUED');
+      expect((await sessions.create(ME, { platformName: 'iOS' })).status).to.equal('QUEUED');
     });
 
     it('releases the lease when the Node refuses or never answers', async () => {
@@ -333,7 +343,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
         ['silent', 'not_acknowledged'],
       ] as const) {
         node.behaviour = behaviour;
-        const outcome = await sessions.create({ platformName: 'Android' });
+        const outcome = await sessions.create(ME, { platformName: 'Android' });
         expect(outcome).to.include({ status: 'FAILED', reason });
         expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
       }
@@ -341,7 +351,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
 
       // The device is usable again, and the new grant fences out the abandoned ones.
       node.behaviour = 'ok';
-      const next = (await sessions.create({ platformName: 'Android' })) as AllocatedSession;
+      const next = (await sessions.create(ME, { platformName: 'Android' })) as AllocatedSession;
       expect(next.status).to.equal('ALLOCATED');
       expect(node.newestToken.get('a')).to.equal(BigInt(next.fencingToken));
     });
@@ -349,28 +359,29 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
     it('renew extends the session and end frees the device and tells the Node', async () => {
       const node = await enrolled('mac-1', ['a']);
       const session = (await sessions.create(
+        ME,
         { platformName: 'Android' },
         { ttlMs: 2_000 },
       )) as AllocatedSession;
-      const renewed = await sessions.renew(session.sessionId, 60_000);
+      const renewed = await sessions.renew(session.sessionId, ORG, 60_000);
       expect(Date.parse(renewed!)).to.be.greaterThan(Date.parse(session.expiresAt) + 30_000);
 
-      expect(await sessions.end(session.sessionId)).to.equal(true);
+      expect(await sessions.end(session.sessionId, ORG)).to.equal(true);
       expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
       expect(node.commands.map((c) => c.command_type)).to.deep.equal(['lease.grant', 'lease.end']);
       expect(node.commands[1].fencing_token).to.equal(session.fencingToken);
 
-      expect(await sessions.end(session.sessionId)).to.equal(false);
-      expect(await sessions.renew(session.sessionId)).to.equal(null);
+      expect(await sessions.end(session.sessionId, ORG)).to.equal(false);
+      expect(await sessions.renew(session.sessionId, ORG)).to.equal(null);
     });
 
     it('ending a session still frees the device when its Node is gone', async () => {
       const node = await enrolled('mac-1', ['a']);
-      const session = (await sessions.create({ platformName: 'Android' })) as AllocatedSession;
+      const session = (await sessions.create(ME, { platformName: 'Android' })) as AllocatedSession;
       const down = once(gateway, 'node:down');
       await node.crash();
       await down;
-      expect(await sessions.end(session.sessionId)).to.equal(true);
+      expect(await sessions.end(session.sessionId, ORG)).to.equal(true);
       expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(0);
       // Unplugged, so not available until the Node reports it again.
       expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);

@@ -6,6 +6,7 @@ import { LeaseNotHeldError } from '../lease/LeaseService';
 import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import type { DeviceAdminService } from '../device/DeviceAdminService';
+import type { Principal } from '../auth/principal';
 import type { SessionQueue, SessionRequest } from './SessionQueue';
 import type { SessionHistory, SessionResult } from './SessionHistory';
 
@@ -104,36 +105,44 @@ export class LeasedSessionService {
   }
 
   /**
-   * Ask for a device. Returns ALLOCATED when one was free and no earlier request was waiting
-   * for it; otherwise QUEUED, unless `waitMs` gave it time to be served.
+   * Ask for a device of the principal's organisation. Returns ALLOCATED when one was free and
+   * no earlier request was waiting for it; otherwise QUEUED, unless `waitMs` gave it time to be
+   * served.
    */
   async create(
+    principal: Pick<Principal, 'orgId' | 'actor'>,
     capabilities: Record<string, unknown>,
     options: CreateSessionOptions = {},
   ): Promise<SessionOutcome> {
     const sessionId = randomUUID();
+    const orgId = principal.orgId;
     await this.queue.enqueue({
       id: sessionId,
+      organizationId: orgId,
+      createdBy: principal.actor,
       capabilities,
       leaseTtlMs: options.ttlMs ?? this.defaultTtlMs,
       queueTimeoutMs: options.queueTimeoutMs ?? this.defaultQueueTimeoutMs,
       priority: options.priority,
     });
     await this.dispatch();
-    let outcome = (await this.get(sessionId))!;
+    let outcome = (await this.get(sessionId, orgId))!;
     if (outcome.status === 'QUEUED' && options.waitMs && options.waitMs > 0) {
-      outcome = await this.waitUntilServed(sessionId, options.waitMs);
+      outcome = await this.waitUntilServed(sessionId, orgId, options.waitMs);
     }
     return outcome;
   }
 
-  /** Current state of a session request, or null when the id is unknown. */
-  async get(sessionId: string): Promise<SessionOutcome | null> {
-    const request = await this.queue.get(sessionId);
+  /**
+   * Current state of a session request, or null when the id is unknown or the request belongs
+   * to another organisation than `orgId`.
+   */
+  async get(sessionId: string, orgId: string): Promise<SessionOutcome | null> {
+    const request = await this.queue.get(sessionId, orgId);
     if (!request) return null;
 
     if (request.state === 'ALLOCATED') {
-      const held = await this.leases.findActiveByOwner({ type: 'session', id: sessionId });
+      const held = await this.leases.findActiveByOwner(orgId, { type: 'session', id: sessionId });
       if (held) return toAllocated(sessionId, held);
       if (await this.queue.finish(sessionId, ['ALLOCATED'], 'EXPIRED', 'lease expired')) {
         await this.history?.ended(sessionId, 'failed', 'lease expired');
@@ -151,9 +160,12 @@ export class LeasedSessionService {
     return { status: request.state, sessionId, reason: request.failureReason };
   }
 
-  /** Extend the session's lease. Returns the new expiry, or null when it is no longer held. */
-  async renew(sessionId: string, ttlMs?: number): Promise<string | null> {
-    const held = await this.leases.findActiveByOwner({ type: 'session', id: sessionId });
+  /**
+   * Extend the session's lease. Returns the new expiry, or null when it is no longer held or
+   * belongs to another organisation than `orgId`.
+   */
+  async renew(sessionId: string, orgId: string, ttlMs?: number): Promise<string | null> {
+    const held = await this.leases.findActiveByOwner(orgId, { type: 'session', id: sessionId });
     if (!held) return null;
     try {
       const lease = await this.leases.renew(
@@ -170,18 +182,20 @@ export class LeasedSessionService {
 
   /**
    * End a session: cancel it if it is still waiting, otherwise free its device. Returns false
-   * when there was nothing to end.
+   * when there was nothing to end, including a session of another organisation than `orgId`.
    */
   async end(
     sessionId: string,
+    orgId: string,
     reason = 'session_ended',
     result: SessionResult = 'success',
   ): Promise<boolean> {
+    if (!(await this.queue.get(sessionId, orgId))) return false;
     if (await this.queue.finish(sessionId, ['QUEUED'], 'CANCELLED', reason)) {
       this.settled.emit(sessionId);
       return true;
     }
-    const held = await this.leases.findActiveByOwner({ type: 'session', id: sessionId });
+    const held = await this.leases.findActiveByOwner(orgId, { type: 'session', id: sessionId });
     if (!held) return false;
     const { lease, device } = held;
     if (device.nodeId) {
@@ -245,9 +259,9 @@ export class LeasedSessionService {
   private async dispatchPass(): Promise<void> {
     for (const id of await this.queue.timeOutOverdue()) this.settled.emit(id);
 
-    for (const id of await this.queue.requeueAbandoned(this.abandonedClaimMs)) {
+    for (const { id, organizationId } of await this.queue.requeueAbandoned(this.abandonedClaimMs)) {
       // The dead process may have leased a device without recording it; give it back.
-      const held = await this.leases.findActiveByOwner({ type: 'session', id });
+      const held = await this.leases.findActiveByOwner(organizationId, { type: 'session', id });
       if (held) await this.leases.release(held.lease.id, held.lease.fencingToken, 'abandoned');
       log.warn(`Session ${id}: abandoned claim returned to the queue`);
     }
@@ -266,6 +280,8 @@ export class LeasedSessionService {
     const tags = capabilities['xenon:tags'];
     const acquired = await this.leases.acquire({
       owner: { type: 'session', id: request.id },
+      // Only devices of the organisation that made the request.
+      organizationId: request.organizationId,
       ttlMs: request.leaseTtlMs,
       platform: asString(capabilities['platformName']),
       versionPrefix: asString(capabilities['appium:platformVersion']),
@@ -315,16 +331,20 @@ export class LeasedSessionService {
 
     await this.queue.markAllocated(request.id, lease.id);
     await this.deviceAdmin?.recordGrantSuccess(device.id);
-    await this.history?.started(request.id, capabilities, acquired);
+    await this.history?.started(request.id, capabilities, acquired, request.organizationId);
     log.info(`Session ${request.id} allocated device ${device.udid} (token ${lease.fencingToken})`);
     this.settled.emit(request.id);
   }
 
   /** Wait for a queued request to leave the queue, without holding anything in memory. */
-  private async waitUntilServed(sessionId: string, waitMs: number): Promise<SessionOutcome> {
+  private async waitUntilServed(
+    sessionId: string,
+    orgId: string,
+    waitMs: number,
+  ): Promise<SessionOutcome> {
     const until = Date.now() + waitMs;
     for (;;) {
-      const outcome = (await this.get(sessionId))!;
+      const outcome = (await this.get(sessionId, orgId))!;
       const remaining = until - Date.now();
       if (outcome.status !== 'QUEUED' || remaining <= 0) return outcome;
       // Woken at once when this process settles the request; the timeout covers a request

@@ -6,6 +6,7 @@ import type { NodeGateway } from '../node-gateway/NodeGateway';
 import { safeEqual } from '../auth/secrets';
 import { hashCredential } from '../node-gateway/NodeGateway';
 import type { AllocatedSession, LeasedSessionService } from '../session/LeasedSessionService';
+import type { Principal } from '../auth/principal';
 
 const log = createLogger('AutomationService');
 
@@ -46,6 +47,8 @@ interface AutomationSession {
   appiumId: string;
   /** The v1 session that holds the device's lease. */
   leaseSession: AllocatedSession;
+  /** Organisation of the principal that created it; only that organisation can use it. */
+  orgId: string;
   tunnel: Tunnel;
   lastRenewedAt: number;
 }
@@ -149,10 +152,11 @@ export class AutomationService {
   }
 
   /** POST /session */
-  async newSession(body: any): Promise<WebDriverReply> {
+  async newSession(principal: Principal, body: any): Promise<WebDriverReply> {
+    const orgId = principal.orgId;
     const requested = mergeCapabilities(body);
     const queueTimeoutMs = Number(requested['xenon:queueTimeoutMs']) || this.queueTimeoutMs;
-    const outcome = await this.sessions.create(requested, {
+    const outcome = await this.sessions.create(principal, requested, {
       ttlMs: this.leaseTtlMs,
       queueTimeoutMs,
       waitMs: queueTimeoutMs,
@@ -162,7 +166,8 @@ export class AutomationService {
         outcome.status === 'QUEUED'
           ? `no matching device became free within ${queueTimeoutMs} ms`
           : `${outcome.status.toLowerCase()}: ${'reason' in outcome ? outcome.reason : ''}`;
-      if (outcome.status === 'QUEUED') await this.sessions.end(outcome.sessionId, 'no_device');
+      if (outcome.status === 'QUEUED')
+        await this.sessions.end(outcome.sessionId, orgId, 'no_device');
       return webdriverError(
         500,
         'session not created',
@@ -186,7 +191,7 @@ export class AutomationService {
       );
     } catch (err) {
       this.closeTunnel(tunnel, (err as Error).message);
-      await this.sessions.end(outcome.sessionId, 'appium_start_failed', 'failed');
+      await this.sessions.end(outcome.sessionId, orgId, 'appium_start_failed', 'failed');
       return webdriverError(
         500,
         'session not created',
@@ -207,7 +212,7 @@ export class AutomationService {
     if (!appiumId) {
       this.closeTunnel(tunnel, 'appium refused the session');
       await this.stopOnNode(outcome, tunnel);
-      await this.sessions.end(outcome.sessionId, 'appium_session_failed', 'failed');
+      await this.sessions.end(outcome.sessionId, orgId, 'appium_session_failed', 'failed');
       return reply.status >= 400
         ? reply
         : webdriverError(500, 'session not created', 'Appium returned no session id');
@@ -215,6 +220,7 @@ export class AutomationService {
     this.active.set(appiumId, {
       appiumId,
       leaseSession: outcome,
+      orgId,
       tunnel,
       lastRenewedAt: Date.now(),
     });
@@ -232,17 +238,25 @@ export class AutomationService {
 
   /** Any command on an existing session. DELETE /session/:id ends it. */
   async command(
+    principal: Principal,
     method: 'GET' | 'POST' | 'DELETE',
     appiumId: string,
     rest: string,
     body?: string,
   ): Promise<WebDriverReply> {
     const session = this.active.get(appiumId);
-    if (!session) return webdriverError(404, 'invalid session id', `No active session ${appiumId}`);
+    // Another organisation's session answers exactly like an unknown one.
+    if (!session || session.orgId !== principal.orgId) {
+      return webdriverError(404, 'invalid session id', `No active session ${appiumId}`);
+    }
     // Every command keeps the device's lease alive; at most one renewal every 30 s.
     if (Date.now() - session.lastRenewedAt > 30_000) {
       session.lastRenewedAt = Date.now();
-      const renewed = await this.sessions.renew(session.leaseSession.sessionId, this.leaseTtlMs);
+      const renewed = await this.sessions.renew(
+        session.leaseSession.sessionId,
+        session.orgId,
+        this.leaseTtlMs,
+      );
       if (!renewed) {
         await this.finish(session, 'lease lost', 'failed');
         return webdriverError(
@@ -268,7 +282,9 @@ export class AutomationService {
     if (!this.active.delete(session.appiumId)) return;
     this.closeTunnel(session.tunnel, reason);
     await this.stopOnNode(session.leaseSession, session.tunnel);
-    await this.sessions.end(session.leaseSession.sessionId, reason, result).catch(() => undefined);
+    await this.sessions
+      .end(session.leaseSession.sessionId, session.orgId, reason, result)
+      .catch(() => undefined);
     log.info(`Automation session ${session.appiumId} ended (${reason})`);
   }
 
@@ -287,7 +303,9 @@ export class AutomationService {
   /** End sessions whose lease ran out because the client went quiet or disappeared. */
   private async sweep(): Promise<void> {
     for (const session of [...this.active.values()]) {
-      const state = await this.sessions.get(session.leaseSession.sessionId).catch(() => null);
+      const state = await this.sessions
+        .get(session.leaseSession.sessionId, session.orgId)
+        .catch(() => null);
       if (state && state.status !== 'ALLOCATED')
         await this.finish(session, 'lease expired', 'failed');
     }

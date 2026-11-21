@@ -1,4 +1,6 @@
 import { Router } from 'express';
+// Brings in the `req.principal` augmentation when this file is compiled on its own.
+import type {} from '../auth/middleware';
 import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
 
 const MAX_WAIT_MS = 120_000;
@@ -32,7 +34,7 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
     try {
       const body = req.body ?? {};
       const waitMs = optionalNumber(body.waitMs);
-      const outcome = await sessions.create(body.capabilities ?? {}, {
+      const outcome = await sessions.create(req.principal!, body.capabilities ?? {}, {
         ttlMs: optionalNumber(body.ttlMs),
         queueTimeoutMs: optionalNumber(body.queueTimeoutMs),
         priority: optionalNumber(body.priority),
@@ -46,7 +48,8 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
 
   router.get('/:sessionId', async (req, res) => {
     try {
-      const outcome = await sessions.get(req.params.sessionId);
+      // Another organisation's session answers 404, like an unknown one.
+      const outcome = await sessions.get(req.params.sessionId, req.principal!.orgId);
       if (!outcome) return res.status(404).json({ error: 'unknown session' });
       res.json(outcome);
     } catch (err: any) {
@@ -56,7 +59,15 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
 
   router.post('/:sessionId/renew', async (req, res) => {
     try {
-      const expiresAt = await sessions.renew(req.params.sessionId, optionalNumber(req.body?.ttlMs));
+      const orgId = req.principal!.orgId;
+      if (!(await sessions.get(req.params.sessionId, orgId))) {
+        return res.status(404).json({ error: 'unknown session' });
+      }
+      const expiresAt = await sessions.renew(
+        req.params.sessionId,
+        orgId,
+        optionalNumber(req.body?.ttlMs),
+      );
       if (!expiresAt) return res.status(409).json({ error: 'lease is no longer held' });
       res.json({ sessionId: req.params.sessionId, expiresAt });
     } catch (err: any) {
@@ -69,7 +80,7 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
       // ?result=failed&reason=... lets a test runner record its outcome in session history.
       const result = req.query.result === 'failed' ? 'failed' : 'success';
       const reason = typeof req.query.reason === 'string' ? req.query.reason : 'ended_by_client';
-      const ended = await sessions.end(req.params.sessionId, reason, result);
+      const ended = await sessions.end(req.params.sessionId, req.principal!.orgId, reason, result);
       res.status(ended ? 204 : 404).end();
     } catch (err: any) {
       res.status(500).json({ error: err.message });

@@ -1,5 +1,6 @@
 // packages/hub/src/reservation/ReservationManager.ts
 import { createLogger } from '@xenon/core';
+import { DEFAULT_ORG_ID } from '../auth/principal';
 import type { AcquireResult, LeaseService } from '../lease/LeaseService';
 
 const log = createLogger('ReservationManager');
@@ -12,6 +13,9 @@ const DURATION_OPTIONS: Record<string, number> = {
 };
 
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000; // 1 minute
+
+/** Reservations are made in the default organisation until callers pass their own. */
+const ORG = DEFAULT_ORG_ID;
 
 export interface Reservation {
   udid: string;
@@ -73,7 +77,7 @@ export class ReservationManager {
   ): Promise<Reservation> {
     const ttlMs = this.parseDuration(duration);
 
-    const [existing] = await this.leases.listActive('RESERVATION', udid);
+    const [existing] = await this.leases.listActive(ORG, 'RESERVATION', udid);
     if (existing) {
       if (existing.lease.ownerId !== reservedBy) throw alreadyReserved(udid, existing);
       const lease = await this.leases.renew(existing.lease.id, existing.lease.fencingToken, ttlMs);
@@ -84,13 +88,19 @@ export class ReservationManager {
       return toReservation({ lease, device: existing.device });
     }
 
-    const reserved = await this.leases.reserve({ udid, reservedBy, ttlMs, note: reason });
+    const reserved = await this.leases.reserve({
+      organizationId: ORG,
+      udid,
+      reservedBy,
+      ttlMs,
+      note: reason,
+    });
     if (reserved) return toReservation(reserved);
 
     // Not reservable: say why.
     const device = await this.prisma.device.findFirst({ where: { udid } });
     if (!device) throw new Error(`Device not found: ${udid}`);
-    const [winner] = await this.leases.listActive('RESERVATION', udid);
+    const [winner] = await this.leases.listActive(ORG, 'RESERVATION', udid);
     if (winner) throw alreadyReserved(udid, winner);
     throw new Error(
       `Device ${udid} is busy (${String(device.lifecycleState).toLowerCase()}). Cannot reserve.`,
@@ -98,7 +108,7 @@ export class ReservationManager {
   }
 
   async release(udid: string): Promise<void> {
-    const [existing] = await this.leases.listActive('RESERVATION', udid);
+    const [existing] = await this.leases.listActive(ORG, 'RESERVATION', udid);
     if (!existing) {
       const device = await this.prisma.device.findFirst({ where: { udid } });
       if (!device) throw new Error(`Device not found: ${udid}`);
@@ -112,7 +122,7 @@ export class ReservationManager {
   }
 
   async listReservations(): Promise<Reservation[]> {
-    return (await this.leases.listActive('RESERVATION')).map(toReservation);
+    return (await this.leases.listActive(ORG, 'RESERVATION')).map(toReservation);
   }
 
   /** End every lease past its TTL. Returns how many ended. */

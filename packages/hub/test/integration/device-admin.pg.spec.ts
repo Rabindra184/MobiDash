@@ -21,6 +21,11 @@ import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+
+const ORG = DEFAULT_ORG_ID;
+/** Who creates the sessions in this suite. */
+const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
 
 const ANDROID = { platformName: 'Android' };
 const NODE = { id: 'node-1', name: 'mac-1' };
@@ -45,7 +50,12 @@ const reported = (udid: string) => ({
     const device = (udid: string) => db.device.findFirst({ where: { udid } });
     const stateOf = async (udid: string): Promise<string> => (await device(udid)).lifecycleState;
     const lease = (udid: string) =>
-      leases.acquire({ owner: { type: 'session', id: `s-${udid}` }, ttlMs: 60_000, udid });
+      leases.acquire({
+        organizationId: ORG,
+        owner: { type: 'session', id: `s-${udid}` },
+        ttlMs: 60_000,
+        udid,
+      });
 
     async function error(promise: Promise<unknown>): Promise<any> {
       return promise.then(
@@ -117,7 +127,12 @@ const reported = (udid: string) => ({
         expect(leased).to.be.instanceOf(DeviceStateConflictError);
         expect(leased.message).to.equal('Device a is leased; cannot enter maintenance');
 
-        await leases.reserve({ udid: 'b', reservedBy: 'alice', ttlMs: 60_000 });
+        await leases.reserve({
+          organizationId: ORG,
+          udid: 'b',
+          reservedBy: 'alice',
+          ttlMs: 60_000,
+        });
         expect(await error(admin.enterMaintenance('b'))).to.be.instanceOf(DeviceStateConflictError);
         expect(await error(admin.enterMaintenance('zzz'))).to.be.instanceOf(DeviceNotFoundError);
         expect(await error(admin.exitMaintenance('a'))).to.be.instanceOf(DeviceStateConflictError);
@@ -166,7 +181,7 @@ const reported = (udid: string) => ({
       it('quarantines a device after three grants in a row fail on the device', async () => {
         await admin.enterMaintenance('b'); // leave only the faulty device in the pool
         const sessions = sessionsWhereNode(() => 'failed');
-        const waiting = await sessions.create(ANDROID);
+        const waiting = await sessions.create(ME, ANDROID);
         expect((await device('a')).grantFailures).to.equal(1);
         await sessions.dispatch();
         expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
@@ -179,7 +194,7 @@ const reported = (udid: string) => ({
 
         // With the faulty device out of the pool the request simply waits for another one.
         await sessions.dispatch();
-        expect((await sessions.get(waiting.sessionId))!.status).to.equal('QUEUED');
+        expect((await sessions.get(waiting.sessionId, ORG))!.status).to.equal('QUEUED');
         expect(
           (await db.sessionRequest.findUnique({ where: { id: waiting.sessionId } })).attempts,
         ).to.equal(3);
@@ -190,13 +205,13 @@ const reported = (udid: string) => ({
         // Device "a" is tried first (same age, lower udid) and always fails; "b" works.
         const sessions = sessionsWhereNode(() => (++calls <= 3 ? 'failed' : 'ok'));
         await db.device.updateMany({ where: { udid: 'b' }, data: { lastLeasedAt: new Date() } });
-        const request = await sessions.create({ ...ANDROID, 'appium:udid': 'a' });
+        const request = await sessions.create(ME, { ...ANDROID, 'appium:udid': 'a' });
         await sessions.dispatch();
         await sessions.dispatch();
         expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
-        expect((await sessions.get(request.sessionId))!.status).to.equal('QUEUED');
+        expect((await sessions.get(request.sessionId, ORG))!.status).to.equal('QUEUED');
 
-        const other = await sessions.create(ANDROID);
+        const other = await sessions.create(ME, ANDROID);
         expect(other.status).to.equal('ALLOCATED');
         expect((other as any).device.udid).to.equal('b');
       });
@@ -204,7 +219,7 @@ const reported = (udid: string) => ({
       it('does not blame the device when its Node is unreachable or silent', async () => {
         for (const code of ['not_acknowledged', 'timeout', 'node_offline', 'rejected'] as const) {
           const sessions = sessionsWhereNode(() => code);
-          await sessions.create({ ...ANDROID, 'appium:udid': 'a' });
+          await sessions.create(ME, { ...ANDROID, 'appium:udid': 'a' });
           await sessions.dispatch();
           await sessions.dispatch();
           await sessions.dispatch();
@@ -215,11 +230,11 @@ const reported = (udid: string) => ({
       it('a successful grant clears earlier failures', async () => {
         let calls = 0;
         const sessions = sessionsWhereNode(() => (++calls <= 2 ? 'failed' : 'ok'));
-        const request = await sessions.create({ ...ANDROID, 'appium:udid': 'a' });
+        const request = await sessions.create(ME, { ...ANDROID, 'appium:udid': 'a' });
         await sessions.dispatch();
         expect((await device('a')).grantFailures).to.equal(2);
         await sessions.dispatch();
-        expect((await sessions.get(request.sessionId))!.status).to.equal('ALLOCATED');
+        expect((await sessions.get(request.sessionId, ORG))!.status).to.equal('ALLOCATED');
         expect(await device('a')).to.include({ lifecycleState: 'LEASED', grantFailures: 0 });
       });
     });

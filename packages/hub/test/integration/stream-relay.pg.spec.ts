@@ -18,6 +18,11 @@ import { FakeNode } from '../support/FakeNode';
 import type { FakeStream } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+
+const ORG = DEFAULT_ORG_ID;
+/** Who creates the sessions in this suite. */
+const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
 
 const API_KEY = 'stream-key';
 const CONFIG = 0x01;
@@ -190,7 +195,7 @@ class Viewer {
   });
 
   it('forwards input from the lease holder with its fencing token, and stops when it ends', async () => {
-    const lease = await sessions.create({ platformName: 'Android', 'appium:udid': 'pixel' });
+    const lease = await sessions.create(ME, { platformName: 'Android', 'appium:udid': 'pixel' });
     expect(lease.status).to.equal('ALLOCATED');
     const token = (lease as any).fencingToken;
 
@@ -217,7 +222,7 @@ class Viewer {
     other.touch(0, 1, 1);
     await other.until(() => other.messages.some((m) => m.type === 'error'));
 
-    await sessions.end(lease.sessionId);
+    await sessions.end(lease.sessionId, ORG);
     await sleep(400); // past the relay's lease re-check interval
     controller.touch(0, 5, 5);
     await controller.until(() => controller.messages.some((m) => m.type === 'error'));

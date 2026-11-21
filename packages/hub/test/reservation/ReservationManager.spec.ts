@@ -43,6 +43,7 @@ describe('ReservationManager', () => {
     leases.reserve.resolves(held('alice', 'debugging'));
     const reservation = await manager.reserve('dev-1', 'alice', '2h', 'debugging');
     expect(leases.reserve.firstCall.args[0]).to.deep.equal({
+      organizationId: 'org_default',
       udid: 'dev-1',
       reservedBy: 'alice',
       ttlMs: 2 * 60 * 60 * 1000,
@@ -114,7 +115,7 @@ describe('ReservationManager', () => {
   it('should list all active reservations', async () => {
     leases.listActive.resolves([held('alice', 'why'), held('bob')]);
     const list = await manager.listReservations();
-    expect(leases.listActive.firstCall.args).to.deep.equal(['RESERVATION']);
+    expect(leases.listActive.firstCall.args).to.deep.equal(['org_default', 'RESERVATION']);
     expect(list.map((r) => [r.reservedBy, r.reservationReason])).to.deep.equal([
       ['alice', 'why'],
       ['bob', null],

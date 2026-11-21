@@ -15,6 +15,11 @@ import type { AllocatedSession } from '../../src/session/LeasedSessionService';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+
+const ORG = DEFAULT_ORG_ID;
+/** Who creates the sessions in this suite. */
+const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
 
 const ANDROID = { platformName: 'Android' };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -85,10 +90,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(reservation.reservedUntil).to.be.closeTo(Date.now() + 3_600_000, 10_000);
     expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
 
-    expect((await sessions.create(ANDROID)).status).to.equal('QUEUED');
-    expect((await sessions.create({ ...ANDROID, 'xenon:reservedBy': 'mallory' })).status).to.equal(
-      'QUEUED',
-    );
+    expect((await sessions.create(ME, ANDROID)).status).to.equal('QUEUED');
+    expect(
+      (await sessions.create(ME, { ...ANDROID, 'xenon:reservedBy': 'mallory' })).status,
+    ).to.equal('QUEUED');
     expect(await reservations.listReservations()).to.have.length(1);
   });
 
@@ -99,28 +104,28 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const mine = { ...ANDROID, 'xenon:reservedBy': 'alice' };
 
     // Their reserved device is preferred over a free one.
-    const first = (await sessions.create(mine)) as AllocatedSession;
+    const first = (await sessions.create(ME, mine)) as AllocatedSession;
     expect(first.device.udid).to.equal('a');
     expect(await stateOf('a')).to.equal(DeviceState.LEASED);
 
-    await sessions.end(first.sessionId);
+    await sessions.end(first.sessionId, ORG);
     expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
 
-    const second = (await sessions.create(mine)) as AllocatedSession;
+    const second = (await sessions.create(ME, mine)) as AllocatedSession;
     expect(second.device.udid).to.equal('a');
     expect(BigInt(second.fencingToken) > BigInt(first.fencingToken)).to.equal(true);
     // A third request of theirs falls through to the general pool.
-    expect(((await sessions.create(mine)) as AllocatedSession).device.udid).to.equal('free');
+    expect(((await sessions.create(ME, mine)) as AllocatedSession).device.udid).to.equal('free');
   });
 
   it('releasing a reservation returns the device to everyone and serves the queue', async () => {
     await addDevice('a');
     await reservations.reserve('a', 'alice', '1h');
-    const waiting = await sessions.create(ANDROID);
+    const waiting = await sessions.create(ME, ANDROID);
     await reservations.release('a');
     expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
     await sessions.dispatch();
-    expect((await sessions.get(waiting.sessionId))!.status).to.equal('ALLOCATED');
+    expect((await sessions.get(waiting.sessionId, ORG))!.status).to.equal('ALLOCATED');
     expect(await reservations.listReservations()).to.have.length(0);
   });
 
@@ -136,7 +141,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   it('a reservation that runs out mid-session does not interrupt the session', async () => {
     const id = await addDevice('a');
     await reservations.reserve('a', 'alice', 200);
-    const session = (await sessions.create({
+    const session = (await sessions.create(ME, {
       ...ANDROID,
       'xenon:reservedBy': 'alice',
     })) as AllocatedSession;
@@ -145,14 +150,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await stateOf('a')).to.equal(DeviceState.LEASED);
     expect(await leases.isCurrent(id, BigInt(session.fencingToken))).to.equal(true);
 
-    await sessions.end(session.sessionId);
+    await sessions.end(session.sessionId, ORG);
     expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
   });
 
   it('refuses a device that is in use, unknown, or reserved by someone else', async () => {
     await addDevice('a');
     await addDevice('b');
-    await sessions.create({ ...ANDROID, 'appium:udid': 'a' });
+    await sessions.create(ME, { ...ANDROID, 'appium:udid': 'a' });
     expect(await failure(reservations.reserve('a', 'alice', '1h'))).to.equal(
       'Device a is busy (leased). Cannot reserve.',
     );
@@ -206,7 +211,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       { udid: 'a', platform: 'android', os_version: '14', ready: true },
     ]);
     expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
-    expect((await sessions.create(ANDROID)).status).to.equal('QUEUED');
+    expect((await sessions.create(ME, ANDROID)).status).to.equal('QUEUED');
   });
 
   it('keeps the REST contract of /xenon/api/reservation', async () => {

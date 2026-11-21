@@ -1,4 +1,5 @@
 import { createLogger } from '@xenon/core';
+import { DEFAULT_ORG_ID } from '../auth/principal';
 import type { AcquireResult } from '../lease/LeaseService';
 
 const log = createLogger('SessionHistory');
@@ -18,16 +19,24 @@ export class SessionHistory {
     sessionId: string,
     capabilities: Record<string, unknown>,
     granted: AcquireResult,
+    /** The organisation of the session request; the row and its build are recorded there. */
+    organizationId: string,
   ): Promise<void> {
     const { device } = granted;
     const buildName =
       typeof capabilities['xenon:build'] === 'string' ? capabilities['xenon:build'] : null;
     const name = typeof capabilities['xenon:name'] === 'string' ? capabilities['xenon:name'] : null;
     await this.record(sessionId, 'start', async () => {
+      // Build ids are per organisation, so one organisation's build name never groups another's
+      // runs. The default organisation keeps the id it had before organisations existed.
+      const buildId =
+        organizationId === DEFAULT_ORG_ID
+          ? `build:${buildName}`
+          : `build:${organizationId}:${buildName}`;
       const build = buildName
         ? await this.db.build.upsert({
-            where: { id: `build:${buildName}` },
-            create: { id: `build:${buildName}`, name: buildName },
+            where: { id: buildId },
+            create: { id: buildId, name: buildName, organizationId },
             update: {},
           })
         : null;
@@ -35,6 +44,7 @@ export class SessionHistory {
         where: { id: sessionId },
         create: {
           id: sessionId,
+          organizationId,
           buildId: build?.id ?? null,
           name,
           status: 'running',

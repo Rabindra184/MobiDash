@@ -6,8 +6,6 @@
  * request to two of them. Nothing here touches leases or Nodes.
  */
 
-import { DEFAULT_ORG_ID } from '../auth/principal';
-
 const NOW = `(now() AT TIME ZONE 'utc')`;
 
 export type SessionRequestState =
@@ -22,6 +20,8 @@ export type SessionRequestState =
 
 export interface SessionRequest {
   id: string;
+  /** The organisation the request was made in; its lease and history row carry it too. */
+  organizationId: string;
   state: SessionRequestState;
   capabilities: Record<string, unknown>;
   priority: number;
@@ -41,15 +41,18 @@ export interface EnqueueRequest {
   queueTimeoutMs: number;
   /** Higher is served first. */
   priority?: number;
+  organizationId: string;
+  /** Who asked, stored as created_by_type / created_by_id. */
+  createdBy?: { type: string; id: string };
 }
 
 interface QueueDb {
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
 }
 
-const COLUMNS = `id, state, capabilities, priority, lease_ttl_ms AS "leaseTtlMs", attempts,
-  failure_reason AS "failureReason", lease_id AS "leaseId", queued_at AS "queuedAt",
-  deadline_at AS "deadlineAt"`;
+const COLUMNS = `id, organization_id AS "organizationId", state, capabilities, priority,
+  lease_ttl_ms AS "leaseTtlMs", attempts, failure_reason AS "failureReason", lease_id AS "leaseId",
+  queued_at AS "queuedAt", deadline_at AS "deadlineAt"`;
 
 export class SessionQueue {
   constructor(private readonly db: QueueDb) {}
@@ -57,25 +60,30 @@ export class SessionQueue {
   async enqueue(request: EnqueueRequest): Promise<SessionRequest> {
     const [row] = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `INSERT INTO session_requests (id, state, capabilities, priority, lease_ttl_ms, queued_at,
-                                     deadline_at, organization_id)
+                                     deadline_at, organization_id, created_by_type,
+                                     created_by_id)
        VALUES ($1, 'QUEUED', $2::jsonb, $3, $4, ${NOW},
-               ${NOW} + ($5::double precision * interval '1 millisecond'), $6)
+               ${NOW} + ($5::double precision * interval '1 millisecond'), $6, $7, $8)
        RETURNING ${COLUMNS}`,
       request.id,
       JSON.stringify(request.capabilities),
       request.priority ?? 0,
       Math.round(request.leaseTtlMs),
       request.queueTimeoutMs,
-      // Until requests carry their caller's organisation (identity task 6).
-      DEFAULT_ORG_ID,
+      request.organizationId,
+      request.createdBy?.type ?? null,
+      request.createdBy?.id ?? null,
     );
     return row;
   }
 
-  async get(id: string): Promise<SessionRequest | null> {
+  /** The request, or null when it is unknown or (with `orgId`) belongs to another organisation. */
+  async get(id: string, orgId?: string): Promise<SessionRequest | null> {
     const rows = await this.db.$queryRawUnsafe<SessionRequest[]>(
-      `SELECT ${COLUMNS} FROM session_requests WHERE id = $1`,
+      `SELECT ${COLUMNS} FROM session_requests
+        WHERE id = $1 AND ($2::text IS NULL OR organization_id = $2)`,
       id,
+      orgId ?? null,
     );
     return rows[0] ?? null;
   }
@@ -95,16 +103,16 @@ export class SessionQueue {
    * Put back requests a Hub process claimed and then abandoned (it crashed mid-allocation).
    * The caller must release any lease those requests' sessions still hold.
    */
-  async requeueAbandoned(olderThanMs: number): Promise<string[]> {
-    const rows = await this.db.$queryRawUnsafe<{ id: string }[]>(
+  async requeueAbandoned(olderThanMs: number): Promise<{ id: string; organizationId: string }[]> {
+    const rows = await this.db.$queryRawUnsafe<{ id: string; organizationId: string }[]>(
       `UPDATE session_requests
           SET state = 'QUEUED', claimed_at = NULL
         WHERE state = 'DISPATCHING'
           AND claimed_at < ${NOW} - ($1::double precision * interval '1 millisecond')
-        RETURNING id`,
+        RETURNING id, organization_id AS "organizationId"`,
       olderThanMs,
     );
-    return rows.map((r) => r.id);
+    return rows;
   }
 
   /**

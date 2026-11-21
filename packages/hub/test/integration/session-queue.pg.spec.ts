@@ -18,6 +18,11 @@ import { SessionQueue } from '../../src/session/SessionQueue';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+
+const ORG = DEFAULT_ORG_ID;
+/** Who creates the sessions in this suite. */
+const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
 
 const ANDROID = { platformName: 'Android' };
 const IOS = { platformName: 'iOS' };
@@ -53,7 +58,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await stored;
   }
 
-  const statusOf = async (id: string) => (await sessions.get(id))!.status;
+  const statusOf = async (id: string) => (await sessions.get(id, ORG))!.status;
 
   before(() => {
     testDb = createTestDb('queue_test');
@@ -88,9 +93,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it('serves waiting requests in arrival order as the device comes free', async () => {
     await report(['a']);
-    const first = (await sessions.create(ANDROID)) as AllocatedSession;
-    const second = (await sessions.create(ANDROID)) as QueuedSession;
-    const third = (await sessions.create(ANDROID)) as QueuedSession;
+    const first = (await sessions.create(ME, ANDROID)) as AllocatedSession;
+    const second = (await sessions.create(ME, ANDROID)) as QueuedSession;
+    const third = (await sessions.create(ME, ANDROID)) as QueuedSession;
     expect([first.status, second.status, third.status]).to.deep.equal([
       'ALLOCATED',
       'QUEUED',
@@ -98,82 +103,82 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     ]);
     expect([second.position, third.position]).to.deep.equal([0, 1]);
 
-    await sessions.end(first.sessionId);
-    const served = (await sessions.get(second.sessionId)) as AllocatedSession;
+    await sessions.end(first.sessionId, ORG);
+    const served = (await sessions.get(second.sessionId, ORG)) as AllocatedSession;
     expect(served.status).to.equal('ALLOCATED');
     expect(BigInt(served.fencingToken) > BigInt(first.fencingToken)).to.equal(true);
-    expect(await sessions.get(third.sessionId)).to.include({ status: 'QUEUED', position: 0 });
+    expect(await sessions.get(third.sessionId, ORG)).to.include({ status: 'QUEUED', position: 0 });
 
-    await sessions.end(second.sessionId);
+    await sessions.end(second.sessionId, ORG);
     expect(await statusOf(third.sessionId)).to.equal('ALLOCATED');
   });
 
   it('serves a higher priority request before earlier ones', async () => {
     await report(['a']);
-    const holder = await sessions.create(ANDROID);
-    const normal = await sessions.create(ANDROID);
-    const urgent = (await sessions.create(ANDROID, { priority: 10 })) as QueuedSession;
+    const holder = await sessions.create(ME, ANDROID);
+    const normal = await sessions.create(ME, ANDROID);
+    const urgent = (await sessions.create(ME, ANDROID, { priority: 10 })) as QueuedSession;
     expect(urgent.position).to.equal(0);
-    await sessions.end(holder.sessionId);
+    await sessions.end(holder.sessionId, ORG);
     expect(await statusOf(urgent.sessionId)).to.equal('ALLOCATED');
     expect(await statusOf(normal.sessionId)).to.equal('QUEUED');
   });
 
   it('a request nothing can serve does not block the ones behind it', async () => {
-    const ios = await sessions.create(IOS);
+    const ios = await sessions.create(ME, IOS);
     expect(ios.status).to.equal('QUEUED');
     await report(['pixel']);
-    const android = await sessions.create(ANDROID);
+    const android = await sessions.create(ME, ANDROID);
     expect(android.status).to.equal('ALLOCATED');
     expect(await statusOf(ios.sessionId)).to.equal('QUEUED');
   });
 
   it('a queued request survives a Hub restart', async () => {
-    const waiting = await sessions.create(ANDROID);
+    const waiting = await sessions.create(ME, ANDROID);
     expect(waiting.status).to.equal('QUEUED');
 
     // Nothing of the first service is reused: only the database carries the request over.
     const afterRestart = newService();
     await report(['a']);
     await afterRestart.dispatch();
-    const served = (await afterRestart.get(waiting.sessionId)) as AllocatedSession;
+    const served = (await afterRestart.get(waiting.sessionId, ORG)) as AllocatedSession;
     expect(served.status).to.equal('ALLOCATED');
     expect(served.device.udid).to.equal('a');
     expect(node.executed[0].params).to.include({ owner_id: waiting.sessionId });
   });
 
   it('times out a request that waited past its deadline', async () => {
-    const waiting = await sessions.create(ANDROID, { queueTimeoutMs: 150 });
+    const waiting = await sessions.create(ME, ANDROID, { queueTimeoutMs: 150 });
     await sleep(350);
     await report(['a']);
     await sessions.dispatch();
-    expect(await sessions.get(waiting.sessionId)).to.include({ status: 'TIMED_OUT' });
+    expect(await sessions.get(waiting.sessionId, ORG)).to.include({ status: 'TIMED_OUT' });
     expect(await db.deviceLease.count()).to.equal(0);
   });
 
   it('a cancelled request is never served', async () => {
-    const waiting = await sessions.create(ANDROID);
-    expect(await sessions.end(waiting.sessionId)).to.equal(true);
+    const waiting = await sessions.create(ME, ANDROID);
+    expect(await sessions.end(waiting.sessionId, ORG)).to.equal(true);
     await report(['a']);
     await sessions.dispatch();
     expect(await statusOf(waiting.sessionId)).to.equal('CANCELLED');
-    expect(await sessions.end(waiting.sessionId)).to.equal(false);
-    expect((await sessions.create(ANDROID)).status).to.equal('ALLOCATED');
+    expect(await sessions.end(waiting.sessionId, ORG)).to.equal(false);
+    expect((await sessions.create(ME, ANDROID)).status).to.equal('ALLOCATED');
   });
 
   it('waitMs holds the call open until the device is free', async () => {
     await report(['a']);
-    const holder = await sessions.create(ANDROID);
+    const holder = await sessions.create(ME, ANDROID);
     const started = Date.now();
-    setTimeout(() => void sessions.end(holder.sessionId), 200);
-    const waited = await sessions.create(ANDROID, { waitMs: 5_000 });
+    setTimeout(() => void sessions.end(holder.sessionId, ORG), 200);
+    const waited = await sessions.create(ME, ANDROID, { waitMs: 5_000 });
     expect(waited.status).to.equal('ALLOCATED');
     expect(Date.now() - started).to.be.within(150, 2_000);
   });
 
   it('waitMs returns QUEUED when nothing came free in time', async () => {
     const started = Date.now();
-    const outcome = await sessions.create(ANDROID, { waitMs: 300 });
+    const outcome = await sessions.create(ME, ANDROID, { waitMs: 300 });
     expect(outcome.status).to.equal('QUEUED');
     expect(Date.now() - started).to.be.within(250, 1_500);
   });
@@ -181,19 +186,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   it('retries a grant the Node refused, and fails after the attempt limit', async () => {
     await report(['a']);
     node.behaviour = 'reject';
-    const retried = await sessions.create(ANDROID);
+    const retried = await sessions.create(ME, ANDROID);
     expect(retried.status).to.equal('QUEUED');
     expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(0);
     node.behaviour = 'ok';
     await sessions.dispatch();
     expect(await statusOf(retried.sessionId)).to.equal('ALLOCATED');
-    await sessions.end(retried.sessionId);
+    await sessions.end(retried.sessionId, ORG);
 
     node.behaviour = 'reject';
-    const doomed = await sessions.create(ANDROID);
+    const doomed = await sessions.create(ME, ANDROID);
     await sessions.dispatch();
     await sessions.dispatch();
-    expect(await sessions.get(doomed.sessionId)).to.include({
+    expect(await sessions.get(doomed.sessionId, ORG)).to.include({
       status: 'FAILED',
       reason: 'rejected',
     });
@@ -208,6 +213,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const ids = Array.from({ length: 20 }, (_, i) => `req-${String(i).padStart(2, '0')}`);
     for (const id of ids) {
       await queue.enqueue({
+        organizationId: ORG,
         id,
         capabilities: ANDROID,
         leaseTtlMs: 60_000,
@@ -232,6 +238,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await report(['a']);
     const queue = new SessionQueue(db);
     await queue.enqueue({
+      organizationId: ORG,
       id: 'orphan',
       capabilities: ANDROID,
       leaseTtlMs: 60_000,
@@ -240,6 +247,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     // Simulate a Hub that claimed the request, leased the device, then died before recording it.
     await queue.claimNext([]);
     const lost = await new LeaseService(db).acquire({
+      organizationId: ORG,
       owner: { type: 'session', id: 'orphan' },
       ttlMs: 60_000,
     });
@@ -249,7 +257,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const recovering = newService({ abandonedClaimMs: 100 });
     await sleep(250);
     await recovering.dispatch();
-    const served = (await recovering.get('orphan')) as AllocatedSession;
+    const served = (await recovering.get('orphan', ORG)) as AllocatedSession;
     expect(served.status).to.equal('ALLOCATED');
     expect(BigInt(served.fencingToken) > lost!.lease.fencingToken).to.equal(true);
     expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(1);
@@ -257,17 +265,17 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it('reports EXPIRED when the lease ran out, and gives the device to the next request', async () => {
     await report(['a']);
-    const shortLived = await sessions.create(ANDROID, { ttlMs: 150 });
-    const waiting = await sessions.create(ANDROID);
+    const shortLived = await sessions.create(ME, ANDROID, { ttlMs: 150 });
+    const waiting = await sessions.create(ME, ANDROID);
     await sleep(350);
     await sessions.dispatch();
-    expect(await sessions.get(shortLived.sessionId)).to.include({ status: 'EXPIRED' });
+    expect(await sessions.get(shortLived.sessionId, ORG)).to.include({ status: 'EXPIRED' });
     expect(await statusOf(waiting.sessionId)).to.equal('ALLOCATED');
   });
 
   it('once started, serves the queue by itself when a Node reports a device', async () => {
     sessions.start(gateway, 60_000);
-    const waiting = await sessions.create(ANDROID);
+    const waiting = await sessions.create(ME, ANDROID);
     await report(['a']);
     for (let i = 0; i < 40 && (await statusOf(waiting.sessionId)) !== 'ALLOCATED'; i++) {
       await sleep(50);

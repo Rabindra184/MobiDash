@@ -1,5 +1,4 @@
 import { DeviceEvent, DeviceState, canTransition, createLogger, transition } from '@xenon/core';
-import { DEFAULT_ORG_ID } from '../auth/principal';
 
 const log = createLogger('LeaseService');
 
@@ -92,7 +91,8 @@ export interface AcquireRequest {
   udid?: string;
   /** Device must carry every tag. */
   tags?: string[];
-  organizationId?: string;
+  /** Only this organisation's devices are considered; the lease is stamped with it. */
+  organizationId: string;
   /**
    * Reservation owner the caller acts for. Their reserved devices become eligible and are
    * preferred; without it, reserved devices are never granted.
@@ -101,6 +101,8 @@ export interface AcquireRequest {
 }
 
 export interface ReserveRequest {
+  /** The device must belong to this organisation; the reservation is stamped with it. */
+  organizationId: string;
   udid: string;
   /** Who the device is held for. */
   reservedBy: string;
@@ -171,7 +173,7 @@ export class LeaseService {
           AND ($2::text IS NULL OR lower(d.platform) = lower($2))
           AND ($3::text IS NULL OR starts_with(d.sdk, $3))
           AND ($4::text IS NULL OR d.udid = $4)
-          AND ($5::text IS NULL OR d.organization_id = $5)
+          AND d.organization_id = $5
           AND ($6::text IS NULL OR CASE WHEN pg_input_is_valid(d.tags, 'jsonb')
                                         THEN d.tags::jsonb @> $6::jsonb ELSE false END)
           AND NOT EXISTS (SELECT 1 FROM device_leases l
@@ -184,7 +186,7 @@ export class LeaseService {
       request.platform ?? null,
       request.versionPrefix ?? null,
       request.udid ?? null,
-      request.organizationId ?? null,
+      request.organizationId,
       tags,
       OWNERSHIP,
       request.reservedBy ?? null,
@@ -203,8 +205,7 @@ export class LeaseService {
       OWNERSHIP,
       request.owner.type,
       request.owner.id,
-      // Until callers always pass their organisation (identity task 6), leases go to the default.
-      request.organizationId ?? DEFAULT_ORG_ID,
+      request.organizationId,
       request.ttlMs,
     );
     // Updating the device row in the same transaction is what makes a concurrent acquire,
@@ -234,13 +235,14 @@ export class LeaseService {
         const candidates = await tx.$queryRawUnsafe<LeasedDevice[]>(
           `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name
              FROM "Device" d
-            WHERE d.udid = $1 AND d.lifecycle_state = $2
+            WHERE d.udid = $1 AND d.lifecycle_state = $2 AND d.organization_id = $3
               AND NOT EXISTS (SELECT 1 FROM device_leases l
                                WHERE l.device_id = d.id AND l.state = 'ACTIVE')
             LIMIT 1
               FOR UPDATE OF d SKIP LOCKED`,
           request.udid,
           DeviceState.AVAILABLE,
+          request.organizationId,
         );
         const device = candidates[0];
         if (!device) return null;
@@ -255,7 +257,7 @@ export class LeaseService {
           request.reservedBy,
           request.note ?? null,
           request.ttlMs,
-          DEFAULT_ORG_ID,
+          request.organizationId,
         );
         await tx.$queryRawUnsafe(
           `UPDATE "Device" SET lifecycle_state = $2, "updatedAt" = ${NOW} WHERE id = $1`,
@@ -339,16 +341,17 @@ export class LeaseService {
     return rows[0] ?? null;
   }
 
-  /** Every live lease of a kind with its device, soonest to expire first. */
-  async listActive(kind: LeaseKind, udid?: string): Promise<AcquireResult[]> {
+  /** Every live lease of a kind in an organisation, with its device, soonest to expire first. */
+  async listActive(orgId: string, kind: LeaseKind, udid?: string): Promise<AcquireResult[]> {
     const rows = await this.db.$queryRawUnsafe<(Lease & { device: LeasedDevice })[]>(
       `SELECT ${leaseColumns('l.')}, ${DEVICE_JSON} AS device
          FROM device_leases l JOIN "Device" d ON d.id = l.device_id
         WHERE l.kind = $1 AND l.state = 'ACTIVE' AND l.expires_at > ${NOW}
-          AND ($2::text IS NULL OR d.udid = $2)
+          AND ($2::text IS NULL OR d.udid = $2) AND l.organization_id = $3
         ORDER BY l.expires_at ASC`,
       kind,
       udid ?? null,
+      orgId,
     );
     return rows.map(({ device, ...lease }) => ({ lease, device }));
   }
@@ -364,18 +367,22 @@ export class LeaseService {
     );
   }
 
-  /** The live lease an owner holds, with its device. Survives Hub restarts: read from the DB. */
-  async findActiveByOwner(owner: LeaseOwner): Promise<AcquireResult | null> {
+  /**
+   * The live lease an owner holds in an organisation, with its device. Survives Hub restarts:
+   * read from the DB.
+   */
+  async findActiveByOwner(orgId: string, owner: LeaseOwner): Promise<AcquireResult | null> {
     const rows = await this.db.$queryRawUnsafe<(Lease & { device: LeasedDevice })[]>(
       `SELECT ${leaseColumns('l.')}, ${DEVICE_JSON} AS device
          FROM device_leases l JOIN "Device" d ON d.id = l.device_id
         WHERE l.owner_type = $1 AND l.owner_id = $2 AND l.kind = $3
-          AND l.state = 'ACTIVE' AND l.expires_at > ${NOW}
+          AND l.state = 'ACTIVE' AND l.expires_at > ${NOW} AND l.organization_id = $4
         ORDER BY l.fencing_token DESC
         LIMIT 1`,
       owner.type,
       owner.id,
       OWNERSHIP,
+      orgId,
     );
     if (!rows[0]) return null;
     const { device, ...lease } = rows[0];

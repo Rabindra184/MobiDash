@@ -282,7 +282,8 @@ export class StreamRelay {
     viewer.checkedAt = Date.now();
     const session = viewer.session;
     viewer.check = this.leases
-      .findActiveByOwner({ type: 'session', id: session })
+      // Only a session of the viewer's own organisation can grant control.
+      .findActiveByOwner(viewer.principal.orgId, { type: 'session', id: session })
       .then((held) => {
         const token =
           held && held.device.id === stream.deviceId ? held.lease.fencingToken.toString() : null;
