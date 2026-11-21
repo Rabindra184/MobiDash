@@ -254,6 +254,49 @@ a {
   border: 2px solid var(--surface-canvas);
 }
 
+/* ---------- Tables (docs/spec/design-system.md, Tables) ----------
+   Semantic <table class="ds-table">: full width, hairline rows, no zebra stripes,
+   hover in the inset surface, numeric columns right-aligned with tabular numerals. */
+.ds-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.ds-table th {
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.ds-table td {
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--line);
+  vertical-align: baseline;
+}
+.ds-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.ds-table tbody tr:hover td {
+  background: var(--surface-inset);
+}
+.ds-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ds-table .actions {
+  text-align: right;
+  white-space: nowrap;
+}
+.ds-table .primary {
+  color: var(--text-primary);
+}
+
 /* ---------- Animations kept for legacy screens ---------- */
 @keyframes blink {
   50% {

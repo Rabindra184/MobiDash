@@ -331,43 +331,40 @@ export const FilterPill = ({ label, value, setValue, options }: FilterPillProps)
           display: 'inline-flex',
           alignItems: 'center',
           gap: 6,
-          height: 26,
+          height: 32,
           padding: '0 10px',
-          borderRadius: 4,
-          background: value === 'all' || value === '24h' ? 'var(--bg-2-solid)' : 'var(--bg-3)',
-          border: `1px solid ${value !== 'all' && value !== '24h' ? 'var(--acc-600)44' : 'var(--line-1)'}`,
-          color: 'var(--fg-1)',
-          fontSize: 11,
+          borderRadius: 6,
+          background:
+            value === 'all' || value === '24h' ? 'var(--surface-raised)' : 'var(--surface-inset)',
+          border: `1px solid ${value !== 'all' && value !== '24h' ? 'var(--line-strong)' : 'var(--line)'}`,
+          color: 'var(--text-secondary)',
+          fontSize: 14,
         }}
+        aria-haspopup="listbox"
+        aria-expanded={open}
       >
-        <span
-          style={{
-            color: 'var(--fg-3)',
-            textTransform: 'uppercase',
-            letterSpacing: '.06em',
-            fontSize: 10,
-          }}
-        >
-          {label}
+        <span style={{ color: 'var(--text-muted)' }}>
+          {label.charAt(0).toUpperCase() + label.slice(1)}
         </span>
-        <span style={{ color: 'var(--fg-0)' }}>{current?.[1]}</span>
-        <IconChevDown size={10} style={{ color: 'var(--fg-3)' }} />
+        <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{current?.[1]}</span>
+        <IconChevDown size={14} style={{ color: 'var(--text-muted)' }} />
       </button>
       {open && setValue && (
         <div
+          role="listbox"
           onMouseLeave={() => setOpen(false)}
           style={{
             position: 'absolute',
             top: '100%',
             left: 0,
             marginTop: 4,
-            background: 'var(--bg-1)',
-            border: '1px solid var(--line-2)',
-            borderRadius: 5,
+            background: 'var(--surface-raised)',
+            border: '1px solid var(--line-menu)',
+            borderRadius: 12,
             padding: 4,
-            minWidth: 160,
+            minWidth: 180,
             zIndex: 10,
-            boxShadow: 'var(--shadow-2)',
+            boxShadow: 'var(--shadow-menu)',
           }}
         >
           {options.map(([k, lbl]) => (
@@ -377,15 +374,18 @@ export const FilterPill = ({ label, value, setValue, options }: FilterPillProps)
                 setValue(k);
                 setOpen(false);
               }}
+              aria-selected={value === k}
+              role="option"
               style={{
                 display: 'block',
                 width: '100%',
                 textAlign: 'left',
-                padding: '5px 8px',
-                fontSize: 11,
-                borderRadius: 3,
-                color: value === k ? 'var(--acc-400)' : 'var(--fg-1)',
-                background: value === k ? 'var(--acc-900)55' : 'transparent',
+                padding: '6px 8px',
+                fontSize: 14,
+                borderRadius: 6,
+                color: value === k ? 'var(--text-primary)' : 'var(--text-secondary)',
+                fontWeight: value === k ? 500 : 400,
+                background: value === k ? 'var(--surface-inset)' : 'transparent',
               }}
             >
               {lbl}

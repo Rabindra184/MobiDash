@@ -1,4 +1,4 @@
-/* Core primitives: icons, status badges, chips, buttons. */
+/* Core primitives: icons, status, tags, buttons, fields, panels. See docs/spec/design-system.md. */
 
 import type {
   ReactNode,
@@ -224,7 +224,48 @@ export const IconApple = ({ size = 12 }: PlatformGlyphProps) => (
   </svg>
 );
 
-// ======================== STATUS BADGE ========================
+// ======================== STATUS ========================
+// Status is always a dot followed by a word (docs/spec/design-system.md): color is never the
+// only cue.
+
+/** The six state colors of the design system. */
+export type StateTone = 'ok' | 'busy' | 'held' | 'warn' | 'error' | 'off';
+
+export const STATE_COLOR: Record<StateTone, string> = {
+  ok: 'var(--state-ok)',
+  busy: 'var(--state-busy)',
+  held: 'var(--state-held)',
+  warn: 'var(--state-warn)',
+  error: 'var(--state-error)',
+  off: 'var(--state-off)',
+};
+
+export interface StatusProps {
+  tone: StateTone;
+  children: ReactNode;
+  size?: 'sm' | 'md';
+  style?: CSSProperties;
+}
+
+/** A state dot and the word that names the state. */
+export const Status = ({ tone, children, size = 'md', style }: StatusProps) => (
+  <span
+    style={{
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 6,
+      fontSize: size === 'sm' ? 12 : 14,
+      lineHeight: size === 'sm' ? '16px' : '20px',
+      color: 'var(--text-secondary)',
+      whiteSpace: 'nowrap',
+      ...style,
+    }}
+  >
+    <StatusDot color={STATE_COLOR[tone]} />
+    {children}
+  </span>
+);
+
 export type StatusKey =
   | 'success'
   | 'passed'
@@ -241,29 +282,21 @@ export type StatusKey =
   | 'healthy'
   | 'connected';
 
-interface StatusCfg {
-  fg: string;
-  bg: string;
-  label: string;
-  dot?: boolean;
-  pulse?: boolean;
-}
-
-const STATUS_MAP: Record<StatusKey, StatusCfg> = {
-  success: { fg: 'var(--ok)', bg: 'var(--ok-bg)', label: 'success', dot: true },
-  passed: { fg: 'var(--ok)', bg: 'var(--ok-bg)', label: 'passed', dot: true },
-  running: { fg: 'var(--run)', bg: 'var(--run-bg)', label: 'running', dot: true, pulse: true },
-  pending: { fg: 'var(--warn)', bg: 'var(--warn-bg)', label: 'pending', dot: true },
-  failed: { fg: 'var(--fail)', bg: 'var(--fail-bg)', label: 'failed', dot: true },
-  free: { fg: 'var(--ok)', bg: 'var(--ok-bg)', label: 'free' },
-  busy: { fg: 'var(--run)', bg: 'var(--run-bg)', label: 'busy', pulse: true },
-  offline: { fg: 'var(--off)', bg: 'var(--off-bg)', label: 'offline' },
-  blocked: { fg: 'var(--fail)', bg: 'var(--fail-bg)', label: 'blocked' },
-  reserved: { fg: 'var(--heal)', bg: 'var(--heal-bg)', label: 'reserved' },
-  healed: { fg: 'var(--heal)', bg: 'var(--heal-bg)', label: 'healed' },
-  degraded: { fg: 'var(--warn)', bg: 'var(--warn-bg)', label: 'degraded', dot: true },
-  healthy: { fg: 'var(--ok)', bg: 'var(--ok-bg)', label: 'healthy', dot: true },
-  connected: { fg: 'var(--ok)', bg: 'var(--ok-bg)', label: 'connected', dot: true },
+const STATUS_MAP: Record<StatusKey, { tone: StateTone; label: string }> = {
+  success: { tone: 'ok', label: 'Success' },
+  passed: { tone: 'ok', label: 'Passed' },
+  running: { tone: 'busy', label: 'Running' },
+  pending: { tone: 'warn', label: 'Pending' },
+  failed: { tone: 'error', label: 'Failed' },
+  free: { tone: 'ok', label: 'Available' },
+  busy: { tone: 'busy', label: 'Busy' },
+  offline: { tone: 'off', label: 'Offline' },
+  blocked: { tone: 'error', label: 'Blocked' },
+  reserved: { tone: 'held', label: 'Reserved' },
+  healed: { tone: 'held', label: 'Healed' },
+  degraded: { tone: 'warn', label: 'Degraded' },
+  healthy: { tone: 'ok', label: 'Healthy' },
+  connected: { tone: 'ok', label: 'Connected' },
 };
 
 export interface StatusBadgeProps {
@@ -273,100 +306,73 @@ export interface StatusBadgeProps {
   children?: ReactNode;
 }
 
+/** A known status key as dot + word; unknown keys show their own text beside a grey dot. */
 export const StatusBadge = ({ status, size = 'md', style, children }: StatusBadgeProps) => {
-  const cfg: StatusCfg = STATUS_MAP[status as StatusKey] || {
-    fg: 'var(--fg-2)',
-    bg: 'var(--bg-3)',
-    label: status,
-  };
-  const h = size === 'sm' ? 18 : 22;
+  const cfg = STATUS_MAP[status as StatusKey] ?? { tone: 'off' as const, label: status };
   return (
-    <span
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 6,
-        height: h,
-        padding: size === 'sm' ? '0 6px' : '0 8px',
-        borderRadius: 4,
-        fontSize: size === 'sm' ? 10.5 : 11,
-        color: cfg.fg,
-        background: cfg.bg,
-        border: `1px solid ${cfg.fg}33`,
-        textTransform: 'uppercase',
-        letterSpacing: '.05em',
-        fontWeight: 500,
-        ...style,
-      }}
-    >
-      {cfg.dot && <StatusDot color={cfg.fg} pulse={cfg.pulse} />}
+    <Status tone={cfg.tone} size={size} style={style}>
       {children || cfg.label}
-    </span>
+    </Status>
   );
 };
 
 export interface StatusDotProps {
   color?: string;
+  /** Ignored: indicators are still (the spec allows no pulsing). Kept for older callers. */
   pulse?: boolean;
   size?: number;
 }
 
-export const StatusDot = ({ color = 'var(--fg-2)', pulse = false, size = 6 }: StatusDotProps) => (
+export const StatusDot = ({ color = 'var(--state-off)', size = 8 }: StatusDotProps) => (
   <span
+    aria-hidden="true"
     style={{
       width: size,
       height: size,
       borderRadius: 999,
       background: color,
-      boxShadow: pulse ? `0 0 0 0 ${color}55` : 'none',
-      animation: pulse ? 'pulse-dot 1.6s ease-in-out infinite' : 'none',
-      color,
       flex: 'none',
     }}
   />
 );
 
-// ======================== CHIPS / TAGS ========================
+// ======================== TAGS ========================
 export interface TagProps {
   children?: ReactNode;
+  /** All tones render alike: a neutral outline. Color is reserved for data and state. */
   tone?: 'default' | 'muted' | 'accent';
   style?: CSSProperties;
   onClick?: MouseEventHandler<HTMLSpanElement>;
 }
 
-export const Tag = ({ children, tone = 'default', style, onClick }: TagProps) => {
-  const tones = {
-    default: { fg: 'var(--fg-1)', bg: 'var(--bg-3)', br: 'var(--line-2)' },
-    muted: { fg: 'var(--fg-2)', bg: 'transparent', br: 'var(--line-2)' },
-    accent: { fg: 'var(--acc-400)', bg: 'var(--acc-900)44', br: 'var(--acc-600)55' },
-  };
-  const t = tones[tone];
-  return (
-    <span
-      onClick={onClick}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 4,
-        padding: '2px 6px',
-        borderRadius: 3,
-        fontSize: 10.5,
-        color: t.fg,
-        background: t.bg,
-        border: `1px solid ${t.br}`,
-        cursor: onClick ? 'pointer' : 'default',
-        whiteSpace: 'nowrap',
-        ...style,
-      }}
-    >
-      {children}
-    </span>
-  );
-};
+/** A user-defined label such as a device tag: neutral outline, never a colored pill. */
+export const Tag = ({ children, style, onClick }: TagProps) => (
+  <span
+    onClick={onClick}
+    style={{
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 4,
+      height: 20,
+      padding: '0 6px',
+      borderRadius: 4,
+      fontSize: 12,
+      lineHeight: '16px',
+      color: 'var(--text-secondary)',
+      border: '1px solid var(--line)',
+      cursor: onClick ? 'pointer' : 'default',
+      whiteSpace: 'nowrap',
+      ...style,
+    }}
+  >
+    {children}
+  </span>
+);
 
 // ======================== BUTTONS ========================
 export interface BtnProps {
   children?: ReactNode;
+  /** `outline` is the same as `secondary`; `danger` is error-colored text on a raised button. */
   variant?: 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger';
   size?: 'sm' | 'md' | 'lg';
   icon?: ReactNode;
@@ -376,7 +382,25 @@ export interface BtnProps {
   active?: boolean;
   title?: string;
   disabled?: boolean;
+  /** Left unset, a Btn inside a form submits it, as before. */
+  type?: 'button' | 'submit';
 }
+
+const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
+  primary: 'bg-ink text-on-primary border border-ink hover:bg-ink/85',
+  secondary: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
+  outline: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
+  ghost:
+    'bg-transparent text-text-secondary border border-transparent hover:bg-inset hover:text-ink',
+  danger: 'bg-raised text-state-error border border-line hover:bg-inset hover:border-line-strong',
+};
+
+// 32px is the default control height; 36px for form rows, 28px for dense table rows.
+const BTN_SIZE: Record<NonNullable<BtnProps['size']>, string> = {
+  sm: 'h-7 px-2.5 text-[13px]',
+  md: 'h-8 px-3 text-sm',
+  lg: 'h-9 px-4 text-sm',
+};
 
 export const Btn = ({
   children,
@@ -389,39 +413,86 @@ export const Btn = ({
   active,
   title,
   disabled,
-}: BtnProps) => {
-  // Tailwind class bundles per variant — match Magic Patterns reference.
-  const variantClasses: Record<string, string> = {
-    primary: 'bg-emerald-500 hover:bg-emerald-400 text-black border border-emerald-500',
-    secondary: 'bg-elevated hover:bg-hover text-text-primary border border-border-subtle',
-    ghost:
-      'bg-transparent hover:bg-hover text-text-secondary hover:text-text-primary border border-transparent',
-    outline: 'bg-transparent hover:bg-hover text-text-primary border border-border-subtle',
-    danger: 'bg-transparent hover:bg-red-500/10 text-red-400 border border-red-500/30',
-  };
-  const sizeClasses: Record<string, string> = {
-    sm: 'h-7 px-2.5 text-[11px]',
-    md: 'h-8 px-3 text-xs',
-    lg: 'h-9 px-4 text-sm',
-  };
-  const activeCls = active ? 'bg-hover' : '';
-  return (
-    <button
-      onClick={onClick}
-      title={title}
-      aria-label={!children ? title : undefined}
-      disabled={disabled}
-      className={`inline-flex items-center gap-1.5 rounded-lg font-medium transition-colors duration-150 disabled:opacity-40 disabled:cursor-not-allowed ${sizeClasses[size]} ${variantClasses[variant]} ${activeCls}`}
-      style={style}
-    >
-      {icon}
-      {children}
-      {iconRight}
-    </button>
-  );
+  type,
+}: BtnProps) => (
+  <button
+    type={type}
+    onClick={onClick}
+    title={title}
+    aria-label={!children ? title : undefined}
+    disabled={disabled}
+    className={`inline-flex items-center justify-center gap-1.5 rounded-control font-medium whitespace-nowrap transition-colors duration-150 ease-out disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${BTN_SIZE[size]} ${BTN_VARIANT[variant]} ${active ? '!bg-inset' : ''}`}
+    style={style}
+  >
+    {icon}
+    {children}
+    {iconRight}
+  </button>
+);
+
+// ======================== FIELDS ========================
+/** A raised, 1px-bordered control for inputs and selects in forms (36px tall). */
+export const controlStyle: CSSProperties = {
+  height: 36,
+  padding: '0 12px',
+  background: 'var(--surface-raised)',
+  border: '1px solid var(--line)',
+  borderRadius: 6,
+  color: 'var(--text-primary)',
+  fontSize: 14,
 };
 
-// ======================== FIELD / INPUT ========================
+export interface FieldProps {
+  label: string;
+  children: ReactNode;
+  /** Helper text below the control, in caption size. */
+  help?: ReactNode;
+  /** Error text below the control; the control keeps what was entered. */
+  error?: ReactNode;
+}
+
+/** A visible label above its control, with optional helper or error text below. */
+export const Field = ({ label, children, help, error }: FieldProps) => (
+  <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <span
+      style={{
+        fontSize: 14,
+        lineHeight: '20px',
+        fontWeight: 500,
+        letterSpacing: '-0.28px',
+        color: 'var(--text-primary)',
+      }}
+    >
+      {label}
+    </span>
+    {children}
+    {error ? (
+      <FieldError>{error}</FieldError>
+    ) : help ? (
+      <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>{help}</span>
+    ) : null}
+  </label>
+);
+
+/** An error line: icon and text in the error color. */
+export const FieldError = ({ children, style }: { children: ReactNode; style?: CSSProperties }) => (
+  <span
+    role="alert"
+    style={{
+      display: 'inline-flex',
+      alignItems: 'flex-start',
+      gap: 6,
+      fontSize: 12,
+      lineHeight: '16px',
+      color: 'var(--state-error)',
+      ...style,
+    }}
+  >
+    <IconAlert size={14} style={{ marginTop: 1 }} />
+    <span>{children}</span>
+  </span>
+);
+
 export interface InputProps {
   icon?: ReactNode;
   placeholder?: string;
@@ -431,35 +502,19 @@ export interface InputProps {
   kbd?: ReactNode;
 }
 
+/** A compact (32px) text input for toolbars such as search. */
 export const Input = ({ icon, placeholder, value, onChange, style, kbd }: InputProps) => (
   <label
-    style={{
-      display: 'inline-flex',
-      alignItems: 'center',
-      gap: 8,
-      height: 28,
-      padding: '0 10px',
-      background: 'var(--bg-2-solid)',
-      border: '1px solid var(--line-1)',
-      borderRadius: 5,
-      color: 'var(--fg-2)',
-      ...style,
-    }}
+    className="inline-flex items-center gap-2 h-8 px-2.5 bg-raised border border-line rounded-control text-text-muted focus-within:border-line-strong"
+    style={style}
   >
     {icon}
     <input
       placeholder={placeholder}
+      aria-label={placeholder}
       value={value}
       onChange={onChange}
-      style={{
-        background: 'transparent',
-        border: 0,
-        outline: 'none',
-        color: 'var(--fg-0)',
-        width: '100%',
-        fontSize: 12,
-        fontFamily: 'var(--font-mono)',
-      }}
+      className="bg-transparent border-0 text-ink placeholder:text-text-faint w-full text-sm min-w-0"
     />
     {kbd && <Kbd>{kbd}</Kbd>}
   </label>
@@ -470,19 +525,20 @@ export interface KbdProps {
 }
 
 export const Kbd = ({ children }: KbdProps) => (
-  <span
+  <kbd
     style={{
-      padding: '1px 5px',
-      fontSize: 10,
-      color: 'var(--fg-2)',
-      border: '1px solid var(--line-2)',
-      borderBottomWidth: 2,
-      borderRadius: 3,
-      background: 'var(--bg-1)',
+      padding: '0 5px',
+      fontSize: 11,
+      lineHeight: '18px',
+      fontFamily: 'inherit',
+      color: 'var(--text-muted)',
+      border: '1px solid var(--line)',
+      borderRadius: 4,
+      background: 'var(--surface-raised)',
     }}
   >
     {children}
-  </span>
+  </kbd>
 );
 
 // ======================== CARD / PANEL ========================
@@ -496,6 +552,7 @@ export interface PanelProps {
   noPad?: boolean;
 }
 
+/** A card for one real group (a device, a form, a table): raised, 1px line, 12px radius. */
 export const Panel = ({
   title,
   subtitle,
@@ -506,14 +563,18 @@ export const Panel = ({
   noPad,
 }: PanelProps) => (
   <section
-    className="bg-card border border-border-subtle rounded-xl flex flex-col min-h-0"
+    className="bg-raised border border-line rounded-card flex flex-col min-h-0"
     style={style}
   >
     {(title || right) && (
-      <header className="flex items-center gap-3 px-5 py-4 border-b border-border-subtle flex-none">
+      <header className="flex items-center gap-3 px-5 py-4 border-b border-line flex-none">
         <div className="flex-1 min-w-0">
-          {title && <div className="text-sm font-semibold text-text-primary">{title}</div>}
-          {subtitle && <div className="text-xs text-text-muted mt-0.5">{subtitle}</div>}
+          {title && (
+            <h2 className="m-0 text-[16px] leading-6 font-semibold tracking-[-0.32px] text-ink">
+              {title}
+            </h2>
+          )}
+          {subtitle && <div className="text-xs leading-4 text-text-muted mt-0.5">{subtitle}</div>}
         </div>
         {right}
       </header>
@@ -524,25 +585,16 @@ export const Panel = ({
   </section>
 );
 
-// ======================== Pulse Dot (live) ========================
+// ======================== Live marker ========================
 export interface LiveDotProps {
   label?: string;
 }
 
-export const LiveDot = ({ label = 'LIVE' }: LiveDotProps) => (
-  <span
-    style={{
-      display: 'inline-flex',
-      alignItems: 'center',
-      gap: 5,
-      fontSize: 10,
-      color: 'var(--fail)',
-      letterSpacing: '.1em',
-    }}
-  >
-    <StatusDot color="var(--fail)" pulse size={6} />
+/** A still dot and the word Live (no pulsing animation). */
+export const LiveDot = ({ label = 'Live' }: LiveDotProps) => (
+  <Status tone="busy" size="sm">
     {label}
-  </span>
+  </Status>
 );
 
 // ======================== PLATFORM ICON ========================
@@ -552,19 +604,22 @@ export interface PlatformProps {
   showLabel?: boolean;
 }
 
+/** Platform glyph in the surrounding text color; with `showLabel`, the platform name. */
 export const Platform = ({ os, size = 12, showLabel }: PlatformProps) => {
   const Comp = os === 'android' ? IconAndroid : IconApple;
-  const color = os === 'android' ? '#a4cc39' : '#e7ecea';
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color }}>
+    <span
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-muted)' }}
+      aria-label={os === 'android' ? 'Android' : 'iOS'}
+    >
       <Comp size={size} />
-      {showLabel && <span style={{ fontSize: 10.5, textTransform: 'uppercase' }}>{os}</span>}
+      {showLabel && <span style={{ fontSize: 12 }}>{os === 'android' ? 'Android' : 'iOS'}</span>}
     </span>
   );
 };
 
 // ======================== Sparkline ========================
-// Small inline SVG sparkline. data: number[], w/h in px.
+// Small inline SVG sparkline. data: number[], w/h in px. Flat fill, no gradient.
 export interface SparklineProps {
   data: number[];
   w?: number;
@@ -579,7 +634,7 @@ export const Sparkline = ({
   data,
   w = 120,
   h = 28,
-  color = 'var(--acc-500)',
+  color = 'var(--chart-1)',
   fill = true,
   strokeW = 1.5,
   showDot,
@@ -599,18 +654,8 @@ export const Sparkline = ({
   const area = `${path} L${w},${h} L0,${h} Z`;
   const last = pts[pts.length - 1]!;
   return (
-    <svg width={w} height={h} style={{ display: 'block' }}>
-      {fill && (
-        <>
-          <defs>
-            <linearGradient id={`sg-${color}`} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0" stopColor={color} stopOpacity="0.22" />
-              <stop offset="1" stopColor={color} stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          <path d={area} fill={`url(#sg-${color})`} />
-        </>
-      )}
+    <svg width={w} height={h} style={{ display: 'block' }} aria-hidden="true">
+      {fill && <path d={area} fill={color} fillOpacity={0.12} />}
       <path
         d={path}
         fill="none"
@@ -633,12 +678,13 @@ export interface BarChartProps {
   labels?: string[];
 }
 
-export const BarChart = ({ data, w = 200, h = 60, color = 'var(--acc-500)' }: BarChartProps) => {
+/** Bars from a zero baseline on one shared scale. */
+export const BarChart = ({ data, w = 200, h = 60, color = 'var(--chart-1)' }: BarChartProps) => {
   if (!data) return null;
   const max = Math.max(...data) || 1;
   const bw = w / data.length;
   return (
-    <svg width={w} height={h} style={{ display: 'block' }}>
+    <svg width={w} height={h} style={{ display: 'block' }} aria-hidden="true">
       {data.map((d, i) => {
         const bh = (d / max) * (h - 10);
         return (
@@ -649,7 +695,6 @@ export const BarChart = ({ data, w = 200, h = 60, color = 'var(--acc-500)' }: Ba
             width={bw - 2}
             height={bh}
             fill={color}
-            opacity={0.3 + 0.7 * (d / max)}
             rx={1}
           />
         );
@@ -665,18 +710,14 @@ export interface HeartbeatProps {
 
 export const Heartbeat = ({ age }: HeartbeatProps) => {
   // age in seconds
-  const fresh = age < 5,
-    stale = age > 30;
-  const color = stale ? 'var(--fail)' : fresh ? 'var(--ok)' : 'var(--warn)';
+  const tone: StateTone = age > 30 ? 'error' : age < 5 ? 'ok' : 'warn';
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color }}>
-      <StatusDot color={color} pulse={fresh} size={6} />
-      <span style={{ color: 'var(--fg-1)', fontSize: 11 }}>{age}s ago</span>
-    </span>
+    <Status tone={tone} size="sm">
+      <span className="tabnum">{age}s ago</span>
+    </Status>
   );
 };
 
-// ======================== KBD / Shortcut hint ========================
 // ======================== Toggle ========================
 export interface ToggleProps {
   checked: boolean;
@@ -686,36 +727,39 @@ export interface ToggleProps {
 
 export const Toggle = ({ checked, onChange, label }: ToggleProps) => (
   <button
+    role="switch"
+    aria-checked={checked}
     onClick={() => onChange(!checked)}
     style={{
       display: 'inline-flex',
       alignItems: 'center',
       gap: 8,
-      color: 'var(--fg-1)',
-      fontSize: 11.5,
+      color: 'var(--text-secondary)',
+      fontSize: 14,
     }}
   >
     <span
       style={{
-        width: 26,
-        height: 14,
+        width: 28,
+        height: 16,
         borderRadius: 999,
-        background: checked ? 'var(--acc-600)' : 'var(--bg-4)',
-        border: `1px solid ${checked ? 'var(--acc-600)' : 'var(--line-2)'}`,
+        background: checked ? 'var(--text-primary)' : 'var(--surface-inset)',
+        border: `1px solid ${checked ? 'var(--text-primary)' : 'var(--line-strong)'}`,
         position: 'relative',
-        transition: 'all 0.12s',
+        transition: 'background-color 0.15s ease-out',
+        flex: 'none',
       }}
     >
       <span
         style={{
           position: 'absolute',
-          top: 1,
-          left: checked ? 13 : 1,
+          top: 2,
+          left: checked ? 14 : 2,
           width: 10,
           height: 10,
           borderRadius: 999,
-          background: checked ? '#001812' : 'var(--fg-1)',
-          transition: 'all 0.12s',
+          background: checked ? 'var(--on-primary)' : 'var(--text-muted)',
+          transition: 'left 0.15s ease-out',
         }}
       />
     </span>
@@ -732,6 +776,7 @@ export interface EmptyStateProps {
   compact?: boolean;
 }
 
+/** What is missing, in one sentence, and the one action that fixes it. */
 export const EmptyState = ({ icon: Ic, title, note, action, compact }: EmptyStateProps) => (
   <div
     role="status"
@@ -740,33 +785,15 @@ export const EmptyState = ({ icon: Ic, title, note, action, compact }: EmptyStat
       flexDirection: 'column',
       alignItems: 'center',
       gap: compact ? 8 : 12,
-      padding: compact ? '20px 16px' : '40px 24px',
-      color: 'var(--fg-3)',
+      padding: compact ? '24px 16px' : '40px 24px',
+      color: 'var(--text-muted)',
     }}
   >
-    {Ic && (
-      <div
-        style={{
-          width: compact ? 40 : 52,
-          height: compact ? 40 : 52,
-          borderRadius: 10,
-          background: 'var(--bg-1)',
-          border: '1px solid var(--line-2)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          color: 'var(--acc-500)',
-        }}
-      >
-        <Ic size={compact ? 18 : 22} />
-      </div>
-    )}
-    <div style={{ textAlign: 'center', maxWidth: 360 }}>
-      <div style={{ fontSize: 13, color: 'var(--fg-1)', fontWeight: 500 }}>{title}</div>
+    {Ic && <Ic size={20} />}
+    <div style={{ textAlign: 'center', maxWidth: 400 }}>
+      <div style={{ fontSize: 14, color: 'var(--text-primary)', fontWeight: 500 }}>{title}</div>
       {note && (
-        <div style={{ fontSize: 11.5, color: 'var(--fg-3)', marginTop: 4, lineHeight: 1.5 }}>
-          {note}
-        </div>
+        <div style={{ fontSize: 14, color: 'var(--text-secondary)', marginTop: 4 }}>{note}</div>
       )}
     </div>
     {action}
@@ -791,8 +818,10 @@ export const LoadError = ({ error }: { error: Error }) =>
   isLegacyForbidden(error) ? (
     <NeedsPlatformAdmin compact />
   ) : (
-    <div style={{ padding: 16, color: 'var(--fail)', fontSize: 12 }}>
-      Failed to load: {error.message}
+    <div style={{ padding: 16 }}>
+      <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>
+        Failed to load: {error.message}
+      </FieldError>
     </div>
   );
 
@@ -812,36 +841,33 @@ export const ErrorBanner = ({ title = 'Failed to load', error, onRetry }: ErrorB
         display: 'flex',
         alignItems: 'center',
         gap: 10,
-        margin: '10px 14px',
-        padding: '8px 12px',
-        background: 'var(--fail-bg, #4a10101a)',
-        border: '1px solid var(--fail)44',
+        padding: '10px 12px',
+        background: 'var(--surface-raised)',
+        border: '1px solid var(--line)',
         borderRadius: 6,
-        color: 'var(--fg-1)',
-        fontSize: 12,
+        color: 'var(--text-secondary)',
+        fontSize: 14,
       }}
     >
-      <span style={{ color: 'var(--fail)', fontWeight: 600 }}>{title}</span>
-      <span style={{ color: 'var(--fg-2)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
-        {msg}
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 6,
+          color: 'var(--state-error)',
+          fontWeight: 500,
+        }}
+      >
+        <IconAlert size={16} />
+        {title}
       </span>
+      <span>{msg}</span>
       {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          style={{
-            marginLeft: 'auto',
-            padding: '3px 10px',
-            fontSize: 11,
-            background: 'transparent',
-            color: 'var(--fg-1)',
-            border: '1px solid var(--line-2)',
-            borderRadius: 4,
-            cursor: 'pointer',
-          }}
-        >
-          Retry
-        </button>
+        <span style={{ marginLeft: 'auto' }}>
+          <Btn type="button" variant="secondary" size="sm" onClick={onRetry}>
+            Retry
+          </Btn>
+        </span>
       )}
     </div>
   );
@@ -864,20 +890,13 @@ export const Skeleton = ({ width = '100%', height = 14, style }: SkeletonProps) 
 
 // Thin indeterminate progress line, useful in panel headers while loading.
 export const LoadingBar = ({ active }: { active: boolean }) => (
-  <div
-    aria-hidden={!active}
-    style={{
-      height: 2,
-      overflow: 'hidden',
-      background: active ? 'transparent' : 'transparent',
-    }}
-  >
+  <div aria-hidden={!active} style={{ height: 2, overflow: 'hidden', flex: 'none' }}>
     {active && (
       <div
         style={{
           width: '30%',
           height: '100%',
-          background: 'var(--acc-500)',
+          background: 'var(--text-faint)',
           animation: 'xenon-loading 1.1s ease-in-out infinite',
         }}
       />

@@ -19,6 +19,7 @@ export default {
         inset: v('surface-inset'),
         line: v('line'),
         'line-strong': v('line-strong'),
+        'line-menu': v('line-menu'),
         ink: v('text-primary'),
         'on-primary': v('on-primary'),
         'text-faint': v('text-faint'),
@@ -30,7 +31,8 @@ export default {
         'state-error': v('state-error'),
         'state-off': v('state-off'),
 
-        // Old names, kept as aliases until every screen has moved.
+        // Old names, kept as aliases until every screen has moved. Note `text-base` is
+        // therefore a color (the canvas), not a font size: use text-[16px].
         base: v('surface-canvas'),
         card: v('surface-raised'),
         elevated: v('surface-inset'),

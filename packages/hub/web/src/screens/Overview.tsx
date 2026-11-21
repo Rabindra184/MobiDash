@@ -616,7 +616,7 @@ export const LiveActivityPanel = () => {
             ? `${items.length} recent events`
             : 'Listening for events'
       }
-      right={connected ? <LiveDot label="LIVE" /> : <Tag tone="muted">offline</Tag>}
+      right={connected ? <LiveDot /> : <Tag tone="muted">offline</Tag>}
       noPad
       style={{ flex: 1 }}
     >

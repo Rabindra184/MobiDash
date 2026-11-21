@@ -168,7 +168,7 @@ export function App() {
   return (
     <div
       data-density={tweaks.density}
-      className="h-screen w-full flex bg-base text-text-primary font-sans"
+      className="h-screen w-full flex bg-canvas text-ink font-sans"
     >
       <Sidebar
         route={route}

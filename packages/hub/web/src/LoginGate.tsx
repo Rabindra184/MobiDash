@@ -438,44 +438,58 @@ function LinkPage({
 // ───────── Layout bits ─────────
 function Title() {
   return (
-    <div style={{ fontSize: 18, color: 'var(--fg-0)', fontWeight: 600 }}>Xenon Orchestrator</div>
+    <h1
+      style={{
+        margin: 0,
+        fontSize: 24,
+        lineHeight: '32px',
+        letterSpacing: '-0.96px',
+        color: 'var(--text-primary)',
+        fontWeight: 600,
+      }}
+    >
+      Xenon Orchestrator
+    </h1>
   );
 }
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
-    <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-      <span style={{ fontSize: 11.5, color: 'var(--fg-2)' }}>{label}</span>
+    <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <span style={{ fontSize: 14, fontWeight: 500, letterSpacing: '-0.28px' }}>{label}</span>
       {children}
-      {hint && <span style={{ fontSize: 11, color: 'var(--fg-3)' }}>{hint}</span>}
+      {hint && (
+        <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>{hint}</span>
+      )}
     </label>
   );
 }
 
-const muted: CSSProperties = { color: 'var(--fg-2)', fontSize: 12, lineHeight: 1.5 };
+const muted: CSSProperties = { color: 'var(--text-secondary)', fontSize: 14, lineHeight: '20px' };
 const mono: CSSProperties = { fontFamily: 'var(--font-mono)' };
-const errorText: CSSProperties = { color: 'var(--fail)', fontSize: 12 };
-const noticeText: CSSProperties = { color: 'var(--warn)', fontSize: 12 };
-const formCol: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 12, width: 360 };
+const errorText: CSSProperties = { color: 'var(--state-error)', fontSize: 14 };
+const noticeText: CSSProperties = { color: 'var(--text-secondary)', fontSize: 14 };
+const formCol: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 16, width: 360 };
 
 export const inputStyle: CSSProperties = {
-  background: 'var(--bg-2-solid)',
-  border: '1px solid var(--line-1)',
-  borderRadius: 5,
-  color: 'var(--fg-0)',
-  padding: '8px 10px',
-  fontSize: 13,
-  outline: 'none',
+  height: 36,
+  background: 'var(--surface-raised)',
+  border: '1px solid var(--line)',
+  borderRadius: 6,
+  color: 'var(--text-primary)',
+  padding: '0 12px',
+  fontSize: 14,
 };
 
 const primaryBtn = (disabled: boolean, busy = false): CSSProperties => ({
-  padding: '8px 10px',
-  background: 'var(--accent)',
-  color: '#000',
+  height: 36,
+  padding: '0 12px',
+  background: 'var(--text-primary)',
+  color: 'var(--on-primary)',
   border: 0,
-  borderRadius: 5,
-  fontWeight: 600,
-  fontSize: 13,
+  borderRadius: 6,
+  fontWeight: 500,
+  fontSize: 14,
   cursor: busy ? 'wait' : disabled ? 'not-allowed' : 'pointer',
   opacity: disabled ? 0.6 : 1,
 });
@@ -483,8 +497,8 @@ const primaryBtn = (disabled: boolean, busy = false): CSSProperties => ({
 const linkBtn: CSSProperties = {
   background: 'transparent',
   border: 0,
-  color: 'var(--fg-2)',
-  fontSize: 12,
+  color: 'var(--text-secondary)',
+  fontSize: 14,
   textDecoration: 'underline',
   cursor: 'pointer',
   alignSelf: 'center',
@@ -498,21 +512,21 @@ function GateFrame({ children }: { children: ReactNode }) {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        background: 'var(--bg-0)',
-        color: 'var(--fg-0)',
+        background: 'var(--surface-canvas)',
+        color: 'var(--text-primary)',
         fontFamily: 'var(--font-sans)',
       }}
     >
-      <div
+      <main
         style={{
-          padding: 28,
-          border: '1px solid var(--line-1)',
-          borderRadius: 8,
-          background: 'var(--bg-1)',
+          padding: 32,
+          border: '1px solid var(--line)',
+          borderRadius: 12,
+          background: 'var(--surface-raised)',
         }}
       >
         {children}
-      </div>
+      </main>
     </div>
   );
 }

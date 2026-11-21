@@ -2,7 +2,7 @@
 // Jumps between routes; filters by label. Esc/click-outside closes.
 
 import { useEffect, useRef, useState } from 'react';
-import { ROUTES } from './shell';
+import { GROUP_LABEL, ROUTES } from './shell';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -64,7 +64,7 @@ export function CommandPalette({ open, onClose, onJump }: CommandPaletteProps) {
       style={{
         position: 'fixed',
         inset: 0,
-        background: 'rgba(0,0,0,0.55)',
+        background: 'color-mix(in srgb, var(--surface-canvas) 70%, transparent)',
         display: 'flex',
         alignItems: 'flex-start',
         justifyContent: 'center',
@@ -78,10 +78,10 @@ export function CommandPalette({ open, onClose, onJump }: CommandPaletteProps) {
         aria-label="Command palette"
         style={{
           width: 520,
-          background: 'var(--bg-1)',
-          border: '1px solid var(--line-2)',
-          borderRadius: 8,
-          boxShadow: '0 20px 60px rgba(0,0,0,0.55)',
+          background: 'var(--surface-raised)',
+          border: '1px solid var(--line-menu)',
+          borderRadius: 12,
+          boxShadow: 'var(--shadow-menu)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
@@ -100,16 +100,17 @@ export function CommandPalette({ open, onClose, onJump }: CommandPaletteProps) {
             padding: '12px 14px',
             background: 'transparent',
             border: 0,
-            borderBottom: '1px solid var(--line-1)',
-            color: 'var(--fg-0)',
+            borderBottom: '1px solid var(--line)',
+            color: 'var(--text-primary)',
             fontSize: 14,
             outline: 'none',
-            fontFamily: 'var(--font-mono)',
           }}
         />
         <div style={{ maxHeight: 320, overflowY: 'auto' }}>
           {filtered.length === 0 ? (
-            <div style={{ padding: 20, fontSize: 12, color: 'var(--fg-3)', textAlign: 'center' }}>
+            <div
+              style={{ padding: 20, fontSize: 14, color: 'var(--text-muted)', textAlign: 'center' }}
+            >
               No matches
             </div>
           ) : (
@@ -130,18 +131,16 @@ export function CommandPalette({ open, onClose, onJump }: CommandPaletteProps) {
                     display: 'flex',
                     alignItems: 'center',
                     gap: 10,
-                    background: active ? 'var(--bg-3)' : 'transparent',
-                    color: active ? 'var(--fg-0)' : 'var(--fg-1)',
-                    fontSize: 13,
-                    fontFamily: 'var(--font-mono)',
-                    borderLeft: `2px solid ${active ? 'var(--acc-500)' : 'transparent'}`,
+                    background: active ? 'var(--surface-inset)' : 'transparent',
+                    color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
+                    fontSize: 14,
                     textAlign: 'left',
                   }}
                 >
                   <Ic size={14} />
                   <span style={{ flex: 1 }}>{r.label}</span>
-                  <span style={{ fontSize: 10, color: 'var(--fg-3)', textTransform: 'uppercase' }}>
-                    {r.group}
+                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    {GROUP_LABEL[r.group] ?? r.group}
                   </span>
                 </button>
               );
@@ -151,12 +150,11 @@ export function CommandPalette({ open, onClose, onJump }: CommandPaletteProps) {
         <div
           style={{
             padding: '8px 14px',
-            borderTop: '1px solid var(--line-1)',
-            fontSize: 10,
-            color: 'var(--fg-3)',
+            borderTop: '1px solid var(--line)',
+            fontSize: 12,
+            color: 'var(--text-muted)',
             display: 'flex',
             gap: 14,
-            fontFamily: 'var(--font-mono)',
           }}
         >
           <span>↑↓ navigate</span>
