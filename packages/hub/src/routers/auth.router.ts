@@ -109,7 +109,7 @@ function dummyHashSource(build: () => Promise<string>): () => Promise<string> {
 }
 
 /** The user's organisations, sorted by name then id; a platform admin without any gets Default. */
-async function organizationsOf(
+export async function organizationsOf(
   db: any,
   user: { id: string; platformAdmin: boolean },
 ): Promise<{ id: string; name: string; role: string }[]> {

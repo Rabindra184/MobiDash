@@ -165,6 +165,10 @@ import type { TestDb } from '../support/testDb';
     expect(await fresh.hasUsableAdminUser()).to.equal(false);
     const a = await fresh.createUser({ email: 'adm1@example.com' });
     await fresh.addMembership(a.id, 'org_b', 'org_admin');
+    // A second, passwordless org admin: lets `a` be disabled and demoted (the last-admin guard)
+    // while still not counting as a usable admin.
+    const spare = await fresh.createUser({ email: 'adm-spare@example.com' });
+    await fresh.addMembership(spare.id, 'org_b', 'org_admin');
     expect(await fresh.hasUsableAdminUser()).to.equal(false); // no password
     await fresh.setPassword(a.id, 'correct horse battery');
     await fresh.setStatus(a.id, 'disabled');

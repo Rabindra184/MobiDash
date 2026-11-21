@@ -39,6 +39,7 @@ import {
   makeTokenRouter,
   trustProxySetting,
 } from './routers/auth.router';
+import { makeIdentityRouter } from './routers/identity.router';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
 import { DEFAULT_ORG_ID } from './auth/principal';
@@ -90,28 +91,25 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── Auth: one resolver for every surface (REST, /wd/hub, stream viewers, Socket.io) ───
   // The database client is created on first use, so a Hub started without one still serves the
   // bootstrap key.
-  let apiKeys: ApiKeyService | undefined;
-  const lazyApiKeys = {
-    verify: async (key: string) => {
-      if (!apiKeys) {
-        const { getDbClient } = await import('@xenon/core');
-        apiKeys = new ApiKeyService(getDbClient());
-      }
-      return apiKeys.verify(key);
-    },
-  };
   // Resolves the Prisma client on each property access, so nothing connects before first use.
+  // Methods ($transaction, $queryRaw, ...) are bound to the client: they rely on `this`.
   const lazyDb: any = new Proxy(
     {},
     {
-      get: (_target, prop) => (getDbClient() as any)[prop],
+      get: (_target, prop) => {
+        const client = getDbClient() as any;
+        const value = client[prop];
+        return typeof value === 'function' ? value.bind(client) : value;
+      },
     },
   );
+  // One instance for verification and the key management API (it keeps the last-used throttle).
+  const apiKeys = new ApiKeyService(lazyDb);
   const userSessions = new UserSessionService(lazyDb);
   const resolver = new PrincipalResolver({
     bootstrapKey: config.apiKey ?? null,
     devMode: config.devMode,
-    keys: lazyApiKeys,
+    keys: apiKeys,
     sessions: userSessions,
   });
   // Set once Socket.io exists below; until then (and if it never is) revoking only ends sessions.
@@ -163,6 +161,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Cookie-authenticated POST/PUT/PATCH/DELETE need X-Xenon-CSRF; API-key requests are exempt.
   app.use('/xenon/api', csrf);
   app.use('/xenon/api/v1/auth', makeAuthRouter(authDeps));
+  // Identity management (/me, organisation switch, keys, members, service accounts, organisations).
+  app.use(
+    '/xenon/api/v1',
+    makeIdentityRouter({
+      db: lazyDb,
+      sessions: userSessions,
+      users: userService,
+      tokens: userTokens,
+      keys: apiKeys,
+    }),
+  );
 
   // ── Socket.io ───
   const io = new Server(server, { cors: { origin: config.allowedOrigins } });
