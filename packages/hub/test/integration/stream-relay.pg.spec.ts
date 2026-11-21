@@ -13,6 +13,7 @@ import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { StreamRelay, toInputEvent } from '../../src/stream/StreamRelay';
+import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
 import { FakeNode } from '../support/FakeNode';
 import type { FakeStream } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -111,7 +112,7 @@ class Viewer {
       db,
       gateway,
       leases,
-      apiKey: API_KEY,
+      resolver: new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false }),
       idleCloseMs: 200,
       openTimeoutMs: 1_500,
       leaseCheckTtlMs: 300,

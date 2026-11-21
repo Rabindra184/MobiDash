@@ -72,4 +72,11 @@ describe('extractCredential', () => {
     expect(extractCredential(req({ authorization: 'Basic !!!' }))).to.equal(null);
     expect(extractCredential(req({ cookie: 'xenon_session=' }))).to.equal(null);
   });
+
+  it('treats a URL that cannot be parsed as having no query credential', () => {
+    for (const url of ['//?apiKey=x', 'http://[?apiKey=x']) {
+      const r = { headers: {}, url } as any;
+      expect(extractCredential(r, { allowQuery: true })).to.equal(null);
+    }
+  });
 });

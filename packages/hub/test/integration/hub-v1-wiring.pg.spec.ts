@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import type http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
+import { WebSocket } from 'ws';
 import { createHubServer } from '../../src/server';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -29,6 +30,7 @@ import type { TestDb } from '../support/testDb';
       apiKey: API_KEY,
       allowedOrigins: [],
       isMultiNode: true,
+      devMode: false,
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as AddressInfo).port;
@@ -101,5 +103,35 @@ import type { TestDb } from '../support/testDb';
 
     await request(server).get('/xenon/api/v1/sessions/no-such-session').set(key).expect(404);
     await request(server).delete(waitingUrl).set(key).expect(204);
+  });
+
+  it('authenticates the v1 routes, /wd/hub and stream viewers with the bootstrap key', async () => {
+    await request(server).get('/xenon/api/v1/devices').expect(401);
+    await request(server).get('/xenon/api/v1/devices').set('X-Xenon-API-Key', API_KEY).expect(200);
+    await request(server).get(`/xenon/api/v1/devices?apiKey=${API_KEY}`).expect(200);
+
+    const refused = await request(server).get('/wd/hub/status').expect(401);
+    expect(refused.body.value.error).to.equal('invalid argument');
+    await request(server).get(`/wd/hub/status?apiKey=${API_KEY}`).expect(401);
+    await request(server).get('/wd/hub/status').set('X-Xenon-API-Key', API_KEY).expect(200);
+    const basic = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
+    await request(server).get('/wd/hub/status').set('Authorization', basic).expect(200);
+
+    const port = (server.address() as AddressInfo).port;
+    const screen = (query: string) =>
+      new Promise<string>((resolve) => {
+        const ws = new WebSocket(
+          `ws://127.0.0.1:${port}/xenon/api/v1/devices/nope/screen?${query}`,
+        );
+        ws.on('unexpected-response', (_req, res) => resolve(String(res.statusCode)));
+        ws.on('open', () => {
+          ws.close();
+          resolve('open');
+        });
+        ws.on('error', () => resolve('error'));
+      });
+    expect(await screen('')).to.equal('401');
+    expect(await screen('apiKey=wrong')).to.equal('401');
+    expect(await screen(`apiKey=${API_KEY}`)).to.equal('404'); // authenticated; no such device
   });
 });

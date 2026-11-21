@@ -34,6 +34,18 @@ describe('PrincipalResolver', () => {
     expect(await r.resolve(null)).to.deep.equal(BOOTSTRAP_PRINCIPAL);
   });
 
+  it('in dev mode with no key, admits an unrecognised key or cookie as today', async () => {
+    const r = new PrincipalResolver({ bootstrapKey: null, devMode: true });
+    expect(await r.resolve(key('stale'))).to.deep.equal(BOOTSTRAP_PRINCIPAL);
+    expect(await r.resolve({ kind: 'cookie', token: 'stale' })).to.deep.equal(BOOTSTRAP_PRINCIPAL);
+  });
+
+  it('in dev mode with no key, still prefers a key the verifier knows', async () => {
+    const keys = { verify: async (k: string) => (k === 'xk_good' ? user : null) };
+    const r = new PrincipalResolver({ bootstrapKey: null, devMode: true, keys });
+    expect(await r.resolve(key('xk_good'))).to.equal(user);
+  });
+
   it('rejects when there is no key and not dev mode', async () => {
     const r = new PrincipalResolver({ bootstrapKey: null, devMode: false });
     expect(await r.resolve(null)).to.equal(null);

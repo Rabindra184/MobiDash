@@ -17,6 +17,7 @@ import {
 import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
+import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
@@ -70,7 +71,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         ...options,
       });
       automation.attach(server);
-      app.use('/wd/hub', makeWebDriverRouter(automation, API_KEY));
+      app.use(
+        '/wd/hub',
+        makeWebDriverRouter(
+          automation,
+          new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false }),
+        ),
+      );
       node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
       await node.connect({ name: 'mac-1', enrollmentToken: 'enroll' });
       const stored = once(gateway, 'inventory');

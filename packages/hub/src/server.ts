@@ -4,7 +4,14 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import { Server } from 'socket.io';
-import { NodeEvents, HubEvents, createLogger, EventBus, WebhookEventTypes } from '@xenon/core';
+import {
+  NodeEvents,
+  HubEvents,
+  createLogger,
+  EventBus,
+  WebhookEventTypes,
+  CONTROL_BASE_PATH,
+} from '@xenon/core';
 import type {
   RegisterPayload,
   HeartbeatPayload,
@@ -17,7 +24,9 @@ import { DeviceAllocator } from './allocation/DeviceAllocator';
 import { SessionRouter } from './session/SessionRouter';
 import { BuildService } from './build/BuildService';
 import { mountRouters } from './routers';
-import { makeApiKeyMiddleware } from './auth/apiKeyMiddleware';
+import { PrincipalResolver } from './auth/PrincipalResolver';
+import { requireAuth } from './auth/middleware';
+import { socketAuth } from './auth/socketAuth';
 
 const log = createLogger('HubServer');
 
@@ -60,8 +69,21 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Redirect bare /xenon to /xenon/ so relative asset paths resolve.
   app.get('/xenon', (_req, res) => res.redirect('/xenon/'));
 
+  // ── Auth: one resolver for every surface (REST, /wd/hub, stream viewers, Socket.io) ───
+  const resolver = new PrincipalResolver({
+    bootstrapKey: config.apiKey ?? null,
+    devMode: config.devMode,
+  });
+  // Mounted on the whole prefix before any router and outside every try block, so a lazily
+  // imported router that fails to load can never leave a /xenon/api route open. `?apiKey=` stays
+  // accepted here for <img>/<video> elements, which cannot send headers.
+  const apiAuth = requireAuth(resolver, { allowQuery: true });
+  app.use('/xenon/api', apiAuth);
+
   // ── Socket.io ───
   const io = new Server(server, { cors: { origin: config.allowedOrigins } });
+  // The root namespace has no handlers; guard it anyway so nothing is reachable without a principal.
+  io.use(socketAuth(resolver));
 
   // ── Core services ───
   const nodeRegistry = new NodeRegistry();
@@ -198,16 +220,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
   // ── /dashboard namespace (Hub ↔ Browser) ───
   const dashboardNs = io.of('/dashboard');
-  if (config.apiKey) {
-    dashboardNs.use((socket, next) => {
-      const provided = socket.handshake.auth?.key;
-      if (provided === config.apiKey) return next();
-      next(new Error('UNAUTHORIZED'));
-    });
-  }
-
-  // Hub-wide REST auth middleware — reused across all dashboard/feature routers.
-  const apiAuth = makeApiKeyMiddleware(config.apiKey);
+  dashboardNs.use(socketAuth(resolver));
 
   // ── Node dead handler ───
   nodeRegistry.on('node:dead', (node) => {
@@ -218,7 +231,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   nodeRegistry.start();
 
   // ── REST API ───
-  mountRouters(app, { nodeRegistry, sessionRouter, buildService, apiKey: config.apiKey });
+  mountRouters(app, { nodeRegistry, sessionRouter, buildService });
 
   // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
   // Runs beside the Socket.io /nodes namespace until the Rust Node replaces the TypeScript one.
@@ -253,22 +266,14 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         db,
         gateway,
         leases,
-        apiKey: config.apiKey ?? null,
+        resolver,
       });
       relay.attach(server);
       const automation = new AutomationService({ db, gateway, sessions });
       automation.attach(server);
-      app.use('/wd/hub', makeWebDriverRouter(automation, config.apiKey ?? null));
-      app.use(
-        '/xenon/api/v1/devices',
-        makeApiKeyMiddleware(config.apiKey ?? null),
-        makeV1DeviceRouter(db, gateway, relay),
-      );
-      app.use(
-        '/xenon/api/v1/sessions',
-        makeApiKeyMiddleware(config.apiKey ?? null),
-        makeV1SessionRouter(sessions),
-      );
+      app.use('/wd/hub', makeWebDriverRouter(automation, resolver));
+      app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
+      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
       server.on('close', () => {
         leases.stopSweep();
         sessions.stop();
@@ -305,7 +310,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     });
     const failureAnalysis = new FailureAnalysisService(prisma, aiService);
 
-    app.use('/xenon/api/dashboard', apiAuth, createDashboardRouter(prisma));
+    app.use('/xenon/api/dashboard', createDashboardRouter(prisma));
     // Services retained for event handler + future wiring
     void configService;
 
@@ -490,7 +495,6 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     const appRepo = new AppRepository(prisma, appsPath);
     app.use(
       '/xenon/api/apps',
-      apiAuth,
       fileUpload({
         useTempFiles: true,
         tempFileDir: path.join(appsPath, '.tmp'),
@@ -569,17 +573,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     };
     const installer = new AppInstaller(appRepo, nodeLookup, controlProxyAdapter);
     const hubBaseUrl = `http://localhost:${config.port}`;
-    app.use('/xenon/api/control', apiAuth, createAppInstallRouter(installer, hubBaseUrl));
+    app.use(CONTROL_BASE_PATH, createAppInstallRouter(installer, hubBaseUrl));
 
     // ReservationManager + router + sweep
     const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
     const reservationManager = new ReservationManager(new ReservationLeases(prisma as any), prisma);
     reservationManager.startSweep();
-    app.use('/xenon/api/reservation', apiAuth, createReservationRouter(reservationManager));
+    app.use('/xenon/api/reservation', createReservationRouter(reservationManager));
 
     // DeviceBlockManager + router
     const deviceBlockManager = new DeviceBlockManager(prisma);
-    app.use('/xenon/api/devices', apiAuth, createDeviceMgmtRouter(deviceBlockManager));
+    app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager));
 
     // Webhook dispatcher subscription to EventBus
     const webhookRegistry = new WebhookRegistry(prisma);
@@ -592,7 +596,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
     // Webhook REST router
     const { createWebhookRouter } = await import('./routers/webhook.router');
-    app.use('/xenon/api/webhooks', apiAuth, createWebhookRouter(webhookRegistry, dispatcher));
+    app.use('/xenon/api/webhooks', createWebhookRouter(webhookRegistry, dispatcher));
 
     const allEvents = Object.values(WebhookEventTypes);
     for (const eventType of allEvents) {
@@ -615,7 +619,6 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   try {
     const axios = await import('axios');
     const { createControlProxyRouter } = await import('./routers/control-proxy');
-    const { CONTROL_BASE_PATH } = await import('@xenon/core');
 
     const controlProxyRouter = createControlProxyRouter({
       nodeRegistry: {
@@ -633,7 +636,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         post: (url: string, data?: any, config?: any) => axios.default.post(url, data, config),
       },
     });
-    app.use(CONTROL_BASE_PATH, controlProxyRouter);
+    // Already behind the /xenon/api guard; named again so the proxy never depends on mount order.
+    app.use(CONTROL_BASE_PATH, apiAuth, controlProxyRouter);
     log.info('Control proxy mounted at ' + CONTROL_BASE_PATH);
   } catch (err: any) {
     log.warn('Failed to mount control proxy: ' + err.message);

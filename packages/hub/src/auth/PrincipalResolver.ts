@@ -25,9 +25,21 @@ export interface PrincipalResolverOptions {
 export class PrincipalResolver {
   constructor(private readonly opts: PrincipalResolverOptions) {}
 
+  /**
+   * With no bootstrap key in dev mode every caller is the bootstrap principal, including one that
+   * presents a key or cookie nothing recognises (a stale dashboard key, say), as before
+   * identities existed. A recognised credential still resolves to its own principal.
+   */
   async resolve(c: Credential | null): Promise<Principal | null> {
-    const { bootstrapKey, devMode, keys, sessions } = this.opts;
-    if (!c) return !bootstrapKey && devMode ? BOOTSTRAP_PRINCIPAL : null;
+    const { bootstrapKey, devMode } = this.opts;
+    const open = !bootstrapKey && devMode;
+    if (!c) return open ? BOOTSTRAP_PRINCIPAL : null;
+    const found = await this.resolveCredential(c);
+    return found ?? (open ? BOOTSTRAP_PRINCIPAL : null);
+  }
+
+  private async resolveCredential(c: Credential): Promise<Principal | null> {
+    const { bootstrapKey, keys, sessions } = this.opts;
     if (c.kind === 'cookie') return sessions ? sessions.verify(c.token) : null;
     if (bootstrapKey && safeEqual(c.key, bootstrapKey)) return BOOTSTRAP_PRINCIPAL;
     return keys ? keys.verify(c.key) : null;

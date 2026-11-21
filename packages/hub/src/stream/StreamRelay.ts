@@ -5,6 +5,8 @@ import { createLogger, nodeProtocol } from '@xenon/core';
 import type { LeaseService } from '../lease/LeaseService';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import { safeEqual } from '../auth/secrets';
+import type { PrincipalResolver } from '../auth/PrincipalResolver';
+import type { Principal } from '../auth/principal';
 import { hashCredential } from '../node-gateway/NodeGateway';
 
 const log = createLogger('StreamRelay');
@@ -21,7 +23,8 @@ export interface StreamRelayOptions {
   db: any;
   gateway: Pick<NodeGateway, 'sendCommand' | 'isConnected'>;
   leases: Pick<LeaseService, 'findActiveByOwner'>;
-  apiKey: string | null;
+  /** Authenticates viewers: header, cookie or `?apiKey=` (browsers cannot set WebSocket headers). */
+  resolver: PrincipalResolver;
   maxSize?: number;
   /** How long a stream stays open after its last viewer leaves. */
   idleCloseMs?: number;
@@ -33,6 +36,8 @@ export interface StreamRelayOptions {
 
 interface Viewer {
   ws: WebSocket;
+  /** Who opened this viewer. */
+  principal: Principal;
   /** Session id whose lease allows input; null for a read-only viewer. */
   session: string | null;
   checkedAt: number;
@@ -70,7 +75,7 @@ export class StreamRelay {
   private readonly db: any;
   private readonly gateway: StreamRelayOptions['gateway'];
   private readonly leases: StreamRelayOptions['leases'];
-  private readonly apiKey: string | null;
+  private readonly resolver: PrincipalResolver;
   private readonly maxSize: number;
   private readonly idleCloseMs: number;
   private readonly openTimeoutMs: number;
@@ -97,7 +102,7 @@ export class StreamRelay {
     this.db = options.db;
     this.gateway = options.gateway;
     this.leases = options.leases;
-    this.apiKey = options.apiKey;
+    this.resolver = options.resolver;
     this.maxSize = options.maxSize ?? 1280;
     this.idleCloseMs = options.idleCloseMs ?? 10_000;
     // iOS needs the longest: finding the capture device and the first frame take several seconds.
@@ -143,10 +148,8 @@ export class StreamRelay {
     params: URLSearchParams,
   ): Promise<void> {
     try {
-      const key =
-        (req.headers['x-xenon-api-key'] as string | undefined) ?? params.get('apiKey') ?? '';
-      if (this.apiKey && !safeEqual(key, this.apiKey))
-        return this.refuse(socket, 401, 'Unauthorized');
+      const principal = await this.resolver.resolveRequest(req, { allowQuery: true });
+      if (!principal) return this.refuse(socket, 401, 'Unauthorized');
 
       const device = await this.db.device.findFirst({
         where: { udid, nodeId: { not: null } },
@@ -158,6 +161,7 @@ export class StreamRelay {
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         const viewer: Viewer = {
           ws,
+          principal,
           session: params.get('session') || null,
           checkedAt: 0,
           check: Promise.resolve(null),

@@ -4,12 +4,17 @@ External APIs of the Hub. Hub↔Node messages are in `docs/spec/node-protocol.md
 
 ## Authentication
 
-| Surface             | How                                                                                         |
-| ------------------- | ------------------------------------------------------------------------------------------- |
-| REST `/xenon/api/*` | `X-Xenon-API-Key: <key>`, or `?apiKey=<key>` where headers are impossible                   |
-| Viewer WebSocket    | `?apiKey=<key>`                                                                             |
-| WebDriver `/wd/hub` | `X-Xenon-API-Key`, or basic auth with the key as password (`http://xenon:<key>@hub/wd/hub`) |
-| Node channels       | see `node-protocol.md`                                                                      |
+| Surface             | How                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------- |
+| REST `/xenon/api/*` | `X-Xenon-API-Key: <key>`, `Authorization: Bearer <key>`, or `?apiKey=<key>` where headers are impossible |
+| Viewer WebSocket    | `?apiKey=<key>` (or the header)                                                                          |
+| WebDriver `/wd/hub` | `X-Xenon-API-Key`, Bearer, or basic auth with the key as password (`http://xenon:<key>@hub/wd/hub`)      |
+| Socket.io           | `auth: { key }` in the handshake, or the header                                                          |
+| Node channels       | see `node-protocol.md`                                                                                   |
+
+Only `/xenon/health` and the dashboard bundle under `/xenon/` are open. With no `XENON_API_KEY`
+outside production every caller is the default organisation's admin; in production the Hub refuses
+to start without it.
 
 One global key today (`XENON_API_KEY`); per-user and scoped keys are Planned
 (`docs/spec/security.md`). Errors: `401` with a JSON body.

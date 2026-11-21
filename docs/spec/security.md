@@ -5,18 +5,18 @@ This document states what protects that today, what does not yet, and the target
 
 ## Current controls (Built)
 
-| Area               | Control                                                                                                                                                                                      |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| API access         | one global API key on every REST, WebSocket and WebDriver surface; constant-time comparison on the stream, WebDriver and Node checks (the REST middleware still compares with `===` — gap 9) |
-| Node identity      | one-time enrollment token → per-Node random 256-bit credential; Hub stores SHA-256 only; Node stores it in a 0600 file                                                                       |
-| Node takeover      | re-enrolling a name replaces its credential; the old credential stops working                                                                                                                |
-| Channel scoping    | media and tunnel channels are accepted only for ids the Hub issued, from the Node it issued them to                                                                                          |
-| Ownership          | Postgres leases with fencing tokens; Nodes re-check tokens for lease commands, input and automation                                                                                          |
-| Input              | forwarded only for the session holding the device's lease                                                                                                                                    |
-| Automation surface | the tunnel forwards only `/session…` and `/status` to Appium; no shell, no plugin admin                                                                                                      |
-| Local helpers      | capture helper connects to the Node with a per-launch token; input runner and Appium bind to localhost                                                                                       |
-| Process hygiene    | children killed on drop; port forwards removed on stop and SIGTERM                                                                                                                           |
-| Secrets in logs    | the logger redacts secrets; credentials are never logged                                                                                                                                     |
+| Area               | Control                                                                                                                                                                                                                                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| API access         | one `PrincipalResolver` (`packages/hub/src/auth/`) on every REST route (mounted once on `/xenon/api`, before any lazily imported router), `/wd/hub`, stream viewers and the `/dashboard` Socket.io namespace; constant-time comparison everywhere; production refuses to start without `XENON_API_KEY` |
+| Node identity      | one-time enrollment token → per-Node random 256-bit credential; Hub stores SHA-256 only; Node stores it in a 0600 file                                                                                                                                                                                 |
+| Node takeover      | re-enrolling a name replaces its credential; the old credential stops working                                                                                                                                                                                                                          |
+| Channel scoping    | media and tunnel channels are accepted only for ids the Hub issued, from the Node it issued them to                                                                                                                                                                                                    |
+| Ownership          | Postgres leases with fencing tokens; Nodes re-check tokens for lease commands, input and automation                                                                                                                                                                                                    |
+| Input              | forwarded only for the session holding the device's lease                                                                                                                                                                                                                                              |
+| Automation surface | the tunnel forwards only `/session…` and `/status` to Appium; no shell, no plugin admin                                                                                                                                                                                                                |
+| Local helpers      | capture helper connects to the Node with a per-launch token; input runner and Appium bind to localhost                                                                                                                                                                                                 |
+| Process hygiene    | children killed on drop; port forwards removed on stop and SIGTERM                                                                                                                                                                                                                                     |
+| Secrets in logs    | the logger redacts secrets; credentials are never logged                                                                                                                                                                                                                                               |
 
 ## Known gaps (to fix before multi-user or hosted use)
 
@@ -30,7 +30,7 @@ This document states what protects that today, what does not yet, and the target
 6. **Enrollment token is shared and long-lived.** → per-Node, single-use, expiring enrollment tokens.
 7. **No mTLS** between Node and Hub (planned per ADR-0003).
 8. **Ad-hoc signed iOS helpers** and a personal-team input runner. → properly signed builds.
-9. **REST API-key check is not constant-time** (`auth/apiKeyMiddleware.ts`). → use `safeEqual`.
+9. ~~REST API-key check is not constant-time~~ — fixed: every surface uses `PrincipalResolver`.
 
 ## Target model (Planned)
 

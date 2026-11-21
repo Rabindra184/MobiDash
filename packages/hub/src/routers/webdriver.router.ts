@@ -1,29 +1,35 @@
 import express, { Router } from 'express';
 import type { Request, Response, NextFunction } from 'express';
-import { safeEqual } from '../auth/secrets';
+import type { PrincipalResolver } from '../auth/PrincipalResolver';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
 import { webdriverError } from '../automation/AutomationService';
 
 /**
  * W3C WebDriver endpoint for Appium clients, mounted at /wd/hub. Point a test's remote URL at
- * http://<hub>/wd/hub; authenticate with the X-Xenon-API-Key header or, since most clients
- * cannot set headers, basic auth with the API key as password (http://xenon:<key>@hub/wd/hub).
+ * http://<hub>/wd/hub; authenticate with the X-Xenon-API-Key header, a Bearer token or, since most
+ * clients cannot set headers, basic auth with the API key as password (http://xenon:<key>@hub/wd/hub).
  */
-export function makeWebDriverRouter(automation: AutomationService, apiKey: string | null): Router {
+export function makeWebDriverRouter(
+  automation: AutomationService,
+  resolver: PrincipalResolver,
+): Router {
   const router = Router();
   router.use(express.json({ limit: '64mb', type: () => true }));
 
   router.use((req: Request, res: Response, next: NextFunction) => {
-    if (!apiKey) return next();
-    const header = req.headers['x-xenon-api-key'];
-    if (typeof header === 'string' && safeEqual(header, apiKey)) return next();
-    const auth = req.headers.authorization ?? '';
-    if (auth.startsWith('Basic ')) {
-      const decoded = Buffer.from(auth.slice(6), 'base64').toString();
-      const password = decoded.slice(decoded.indexOf(':') + 1);
-      if (safeEqual(password, apiKey)) return next();
-    }
-    send(res, webdriverError(401, 'invalid argument', 'Missing or wrong Xenon API key'));
+    resolver
+      .resolveRequest(req)
+      .then((principal) => {
+        if (!principal) {
+          return send(
+            res,
+            webdriverError(401, 'invalid argument', 'Missing or wrong Xenon API key'),
+          );
+        }
+        req.principal = principal;
+        next();
+      })
+      .catch(next);
   });
 
   router.get('/status', (_req, res) => {

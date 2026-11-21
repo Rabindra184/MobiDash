@@ -30,6 +30,13 @@ describe('Hub Config', () => {
     expect(config.isMultiNode).to.be.true;
   });
 
+  it('derives devMode from NODE_ENV', () => {
+    const env = { DATABASE_URL: 'file:./test.db' };
+    expect(parseConfig(env).devMode).to.be.true;
+    expect(parseConfig({ ...env, NODE_ENV: 'development' }).devMode).to.be.true;
+    expect(parseConfig({ ...env, NODE_ENV: 'production' }).devMode).to.be.false;
+  });
+
   it('should throw if DATABASE_URL is missing', () => {
     const env = { XENON_PORT: '4723', XENON_DB_PROVIDER: 'sqlite' };
     expect(() => parseConfig(env as any)).to.throw('DATABASE_URL');

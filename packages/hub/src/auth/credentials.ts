@@ -2,7 +2,7 @@ import type * as http from 'http';
 
 export type Credential =
   | { kind: 'cookie'; token: string }
-  | { kind: 'key'; key: string; source: 'header' | 'bearer' | 'basic' | 'query' };
+  | { kind: 'key'; key: string; source: 'header' | 'bearer' | 'basic' | 'query' | 'handshake' };
 
 export const SESSION_COOKIE = 'xenon_session';
 
@@ -58,7 +58,12 @@ export function extractCredential(
   }
 
   if (opts.allowQuery && req.url) {
-    const q = new URL(req.url, 'http://localhost').searchParams.get('apiKey');
+    let q: string | null = null;
+    try {
+      q = new URL(req.url, 'http://localhost').searchParams.get('apiKey');
+    } catch {
+      // A URL that cannot be parsed carries no query credential.
+    }
     if (q) return { kind: 'key', key: q, source: 'query' };
   }
   return null;

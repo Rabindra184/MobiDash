@@ -1,14 +1,21 @@
 #!/usr/bin/env node
 import { startHubTelemetry, shutdownTelemetry } from './telemetry';
 startHubTelemetry();
-import { parseConfig }      from './config';
-import { createHubServer }  from './server';
-import { createLogger }     from '@xenon/core';
+import { parseConfig } from './config';
+import { createHubServer } from './server';
+import { createLogger } from '@xenon/core';
+import { checkAuthStartup } from './auth/startup';
 
 const log = createLogger('Hub');
 
 async function main(): Promise<void> {
   const config = parseConfig();
+  const auth = checkAuthStartup(config);
+  if (auth.refuse) {
+    log.error(auth.refuse);
+    process.exit(1);
+  }
+  if (auth.warn) log.warn(auth.warn);
   log.info(`Starting Xenon Hub on port ${config.port} (${config.dbProvider})`);
 
   const server = await createHubServer(config);
@@ -38,7 +45,7 @@ async function main(): Promise<void> {
   };
 
   process.on('SIGTERM', shutdown);
-  process.on('SIGINT',  shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 main().catch((err) => {
@@ -48,17 +55,23 @@ main().catch((err) => {
 
 // ── Exported helpers ──
 export { createControlProxyRouter } from './routers/control-proxy';
-export type { NodeRegistry as ControlProxyNodeRegistry, HttpClient as ControlProxyHttpClient, ControlProxyDeps } from './routers/control-proxy';
+export type {
+  NodeRegistry as ControlProxyNodeRegistry,
+  HttpClient as ControlProxyHttpClient,
+  ControlProxyDeps,
+} from './routers/control-proxy';
 
-import type { Application } from 'express';
+import type { Application, RequestHandler } from 'express';
 import { createControlProxyRouter as _createControlProxyRouter } from './routers/control-proxy';
 import { CONTROL_BASE_PATH } from '@xenon/core';
 
+/** Mounts the control proxy behind `auth` (for example `requireAuth(resolver)`); never open. */
 export function mountControlProxy(
   app: Application,
   nodeRegistry: any,
   httpClient: any,
+  auth: RequestHandler,
 ): void {
   const controlProxy = _createControlProxyRouter({ nodeRegistry, httpClient });
-  app.use(CONTROL_BASE_PATH, controlProxy);
+  app.use(CONTROL_BASE_PATH, auth, controlProxy);
 }

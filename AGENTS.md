@@ -157,8 +157,11 @@ real device; say so if you could not do one.
   the config by absolute path. Symptom: utilities like `bg-card` are missing.
 - **Dashboard caching**: the Hub serves `/xenon/` HTML with `Cache-Control: no-store` and no ETag;
   otherwise browsers keep HTML pointing at bundle hashes that no longer exist.
-- **REST auth** accepts the `X-Xenon-API-Key` header or `?apiKey=` (for `<img>`/`<video>`, which
-  can't set headers). Reverse proxies should scrub query strings from logs.
+- **Auth** goes through one `PrincipalResolver` (`packages/hub/src/auth/`). REST auth is mounted
+  once on `/xenon/api` in `createHubServer`, before and outside the lazy-import try blocks; don't add
+  per-router key checks. It accepts the `X-Xenon-API-Key` header, Bearer, or `?apiKey=` (for
+  `<img>`/`<video>`, which can't set headers). Reverse proxies should scrub query strings from logs.
+  `test/auth/route-inventory.spec.ts` fails if any `/xenon/api` route answers without credentials.
 - **Appium plugin handlers** receive `(next, driver, ...payloadFields, sessionId)`: the session id
   is last. More legacy plugin traps in `docs/legacy-path.md`.
 - **iOS App IDs**: the iOS agent and input runner share `dev.xenon.InputAgent` (free teams get ten
