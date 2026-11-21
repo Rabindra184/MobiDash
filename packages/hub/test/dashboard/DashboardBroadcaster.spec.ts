@@ -1,7 +1,7 @@
 // packages/hub/test/dashboard/DashboardBroadcaster.spec.ts
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { DashboardBroadcaster, DashboardEvents } from '../../src/dashboard/DashboardBroadcaster';
+import { DashboardBroadcaster, DashboardEvents, joinOrgRoom } from '../../src/dashboard/DashboardBroadcaster';
 
 describe('DashboardBroadcaster', () => {
   let broadcaster: DashboardBroadcaster;
@@ -83,5 +83,25 @@ describe('DashboardBroadcaster', () => {
       tier: 3,
     });
     expect(mockIo.emit.calledWith(DashboardEvents.HEALING_SUCCESS)).to.be.true;
+  });
+
+  describe('joinOrgRoom', () => {
+    it("joins the principal's organisation room", () => {
+      const socket: any = {
+        data: { principal: { orgId: 'org_b' } },
+        join: sinon.stub(),
+        disconnect: sinon.stub(),
+      };
+      joinOrgRoom(socket);
+      expect(socket.join.calledOnceWith('org:org_b')).to.be.true;
+      expect(socket.disconnect.called).to.be.false;
+    });
+
+    it('disconnects a socket with no principal instead of joining any room', () => {
+      const socket: any = { data: {}, join: sinon.stub(), disconnect: sinon.stub() };
+      joinOrgRoom(socket);
+      expect(socket.join.called).to.be.false;
+      expect(socket.disconnect.calledOnce).to.be.true;
+    });
   });
 });

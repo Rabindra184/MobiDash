@@ -14,6 +14,8 @@ describe('WebhookRegistry', () => {
         create: sinon.stub(),
         delete: sinon.stub(),
         deleteMany: sinon.stub(),
+        updateMany: sinon.stub().resolves({ count: 0 }),
+        findFirst: sinon.stub().resolves(null),
         update: sinon.stub(),
       },
     };
@@ -77,5 +79,17 @@ describe('WebhookRegistry', () => {
     const matching = await registry.findByEvent('session.start');
     expect(matching).to.have.length(1);
     expect(matching[0].id).to.equal('wh-1');
+  });
+
+  it('scopes getById and toggleActive by organisation', async () => {
+    await registry.getById('wh-1', 'org_b');
+    expect(prismaStub.webhookConfig.findFirst.firstCall.args[0]).to.deep.equal({
+      where: { id: 'wh-1', organizationId: 'org_b' },
+    });
+    expect(await registry.toggleActive('wh-1', false, 'org_b')).to.equal(null);
+    expect(prismaStub.webhookConfig.updateMany.firstCall.args[0].where).to.deep.equal({
+      id: 'wh-1',
+      organizationId: 'org_b',
+    });
   });
 });

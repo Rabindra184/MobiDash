@@ -28,6 +28,8 @@ import { ApiKeyService } from './auth/ApiKeyService';
 import { PrincipalResolver } from './auth/PrincipalResolver';
 import { requireAuth } from './auth/middleware';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
+import { DEFAULT_ORG_ID } from './auth/principal';
+import { DashboardBroadcaster } from './dashboard/DashboardBroadcaster';
 
 const log = createLogger('HubServer');
 
@@ -127,6 +129,20 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     buildService = new BuildService();
   }
 
+  // The organisation owning a session row; undefined (the default organisation) when unknown.
+  const sessionOrgId = async (sessionId: string): Promise<string | undefined> => {
+    try {
+      const { getDbClient } = await import('@xenon/core');
+      const row = await (getDbClient() as any).session.findUnique({
+        where: { id: sessionId },
+        select: { organizationId: true },
+      });
+      return row?.organizationId;
+    } catch {
+      return undefined;
+    }
+  };
+
   // ── /nodes namespace (Hub ↔ Node) ───
   const nodesNs = io.of('/nodes');
 
@@ -152,13 +168,15 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
     socket.on(
       NodeEvents.SESSION_ENDED,
-      (payload: SessionEndedPayload & { deviceUdid?: string }) => {
+      async (payload: SessionEndedPayload & { deviceUdid?: string }) => {
         allocator.release(payload.deviceUdid ?? '');
+        const orgId = await sessionOrgId(payload.sessionId);
         const eventType =
           payload.status === 'FAILED'
             ? WebhookEventTypes.SESSION_FAIL
             : WebhookEventTypes.SESSION_END;
         EventBus.emit(eventType, {
+          orgId,
           sessionId: payload.sessionId,
           status: payload.status,
           failureReason: payload.reason,
@@ -236,7 +254,11 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── Node dead handler ───
   nodeRegistry.on('node:dead', (node) => {
     log.error(`Node declared dead: ${node.nodeId}`);
-    io.of('/dashboard').emit('node:dead', { nodeId: node.nodeId, host: node.host });
+    // Legacy NodeRegistry Nodes all belong to the default organisation.
+    new DashboardBroadcaster(io).emitNodeDead(DEFAULT_ORG_ID, {
+      nodeId: node.nodeId,
+      host: node.host,
+    });
   });
 
   nodeRegistry.start();
@@ -302,7 +324,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   try {
     const { getDbClient } = await import('@xenon/core');
     const { createDashboardRouter } = await import('./routers/dashboard.router');
-    const { DashboardBroadcaster, joinOrgRoom } = await import('./dashboard/DashboardBroadcaster');
+    const { joinOrgRoom } = await import('./dashboard/DashboardBroadcaster');
     const { DashboardEventHandler } = await import('./dashboard/DashboardEventHandler');
     const { FailureAnalysisService } = await import('./dashboard/FailureAnalysisService');
     const { MetricsService } = await import('./dashboard/services/metrics-service');
@@ -362,13 +384,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         return nodeRegistry.getAll().some((n) => n.nodeId === nodeId);
       },
       markSessionFailed: async (sessionId: string, reason: string) => {
-        await prisma.session
+        const row = await prisma.session
           .update({
             where: { id: sessionId },
             data: { status: 'failed', failureReason: reason, endTime: new Date() },
           })
-          .catch(() => {});
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { sessionId, failureReason: reason });
+          .catch(() => null);
+        EventBus.emit(WebhookEventTypes.SESSION_FAIL, {
+          orgId: row?.organizationId,
+          sessionId,
+          failureReason: reason,
+        });
       },
       markSessionRecovered: async (_sessionId: string) => {
         /* no-op: session is still running */
@@ -409,15 +435,20 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
           : { isHealthy: false, errorType: 'DEAD_DRIVER', message: 'Node socket unreachable' };
       },
       onSessionDead: async (sessionId, reason) => {
-        await prisma.session
+        const row = await prisma.session
           .update({
             where: { id: sessionId },
             data: { status: 'failed', failureReason: reason, endTime: new Date() },
           })
-          .catch((err: any) =>
-            log.warn(`Failed to mark session ${sessionId} dead: ${err.message}`),
-          );
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { sessionId, failureReason: reason });
+          .catch((err: any) => {
+            log.warn(`Failed to mark session ${sessionId} dead: ${err.message}`);
+            return null;
+          });
+        EventBus.emit(WebhookEventTypes.SESSION_FAIL, {
+          orgId: row?.organizationId,
+          sessionId,
+          failureReason: reason,
+        });
       },
       thresholdDegraded: 1,
       thresholdSuspect: 3,

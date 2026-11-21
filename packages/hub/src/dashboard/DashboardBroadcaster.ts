@@ -1,6 +1,5 @@
 // packages/hub/src/dashboard/DashboardBroadcaster.ts
 import type { Server as SocketIOServer, Socket } from 'socket.io';
-import { DEFAULT_ORG_ID } from '../auth/principal';
 
 export enum DashboardEvents {
   SESSION_STARTED = 'session_started',
@@ -11,6 +10,7 @@ export enum DashboardEvents {
   DEVICE_STATUS_CHANGED = 'device_status_changed',
   NODE_CONNECTED = 'node_connected',
   NODE_DISCONNECTED = 'node_disconnected',
+  NODE_DEAD = 'node:dead',
   HEALING_ATTEMPT = 'healing_attempt',
   HEALING_SUCCESS = 'healing_success',
 }
@@ -22,7 +22,12 @@ export function orgRoom(orgId: string): string {
 
 /** Connection handler for `/dashboard`: join the room of the socket's own organisation. */
 export function joinOrgRoom(socket: Socket): void {
-  const orgId: string = socket.data.principal?.orgId ?? DEFAULT_ORG_ID;
+  // Fail closed: a socket without a principal never joins any room.
+  const orgId: string | undefined = socket.data.principal?.orgId;
+  if (!orgId) {
+    socket.disconnect(true);
+    return;
+  }
   socket.join(orgRoom(orgId));
 }
 
@@ -77,6 +82,10 @@ export class DashboardBroadcaster {
 
   emitNodeDisconnected(orgId: string, data: { host: string; [key: string]: any }): void {
     this.emit(orgId, DashboardEvents.NODE_DISCONNECTED, data);
+  }
+
+  emitNodeDead(orgId: string, data: { nodeId: string; host: string }): void {
+    this.emit(orgId, DashboardEvents.NODE_DEAD, data);
   }
 
   // --- Healing events ---
