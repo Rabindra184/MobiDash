@@ -3,7 +3,19 @@
 
 import { useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
-import { Btn, LoadError, Panel, Tag, IconCopy, IconPlus } from '../primitives';
+import {
+  Btn,
+  Field,
+  FieldError,
+  IconAlert,
+  IconCopy,
+  IconPlus,
+  LoadError,
+  Panel,
+  Status,
+  controlStyle,
+} from '../primitives';
+import type { StateTone } from '../primitives';
 import {
   changePassword,
   createApiKey,
@@ -18,34 +30,11 @@ import { useMe } from '../LoginGate';
 import { roleLabel } from '../shell';
 
 // ───────── Shared bits ─────────
-export const fieldStyle: CSSProperties = {
-  height: 30,
-  padding: '0 10px',
-  background: 'var(--bg-2-solid)',
-  border: '1px solid var(--line-1)',
-  borderRadius: 5,
-  color: 'var(--fg-0)',
-  fontSize: 12,
-  outline: 'none',
-};
+/** Form control style (36px), shared with the Organisation screen. */
+export const fieldStyle: CSSProperties = controlStyle;
 
-export const cell: CSSProperties = {
-  padding: '8px 12px',
-  borderBottom: '1px solid var(--line-1)',
-  fontSize: 12,
-  color: 'var(--fg-1)',
-  verticalAlign: 'middle',
-};
-
-export const headCell: CSSProperties = {
-  ...cell,
-  color: 'var(--fg-3)',
-  fontWeight: 500,
-  background: 'var(--bg-1)',
-  textAlign: 'left',
-};
-
-export const errorLine: CSSProperties = { color: 'var(--fail)', fontSize: 12 };
+/** A select inside a table row: 32px so rows stay compact. */
+export const compactFieldStyle: CSSProperties = { ...controlStyle, height: 32, padding: '0 8px' };
 
 export const fmtDate = (v: string | null | undefined): string =>
   v ? new Date(v).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—';
@@ -53,13 +42,74 @@ export const fmtDate = (v: string | null | undefined): string =>
 export const errText = (err: unknown): string => (err as ApiError)?.message ?? String(err);
 
 export function Labeled({ label, children }: { label: string; children: ReactNode }) {
+  return <Field label={label}>{children}</Field>;
+}
+
+/** The page wrapper for Account and Organisation: one canvas, sections 24px apart. */
+export function Page({
+  title,
+  subtitle,
+  children,
+}: {
+  title: ReactNode;
+  subtitle?: ReactNode;
+  children: ReactNode;
+}) {
   return (
-    <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-      <span style={{ fontSize: 11, color: 'var(--fg-2)' }}>{label}</span>
-      {children}
-    </label>
+    <div style={{ flex: 1, overflow: 'auto' }}>
+      <div
+        style={{
+          maxWidth: 1200,
+          padding: 24,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 24,
+        }}
+      >
+        <h1
+          style={{
+            margin: 0,
+            fontSize: 24,
+            lineHeight: '32px',
+            fontWeight: 600,
+            letterSpacing: '-0.96px',
+            color: 'var(--text-primary)',
+          }}
+        >
+          {title}
+          {subtitle && (
+            <span
+              style={{
+                display: 'block',
+                marginTop: 4,
+                fontSize: 14,
+                lineHeight: '20px',
+                fontWeight: 400,
+                letterSpacing: 0,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              {subtitle}
+            </span>
+          )}
+        </h1>
+        {children}
+      </div>
+    </div>
   );
 }
+
+/** Panels on these pages keep their natural height inside the scrolling page. */
+export const sectionStyle: CSSProperties = { flex: 'none' };
+
+/** The form area at the top of a panel, above its table. */
+export const formArea: CSSProperties = {
+  padding: 20,
+  borderBottom: '1px solid var(--line)',
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 16,
+};
 
 /** Copies `text`; falls back to selecting it when the clipboard API is unavailable (plain HTTP). */
 function CopyButton({ text, targetId }: { text: string; targetId: string }) {
@@ -75,7 +125,13 @@ function CopyButton({ text, targetId }: { text: string; targetId: string }) {
     }
   };
   return (
-    <Btn variant="secondary" size="sm" icon={<IconCopy size={11} />} onClick={() => void copy()}>
+    <Btn
+      type="button"
+      variant="secondary"
+      size="lg"
+      icon={<IconCopy size={16} />}
+      onClick={() => void copy()}
+    >
       {copied ? 'Copied' : 'Copy'}
     </Btn>
   );
@@ -101,28 +157,30 @@ export function RevealOnce({
     <div
       role="status"
       style={{
-        margin: '0 0 12px',
-        padding: 12,
-        border: '1px solid var(--acc-600)55',
-        background: 'var(--acc-900)33',
-        borderRadius: 8,
+        padding: 16,
+        border: '1px solid var(--line-strong)',
+        background: 'var(--surface-inset)',
+        borderRadius: 12,
         display: 'flex',
         flexDirection: 'column',
-        gap: 8,
+        gap: 12,
       }}
     >
-      <div style={{ fontSize: 12, color: 'var(--fg-0)', fontWeight: 500 }}>{title}</div>
+      <div style={{ fontSize: 14, color: 'var(--text-primary)', fontWeight: 500 }}>{title}</div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         <code
           id={id}
           style={{
             flex: 1,
-            padding: '6px 10px',
-            background: 'var(--bg-2-solid)',
-            border: '1px solid var(--line-1)',
-            borderRadius: 5,
-            color: 'var(--fg-0)',
-            fontSize: 12,
+            minHeight: 36,
+            display: 'flex',
+            alignItems: 'center',
+            padding: '6px 12px',
+            background: 'var(--surface-raised)',
+            border: '1px solid var(--line)',
+            borderRadius: 6,
+            color: 'var(--text-primary)',
+            fontSize: 13,
             fontFamily: 'var(--font-mono)',
             wordBreak: 'break-all',
             userSelect: 'all',
@@ -131,11 +189,22 @@ export function RevealOnce({
           {value}
         </code>
         <CopyButton text={value} targetId={id} />
-        <Btn variant="outline" size="sm" onClick={onDone}>
+        <Btn type="button" variant="primary" size="lg" onClick={onDone}>
           Done
         </Btn>
       </div>
-      <div style={{ fontSize: 11, color: 'var(--warn)' }}>{note}</div>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: 8,
+          fontSize: 14,
+          color: 'var(--text-secondary)',
+        }}
+      >
+        <IconAlert size={16} style={{ color: 'var(--state-warn)', marginTop: 2 }} />
+        <span>{note}</span>
+      </div>
     </div>
   );
 }
@@ -147,6 +216,15 @@ const EXPIRY_OPTIONS: ReadonlyArray<readonly [string, string]> = [
   ['90', '90 days'],
   ['365', '1 year'],
 ];
+
+const checkLabel: CSSProperties = {
+  display: 'inline-flex',
+  gap: 8,
+  alignItems: 'center',
+  fontSize: 14,
+  color: 'var(--text-secondary)',
+};
+const checkbox: CSSProperties = { accentColor: 'var(--text-primary)', width: 16, height: 16 };
 
 /**
  * Name, scopes (all, or a subset of what the creator holds) and expiry for a new key. The Hub
@@ -206,17 +284,17 @@ export function CreateKeyForm({
     });
 
   return (
-    <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-        <Labeled label="Key name">
+    <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+        <Field label="Key name">
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. CI pipeline"
-            style={{ ...fieldStyle, width: 220 }}
+            style={{ ...fieldStyle, width: 240 }}
           />
-        </Labeled>
-        <Labeled label="Expires">
+        </Field>
+        <Field label="Expires">
           <select value={days} onChange={(e) => setDays(e.target.value)} style={fieldStyle}>
             {EXPIRY_OPTIONS.map(([v, l]) => (
               <option key={v} value={v}>
@@ -224,47 +302,60 @@ export function CreateKeyForm({
               </option>
             ))}
           </select>
-        </Labeled>
+        </Field>
         <Btn
           variant="primary"
-          size="md"
-          icon={<IconPlus size={12} />}
+          size="lg"
+          icon={<IconPlus size={16} />}
           disabled={busy || !name.trim()}
         >
           {busy ? 'Creating…' : 'Create key'}
         </Btn>
       </div>
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 11.5 }}>
-        <label style={{ display: 'flex', gap: 5, alignItems: 'center', color: 'var(--fg-1)' }}>
+      <fieldset
+        style={{
+          border: 0,
+          margin: 0,
+          padding: 0,
+          display: 'flex',
+          gap: '8px 16px',
+          flexWrap: 'wrap',
+        }}
+      >
+        <legend className="sr-only">Permissions</legend>
+        <label style={checkLabel}>
           <input
             type="checkbox"
             checked={allScopes}
             onChange={(e) => setAllScopes(e.target.checked)}
+            style={checkbox}
           />
           All of the owner&rsquo;s permissions
         </label>
         {!allScopes &&
           permissions.map((perm) => (
-            <label
-              key={perm}
-              style={{ display: 'flex', gap: 5, alignItems: 'center', color: 'var(--fg-2)' }}
-            >
-              <input type="checkbox" checked={scopes.has(perm)} onChange={() => toggle(perm)} />
-              <code style={{ fontFamily: 'var(--font-mono)' }}>{perm}</code>
+            <label key={perm} style={checkLabel}>
+              <input
+                type="checkbox"
+                checked={scopes.has(perm)}
+                onChange={() => toggle(perm)}
+                style={checkbox}
+              />
+              <code style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}>{perm}</code>
             </label>
           ))}
-      </div>
-      {error && <div style={errorLine}>{error}</div>}
+      </fieldset>
+      {error && <FieldError>{error}</FieldError>}
     </form>
   );
 }
 
-const keyStatus = (k: ApiKeyRecord): { label: string; tone: 'accent' | 'muted' } => {
-  if (k.revokedAt) return { label: 'revoked', tone: 'muted' };
+const keyStatus = (k: ApiKeyRecord): { label: string; tone: StateTone; active: boolean } => {
+  if (k.revokedAt) return { label: 'Revoked', tone: 'off', active: false };
   if (k.expiresAt && new Date(k.expiresAt).getTime() <= Date.now()) {
-    return { label: 'expired', tone: 'muted' };
+    return { label: 'Expired', tone: 'off', active: false };
   }
-  return { label: 'active', tone: 'accent' };
+  return { label: 'Active', tone: 'ok', active: true };
 };
 
 /** Keys with revoke. `ownerName` adds an Owner column (organisation view). */
@@ -295,22 +386,30 @@ export function KeyTable({
   };
 
   if (keys.length === 0) {
-    return <div style={{ padding: 16, fontSize: 12, color: 'var(--fg-3)' }}>No API keys.</div>;
+    return (
+      <div style={{ padding: 20, fontSize: 14, color: 'var(--text-muted)' }}>No API keys yet.</div>
+    );
   }
   return (
     <>
-      {error && <div style={{ ...errorLine, padding: '6px 12px' }}>{error}</div>}
-      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+      {error && (
+        <div style={{ padding: '12px 12px 0' }}>
+          <FieldError>{error}</FieldError>
+        </div>
+      )}
+      <table className="ds-table">
         <thead>
           <tr>
-            <th style={headCell}>Name</th>
-            {ownerName && <th style={headCell}>Owner</th>}
-            <th style={headCell}>Key</th>
-            <th style={headCell}>Scopes</th>
-            <th style={headCell}>Last used</th>
-            <th style={headCell}>Expires</th>
-            <th style={headCell}>Status</th>
-            <th style={{ ...headCell, width: 90 }} />
+            <th scope="col">Name</th>
+            {ownerName && <th scope="col">Owner</th>}
+            <th scope="col">Key</th>
+            <th scope="col">Scopes</th>
+            <th scope="col">Last used</th>
+            <th scope="col">Expires</th>
+            <th scope="col">Status</th>
+            <th scope="col" style={{ width: 96 }}>
+              <span className="sr-only">Actions</span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -318,28 +417,33 @@ export function KeyTable({
             const st = keyStatus(k);
             return (
               <tr key={k.id}>
-                <td style={{ ...cell, color: 'var(--fg-0)' }}>{k.name}</td>
-                {ownerName && <td style={cell}>{ownerName(k)}</td>}
-                <td style={{ ...cell, fontFamily: 'var(--font-mono)', color: 'var(--fg-2)' }}>
+                <td className="primary" style={{ whiteSpace: 'nowrap' }}>
+                  {k.name}
+                </td>
+                {ownerName && <td>{ownerName(k)}</td>}
+                <td className="mono" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
                   xk_{k.prefix}_…
                 </td>
-                <td style={{ ...cell, fontSize: 11 }}>
+                <td className="mono" style={{ fontSize: 13 }}>
                   {k.scopes === 'all' ? 'all' : k.scopes.join(', ')}
                 </td>
-                <td style={cell}>{fmtDate(k.lastUsedAt)}</td>
-                <td style={cell}>{k.expiresAt ? fmtDate(k.expiresAt) : 'never'}</td>
-                <td style={cell}>
-                  <Tag tone={st.tone}>{st.label}</Tag>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(k.lastUsedAt)}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  {k.expiresAt ? fmtDate(k.expiresAt) : 'Never'}
                 </td>
-                <td style={{ ...cell, textAlign: 'right' }}>
-                  {st.label === 'active' && (
+                <td>
+                  <Status tone={st.tone}>{st.label}</Status>
+                </td>
+                <td className="actions">
+                  {st.active && (
                     <Btn
+                      type="button"
                       variant="danger"
                       size="sm"
                       disabled={busy === k.id}
                       onClick={() => void revoke(k)}
                     >
-                      {busy === k.id ? '…' : 'Revoke'}
+                      {busy === k.id ? 'Revoking…' : 'Revoke'}
                     </Btn>
                   )}
                 </td>
@@ -362,52 +466,55 @@ export const AccountScreen = () => {
   const ownsKeys = me.actor.type === 'user' || me.actor.type === 'service_account';
   const canKeys = ownsKeys && (can('keys:manage_own') || can('keys:manage'));
 
+  const term: CSSProperties = { color: 'var(--text-muted)' };
+  const desc: CSSProperties = { margin: 0, color: 'var(--text-primary)' };
+
   return (
-    <div
-      style={{
-        flex: 1,
-        overflow: 'auto',
-        padding: 16,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 16,
-      }}
-    >
-      <Panel title="Profile" subtitle="Who this browser is signed in as">
-        <div
+    <Page title="Account" subtitle="Your profile, password and API keys">
+      <Panel title="Profile" subtitle="Who this browser is signed in as" style={sectionStyle}>
+        <dl
           style={{
+            margin: 0,
             display: 'grid',
-            gridTemplateColumns: '140px 1fr',
-            gap: '8px 12px',
-            fontSize: 12,
+            gridTemplateColumns: '160px 1fr',
+            gap: '12px 16px',
+            fontSize: 14,
           }}
         >
-          <span style={{ color: 'var(--fg-3)' }}>Signed in as</span>
-          <span style={{ color: 'var(--fg-0)' }}>
+          <dt style={term}>Signed in as</dt>
+          <dd style={desc}>
             {me.email ?? (me.actor.type === 'bootstrap' ? 'Bootstrap administrator' : me.actor.id)}
-          </span>
-          <span style={{ color: 'var(--fg-3)' }}>Method</span>
-          <span>
+          </dd>
+          <dt style={term}>Method</dt>
+          <dd style={desc}>
             {mode === 'cookie' ? 'Password' : mode === 'key' ? 'API key' : 'Open dev mode'}
-          </span>
-          <span style={{ color: 'var(--fg-3)' }}>Organisation</span>
-          <span>{me.organization?.name ?? me.organization?.id}</span>
-          <span style={{ color: 'var(--fg-3)' }}>Role</span>
-          <span>{roleLabel(me.role)}</span>
-          <span style={{ color: 'var(--fg-3)' }}>Permissions</span>
-          <span style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          </dd>
+          <dt style={term}>Organisation</dt>
+          <dd style={desc}>{me.organization?.name ?? me.organization?.id}</dd>
+          <dt style={term}>Role</dt>
+          <dd style={desc}>{roleLabel(me.role)}</dd>
+          <dt style={term}>Permissions</dt>
+          <dd
+            style={{
+              ...desc,
+              display: 'flex',
+              gap: '4px 16px',
+              flexWrap: 'wrap',
+              color: 'var(--text-secondary)',
+            }}
+          >
             {me.permissions.map((p) => (
-              <Tag key={p} tone="muted">
+              <code key={p} style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}>
                 {p}
-              </Tag>
+              </code>
             ))}
-          </span>
-        </div>
+          </dd>
+        </dl>
       </Panel>
 
       {isUser && <ChangePasswordPanel />}
       {canKeys && <OwnKeysPanel />}
-    </div>
+    </Page>
   );
 };
 
@@ -446,46 +553,49 @@ function ChangePasswordPanel() {
     <Panel
       title="Change password"
       subtitle="At least 12 characters. Your other sign-ins are ended."
+      style={sectionStyle}
     >
       <form
         onSubmit={submit}
-        style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}
+        style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}
       >
-        <Labeled label="Current password">
+        <Field label="Current password">
           <input
             type="password"
             autoComplete="current-password"
             value={current}
             onChange={(e) => setCurrent(e.target.value)}
-            style={{ ...fieldStyle, width: 200 }}
+            style={{ ...fieldStyle, width: 220 }}
           />
-        </Labeled>
-        <Labeled label="New password">
+        </Field>
+        <Field label="New password">
           <input
             type="password"
             autoComplete="new-password"
             value={next}
             onChange={(e) => setNext(e.target.value)}
-            style={{ ...fieldStyle, width: 200 }}
+            style={{ ...fieldStyle, width: 220 }}
           />
-        </Labeled>
-        <Labeled label="Repeat new password">
+        </Field>
+        <Field label="Repeat new password">
           <input
             type="password"
             autoComplete="new-password"
             value={repeat}
             onChange={(e) => setRepeat(e.target.value)}
-            style={{ ...fieldStyle, width: 200 }}
+            style={{ ...fieldStyle, width: 220 }}
           />
-        </Labeled>
-        <Btn variant="primary" size="md" disabled={!ready}>
+        </Field>
+        <Btn variant="primary" size="lg" disabled={!ready}>
           {busy ? 'Saving…' : 'Change password'}
         </Btn>
       </form>
-      {error && <div style={{ ...errorLine, marginTop: 10 }}>{error}</div>}
+      {error && <FieldError style={{ marginTop: 12 }}>{error}</FieldError>}
       {done && (
-        <div style={{ marginTop: 10, fontSize: 12, color: 'var(--pass)' }}>
-          Password changed. Other browsers signed in as you were signed out.
+        <div role="status" style={{ marginTop: 12 }}>
+          <Status tone="ok">
+            Password changed. Other browsers signed in as you were signed out.
+          </Status>
         </div>
       )}
     </Panel>
@@ -503,9 +613,10 @@ function OwnKeysPanel() {
     <Panel
       title="Your API keys"
       subtitle={loading ? 'Loading…' : 'For scripts and CI; a key never holds more than you do'}
+      style={sectionStyle}
       noPad
     >
-      <div style={{ padding: 16, borderBottom: '1px solid var(--line-1)' }}>
+      <div style={formArea}>
         {created && (
           <RevealOnce
             title={`New key "${created.record.name}"`}
