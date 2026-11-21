@@ -445,6 +445,146 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     });
   });
 
+  describe('an explicit credential wins over the session cookie (one precedence rule)', () => {
+    /** A signed-in engineer (the cookie) and a different user's key, so we can tell who acted. */
+    async function cookieAndOtherKey() {
+      const cookieUser = await person('engineer');
+      const keyUser = await person('viewer');
+      const { cookie, csrf } = await signIn(cookieUser.email);
+      const { key } = await keys.create({
+        orgId: DEFAULT_ORG_ID,
+        owner: { type: 'user', id: keyUser.id },
+        name: 'other',
+        scopes: 'all',
+      });
+      return { cookieUser, keyUser, cookie, csrf, key };
+    }
+    const BAD_KEY = 'xk_bad00000_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+    it('REST: cookie + valid key acts as the key; cookie + invalid key is 401', async () => {
+      const { keyUser, cookie, key } = await cookieAndOtherKey();
+      const me = await request(server)
+        .get('/xenon/api/v1/me')
+        .set('Cookie', cookie)
+        .set('X-Xenon-API-Key', key)
+        .expect(200);
+      expect(me.body.actor).to.deep.equal({ type: 'user', id: keyUser.id });
+      expect(me.body.csrfToken).to.equal(undefined);
+      const bearer = await request(server)
+        .get('/xenon/api/v1/me')
+        .set('Cookie', cookie)
+        .set('Authorization', `Bearer ${key}`)
+        .expect(200);
+      expect(bearer.body.actor.id).to.equal(keyUser.id);
+      for (const header of [
+        { 'X-Xenon-API-Key': BAD_KEY },
+        { Authorization: `Bearer ${BAD_KEY}` },
+        { Authorization: `Basic ${Buffer.from(`x:${BAD_KEY}`).toString('base64')}` },
+      ]) {
+        await request(server).get('/xenon/api/v1/me').set('Cookie', cookie).set(header).expect(401);
+      }
+    });
+
+    it('CSRF: needed when the cookie authenticates, not when a key beside it does', async () => {
+      const { cookie, csrf, key } = await cookieAndOtherKey();
+      const mint = () =>
+        request(server)
+          .post('/xenon/api/v1/api-keys')
+          .send({ name: 'k', scopes: ['devices:read'] });
+      await mint().set('Cookie', cookie).expect(403);
+      await mint().set('Cookie', cookie).set('X-Xenon-CSRF', csrf).expect(201);
+      // The key's owner is a viewer: keys:manage_own is missing, a 403 that is not CSRF.
+      const asKey = await mint().set('Cookie', cookie).set('X-Xenon-API-Key', key).expect(403);
+      expect(asKey.body).to.deep.equal({ error: 'Forbidden', permission: 'keys:manage_own' });
+      // A key that may act: the engineer's own key with the engineer's cookie, no CSRF token.
+      const engineer = await person('engineer');
+      const own = await keys.create({
+        orgId: DEFAULT_ORG_ID,
+        owner: { type: 'user', id: engineer.id },
+        name: 'own',
+        scopes: 'all',
+      });
+      await mint().set('Cookie', cookie).set('X-Xenon-API-Key', own.key).expect(201);
+    });
+
+    it('/wd/hub: cookie + valid key acts as the key; cookie + invalid key is 401', async () => {
+      const { cookie, key } = await cookieAndOtherKey();
+      await request(server)
+        .get('/wd/hub/status')
+        .set('Cookie', cookie)
+        .set('X-Xenon-API-Key', key)
+        .expect(200);
+      await request(server)
+        .get('/wd/hub/status')
+        .set('Cookie', cookie)
+        .set('X-Xenon-API-Key', BAD_KEY)
+        .expect(401);
+      const basic = `Basic ${Buffer.from(`xenon:${BAD_KEY}`).toString('base64')}`;
+      await request(server)
+        .get('/wd/hub/status')
+        .set('Cookie', cookie)
+        .set('Authorization', basic)
+        .expect(401);
+      // As the viewer's key, a new session is refused for permission, not for CSRF.
+      const asKey = await request(server)
+        .post('/wd/hub/session')
+        .set('Cookie', cookie)
+        .set('X-Xenon-API-Key', key)
+        .send({ capabilities: {} })
+        .expect(403);
+      expect(asKey.body.value.message).to.match(/sessions:create/);
+    });
+
+    it('stream viewer: an invalid key beside a cookie is 401, never the cookie', async () => {
+      const { cookie, key } = await cookieAndOtherKey();
+      const open = (url: string, headers: Record<string, string>) =>
+        new Promise<number>((resolve) => {
+          const ws = new WebSocket(url, { headers });
+          sockets.push(ws);
+          ws.once('open', () => resolve(101));
+          ws.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+          ws.once('error', () => resolve(-1));
+        });
+      const screen = `ws://127.0.0.1:${port}/xenon/api/v1/devices/pixel/screen`;
+      const own = { Cookie: cookie, Origin: `http://127.0.0.1:${port}` };
+      expect(await open(screen, own)).to.equal(101);
+      expect(await open(screen, { ...own, 'X-Xenon-API-Key': BAD_KEY })).to.equal(401);
+      expect(await open(`${screen}?apiKey=${BAD_KEY}`, own)).to.equal(401);
+      // A valid key wins, so the foreign Origin is not checked (key-authenticated).
+      expect(
+        await open(screen, {
+          Cookie: cookie,
+          Origin: 'https://evil.example',
+          'X-Xenon-API-Key': key,
+        }),
+      ).to.equal(101);
+    });
+
+    it('Socket.io: a key header or auth.key beside a cookie acts as the key; a bad one fails', async () => {
+      const { cookie, key } = await cookieAndOtherKey();
+      const connect = (headers: Record<string, string>, auth: Record<string, string> = {}) =>
+        new Promise<string>((resolve) => {
+          const c = clientIo(`http://127.0.0.1:${port}/dashboard`, {
+            transports: ['websocket'],
+            reconnection: false,
+            extraHeaders: { Cookie: cookie, Origin: `http://127.0.0.1:${port}`, ...headers },
+            auth,
+          });
+          ioClients.push(c);
+          c.on('connect', () => resolve('connected'));
+          c.on('connect_error', (err) => resolve(err.message));
+        });
+      expect(await connect({})).to.equal('connected');
+      expect(await connect({ 'X-Xenon-API-Key': BAD_KEY })).to.equal('UNAUTHORIZED');
+      expect(await connect({}, { key: BAD_KEY })).to.equal('UNAUTHORIZED');
+      // A valid key: the foreign Origin no longer matters, proving the key (not the cookie) won.
+      expect(await connect({ 'X-Xenon-API-Key': key, Origin: 'https://evil.example' })).to.equal(
+        'connected',
+      );
+      expect(await connect({ Origin: 'https://evil.example' }, { key })).to.equal('connected');
+    });
+  });
+
   it('refuses a cookie POST to /wd/hub without X-Xenon-CSRF with a WebDriver error', async () => {
     const u = await person('engineer');
     const { cookie } = await signIn(u.email);

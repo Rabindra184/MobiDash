@@ -51,29 +51,33 @@ describe('extractCredential', () => {
     });
   });
 
-  it('prefers cookie, then header, then bearer, then basic, then query', () => {
+  it('prefers header, then bearer, then basic, then query, then the cookie', () => {
     const all = {
       cookie: 'xenon_session=c',
       'x-xenon-api-key': 'h',
       authorization: 'Bearer b',
     };
-    expect(extractCredential(req(all, '/x?apiKey=q'), { allowQuery: true })?.kind).to.equal(
-      'cookie',
-    );
-    const { cookie: _c, ...noCookie } = all;
-    expect(extractCredential(req(noCookie))).to.include({ source: 'header' });
+    expect(extractCredential(req(all, '/x?apiKey=q'), { allowQuery: true })).to.deep.equal({
+      kind: 'key',
+      key: 'h',
+      source: 'header',
+    });
+    const { 'x-xenon-api-key': _h, ...noHeader } = all;
+    expect(extractCredential(req(noHeader, '/x?apiKey=q'), { allowQuery: true })).to.include({
+      source: 'bearer',
+    });
     expect(
-      extractCredential(req({ authorization: 'Bearer b' }, '/x?apiKey=q'), { allowQuery: true }),
-    ).to.include({ source: 'bearer' });
+      extractCredential(req({ cookie: 'xenon_session=c' }, '/x?apiKey=q'), { allowQuery: true }),
+    ).to.include({ source: 'query' });
+    expect(extractCredential(req({ cookie: 'xenon_session=c' }, '/x?apiKey=q'))).to.deep.equal({
+      kind: 'cookie',
+      token: 'c',
+    });
   });
 
-  it('keeps the key beside a session cookie as its fallback', () => {
+  it('drops the session cookie when an explicit key is present (no fallback)', () => {
     const c = extractCredential(req({ cookie: 'xenon_session=tok', 'x-xenon-api-key': 'xk_k' }));
-    expect(c).to.deep.equal({
-      kind: 'cookie',
-      token: 'tok',
-      fallback: { kind: 'key', key: 'xk_k', source: 'header' },
-    });
+    expect(c).to.deep.equal({ kind: 'key', key: 'xk_k', source: 'header' });
   });
 
   it('ignores empty and malformed values', () => {

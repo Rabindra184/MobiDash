@@ -112,8 +112,10 @@ export function parseLinkRoute(hash: string): LinkRoute | null {
 }
 
 /**
- * Settles the sign-in mode from a successful `/me`: a CSRF token means the cookie session won
+ * Settles the sign-in mode from a successful `/me`: a CSRF token means the cookie authenticated it
  * (any stored key is then dropped by the caller), else a stored key, else open development mode.
+ * The Hub lets an explicit key win over the cookie, so a request that sent the stored key is
+ * answered as that key (no CSRF token) whether or not a cookie rode along.
  */
 export function modeFromMe(
   me: { csrfToken?: string | null; actor?: { type?: string } },

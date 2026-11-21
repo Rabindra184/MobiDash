@@ -98,17 +98,16 @@ export class PrincipalResolver {
    * (not `xk_`), is the bootstrap principal, as before identities existed, until the first admin
    * key or admin user exists (see `isOpen`). A key that starts with
    * `xk_` and a session cookie are real credentials: they resolve through their verifier or not
-   * at all, so a revoked key or an expired session is never quietly upgraded to admin. A cookie
-   * that does not verify falls through to a key sent beside it, never to the open dev mode.
+   * at all, so a revoked key or an expired session is never quietly upgraded to admin, and a
+   * cookie that does not verify is never the open dev mode. A request carries one credential (see
+   * `extractCredential`: an explicit key wins over the cookie), so nothing falls through.
    */
   async resolve(c: Credential | null, opts: ResolveOptions = {}): Promise<Principal | null> {
     const { bootstrapKey, keys, sessions } = this.opts;
     if (!c) return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
     if (c.kind === 'cookie') {
-      // A verifier error propagates (503); only a cookie that does not verify falls through.
-      const viaCookie = sessions ? await sessions.verify(c.token, opts) : null;
-      if (viaCookie) return viaCookie;
-      return c.fallback ? this.resolve(c.fallback, opts) : null;
+      // A verifier error propagates (503).
+      return sessions ? sessions.verify(c.token, opts) : null;
     }
     if (bootstrapKey && safeEqual(c.key, bootstrapKey)) return BOOTSTRAP_PRINCIPAL;
     if (c.key.startsWith('xk_')) return keys ? keys.verify(c.key) : null;

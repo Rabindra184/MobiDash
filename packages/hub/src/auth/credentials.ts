@@ -6,13 +6,8 @@ export type KeyCredential = {
   source: 'header' | 'bearer' | 'basic' | 'query' | 'handshake';
 };
 
-/**
- * A session cookie carries the key found beside it on the same request, if any, as `fallback`:
- * a cookie that no longer verifies (signed out, expired) then falls through to the key.
- */
-export type Credential =
-  | { kind: 'cookie'; token: string; fallback?: KeyCredential }
-  | KeyCredential;
+/** One credential per request: an explicit key, else the ambient session cookie. */
+export type Credential = { kind: 'cookie'; token: string } | KeyCredential;
 
 export const SESSION_COOKIE = 'xenon_session';
 
@@ -38,22 +33,20 @@ function cookieValue(header: string | undefined, name: string): string | undefin
 }
 
 /**
- * Finds the credential on a request. Order: session cookie, `X-Xenon-API-Key`, Bearer, Basic
- * password (the username is ignored), then `?apiKey=` only when `allowQuery` is set (for `<img>`
- * and `<video>` elements, which cannot send headers). A cookie keeps the first key as fallback.
+ * Finds the credential on a request. An explicit credential wins over the ambient session cookie:
+ * `X-Xenon-API-Key`, then Bearer, then the Basic password (the username is ignored), then
+ * `?apiKey=` only when `allowQuery` is set (for `<img>` and `<video>` elements, which cannot send
+ * headers); only a request carrying none of them is authenticated by the `xenon_session` cookie.
+ * The cookie is then not consulted at all, so a key that fails is 401, never the cookie's user.
  */
 export function extractCredential(
   req: http.IncomingMessage,
   opts: { allowQuery?: boolean } = {},
 ): Credential | null {
-  const headers = req.headers ?? {};
   const key = extractKey(req, opts);
-  const cookie = cookieValue(headerValue(headers.cookie), SESSION_COOKIE);
-  if (cookie)
-    return key
-      ? { kind: 'cookie', token: cookie, fallback: key }
-      : { kind: 'cookie', token: cookie };
-  return key;
+  if (key) return key;
+  const cookie = cookieValue(headerValue((req.headers ?? {}).cookie), SESSION_COOKIE);
+  return cookie ? { kind: 'cookie', token: cookie } : null;
 }
 
 function extractKey(

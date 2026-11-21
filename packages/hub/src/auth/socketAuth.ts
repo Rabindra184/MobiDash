@@ -16,8 +16,9 @@ export function admittedCredential(socket: object): Credential | null | undefine
 }
 
 /**
- * Socket.io middleware: the handshake's `auth.key`, else the upgrade request's own credentials
- * (session cookie, `X-Xenon-API-Key`, Bearer), must resolve to a principal, which is kept on
+ * Socket.io middleware: the handshake's `auth.key`, else the upgrade request's own credential (an
+ * `X-Xenon-API-Key` or Bearer header, else the session cookie: the same precedence as REST), must
+ * resolve to a principal, which is kept on
  * `socket.data.principal`. Refusals carry the message `UNAUTHORIZED`, or `FORBIDDEN_ORIGIN` for a
  * cookie sign-in from an origin that is neither the Hub's own nor in `allowedOrigins`.
  */
