@@ -9,6 +9,7 @@ import {
   useResource,
 } from '../api';
 import type { FarmDevice } from '../api';
+import { useMe } from '../LoginGate';
 
 // Android key codes.
 const KEY_BACK = 4;
@@ -131,6 +132,9 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const supported = typeof window !== 'undefined' && 'VideoDecoder' in window;
+  // Control leases a session and sends input: hidden without both permissions (the Hub enforces).
+  const { can } = useMe();
+  const mayControl = can('devices:control') && can('sessions:create');
 
   // The stream: reconnects when control is taken or released, so the Hub knows the session.
   useEffect(() => {
@@ -350,14 +354,16 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
         </span>
       }
       right={
-        <Btn
-          variant={control ? 'outline' : 'primary'}
-          size="sm"
-          onClick={toggleControl}
-          disabled={busy}
-        >
-          {control ? 'Release control' : 'Take control'}
-        </Btn>
+        mayControl ? (
+          <Btn
+            variant={control ? 'outline' : 'primary'}
+            size="sm"
+            onClick={toggleControl}
+            disabled={busy}
+          >
+            {control ? 'Release control' : 'Take control'}
+          </Btn>
+        ) : undefined
       }
       style={{ flex: 1, minWidth: 0, alignSelf: 'flex-start' }}
     >
@@ -387,7 +393,9 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
             {message ??
               (control
                 ? 'You are in control. Click and drag on the screen.'
-                : 'View only. Take control to interact.')}
+                : mayControl
+                  ? 'View only. Take control to interact.'
+                  : 'View only. Your role can watch but not control devices.')}
           </div>
           <canvas
             ref={canvasRef}

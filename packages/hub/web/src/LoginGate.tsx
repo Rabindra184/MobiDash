@@ -1,122 +1,494 @@
-// Browser-side auth gate. Shown until a working X-Xenon-API-Key is stored.
-// Probes /xenon/api/nodes to verify the key; reacts to xenon:unauthorized.
+// Browser-side sign-in gate. Renders the app only once `/xenon/api/v1/me` answers, and provides
+// who is signed in (`useMe`) to the screens.
+//
+// - Email/password is the default: the Hub sets an HttpOnly session cookie; the CSRF token from
+//   `/me` is kept in memory only. Nothing secret is written to localStorage or a URL.
+// - "Use an API key instead" keeps the older flow: the key lives in localStorage `xenon.apiKey`.
+// - `#/invite/<token>` and `#/reset/<token>` (links the Hub builds) show the accept-invite and
+//   reset-password pages. The token is taken out of the address bar at once and only ever sent
+//   in a POST body.
+// Only a 401 returns here (the `xenon:unauthorized` event); a 403 is shown inline by the screens.
 
-import { useEffect, useState, useCallback, ReactNode } from 'react';
-import { apiFetch, getApiKey, setApiKey, UNAUTH_EVENT } from './api';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import type { CSSProperties, FormEvent, ReactNode } from 'react';
+import {
+  acceptInvite,
+  fetchMe,
+  getApiKey,
+  login,
+  logout,
+  peekToken,
+  resetPassword,
+  setApiKey,
+  setKeyTransport,
+  setSignedIn,
+  switchOrganization,
+  UNAUTH_EVENT,
+  type ApiError,
+  type Me,
+  type TokenInfo,
+} from './api';
+import { hasPermission, modeFromMe, parseLinkRoute, type AuthMode, type LinkRoute } from './auth';
 
-type Phase = 'probing' | 'login' | 'authed';
+// ───────── Who is signed in ─────────
+export interface MeContextValue {
+  me: Me;
+  mode: AuthMode;
+  can: (perm: string) => boolean;
+}
+
+const MeContext = createContext<MeContextValue | null>(null);
+
+/** The signed-in principal. Only valid under `<LoginGate>`, which renders children once known. */
+export function useMe(): MeContextValue {
+  const v = useContext(MeContext);
+  if (!v) throw new Error('useMe() outside <LoginGate>');
+  return v;
+}
+
+const SIGN_IN_EVENT = 'xenon:sign-in';
+
+/** Ends the sign-in and reloads, so the socket and every cached view start over. */
+export async function signOut(mode: AuthMode): Promise<void> {
+  if (mode === 'open') {
+    // A development Hub with no XENON_API_KEY: nothing to end; offer the sign-in form.
+    window.dispatchEvent(new Event(SIGN_IN_EVENT));
+    return;
+  }
+  if (mode === 'cookie') await logout().catch(() => undefined);
+  setApiKey(null);
+  window.location.reload();
+}
+
+/** Switches the cookie session's organisation and reloads, so every view and room follows. */
+export async function selectOrganization(orgId: string): Promise<void> {
+  await switchOrganization(orgId);
+  window.location.reload();
+}
+
+// ───────── Gate ─────────
+type Phase =
+  | { kind: 'probing' }
+  | { kind: 'login'; method: 'password' | 'key'; notice: string | null }
+  | { kind: 'link'; link: LinkRoute }
+  | { kind: 'unreachable'; message: string }
+  | { kind: 'authed'; value: MeContextValue };
+
+/** Reads a one-time link from the hash and strips it from the address bar and history entry. */
+function takeLinkFromHash(): LinkRoute | null {
+  const link = parseLinkRoute(window.location.hash);
+  if (link) {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }
+  return link;
+}
 
 export function LoginGate({ children }: { children: ReactNode }) {
-  const [phase, setPhase] = useState<Phase>(getApiKey() ? 'probing' : 'login');
-  const [keyInput, setKey] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<Phase>(() => {
+    const link = takeLinkFromHash();
+    return link ? { kind: 'link', link } : { kind: 'probing' };
+  });
 
-  const probe = useCallback(async () => {
-    setPhase('probing');
-    try {
-      await apiFetch('/nodes');
-      setPhase('authed');
-      setError(null);
-    } catch (err: any) {
-      if (err?.status === 401) {
-        setPhase('login');
-        setError('API key rejected.');
-      } else {
-        // Network/server error — let the app render anyway; retries happen downstream.
-        setPhase('authed');
-      }
-    }
+  const toLogin = useCallback((notice: string | null = null, method?: 'password' | 'key') => {
+    setPhase({ kind: 'login', method: method ?? 'password', notice });
   }, []);
 
+  const probe = useCallback(async () => {
+    setPhase({ kind: 'probing' });
+    try {
+      const me = await fetchMe();
+      const mode = modeFromMe(me, getApiKey());
+      setSignedIn(me, mode);
+      setPhase({
+        kind: 'authed',
+        value: { me, mode, can: (perm) => hasPermission(me.permissions, perm) },
+      });
+    } catch (err) {
+      const e = err as ApiError;
+      if (e?.status === 401) {
+        const hadKey = !!getApiKey();
+        setKeyTransport(null);
+        toLogin(hadKey ? 'The stored API key was rejected.' : null, hadKey ? 'key' : 'password');
+      } else {
+        setPhase({ kind: 'unreachable', message: e?.message ?? String(err) });
+      }
+    }
+  }, [toLogin]);
+
   useEffect(() => {
-    if (getApiKey()) probe();
-    const onUnauth = () => {
-      setPhase('login');
-      setError('Session expired. Re-enter key.');
+    if (phase.kind === 'probing') void probe();
+    const onUnauth = () => toLogin('Your sign-in has ended. Sign in again.');
+    const onSignIn = () => toLogin(null);
+    const onHash = () => {
+      const link = takeLinkFromHash();
+      if (link) setPhase({ kind: 'link', link });
     };
     window.addEventListener(UNAUTH_EVENT, onUnauth);
-    return () => window.removeEventListener(UNAUTH_EVENT, onUnauth);
-  }, [probe]);
+    window.addEventListener(SIGN_IN_EVENT, onSignIn);
+    window.addEventListener('hashchange', onHash);
+    return () => {
+      window.removeEventListener(UNAUTH_EVENT, onUnauth);
+      window.removeEventListener(SIGN_IN_EVENT, onSignIn);
+      window.removeEventListener('hashchange', onHash);
+    };
+    // Mount only: later probes are started explicitly.
+  }, []);
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!keyInput.trim()) return;
-    setBusy(true);
-    setApiKey(keyInput.trim());
-    try {
-      await apiFetch('/nodes');
-      // Full reload so Socket.io reconnects with the new auth key.
-      window.location.reload();
-    } catch (err: any) {
-      setApiKey(null);
-      setError(err?.status === 401 ? 'Invalid API key.' : `Probe failed: ${err?.message ?? err}`);
-      setBusy(false);
-    }
-  };
-
-  if (phase === 'authed') return <>{children}</>;
-  if (phase === 'probing')
+  if (phase.kind === 'authed') {
+    return <MeContext.Provider value={phase.value}>{children}</MeContext.Provider>;
+  }
+  if (phase.kind === 'probing') {
     return (
       <GateFrame>
-        <div style={muted}>Verifying API key…</div>
+        <div style={muted}>Checking sign-in…</div>
       </GateFrame>
     );
-
+  }
+  if (phase.kind === 'unreachable') {
+    return (
+      <GateFrame>
+        <div style={formCol}>
+          <Title />
+          <div style={errorText}>Could not reach the Hub: {phase.message}</div>
+          <button type="button" style={primaryBtn(false)} onClick={() => void probe()}>
+            Retry
+          </button>
+        </div>
+      </GateFrame>
+    );
+  }
+  if (phase.kind === 'link') {
+    return (
+      <GateFrame>
+        <LinkPage link={phase.link} onSignIn={(notice) => toLogin(notice)} />
+      </GateFrame>
+    );
+  }
   return (
     <GateFrame>
-      <form
-        onSubmit={submit}
-        style={{ display: 'flex', flexDirection: 'column', gap: 12, width: 360 }}
-      >
-        <div style={{ fontSize: 18, color: 'var(--fg-0)', fontWeight: 600 }}>
-          Xenon Orchestrator
-        </div>
-        <div style={muted}>
-          Enter your <code style={{ fontFamily: 'var(--font-mono)' }}>XENON_API_KEY</code> to
-          continue.
-        </div>
-        <input
-          autoFocus
-          type="password"
-          placeholder="paste api key"
-          value={keyInput}
-          onChange={(e) => setKey(e.target.value)}
-          style={{
-            background: 'var(--bg-2-solid)',
-            border: '1px solid var(--line-1)',
-            borderRadius: 5,
-            color: 'var(--fg-0)',
-            padding: '8px 10px',
-            fontSize: 13,
-            fontFamily: 'var(--font-mono)',
-            outline: 'none',
-          }}
-        />
-        {error && <div style={{ color: 'var(--fail)', fontSize: 12 }}>{error}</div>}
-        <button
-          type="submit"
-          disabled={busy || !keyInput.trim()}
-          style={{
-            padding: '8px 10px',
-            background: 'var(--accent)',
-            color: '#000',
-            border: 0,
-            borderRadius: 5,
-            fontWeight: 600,
-            fontSize: 13,
-            cursor: busy ? 'wait' : 'pointer',
-            opacity: busy || !keyInput.trim() ? 0.6 : 1,
-          }}
-        >
-          {busy ? 'Verifying…' : 'Unlock'}
-        </button>
-      </form>
+      {phase.method === 'password' ? (
+        <PasswordForm notice={phase.notice} onUseKey={() => toLogin(null, 'key')} />
+      ) : (
+        <KeyForm notice={phase.notice} onUsePassword={() => toLogin(null, 'password')} />
+      )}
     </GateFrame>
   );
 }
 
-const muted: React.CSSProperties = { color: 'var(--fg-2)', fontSize: 12 };
+// ───────── Email / password ─────────
+function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: () => void }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !password) return;
+    setBusy(true);
+    setError(null);
+    setKeyTransport(null);
+    try {
+      await login(email.trim(), password);
+      // Full reload: /me hands over the CSRF token and the socket connects with the cookie.
+      window.location.reload();
+    } catch (err) {
+      const e2 = err as ApiError;
+      setError(e2?.status === 401 ? 'Invalid email or password' : (e2?.message ?? String(err)));
+      setBusy(false);
+    }
+  };
+
+  const ready = !!email.trim() && !!password && !busy;
+  return (
+    <form onSubmit={submit} style={formCol}>
+      <Title />
+      <div style={muted}>Sign in with your email and password.</div>
+      {notice && <div style={noticeText}>{notice}</div>}
+      <Field label="Email">
+        <input
+          autoFocus
+          type="email"
+          autoComplete="username"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          style={inputStyle}
+        />
+      </Field>
+      <Field label="Password">
+        <input
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          style={inputStyle}
+        />
+      </Field>
+      {error && <div style={errorText}>{error}</div>}
+      <button type="submit" disabled={!ready} style={primaryBtn(!ready, busy)}>
+        {busy ? 'Signing in…' : 'Sign in'}
+      </button>
+      <button type="button" onClick={onUseKey} style={linkBtn}>
+        Use an API key instead
+      </button>
+    </form>
+  );
+}
+
+// ───────── API key ─────────
+function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePassword: () => void }) {
+  const [keyInput, setKey] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const key = keyInput.trim();
+    if (!key) return;
+    setBusy(true);
+    setError(null);
+    setKeyTransport(key);
+    try {
+      await fetchMe();
+      // Full reload so Socket.io reconnects with the new key.
+      window.location.reload();
+    } catch (err) {
+      const e2 = err as ApiError;
+      setKeyTransport(null);
+      setError(e2?.status === 401 ? 'Invalid API key.' : `Check failed: ${e2?.message ?? err}`);
+      setBusy(false);
+    }
+  };
+
+  const ready = !!keyInput.trim() && !busy;
+  return (
+    <form onSubmit={submit} style={formCol}>
+      <Title />
+      <div style={muted}>
+        Paste an API key (<code style={mono}>xk_…</code> or the Hub&rsquo;s{' '}
+        <code style={mono}>XENON_API_KEY</code>). It is kept in this browser&rsquo;s storage.
+      </div>
+      {notice && <div style={noticeText}>{notice}</div>}
+      <input
+        autoFocus
+        type="password"
+        placeholder="paste api key"
+        value={keyInput}
+        onChange={(e) => setKey(e.target.value)}
+        style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
+      />
+      {error && <div style={errorText}>{error}</div>}
+      <button type="submit" disabled={!ready} style={primaryBtn(!ready, busy)}>
+        {busy ? 'Verifying…' : 'Unlock'}
+      </button>
+      <button type="button" onClick={onUsePassword} style={linkBtn}>
+        Sign in with email and password
+      </button>
+    </form>
+  );
+}
+
+// ───────── Invite and reset links ─────────
+function LinkPage({
+  link,
+  onSignIn,
+}: {
+  link: LinkRoute;
+  onSignIn: (notice: string | null) => void;
+}) {
+  const [info, setInfo] = useState<TokenInfo | null>(null);
+  const [invalid, setInvalid] = useState<string | null>(null);
+  const [name, setName] = useState('');
+  const [password, setPassword] = useState('');
+  const [repeat, setRepeat] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    peekToken(link.token)
+      .then((t) => !cancelled && setInfo(t))
+      .catch((err: ApiError) => {
+        if (cancelled) return;
+        setInvalid(
+          err?.status === 404 || err?.status === 400
+            ? 'This link is invalid, has expired or was already used. Ask an administrator for a new one.'
+            : (err?.message ?? String(err)),
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [link.token]);
+
+  if (invalid) {
+    return (
+      <div style={formCol}>
+        <Title />
+        <div style={errorText}>{invalid}</div>
+        <button type="button" style={linkBtn} onClick={() => onSignIn(null)}>
+          Go to sign-in
+        </button>
+      </div>
+    );
+  }
+  if (!info) return <div style={muted}>Checking the link…</div>;
+
+  // The Hub's answer decides which page this is, not the path segment of the link.
+  const invite = info.purpose === 'invite';
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!password) return;
+    if (!invite && password !== repeat) {
+      setError('The passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setKeyTransport(null);
+    try {
+      if (invite) {
+        await acceptInvite(link.token, password, name.trim() || undefined);
+        window.location.reload(); // signed in: the cookie is set
+        return;
+      }
+      await resetPassword(link.token, password);
+      onSignIn('Your password was changed. Sign in with the new one.');
+    } catch (err) {
+      const e2 = err as ApiError;
+      if (e2?.status === 401) {
+        setError(
+          'An account with this email already exists: enter its current password to accept.',
+        );
+      } else if (e2?.status === 404) {
+        setInvalid('This link is invalid, has expired or was already used.');
+      } else {
+        setError(e2?.message ?? String(err));
+      }
+      setBusy(false);
+    }
+  };
+
+  const ready = !!password && (invite || !!repeat) && !busy;
+  return (
+    <form onSubmit={submit} style={formCol}>
+      <Title />
+      {invite ? (
+        <div style={muted}>
+          Join{' '}
+          <b style={{ color: 'var(--fg-0)' }}>{info.organization?.name ?? 'an organisation'}</b> as{' '}
+          <b style={{ color: 'var(--fg-0)' }}>{info.email}</b>.
+        </div>
+      ) : (
+        <div style={muted}>
+          Choose a new password for <b style={{ color: 'var(--fg-0)' }}>{info.email}</b>.
+        </div>
+      )}
+      {invite && (
+        <Field label="Your name (optional)">
+          <input
+            type="text"
+            autoComplete="name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            style={inputStyle}
+          />
+        </Field>
+      )}
+      <Field
+        label={invite ? 'Password' : 'New password'}
+        hint={
+          invite
+            ? 'New to Xenon: choose one (at least 12 characters). Already have an account: enter its current password.'
+            : 'At least 12 characters.'
+        }
+      >
+        <input
+          autoFocus
+          type="password"
+          autoComplete={invite ? 'current-password' : 'new-password'}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          style={inputStyle}
+        />
+      </Field>
+      {!invite && (
+        <Field label="Repeat new password">
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={repeat}
+            onChange={(e) => setRepeat(e.target.value)}
+            style={inputStyle}
+          />
+        </Field>
+      )}
+      {error && <div style={errorText}>{error}</div>}
+      <button type="submit" disabled={!ready} style={primaryBtn(!ready, busy)}>
+        {busy ? 'Saving…' : invite ? 'Accept invitation' : 'Set password'}
+      </button>
+      <button type="button" style={linkBtn} onClick={() => onSignIn(null)}>
+        Go to sign-in
+      </button>
+    </form>
+  );
+}
+
+// ───────── Layout bits ─────────
+function Title() {
+  return (
+    <div style={{ fontSize: 18, color: 'var(--fg-0)', fontWeight: 600 }}>Xenon Orchestrator</div>
+  );
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+      <span style={{ fontSize: 11.5, color: 'var(--fg-2)' }}>{label}</span>
+      {children}
+      {hint && <span style={{ fontSize: 11, color: 'var(--fg-3)' }}>{hint}</span>}
+    </label>
+  );
+}
+
+const muted: CSSProperties = { color: 'var(--fg-2)', fontSize: 12, lineHeight: 1.5 };
+const mono: CSSProperties = { fontFamily: 'var(--font-mono)' };
+const errorText: CSSProperties = { color: 'var(--fail)', fontSize: 12 };
+const noticeText: CSSProperties = { color: 'var(--warn)', fontSize: 12 };
+const formCol: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 12, width: 360 };
+
+export const inputStyle: CSSProperties = {
+  background: 'var(--bg-2-solid)',
+  border: '1px solid var(--line-1)',
+  borderRadius: 5,
+  color: 'var(--fg-0)',
+  padding: '8px 10px',
+  fontSize: 13,
+  outline: 'none',
+};
+
+const primaryBtn = (disabled: boolean, busy = false): CSSProperties => ({
+  padding: '8px 10px',
+  background: 'var(--accent)',
+  color: '#000',
+  border: 0,
+  borderRadius: 5,
+  fontWeight: 600,
+  fontSize: 13,
+  cursor: busy ? 'wait' : disabled ? 'not-allowed' : 'pointer',
+  opacity: disabled ? 0.6 : 1,
+});
+
+const linkBtn: CSSProperties = {
+  background: 'transparent',
+  border: 0,
+  color: 'var(--fg-2)',
+  fontSize: 12,
+  textDecoration: 'underline',
+  cursor: 'pointer',
+  alignSelf: 'center',
+};
 
 function GateFrame({ children }: { children: ReactNode }) {
   return (

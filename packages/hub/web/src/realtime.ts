@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { getApiKey, clearApiKeyAndSignalUnauth } from './api';
+import { authState, clearApiKeyAndSignalUnauth } from './api';
 
 // Event name constants — must match server DashboardEvents enum.
 export const DashboardEvents = {
@@ -37,17 +37,21 @@ function ensureSocket(): Socket {
   // Vite dev serves dashboard from :5173, Hub WebSocket from :4723.
   // In production, same origin on /xenon/. Let socket.io-client default to
   // `window.location.origin` which works both in prod and via the dev proxy.
+  // A cookie session authenticates the handshake with its cookie (same origin); only key sign-in
+  // hands a secret to the socket.
+  const { mode, apiKey } = authState();
   socket = io('/dashboard', {
     transports: ['websocket', 'polling'],
     reconnectionDelay: 1000,
     reconnectionDelayMax: 15000,
     reconnectionAttempts: Infinity,
-    auth: { key: getApiKey() ?? '' },
+    auth: mode === 'key' && apiKey ? { key: apiKey } : {},
   });
 
   socket.on('connect', () => statusListeners.forEach((l) => l(true)));
   socket.on('disconnect', () => statusListeners.forEach((l) => l(false)));
   socket.on('connect_error', (err: Error) => {
+    // Clears the stored key only under key sign-in; a cookie session just returns to the form.
     if (err?.message === 'UNAUTHORIZED') clearApiKeyAndSignalUnauth();
   });
 

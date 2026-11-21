@@ -1,12 +1,23 @@
 /* REST client for the Xenon dashboard.
-   Wraps `/xenon/api/*` calls, adds the API key header from localStorage,
-   and exposes a tiny `useResource` hook for React data fetching.
+   Wraps `/xenon/api/*` calls with the credential of the current sign-in (session cookie plus an
+   in-memory CSRF token, or a pasted API key) and exposes a tiny `useResource` hook for React data
+   fetching. The pure rules live in auth.ts.
 
    Shape adapters normalise backend responses to the flatter shape the
    screens expect (see mockdata.ts for the canonical shape). */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import {
+  authHeaders,
+  classifyFailure,
+  errorMessage,
+  parseJson,
+  withAuthQuery,
+  type AuthMode,
+  type AuthState,
+  type FailureKind,
+} from './auth';
 import type {
   AppRecord,
   DashboardBuild,
@@ -24,7 +35,7 @@ const API_BASE = '/xenon/api';
 const API_KEY_STORAGE_KEY = 'xenon.apiKey';
 const POLL_INTERVAL_MS = 5000;
 
-// ───────── Transport ─────────
+// ───────── Stored API key (key sign-in only) ─────────
 export function getApiKey(): string | null {
   try {
     return localStorage.getItem(API_KEY_STORAGE_KEY) || null;
@@ -42,12 +53,60 @@ export function setApiKey(key: string | null | undefined): void {
   }
 }
 
-// Event name the LoginGate listens for to return to the login screen when
-// the stored key has been rejected (REST 401 or socket UNAUTHORIZED).
+// ───────── Current sign-in ─────────
+export interface OrgSummary {
+  id: string;
+  name: string;
+  role?: string;
+  slug?: string;
+}
+
+/** `GET /xenon/api/v1/me`. */
+export interface Me {
+  actor: { type: 'user' | 'service_account' | 'bootstrap'; id: string };
+  email?: string;
+  organization: OrgSummary;
+  organizations: OrgSummary[];
+  role: string;
+  permissions: string[];
+  csrfToken?: string;
+}
+
+let auth: AuthState = {
+  mode: getApiKey() ? 'key' : 'cookie',
+  apiKey: getApiKey(),
+  csrfToken: null,
+};
+let currentMe: Me | null = null;
+
+export const authState = (): AuthState => auth;
+export const authMode = (): AuthMode => auth.mode;
+export const currentUser = (): Me | null => currentMe;
+
+/** Called by LoginGate once `/me` has answered; the CSRF token stays in memory only. */
+export function setSignedIn(me: Me, mode: AuthMode): void {
+  currentMe = me;
+  auth = {
+    mode,
+    apiKey: mode === 'key' ? getApiKey() : null,
+    csrfToken: mode === 'cookie' ? (me.csrfToken ?? null) : null,
+  };
+  // A cookie session never keeps a secret in localStorage.
+  if (mode === 'cookie') setApiKey(null);
+}
+
+/** Switches the transport to a pasted key (before it is verified). */
+export function setKeyTransport(key: string | null): void {
+  setApiKey(key);
+  auth = { mode: key ? 'key' : 'cookie', apiKey: key, csrfToken: null };
+}
+
+// Event name the LoginGate listens for to return to the sign-in form when the credential is no
+// longer accepted (REST 401 or socket UNAUTHORIZED). Only a 401 fires it, never a 403.
 export const UNAUTH_EVENT = 'xenon:unauthorized';
 
 export function clearApiKeyAndSignalUnauth(): void {
-  setApiKey(null);
+  if (auth.mode === 'key') setApiKey(null);
   try {
     window.dispatchEvent(new Event(UNAUTH_EVENT));
   } catch {
@@ -57,25 +116,211 @@ export function clearApiKeyAndSignalUnauth(): void {
 
 export interface ApiError extends Error {
   status?: number;
+  kind?: FailureKind;
+  /** The permission the Hub named in a 403, e.g. `legacy:access`. */
+  permission?: string;
 }
 
-export async function apiFetch<T = unknown>(path: string, opts: RequestInit = {}): Promise<T> {
-  const key = getApiKey();
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-    ...((opts.headers as Record<string, string> | undefined) || {}),
-  };
-  if (key) headers['X-Xenon-API-Key'] = key;
-  const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
-  if (!res.ok) {
-    if (res.status === 401) clearApiKeyAndSignalUnauth();
-    const msg = await res.text().catch(() => res.statusText);
-    const err: ApiError = new Error(`${res.status} ${msg || res.statusText}`);
-    err.status = res.status;
-    throw err;
-  }
-  return res.json() as Promise<T>;
+/** True for the Hub's 403 on instance-wide routes that only a platform administrator may use. */
+export const isLegacyForbidden = (err: unknown): boolean =>
+  (err as ApiError | null)?.kind === 'legacy-forbidden';
+
+export interface ApiFetchOptions extends RequestInit {
+  /** Leave a 401 to the caller instead of returning to the sign-in form (sign-in endpoints). */
+  quietUnauthorized?: boolean;
 }
+
+/** `fetch` against the Hub with the current credential. Returns the raw response. */
+export function hubFetch(path: string, opts: RequestInit = {}): Promise<Response> {
+  const headers = authHeaders(
+    auth,
+    opts.method,
+    (opts.headers as Record<string, string> | undefined) ?? {},
+  );
+  return fetch(`${API_BASE}${path}`, { credentials: 'same-origin', ...opts, headers });
+}
+
+/** Throws an `ApiError` for a failed response; a 401 also signals the sign-in form. */
+export async function failureOf(res: Response, quietUnauthorized = false): Promise<ApiError> {
+  const raw = await res.text().catch(() => '');
+  const body = parseJson(raw);
+  const err: ApiError = new Error(errorMessage(res.status, res.statusText, raw));
+  err.status = res.status;
+  err.kind = classifyFailure(res.status, body);
+  const permission = (body as { permission?: unknown } | null)?.permission;
+  if (typeof permission === 'string') err.permission = permission;
+  if (err.kind === 'unauthenticated' && !quietUnauthorized) clearApiKeyAndSignalUnauth();
+  return err;
+}
+
+export async function apiFetch<T = unknown>(path: string, opts: ApiFetchOptions = {}): Promise<T> {
+  const { quietUnauthorized, ...init } = opts;
+  const res = await hubFetch(path, {
+    ...init,
+    headers: {
+      Accept: 'application/json',
+      ...((init.headers as Record<string, string> | undefined) || {}),
+    },
+  });
+  if (!res.ok) throw await failureOf(res, quietUnauthorized);
+  // 204 and other empty bodies (logout, deletes, password changes).
+  const raw = await res.text();
+  return (raw ? JSON.parse(raw) : undefined) as T;
+}
+
+const jsonBody = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+/** A URL an `<img>`/`<video>` loads by itself: carries `?apiKey=` only under key sign-in. */
+export const mediaUrl = (path: string, extra: Record<string, string | null> = {}): string =>
+  withAuthQuery(`${API_BASE}${path}`, auth, extra);
+
+// ───────── Sign-in endpoints ─────────
+export interface LoginResult {
+  user: { id: string; email: string; name: string | null };
+  organizations: OrgSummary[];
+  csrfToken: string;
+}
+
+export const fetchMe = (): Promise<Me> => apiFetch<Me>('/v1/me', { quietUnauthorized: true });
+
+export const login = (email: string, password: string): Promise<LoginResult> =>
+  apiFetch<LoginResult>('/v1/auth/login', {
+    ...jsonBody('POST', { email, password }),
+    quietUnauthorized: true,
+  });
+
+export const logout = (): Promise<void> =>
+  apiFetch<void>('/v1/auth/logout', { method: 'POST', quietUnauthorized: true });
+
+export const changePassword = (current: string, next: string): Promise<void> =>
+  apiFetch<void>('/v1/auth/password', jsonBody('POST', { current, next }));
+
+export interface TokenInfo {
+  purpose: 'invite' | 'password_reset';
+  email: string;
+  organization: { id: string; name: string } | null;
+}
+
+export const peekToken = (token: string): Promise<TokenInfo> =>
+  apiFetch<TokenInfo>('/v1/auth/token', {
+    ...jsonBody('POST', { token }),
+    quietUnauthorized: true,
+  });
+
+export const acceptInvite = (
+  token: string,
+  password: string,
+  name?: string,
+): Promise<LoginResult> =>
+  apiFetch<LoginResult>('/v1/auth/accept-invite', {
+    ...jsonBody('POST', { token, password, ...(name ? { name } : {}) }),
+    quietUnauthorized: true,
+  });
+
+export const resetPassword = (token: string, password: string): Promise<void> =>
+  apiFetch<void>('/v1/auth/reset-password', {
+    ...jsonBody('POST', { token, password }),
+    quietUnauthorized: true,
+  });
+
+export const switchOrganization = (orgId: string): Promise<Me> =>
+  apiFetch<Me>('/v1/session/organization', jsonBody('POST', { orgId }));
+
+// ───────── Identity management ─────────
+export interface ApiKeyRecord {
+  id: string;
+  orgId: string;
+  owner: { type: 'user' | 'service_account'; id: string };
+  name: string;
+  prefix: string;
+  scopes: string[] | 'all';
+  expiresAt: string | null;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+  createdAt?: string;
+}
+
+export interface CreatedKey {
+  /** The whole key: shown once, never stored. */
+  key: string;
+  record: ApiKeyRecord;
+}
+
+export const fetchApiKeys = (): Promise<ApiKeyRecord[]> =>
+  apiFetch<{ keys: ApiKeyRecord[] }>('/v1/api-keys').then((r) => r.keys ?? []);
+
+export const createApiKey = (body: {
+  name: string;
+  scopes: 'all' | string[];
+  expiresAt?: string;
+  serviceAccountId?: string;
+}): Promise<CreatedKey> => apiFetch<CreatedKey>('/v1/api-keys', jsonBody('POST', body));
+
+export const revokeApiKey = (id: string): Promise<void> =>
+  apiFetch<void>(`/v1/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export interface Member {
+  id: string;
+  email: string;
+  name: string | null;
+  role: string;
+  status: string;
+  lastLoginAt: string | null;
+}
+
+export interface OneTimeLink {
+  url: string;
+  expiresAt: string;
+}
+
+export const fetchMembers = (): Promise<Member[]> =>
+  apiFetch<{ members: Member[] }>('/v1/members').then((r) => r.members ?? []);
+
+export const inviteMember = (email: string, role: string): Promise<OneTimeLink> =>
+  apiFetch<OneTimeLink>('/v1/members/invite', jsonBody('POST', { email, role }));
+
+export const changeMemberRole = (userId: string, role: string): Promise<unknown> =>
+  apiFetch(`/v1/members/${encodeURIComponent(userId)}`, jsonBody('PATCH', { role }));
+
+export const removeMember = (userId: string): Promise<void> =>
+  apiFetch<void>(`/v1/members/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+
+export const memberResetLink = (userId: string): Promise<OneTimeLink> =>
+  apiFetch<OneTimeLink>(`/v1/members/${encodeURIComponent(userId)}/reset-link`, {
+    method: 'POST',
+  });
+
+export interface ServiceAccount {
+  id: string;
+  name: string;
+  role: string;
+  disabledAt: string | null;
+  createdAt?: string;
+}
+
+export const fetchServiceAccounts = (): Promise<ServiceAccount[]> =>
+  apiFetch<{ serviceAccounts: ServiceAccount[] }>('/v1/service-accounts').then(
+    (r) => r.serviceAccounts ?? [],
+  );
+
+export const createServiceAccount = (name: string, role: string): Promise<ServiceAccount> =>
+  apiFetch<{ serviceAccount: ServiceAccount }>(
+    '/v1/service-accounts',
+    jsonBody('POST', { name, role }),
+  ).then((r) => r.serviceAccount);
+
+export const updateServiceAccount = (
+  id: string,
+  change: { role?: string; disabled?: boolean },
+): Promise<ServiceAccount> =>
+  apiFetch<{ serviceAccount: ServiceAccount }>(
+    `/v1/service-accounts/${encodeURIComponent(id)}`,
+    jsonBody('PATCH', change),
+  ).then((r) => r.serviceAccount);
 
 // ───────── Shape adapters ─────────
 function regionFromHost(host: string | null | undefined): string | null {
@@ -413,6 +658,7 @@ export const fetchSessionCommandLog = (
 // Polls every 5s. Endpoints that 4xx/5xx silently become null so the sidebar
 // stays stable; a single failed fetch never crashes the shell.
 export interface SidebarCounts {
+  [route: string]: number | null;
   sessions: number | null;
   builds: number | null;
   devices: number | null;
@@ -440,10 +686,15 @@ async function countOf<T>(fetcher: () => Promise<T[]>): Promise<number | null> {
   }
 }
 
-export function useSidebarCounts(pollMs = POLL_INTERVAL_MS): SidebarCounts {
+/** `enabled` false (no `legacy:access`) skips the instance-wide endpoints, which would only 403. */
+export function useSidebarCounts(pollMs = POLL_INTERVAL_MS, enabled = true): SidebarCounts {
   const [counts, setCounts] = useState<SidebarCounts>(EMPTY_COUNTS);
 
   useEffect(() => {
+    if (!enabled) {
+      setCounts(EMPTY_COUNTS);
+      return undefined;
+    }
     let cancelled = false;
     const load = async () => {
       const [sessions, builds, devices, nodes, reservations, apps, webhooks] = await Promise.all([
@@ -463,7 +714,7 @@ export function useSidebarCounts(pollMs = POLL_INTERVAL_MS): SidebarCounts {
       cancelled = true;
       if (t) clearInterval(t);
     };
-  }, [pollMs]);
+  }, [pollMs, enabled]);
 
   return counts;
 }
@@ -488,15 +739,17 @@ export const deleteApp = (id: string): Promise<void> =>
   apiFetch(`/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => undefined);
 
 export async function uploadApp(file: File): Promise<AppRecord> {
-  const key = getApiKey();
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (key) headers['X-Xenon-API-Key'] = key;
   const body = new FormData();
   body.append('app', file);
-  const res = await fetch(`${API_BASE}/apps`, { method: 'POST', headers, body });
+  const res = await hubFetch('/apps', {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+    body,
+  });
   if (!res.ok) {
-    if (res.status === 401) clearApiKeyAndSignalUnauth();
-    throw new Error(`Upload failed: ${res.status} ${res.statusText}`);
+    const err = await failureOf(res);
+    err.message = `Upload failed: ${err.message}`;
+    throw err;
   }
   return adaptApp((await res.json()) as RawAppRecord);
 }
@@ -605,10 +858,8 @@ export const renewControl = (sessionId: string): Promise<unknown> =>
   });
 
 export async function releaseControl(sessionId: string): Promise<void> {
-  const key = getApiKey();
-  await fetch(`${API_BASE}/v1/sessions/${encodeURIComponent(sessionId)}`, {
+  await hubFetch(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
     method: 'DELETE',
-    headers: key ? { 'X-Xenon-API-Key': key } : {},
     keepalive: true, // also sent when the tab is closing
   }).catch(() => undefined);
 }
@@ -616,9 +867,7 @@ export async function releaseControl(sessionId: string): Promise<void> {
 /** WebSocket URL of a device's live screen. `session` makes the viewer able to send input. */
 export function screenUrl(udid: string, session: string | null): string {
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  const params = new URLSearchParams();
-  const key = getApiKey();
-  if (key) params.set('apiKey', key);
-  if (session) params.set('session', session);
-  return `${scheme}://${window.location.host}${API_BASE}/v1/devices/${encodeURIComponent(udid)}/screen?${params}`;
+  const path = `${API_BASE}/v1/devices/${encodeURIComponent(udid)}/screen`;
+  // A cookie session authenticates the upgrade with its cookie; no secret goes in the URL.
+  return `${scheme}://${window.location.host}${withAuthQuery(path, auth, { session })}`;
 }
