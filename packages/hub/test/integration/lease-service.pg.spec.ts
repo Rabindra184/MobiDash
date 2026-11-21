@@ -200,6 +200,32 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await stateOf(id)).to.equal(DeviceState.DISCONNECTED);
   });
 
+  it("leases only the requesting organisation's devices and stamps the lease with it", async () => {
+    await db.organization.upsert({
+      where: { id: 'org_other' },
+      create: { id: 'org_other', name: 'Other', slug: 'other' },
+      update: {},
+    });
+    const theirs = await addDevice('theirs', { organizationId: 'org_other' });
+    expect(
+      await leases.acquire({ organizationId: ORG, owner: owner('s1'), ttlMs: 60_000 }),
+    ).to.equal(null);
+    expect(await stateOf(theirs)).to.equal(DeviceState.AVAILABLE);
+    const granted = await leases.acquire({
+      organizationId: 'org_other',
+      owner: owner('s2'),
+      ttlMs: 60_000,
+    });
+    expect(granted!.device.udid).to.equal('theirs');
+    const row = await db.deviceLease.findUnique({ where: { id: granted!.lease.id } });
+    expect(row.organizationId).to.equal('org_other');
+    expect(await leases.findActiveByOwner(ORG, owner('s2'))).to.equal(null);
+    expect((await leases.findActiveByOwner('org_other', owner('s2')))!.lease.id).to.equal(
+      granted!.lease.id,
+    );
+    expect(await leases.listActive(ORG, 'OWNERSHIP')).to.deep.equal([]);
+  });
+
   it('the database itself refuses a second active lease for one device', async () => {
     const id = await addDevice('d1');
     await leases.acquire({ organizationId: ORG, owner: owner('s1'), ttlMs: 60_000 });

@@ -79,6 +79,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       deviceName: 'Pixel 9 Pro XL',
       buildId: 'build:nightly-42',
       endTime: null,
+      organizationId: ORG,
     });
     expect(JSON.parse(row.desiredCapabilities)).to.include({ 'xenon:build': 'nightly-42' });
     expect((await db.build.findUnique({ where: { id: 'build:nightly-42' } })).name).to.equal(

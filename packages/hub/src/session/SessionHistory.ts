@@ -28,11 +28,12 @@ export class SessionHistory {
     const name = typeof capabilities['xenon:name'] === 'string' ? capabilities['xenon:name'] : null;
     await this.record(sessionId, 'start', async () => {
       // Build ids are per organisation, so one organisation's build name never groups another's
-      // runs. The default organisation keeps the id it had before organisations existed.
+      // runs. The default organisation keeps the id it had before organisations existed; the
+      // other prefix differs before the name starts, so no build name can reach another's id.
       const buildId =
         organizationId === DEFAULT_ORG_ID
           ? `build:${buildName}`
-          : `build:${organizationId}:${buildName}`;
+          : `build@${organizationId}:${buildName}`;
       const build = buildName
         ? await this.db.build.upsert({
             where: { id: buildId },

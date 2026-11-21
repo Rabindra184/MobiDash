@@ -234,6 +234,24 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(node.executed).to.have.length(5);
   });
 
+  it('stores who asked and in which organisation, and hides the request from others', async () => {
+    const queue = new SessionQueue(db);
+    const stored = await queue.enqueue({
+      organizationId: ORG,
+      createdBy: { type: 'service_account', id: 'ci' },
+      id: 'mine',
+      capabilities: ANDROID,
+      leaseTtlMs: 60_000,
+      queueTimeoutMs: 60_000,
+    });
+    expect(stored.organizationId).to.equal(ORG);
+    const row = await db.sessionRequest.findUnique({ where: { id: 'mine' } });
+    expect(row).to.include({ createdByType: 'service_account', createdById: 'ci' });
+    expect(await queue.get('mine', 'org_other')).to.equal(null);
+    expect((await queue.get('mine', ORG))!.id).to.equal('mine');
+    expect((await queue.get('mine'))!.id).to.equal('mine');
+  });
+
   it('recovers a request a crashed Hub had claimed, and the device it had leased', async () => {
     await report(['a']);
     const queue = new SessionQueue(db);
