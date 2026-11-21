@@ -4,6 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
 import type {} from '../auth/middleware';
+import { can } from '../auth/principal';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
 import { webdriverError } from '../automation/AutomationService';
 
@@ -13,6 +14,10 @@ const log = createLogger('WebDriverRouter');
  * W3C WebDriver endpoint for Appium clients, mounted at /wd/hub. Point a test's remote URL at
  * http://<hub>/wd/hub; authenticate with the X-Xenon-API-Key header, a Bearer token or, since most
  * clients cannot set headers, basic auth with the API key as password (http://xenon:<key>@hub/wd/hub).
+ *
+ * The caller is resolved again on every request, never cached per WebDriver session, so a revoked
+ * key gets 401 on its next command. Opening a session and sending commands to one both need
+ * `sessions:create`; a session of another organisation answers 404 (AutomationService.command).
  */
 export function makeWebDriverRouter(
   automation: AutomationService,
@@ -40,11 +45,16 @@ export function makeWebDriverRouter(
       });
   });
 
+  const canDrive = (req: Request, res: Response, next: NextFunction) => {
+    if (can(req.principal!, 'sessions:create')) return next();
+    send(res, webdriverError(403, 'unknown error', 'Forbidden: needs permission sessions:create'));
+  };
+
   router.get('/status', (_req, res) => {
     res.json({ value: { ready: true, message: 'Xenon Hub WebDriver endpoint' } });
   });
 
-  router.post('/session', async (req, res) => {
+  router.post('/session', canDrive, async (req, res) => {
     try {
       send(res, await automation.newSession(req.principal!, req.body));
     } catch (err: any) {
@@ -52,7 +62,7 @@ export function makeWebDriverRouter(
     }
   });
 
-  router.all(/^\/session\/([^/]+)(\/.*)?$/, async (req, res) => {
+  router.all(/^\/session\/([^/]+)(\/.*)?$/, canDrive, async (req, res) => {
     const method = req.method.toUpperCase();
     if (method !== 'GET' && method !== 'POST' && method !== 'DELETE') {
       return send(res, webdriverError(405, 'unknown method', `${method} is not supported`));

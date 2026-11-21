@@ -2,17 +2,18 @@
 import { Router, Request, Response } from 'express';
 import { ReservationManager } from '../reservation/ReservationManager';
 import { createLogger } from '@xenon/core';
-// Brings in the `req.principal` augmentation when this file is compiled on its own.
-import type {} from '../auth/middleware';
+import { requirePermission } from '../auth/middleware';
 const log = createLogger('ReservationRouter');
 
 export function createReservationRouter(manager: ReservationManager): Router {
   const router = Router();
+  const canReserve = requirePermission('reservations:own');
 
   // Everything here is within the caller's organisation; another one's device is "not found".
+  // Every route needs `reservations:own`.
 
   // GET /xenon/api/reservation — list the organisation's active reservations
-  router.get('/', async (req: Request, res: Response) => {
+  router.get('/', canReserve, async (req: Request, res: Response) => {
     try {
       const reservations = await manager.listReservations(req.principal!.orgId);
       res.json({
@@ -35,7 +36,7 @@ export function createReservationRouter(manager: ReservationManager): Router {
   });
 
   // POST /xenon/api/reservation/:udid/reserve
-  router.post('/:udid/reserve', async (req: Request, res: Response) => {
+  router.post('/:udid/reserve', canReserve, async (req: Request, res: Response) => {
     const { udid } = req.params;
     const { reservedBy, duration, reason } = req.body;
 
@@ -80,7 +81,7 @@ export function createReservationRouter(manager: ReservationManager): Router {
   });
 
   // POST /xenon/api/reservation/:udid/release
-  router.post('/:udid/release', async (req: Request, res: Response) => {
+  router.post('/:udid/release', canReserve, async (req: Request, res: Response) => {
     const { udid } = req.params;
     try {
       await manager.release(req.principal!.orgId, udid, req.principal!.actor.id);

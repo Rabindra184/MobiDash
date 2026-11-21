@@ -6,7 +6,8 @@ import type { LeaseService } from '../lease/LeaseService';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import { safeEqual } from '../auth/secrets';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
-import type { Principal } from '../auth/principal';
+import { extractCredential, type Credential } from '../auth/credentials';
+import { can, type Principal } from '../auth/principal';
 import { hashCredential } from '../node-gateway/NodeGateway';
 
 const log = createLogger('StreamRelay');
@@ -18,6 +19,10 @@ const MAX_VIEWER_BUFFER_BYTES = 8 * 1024 * 1024;
 /** Frames kept since the last keyframe, so a late viewer can start decoding at once. */
 const MAX_GOP_FRAMES = 900;
 const LEASE_CHECK_TTL_MS = 2_000;
+/** Close codes for a viewer whose credential stopped resolving, lost access, or could not be checked. */
+export const VIEWER_CLOSE_UNAUTHORIZED = 4401;
+export const VIEWER_CLOSE_FORBIDDEN = 4403;
+export const VIEWER_CLOSE_AUTH_UNAVAILABLE = 4503;
 
 export interface StreamRelayOptions {
   db: any;
@@ -30,18 +35,25 @@ export interface StreamRelayOptions {
   idleCloseMs?: number;
   /** How long the Node has to open its media channel after stream.open. */
   openTimeoutMs?: number;
-  /** How long a viewer's lease check is trusted before it is re-read. */
+  /**
+   * How often a viewer's credential is resolved again (a revoked key or ended sign-in closes the
+   * viewer) and how long its lease check is trusted before it is re-read.
+   */
   leaseCheckTtlMs?: number;
 }
 
 interface Viewer {
   ws: WebSocket;
-  /** Who opened this viewer. */
+  /** Who opened this viewer; replaced by every re-check. */
   principal: Principal;
+  /** What the viewer authenticated with, to resolve it again. Never logged. */
+  credential: Credential | null;
+  /** Re-resolves the credential and the lease every `leaseCheckTtlMs`. */
+  recheckTimer: NodeJS.Timeout | null;
   /** Session id whose lease allows input; null for a read-only viewer. */
   session: string | null;
   checkedAt: number;
-  /** The last lease check, shared by inputs that arrive while it is still running. */
+  /** The last credential and lease check, shared by inputs that arrive while it is still running. */
   check: Promise<string | null>;
   /** Inputs are handled one at a time so they reach the device in the order sent. */
   queue: Promise<void>;
@@ -164,8 +176,17 @@ export class StreamRelay {
     params: URLSearchParams,
   ): Promise<void> {
     try {
-      const principal = await this.resolver.resolveRequest(req, { allowQuery: true });
+      const credential = extractCredential(req, { allowQuery: true });
+      let principal: Principal | null;
+      try {
+        principal = await this.resolver.resolve(credential);
+      } catch (err) {
+        // The message only: a verifier error must never echo the credential back into logs.
+        log.error(`Authentication unavailable for a viewer: ${(err as Error)?.message}`);
+        return this.refuse(socket, 503, 'Authentication unavailable');
+      }
       if (!principal) return this.refuse(socket, 401, 'Unauthorized');
+      if (!can(principal, 'streams:view')) return this.refuse(socket, 403, 'Forbidden');
 
       const device = await this.db.device.findFirst({
         // Another organisation's device is unknown to this viewer.
@@ -179,6 +200,8 @@ export class StreamRelay {
         const viewer: Viewer = {
           ws,
           principal,
+          credential,
+          recheckTimer: null,
           session: params.get('session') || null,
           checkedAt: 0,
           check: Promise.resolve(null),
@@ -216,11 +239,17 @@ export class StreamRelay {
     });
     viewer.ws.on('close', () => this.leave(stream!, viewer));
     viewer.ws.on('error', () => this.leave(stream!, viewer));
+    // Every viewer, read-only ones included, is re-checked so a revoked key loses the picture too.
+    viewer.recheckTimer = setInterval(
+      () => void this.recheck(stream!, viewer).catch(() => undefined),
+      this.leaseCheckTtlMs,
+    );
+    viewer.recheckTimer.unref();
 
     send({
       type: 'status',
       state: stream.media ? 'streaming' : 'starting',
-      control: viewer.session !== null,
+      control: viewer.session !== null && can(viewer.principal, 'devices:control'),
     });
     if (fresh) void this.open(stream);
     try {
@@ -237,6 +266,8 @@ export class StreamRelay {
   }
 
   private leave(stream: Stream, viewer: Viewer): void {
+    if (viewer.recheckTimer) clearInterval(viewer.recheckTimer);
+    viewer.recheckTimer = null;
     if (!stream.viewers.delete(viewer)) return;
     if (
       stream.viewers.size === 0 &&
@@ -260,7 +291,7 @@ export class StreamRelay {
 
     const token = await this.controlToken(stream, viewer);
     if (!token) {
-      if (!viewer.warnedReadOnly) {
+      if (!viewer.warnedReadOnly && viewer.ws.readyState === WebSocket.OPEN) {
         viewer.warnedReadOnly = true;
         viewer.ws.send(
           JSON.stringify({
@@ -276,24 +307,87 @@ export class StreamRelay {
     stream.media.send(JSON.stringify(input));
   }
 
-  /** The fencing token of the lease this viewer's session holds on the device, if any. */
+  /** The fencing token this viewer may send input with; null when it may not control. */
   private controlToken(stream: Stream, viewer: Viewer): Promise<string | null> {
     if (!viewer.session) return Promise.resolve(null);
-    // Touch moves arrive many times a second; the lease is re-read at most every 2 seconds.
+    // Touch moves arrive many times a second; the check is re-run at most every leaseCheckTtlMs.
     if (Date.now() - viewer.checkedAt < this.leaseCheckTtlMs) return viewer.check;
+    return this.recheck(stream, viewer);
+  }
+
+  /**
+   * Resolve the viewer's credential again, then its right to control. Closes the viewer when the
+   * credential no longer resolves (4401), no longer allows watching (4403) or cannot be checked
+   * (4503). A viewer that may watch but not control keeps its picture; its token is null.
+   */
+  private recheck(stream: Stream, viewer: Viewer): Promise<string | null> {
     viewer.checkedAt = Date.now();
-    const session = viewer.session;
-    viewer.check = this.leases
-      // Only a session of the viewer's own organisation can grant control.
-      .findActiveByOwner(viewer.principal.orgId, { type: 'session', id: session })
-      .then((held) => {
-        const token =
-          held && held.device.id === stream.deviceId ? held.lease.fencingToken.toString() : null;
-        if (token) viewer.warnedReadOnly = false;
-        return token;
-      })
-      .catch(() => null);
+    viewer.check = (async () => {
+      let principal: Principal | null;
+      try {
+        principal = await this.resolver.resolve(viewer.credential);
+      } catch (err) {
+        log.error(`Authentication unavailable for a viewer: ${(err as Error)?.message}`);
+        this.dropViewer(viewer, VIEWER_CLOSE_AUTH_UNAVAILABLE, 'authentication unavailable');
+        return null;
+      }
+      if (!principal) {
+        this.dropViewer(viewer, VIEWER_CLOSE_UNAUTHORIZED, 'credential no longer valid');
+        return null;
+      }
+      // The device was found in the first principal's organisation; it must stay the same.
+      if (principal.orgId !== viewer.principal.orgId || !can(principal, 'streams:view')) {
+        this.dropViewer(viewer, VIEWER_CLOSE_FORBIDDEN, 'no longer allowed to view');
+        return null;
+      }
+      viewer.principal = principal;
+      const token = await this.controlTokenFor(stream, viewer, principal).catch(() => null);
+      if (token) viewer.warnedReadOnly = false;
+      return token;
+    })();
     return viewer.check;
+  }
+
+  /**
+   * Control needs `devices:control`, the session's lease on this device in the viewer's
+   * organisation and, for an engineer, being the one who created the session. Org admins and
+   * platform admins (the bootstrap principal included) may control any session of their
+   * organisation.
+   */
+  private async controlTokenFor(
+    stream: Stream,
+    viewer: Viewer,
+    principal: Principal,
+  ): Promise<string | null> {
+    const session = viewer.session;
+    if (!session || !can(principal, 'devices:control')) return null;
+    const held = await this.leases.findActiveByOwner(principal.orgId, {
+      type: 'session',
+      id: session,
+    });
+    if (!held || held.device.id !== stream.deviceId) return null;
+    if (principal.role === 'engineer' && !principal.platformAdmin) {
+      const request = await this.db.sessionRequest.findFirst({
+        where: { id: session, organizationId: principal.orgId },
+        select: { createdByType: true, createdById: true },
+      });
+      if (
+        request?.createdById !== principal.actor.id ||
+        request?.createdByType !== principal.actor.type
+      ) {
+        return null;
+      }
+    }
+    return held.lease.fencingToken.toString();
+  }
+
+  private dropViewer(viewer: Viewer, code: number, reason: string): void {
+    if (viewer.recheckTimer) clearInterval(viewer.recheckTimer);
+    viewer.recheckTimer = null;
+    if (viewer.ws.readyState === WebSocket.OPEN) {
+      viewer.ws.send(JSON.stringify({ type: 'ended', reason }));
+      viewer.ws.close(code, reason);
+    }
   }
 
   // ── Streams ────────────────────────────────────────────────────────────────

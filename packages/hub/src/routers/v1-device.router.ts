@@ -1,6 +1,5 @@
 import { Router } from 'express';
-// Brings in the `req.principal` augmentation when this file is compiled on its own.
-import type {} from '../auth/middleware';
+import { requirePermission } from '../auth/middleware';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import type { StreamRelay } from '../stream/StreamRelay';
 
@@ -16,7 +15,7 @@ export function makeV1DeviceRouter(
 ): Router {
   const router = Router();
 
-  router.get('/', async (req, res) => {
+  router.get('/', requirePermission('devices:read'), async (req, res) => {
     try {
       const organizationId = req.principal!.orgId;
       const devices = await db.device.findMany({

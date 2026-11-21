@@ -1,6 +1,5 @@
 import { Router } from 'express';
-// Brings in the `req.principal` augmentation when this file is compiled on its own.
-import type {} from '../auth/middleware';
+import { requirePermission } from '../auth/middleware';
 import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
 
 const MAX_WAIT_MS = 120_000;
@@ -26,11 +25,15 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   POST   /:sessionId/renew { ttlMs? }
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
  *                            (?result=failed&reason=... records a failed run)
+ *
+ * Creating, renewing and ending need `sessions:create`; reading needs only membership of the
+ * session's organisation, so a viewer can follow a run.
  */
 export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
   const router = Router();
+  const canCreate = requirePermission('sessions:create');
 
-  router.post('/', async (req, res) => {
+  router.post('/', canCreate, async (req, res) => {
     try {
       const body = req.body ?? {};
       const waitMs = optionalNumber(body.waitMs);
@@ -57,7 +60,7 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
     }
   });
 
-  router.post('/:sessionId/renew', async (req, res) => {
+  router.post('/:sessionId/renew', canCreate, async (req, res) => {
     try {
       const orgId = req.principal!.orgId;
       if (!(await sessions.get(req.params.sessionId, orgId))) {
@@ -75,7 +78,7 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
     }
   });
 
-  router.delete('/:sessionId', async (req, res) => {
+  router.delete('/:sessionId', canCreate, async (req, res) => {
     try {
       // ?result=failed&reason=... lets a test runner record its outcome in session history.
       const result = req.query.result === 'failed' ? 'failed' : 'success';
