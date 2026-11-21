@@ -172,6 +172,52 @@ describe('LoginRateLimiter', () => {
       expect(l.check('target@example.com', '198.51.100.9').allowed).to.equal(false);
     });
 
+    it('admits a parallel burst over untracked keys only up to the overflow allowance', () => {
+      const l = saturated();
+      const gates = Array.from({ length: 1_000 }, (_, i) =>
+        l.begin(`burst${i}@example.com`, `192.0.${i >> 8}.${i & 255}`),
+      );
+      expect(gates.filter((g) => g.allowed)).to.have.length(20);
+    });
+
+    it('shrinks the parallel allowance as overflow failures pile up', () => {
+      const l = saturated();
+      for (let i = 0; i < 19; i++) l.recordFailure(`spray${i}@example.com`, `192.0.2.${i}`);
+      const gates = Array.from({ length: 50 }, (_, i) =>
+        l.begin(`burst${i}@example.com`, `198.51.100.${i}`),
+      );
+      expect(gates.filter((g) => g.allowed)).to.have.length(1);
+    });
+
+    it('gives the overflow slot back exactly once, even if end is called twice', () => {
+      const l = saturated();
+      const gates = Array.from({ length: 20 }, (_, i) =>
+        l.begin(`burst${i}@example.com`, `192.0.2.${i}`),
+      );
+      expect(gates.every((g) => g.allowed && g.ticket?.overflow)).to.equal(true);
+      expect(l.begin('late@example.com', '192.0.3.1').allowed).to.equal(false);
+      l.end(gates[0].ticket);
+      l.end(gates[0].ticket);
+      l.end(undefined);
+      const again = Array.from({ length: 5 }, (_, i) =>
+        l.begin(`again${i}@example.com`, `192.0.4.${i}`),
+      );
+      expect(again.filter((g) => g.allowed)).to.have.length(1);
+      for (const g of [...gates, ...again]) l.end(g.ticket);
+      const fresh = Array.from({ length: 30 }, (_, i) =>
+        l.begin(`fresh${i}@example.com`, `192.0.5.${i}`),
+      );
+      expect(fresh.filter((g) => g.allowed)).to.have.length(20);
+    });
+
+    it('does not throttle untracked keys together while the map has room', () => {
+      const { l } = limiter();
+      const gates = Array.from({ length: 200 }, (_, i) =>
+        l.begin(`user${i}@example.com`, `10.1.${i >> 8}.${i & 255}`),
+      );
+      expect(gates.every((g) => g.allowed && g.ticket && !g.ticket.overflow)).to.equal(true);
+    });
+
     it('admits a never-failed email until overflow failures have piled up', () => {
       const l = saturated();
       for (let i = 0; i < 19; i++) l.recordFailure(`spray${i}@example.com`, `192.0.2.${i}`);
@@ -195,10 +241,11 @@ describe('LoginRateLimiter', () => {
     it('frees the slot when an attempt ends', () => {
       const { l } = limiter();
       for (let i = 0; i < 4; i++) l.recordFailure('a@example.com', '10.0.0.1');
-      expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(true);
+      const first = l.begin('a@example.com', '10.0.0.1');
+      expect(first.allowed).to.equal(true);
       expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(false);
       l.recordSuccess('a@example.com', '10.0.0.1');
-      l.end('a@example.com', '10.0.0.1');
+      l.end(first.ticket);
       expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(true);
     });
 
@@ -207,10 +254,11 @@ describe('LoginRateLimiter', () => {
       for (let i = 0; i < 5; i++) l.recordFailure('a@example.com', '10.0.0.1');
       expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(false);
       advance(1_000);
-      expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(true);
+      const one = l.begin('a@example.com', '10.0.0.1');
+      expect(one.allowed).to.equal(true);
       expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(false);
       l.recordFailure('a@example.com', '10.0.0.1');
-      l.end('a@example.com', '10.0.0.1');
+      l.end(one.ticket);
       expect(l.begin('a@example.com', '10.0.0.1')).to.deep.equal({
         allowed: false,
         retryAfterMs: 2_000,

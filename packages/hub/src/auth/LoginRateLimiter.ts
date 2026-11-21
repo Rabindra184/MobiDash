@@ -9,6 +9,23 @@ const SWEEP_INTERVAL_MS = 60_000;
 /** Hard cap on tracked emails and addresses together. */
 const DEFAULT_MAX_ENTRIES = 50_000;
 
+/**
+ * What `begin` counted for one admitted attempt; `end` gives back exactly that, once. Kept on the
+ * attempt so a key that becomes tracked (or untracked) in between cannot skew the counters.
+ */
+export interface AttemptTicket {
+  readonly keys: readonly string[];
+  readonly overflow: boolean;
+  ended: boolean;
+}
+
+export interface Gate {
+  allowed: boolean;
+  retryAfterMs: number;
+  /** Present only when `begin` admitted the attempt; pass it to `end`. */
+  ticket?: AttemptTicket;
+}
+
 interface Entry {
   failures: number;
   lastFailureAt: number;
@@ -41,6 +58,8 @@ export class LoginRateLimiter {
   private overflow: Entry | null = null;
   /** The map was found full of blocked entries; no rescan before this time (earliest unblock). */
   private saturatedUntil = 0;
+  /** Attempts in flight that counted against the overflow entry. */
+  private overflowInFlight = 0;
 
   constructor(opts: { now?: () => number; maxEntries?: number } = {}) {
     this.now = opts.now ?? Date.now;
@@ -48,7 +67,7 @@ export class LoginRateLimiter {
     this.lastSweep = this.now();
   }
 
-  check(email: string, ip: string): { allowed: boolean; retryAfterMs: number } {
+  check(email: string, ip: string): Gate {
     const now = this.now();
     const until = Math.max(
       this.blockedUntil(emailKey(email), now),
@@ -62,9 +81,14 @@ export class LoginRateLimiter {
   /**
    * `check`, and also admits the attempt as in flight, so a burst of parallel attempts cannot all
    * pass `check` before the first failure is recorded: attempts in flight count as failures until
-   * they finish. Every admitted attempt must be closed with `end`, whatever its outcome.
+   * they finish. Every admitted attempt must be closed with `end(gate.ticket)`, whatever its
+   * outcome.
+   *
+   * While the map is full (or the overflow entry is live), a key without an entry of its own may
+   * have its failure counted in the overflow, so its attempt also needs room there: at most
+   * `max(1, 20 - overflow failures)` such attempts in flight across all untracked keys.
    */
-  begin(email: string, ip: string): { allowed: boolean; retryAfterMs: number } {
+  begin(email: string, ip: string): Gate {
     const gate = this.check(email, ip);
     if (!gate.allowed) return gate;
     const now = this.now();
@@ -73,18 +97,30 @@ export class LoginRateLimiter {
     if (!this.hasRoom(e, EMAIL_LIMIT, now) || !this.hasRoom(i, IP_LIMIT, now)) {
       return { allowed: false, retryAfterMs: BASE_DELAY_MS };
     }
+    const overflow =
+      (!this.isTracked(e, now) || !this.isTracked(i, now)) && this.overflowMayApply(now);
+    if (overflow) {
+      const failures = this.overflow && !expired(this.overflow, now) ? this.overflow.failures : 0;
+      if (this.overflowInFlight >= Math.max(1, IP_LIMIT - failures)) {
+        return { allowed: false, retryAfterMs: BASE_DELAY_MS };
+      }
+      this.overflowInFlight++;
+    }
     this.inFlight.set(e, (this.inFlight.get(e) ?? 0) + 1);
     this.inFlight.set(i, (this.inFlight.get(i) ?? 0) + 1);
-    return gate;
+    return { ...gate, ticket: { keys: [e, i], overflow, ended: false } };
   }
 
-  /** Closes an attempt admitted by `begin`; record its failure or success first. */
-  end(email: string, ip: string): void {
-    for (const key of [emailKey(email), ipKey(ip)]) {
+  /** Closes an attempt admitted by `begin`; record its failure or success first. Idempotent. */
+  end(ticket: AttemptTicket | undefined): void {
+    if (!ticket || ticket.ended) return;
+    ticket.ended = true;
+    for (const key of ticket.keys) {
       const left = (this.inFlight.get(key) ?? 0) - 1;
       if (left > 0) this.inFlight.set(key, left);
       else this.inFlight.delete(key);
     }
+    if (ticket.overflow) this.overflowInFlight = Math.max(0, this.overflowInFlight - 1);
   }
 
   recordFailure(email: string, ip: string): void {
@@ -117,6 +153,19 @@ export class LoginRateLimiter {
   }
 
   /** A key's own block; a key with no live entry of its own is judged by the overflow entry. */
+  private isTracked(key: string, now: number): boolean {
+    const e = this.entries.get(key);
+    return e !== undefined && !expired(e, now);
+  }
+
+  /** Whether a new key's failure might land in the overflow entry: the map is full, or it is live. */
+  private overflowMayApply(now: number): boolean {
+    return (
+      this.entries.size >= this.maxEntries ||
+      (this.overflow !== null && !expired(this.overflow, now))
+    );
+  }
+
   private blockedUntil(key: string, now: number): number {
     const own = this.entries.get(key);
     const e = own && !expired(own, now) ? own : this.overflow;

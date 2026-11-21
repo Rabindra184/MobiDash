@@ -172,7 +172,7 @@ export function makeLoginRouter({
         }
         limiter.recordSuccess(email, ip);
       } finally {
-        limiter.end(email, ip);
+        limiter.end(gate.ticket);
       }
 
       const organizations = await organizationsOf(db, user);
@@ -259,7 +259,7 @@ export function makeAuthRouter({ db, sessions, limiter }: AuthRouterDeps): Route
           return;
         }
       } finally {
-        limiter.end(user.email, ip);
+        limiter.end(gate.ticket);
       }
       const problem = checkPasswordPolicy(next);
       if (problem) {
