@@ -228,6 +228,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { LeasedSessionService } = await import('./session/LeasedSessionService');
       const { SessionQueue } = await import('./session/SessionQueue');
       const { DeviceAdminService } = await import('./device/DeviceAdminService');
+      const { SessionHistory } = await import('./session/SessionHistory');
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
       const db = getDbClient();
       const leases = new LeaseService(db as any);
@@ -238,6 +239,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         leases,
         queue: new SessionQueue(db as any),
         deviceAdmin: new DeviceAdminService(db as any),
+        history: new SessionHistory(db),
         gateway,
       });
       sessions.start(gateway);

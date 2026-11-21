@@ -1,0 +1,352 @@
+//! The connection to the Hub: enroll or authenticate, report inventory, heartbeat, and answer
+//! commands. Reconnects forever with jittered backoff.
+
+use crate::adb;
+use crate::config::Config;
+use crate::leases::{LeaseBook, Verdict};
+use crate::state::State;
+use anyhow::{anyhow, bail, Result};
+use chrono::Utc;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Map, Value};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{mpsc, watch};
+use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tracing::{error, info, warn};
+use xenon_proto::{
+    encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandType, HostPlatform,
+    HubErrorCode, NodeHello, NodeInventory, ReportedDevice,
+};
+
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+type Sink = futures_util::stream::SplitSink<Socket, WsMessage>;
+
+const MIN_BACKOFF: Duration = Duration::from_millis(500);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+pub struct Agent {
+    config: Config,
+    state: State,
+    inventory: watch::Receiver<Vec<ReportedDevice>>,
+    book: Arc<Mutex<LeaseBook>>,
+}
+
+/// Why a connection ended, and whether retrying can help.
+enum Ended {
+    Retry(anyhow::Error),
+    /// The Hub will never accept this Node as configured.
+    Fatal(anyhow::Error),
+}
+
+impl Agent {
+    pub fn new(
+        config: Config,
+        state: State,
+        inventory: watch::Receiver<Vec<ReportedDevice>>,
+    ) -> Self {
+        let book = LeaseBook::new(state.newest_tokens.clone());
+        Agent {
+            config,
+            state,
+            inventory,
+            book: Arc::new(Mutex::new(book)),
+        }
+    }
+
+    pub async fn run(mut self) -> Result<()> {
+        let mut backoff = MIN_BACKOFF;
+        loop {
+            let started = Instant::now();
+            match self.session().await {
+                Ended::Fatal(e) => return Err(e),
+                Ended::Retry(e) => warn!(error = %e, "disconnected from Hub"),
+            }
+            // A connection that lasted a while was healthy: start the backoff over.
+            if started.elapsed() > Duration::from_secs(60) {
+                backoff = MIN_BACKOFF;
+            }
+            let wait = jitter(backoff);
+            info!(retry_in_ms = wait.as_millis() as u64, "reconnecting");
+            sleep(wait).await;
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+        }
+    }
+
+    async fn session(&mut self) -> Ended {
+        let using_credential = self.state.credential.is_some();
+        let (socket, _) = match connect_async(&self.config.hub_url).await {
+            Ok(connected) => connected,
+            Err(e) => return Ended::Retry(anyhow!("cannot reach {}: {e}", self.config.hub_url)),
+        };
+        let (mut sink, mut stream) = socket.split();
+        let mut seq = 0u64;
+
+        let hello = NodeHello {
+            name: self.config.name.clone(),
+            node_id: self.state.node_id.clone().filter(|_| using_credential),
+            credential: self.state.credential.clone(),
+            enrollment_token: if using_credential {
+                None
+            } else {
+                self.config.enrollment_token.clone()
+            },
+            agent_version: env!("CARGO_PKG_VERSION").to_string(),
+            host_platform: HostPlatform::current(),
+        };
+        if hello.credential.is_none() && hello.enrollment_token.is_none() {
+            return Ended::Fatal(anyhow!(
+                "no stored credential in {} and XENON_ENROLLMENT_TOKEN is not set",
+                self.config.state_path.display()
+            ));
+        }
+        if let Err(e) = send(&mut sink, &mut seq, Body::NodeHello(hello)).await {
+            return Ended::Retry(e);
+        }
+
+        let welcome = match timeout(Duration::from_secs(10), async {
+            while let Some(frame) = stream.next().await {
+                if let WsMessage::Text(text) = frame? {
+                    match parse_hub_message(&text)?.body {
+                        Body::HubWelcome(welcome) => return Ok(Ok(welcome)),
+                        Body::HubError(refusal) => return Ok(Err(refusal)),
+                        _ => {}
+                    }
+                }
+            }
+            Err(anyhow!(
+                "Hub closed the connection before welcoming this Node"
+            ))
+        })
+        .await
+        {
+            Err(_) => return Ended::Retry(anyhow!("no reply to node.hello within 10s")),
+            Ok(Err(e)) => return Ended::Retry(e),
+            Ok(Ok(Err(refusal))) => {
+                if refusal.code == HubErrorCode::Unauthorized {
+                    if using_credential && self.config.enrollment_token.is_some() {
+                        // Credential revoked or Hub database reset: enroll again next time.
+                        warn!(
+                            "stored credential rejected; will re-enroll with the enrollment token"
+                        );
+                        self.state.forget_credential();
+                        let _ = self.state.save();
+                        return Ended::Retry(anyhow!("credential rejected"));
+                    }
+                    return Ended::Fatal(anyhow!("Hub refused this Node: {}", refusal.message));
+                }
+                return Ended::Retry(anyhow!(
+                    "Hub refused: {:?} {}",
+                    refusal.code,
+                    refusal.message
+                ));
+            }
+            Ok(Ok(Ok(welcome))) => welcome,
+        };
+
+        if let Some(credential) = welcome.credential.clone() {
+            self.state.node_id = Some(welcome.node_id.clone());
+            self.state.credential = Some(credential);
+            if let Err(e) = self.state.save() {
+                return Ended::Fatal(e.context("could not store the credential the Hub issued"));
+            }
+            info!(node_id = welcome.node_id, state = %self.config.state_path.display(), "enrolled with Hub");
+        } else {
+            info!(node_id = welcome.node_id, "connected to Hub");
+        }
+
+        match self
+            .serve(
+                &mut sink,
+                &mut stream,
+                &mut seq,
+                welcome.heartbeat_interval_ms,
+            )
+            .await
+        {
+            Ok(()) => Ended::Retry(anyhow!("connection closed")),
+            Err(e) => Ended::Retry(e),
+        }
+    }
+
+    async fn serve(
+        &mut self,
+        sink: &mut Sink,
+        stream: &mut futures_util::stream::SplitStream<Socket>,
+        seq: &mut u64,
+        heartbeat_ms: u64,
+    ) -> Result<()> {
+        let devices = self.inventory.borrow_and_update().clone();
+        send(sink, seq, Body::NodeInventory(NodeInventory { devices })).await?;
+
+        let (results_tx, mut results_rx) = mpsc::channel::<CommandResult>(64);
+        let mut heartbeat = interval(Duration::from_millis(heartbeat_ms.max(100)));
+        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        heartbeat.tick().await; // the first tick is immediate
+
+        loop {
+            tokio::select! {
+                _ = heartbeat.tick() => send(sink, seq, Body::NodeHeartbeat).await?,
+                changed = self.inventory.changed() => {
+                    changed.map_err(|_| anyhow!("device discovery stopped"))?;
+                    let devices = self.inventory.borrow_and_update().clone();
+                    info!(devices = devices.len(), ready = devices.iter().filter(|d| d.ready).count(), "inventory changed");
+                    send(sink, seq, Body::NodeInventory(NodeInventory { devices })).await?;
+                }
+                Some(result) = results_rx.recv() => {
+                    send(sink, seq, Body::CommandResult(result)).await?;
+                }
+                frame = stream.next() => match frame {
+                    None => return Ok(()),
+                    Some(Err(e)) => return Err(e.into()),
+                    Some(Ok(WsMessage::Close(_))) => return Ok(()),
+                    Some(Ok(WsMessage::Text(text))) => match parse_hub_message(&text) {
+                        Ok(message) => match message.body {
+                            Body::Command(command) => self.on_command(sink, seq, command, &results_tx).await?,
+                            Body::HubError(refusal) => bail!("Hub closed the session: {}", refusal.message),
+                            _ => {}
+                        },
+                        Err(e) => warn!(error = %e, "ignoring a message the Node does not understand"),
+                    },
+                    Some(Ok(_)) => {}
+                },
+            }
+        }
+    }
+
+    async fn on_command(
+        &mut self,
+        sink: &mut Sink,
+        seq: &mut u64,
+        command: Command,
+        results: &mpsc::Sender<CommandResult>,
+    ) -> Result<()> {
+        let attached = self
+            .inventory
+            .borrow()
+            .iter()
+            .any(|d| d.udid == command.device_udid && d.ready);
+        let verdict = self
+            .book
+            .lock()
+            .unwrap()
+            .check(&command, Utc::now(), attached);
+        let ack = |accepted: bool, reason: Option<&str>| {
+            Body::CommandAck(CommandAck {
+                command_id: command.command_id.clone(),
+                accepted,
+                reason: reason.map(String::from),
+            })
+        };
+        match verdict {
+            Verdict::Replay(result) => {
+                send(sink, seq, ack(true, None)).await?;
+                send(sink, seq, Body::CommandResult(result)).await?;
+            }
+            Verdict::Refuse(reason) => {
+                warn!(command = ?command.command_type, device = command.device_udid, reason, "refused command");
+                send(sink, seq, ack(false, Some(reason))).await?;
+            }
+            Verdict::Run => {
+                let token_changed = self.book.lock().unwrap().apply(&command);
+                if token_changed {
+                    // Persist before acknowledging: after a crash the Node must still refuse
+                    // commands from the lease this one superseded.
+                    self.state.newest_tokens = self
+                        .book
+                        .lock()
+                        .unwrap()
+                        .newest_tokens()
+                        .map(|(k, v)| (k.clone(), *v))
+                        .collect();
+                    if let Err(e) = self.state.save() {
+                        error!(error = %e, "could not persist fencing state; refusing command");
+                        send(sink, seq, ack(false, Some("node_storage_error"))).await?;
+                        return Ok(());
+                    }
+                }
+                send(sink, seq, ack(true, None)).await?;
+                let adb_path = self.config.adb.clone();
+                let book = self.book.clone();
+                let results = results.clone();
+                tokio::spawn(async move {
+                    let result = execute(&adb_path, &command).await;
+                    book.lock().unwrap().remember(result.clone());
+                    let _ = results.send(result).await;
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Carry out an accepted command. A grant checks the device is actually usable; a failure here
+/// is the device's fault and counts toward quarantine on the Hub.
+async fn execute(adb_path: &str, command: &Command) -> CommandResult {
+    let id = &command.command_id;
+    match command.command_type {
+        CommandType::LeaseGrant => {
+            if adb::is_ready(adb_path, &command.device_udid).await {
+                info!(
+                    device = command.device_udid,
+                    token = command.fencing_token,
+                    "lease granted"
+                );
+                CommandResult::ok(id, object(json!({ "device_state": "ready" })))
+            } else {
+                warn!(
+                    device = command.device_udid,
+                    "lease granted but device is not reachable"
+                );
+                CommandResult::error(id, "device_unreachable", "adb cannot reach the device")
+            }
+        }
+        CommandType::LeaseEnd => {
+            info!(
+                device = command.device_udid,
+                token = command.fencing_token,
+                "lease ended"
+            );
+            CommandResult::ok(id, Map::new())
+        }
+    }
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+async fn send(sink: &mut Sink, seq: &mut u64, body: Body) -> Result<()> {
+    let text = encode(*seq, &body);
+    *seq += 1;
+    sink.send(WsMessage::Text(text)).await?;
+    Ok(())
+}
+
+/// Between half and all of `base`, so many Nodes restarting together do not reconnect in step.
+fn jitter(base: Duration) -> Duration {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let fraction = 0.5 + (nanos % 1000) as f64 / 2000.0;
+    base.mul_f64(fraction)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jitter_stays_within_half_and_full() {
+        for _ in 0..100 {
+            let d = jitter(Duration::from_secs(10));
+            assert!(d >= Duration::from_secs(5) && d <= Duration::from_secs(10));
+        }
+    }
+}

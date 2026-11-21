@@ -7,6 +7,7 @@ import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import type { DeviceAdminService } from '../device/DeviceAdminService';
 import type { SessionQueue, SessionRequest } from './SessionQueue';
+import type { SessionHistory, SessionResult } from './SessionHistory';
 
 const log = createLogger('LeasedSessionService');
 
@@ -61,6 +62,8 @@ export interface LeasedSessionOptions {
   gateway: Pick<NodeGateway, 'sendCommand'>;
   /** When given, devices whose grants keep failing on the device itself are quarantined. */
   deviceAdmin?: Pick<DeviceAdminService, 'recordGrantFailure' | 'recordGrantSuccess'>;
+  /** When given, allocated sessions are recorded as dashboard `Session` rows. */
+  history?: Pick<SessionHistory, 'started' | 'ended'>;
   defaultTtlMs?: number;
   defaultQueueTimeoutMs?: number;
   commandTimeoutMs?: number;
@@ -75,6 +78,7 @@ export class LeasedSessionService {
   private readonly queue: SessionQueue;
   private readonly gateway: Pick<NodeGateway, 'sendCommand'>;
   private readonly deviceAdmin: LeasedSessionOptions['deviceAdmin'];
+  private readonly history: LeasedSessionOptions['history'];
   private readonly defaultTtlMs: number;
   private readonly defaultQueueTimeoutMs: number;
   private readonly commandTimeoutMs: number;
@@ -90,6 +94,7 @@ export class LeasedSessionService {
     this.queue = options.queue;
     this.gateway = options.gateway;
     this.deviceAdmin = options.deviceAdmin;
+    this.history = options.history;
     this.defaultTtlMs = options.defaultTtlMs ?? 5 * 60_000;
     this.defaultQueueTimeoutMs = options.defaultQueueTimeoutMs ?? 5 * 60_000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 10_000;
@@ -130,7 +135,9 @@ export class LeasedSessionService {
     if (request.state === 'ALLOCATED') {
       const held = await this.leases.findActiveByOwner({ type: 'session', id: sessionId });
       if (held) return toAllocated(sessionId, held);
-      await this.queue.finish(sessionId, ['ALLOCATED'], 'EXPIRED', 'lease expired');
+      if (await this.queue.finish(sessionId, ['ALLOCATED'], 'EXPIRED', 'lease expired')) {
+        await this.history?.ended(sessionId, 'failed', 'lease expired');
+      }
       return { status: 'EXPIRED', sessionId, reason: 'lease expired' };
     }
     if (request.state === 'QUEUED' || request.state === 'DISPATCHING') {
@@ -165,7 +172,11 @@ export class LeasedSessionService {
    * End a session: cancel it if it is still waiting, otherwise free its device. Returns false
    * when there was nothing to end.
    */
-  async end(sessionId: string, reason = 'session_ended'): Promise<boolean> {
+  async end(
+    sessionId: string,
+    reason = 'session_ended',
+    result: SessionResult = 'success',
+  ): Promise<boolean> {
     if (await this.queue.finish(sessionId, ['QUEUED'], 'CANCELLED', reason)) {
       this.settled.emit(sessionId);
       return true;
@@ -187,6 +198,7 @@ export class LeasedSessionService {
     }
     const released = await this.leases.release(lease.id, lease.fencingToken, reason);
     await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
+    await this.history?.ended(sessionId, result, reason);
     // A device just came free: someone may be waiting for it.
     await this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`));
     return released;
@@ -303,6 +315,7 @@ export class LeasedSessionService {
 
     await this.queue.markAllocated(request.id, lease.id);
     await this.deviceAdmin?.recordGrantSuccess(device.id);
+    await this.history?.started(request.id, capabilities, acquired);
     log.info(`Session ${request.id} allocated device ${device.udid} (token ${lease.fencingToken})`);
     this.settled.emit(request.id);
   }

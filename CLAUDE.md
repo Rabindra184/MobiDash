@@ -142,6 +142,14 @@ reserved. A device whose Node reports three failed grants in a row is moved to `
 automatically; failures of the Node itself (offline, silent, timed out) are not counted against the
 device. `userBlocked` is still mirrored for the legacy queries that read it.
 
+The Rust Node agent lives in the Cargo workspace at the repo root (`crates/xenon-node`,
+`crates/xenon-proto`); see `crates/xenon-node/README.md`. Run `cargo test` and `cargo clippy` for it:
+turbo and the pre-push hook do not cover Rust. It is meant to replace `@xenon/node` as the device agent;
+the TypeScript Node stays on the legacy Socket.io path until then.
+
+v1 sessions are recorded in the dashboard's `Session` table by `SessionHistory`; a client ends a run as
+failed with `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`.
+
 Protocol v1 source of truth is `proto/node-v1/protocol.schema.json`. After editing it run
 `pnpm --filter @xenon/core proto:gen`; a core test fails if `v1.generated.ts` is stale. Never edit the
 generated file. Device lifecycle changes go through `DeviceStateMachine` in `@xenon/core`.

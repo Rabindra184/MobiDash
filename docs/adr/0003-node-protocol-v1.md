@@ -14,8 +14,11 @@ de-duplicated. The Node will be Rust, where Socket.io client support is weak.
   browser `/dashboard` namespace only.
 - Messages: JSON envelope with `protocol_version`, `seq`, `command_id`, `fencing_token`,
   `deadline`, `type`, `payload`. Every command is acknowledged; results reference `command_id`.
-- Source of truth: JSON Schema in `proto/node-v1/`, generating TypeScript types and Rust serde
-  types. Shared JSON fixtures are run through both in contract tests.
+- Source of truth: JSON Schema in `proto/node-v1/`. TypeScript types are generated from it
+  (`pnpm --filter @xenon/core proto:gen`). The Rust types in `crates/xenon-proto` are written by
+  hand to mirror it (amended 2026-11-21: a generator added more risk than the eight message types
+  justify). Shared JSON fixtures are run through both in contract tests, which is what keeps the
+  three in step.
 - Identity: a one-time enrollment token is exchanged for a per-node credential, stored hashed.
   mTLS is deferred to phase 5.
 - The Node de-duplicates by `command_id` and rejects any command whose fencing token is older

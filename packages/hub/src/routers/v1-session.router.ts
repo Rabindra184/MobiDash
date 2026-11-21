@@ -23,6 +23,7 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
+ *                            (?result=failed&reason=... records a failed run)
  */
 export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
   const router = Router();
@@ -65,7 +66,10 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
 
   router.delete('/:sessionId', async (req, res) => {
     try {
-      const ended = await sessions.end(req.params.sessionId, 'ended_by_client');
+      // ?result=failed&reason=... lets a test runner record its outcome in session history.
+      const result = req.query.result === 'failed' ? 'failed' : 'success';
+      const reason = typeof req.query.reason === 'string' ? req.query.reason : 'ended_by_client';
+      const ended = await sessions.end(req.params.sessionId, reason, result);
       res.status(ended ? 204 : 404).end();
     } catch (err: any) {
       res.status(500).json({ error: err.message });
