@@ -69,7 +69,11 @@ XEN-060–063).
 - **Upgrade without configuration.** The migration creates `org_default` and moves every row into
   it. `XENON_API_KEY`, when set, is the bootstrap principal (platform admin of the default
   organisation), so existing scripts, CI and dashboards keep working; the CLI (`xenon-hub admin
-create-key | create-user | reset-link`) mints the first real credentials so it can be unset.
+create-key | create-user | reset-link`) mints the first real credentials so it can be unset, with
+  `NODE_ENV=production` set (the Hub image sets it). Outside production a Hub with no
+  `XENON_API_KEY` is open to anonymous callers, as the bootstrap principal, only until a usable
+  admin key or admin user exists; then it refuses them for the life of the process. The bootstrap
+  key may name any `xenon:reservedBy` owner, as before, so single-key CI keeps its reservations.
 
 ## Alternatives rejected
 

@@ -15,12 +15,12 @@ This document states what protects that today, what does not yet, and the target
 | Roles              | `viewer`, `engineer`, `org_admin` per membership; `platform_admin` flag on the user. One permission table (`auth/principal.ts`), enforced in the Hub at the route and in `LeaseService`, `ReservationManager`, `StreamRelay` and `AutomationService` (`AutomationService` checks organisation and `sessions:create`, not the session's creator: gap 15). A grant (invite, role change, service account, key) never exceeds the grantor's own permissions |
 | Tenant isolation   | every v1 query takes the caller's organisation; another organisation's resource answers 404 exactly like a missing one, on REST, `/wd/hub`, the stream WebSocket, `/dashboard` rooms (`org:<id>`) and webhook delivery. `test/integration/isolation-matrix.pg.spec.ts` checks every route and fails when a new `/xenon/api/v1` route has no row                                                                                                          |
 | Legacy routes      | instance-wide legacy routes under `/xenon/api` need `legacy:access` (platform admins and the bootstrap key only); unknown future routes are restricted by default (`auth/legacyGuard.ts`)                                                                                                                                                                                                                                                                |
-| Ownership          | reservations and `xenon:reservedBy` are bound to the caller's actor, never to a name in the request; Postgres leases with fencing tokens; Nodes re-check tokens for lease commands, input and automation                                                                                                                                                                                                                                                 |
+| Ownership          | reservations and `xenon:reservedBy` are bound to the caller's actor, never to a name in the request (except the bootstrap key, the single subject of a pre-identity install, which may name any reservation owner); Postgres leases with fencing tokens; Nodes re-check tokens for lease commands, input and automation                                                                                                                                  |
 | Input              | stream input is forwarded only for a caller with `devices:control` whose organisation's session holds the device's lease (engineers: only their own session). WebDriver commands are not bound to the creator (gap 15)                                                                                                                                                                                                                                   |
-| Revocation         | a password, role, membership or status change revokes the user's sessions and closes their open sockets and streams; key revocation and expiry apply on the next request; streams re-check their principal periodically                                                                                                                                                                                                                                  |
+| Revocation         | a password, role, membership or status change revokes the user's sessions and closes their open sockets and streams (a session older than the last password change is refused even if revoking it failed); key revocation and expiry apply on the next request; stream viewers and /dashboard sockets re-resolve their credential every 2 s and close when it no longer resolves                                                                         |
 | Brute force        | per-email (5) and per-address (20) failure limits with a delay doubling from 1 s to 15 min, in the Hub process; one-time-link inspection and redemption limited per address; accept-invite's password check shares the sign-in limiter                                                                                                                                                                                                                   |
 | One-time links     | invite (7 days) and password reset (1 hour), single use, token stored hashed, inspected by `POST` (never in a URL path or log); accepting an invite always needs the account's password                                                                                                                                                                                                                                                                  |
-| Bootstrap          | `XENON_API_KEY` resolves to the bootstrap principal (platform admin of the default organisation), so upgrades keep working; without it, dev mode admits everyone as that principal with a warning, and production refuses to start unless an org-admin key or user exists                                                                                                                                                                                |
+| Bootstrap          | `XENON_API_KEY` resolves to the bootstrap principal (platform admin of the default organisation), so upgrades keep working; without it, dev mode (`NODE_ENV` not `production`) admits everyone as that principal with a warning only until a usable admin key or admin user exists, and production refuses to start unless one exists                                                                                                                    |
 | Node identity      | one-time enrollment token → per-Node random 256-bit credential; Hub stores SHA-256 only; Node stores it in a 0600 file                                                                                                                                                                                                                                                                                                                                   |
 | Node takeover      | re-enrolling a name replaces its credential; the old credential stops working                                                                                                                                                                                                                                                                                                                                                                            |
 | Channel scoping    | media and tunnel channels are accepted only for ids the Hub issued, from the Node it issued them to                                                                                                                                                                                                                                                                                                                                                      |
@@ -33,7 +33,9 @@ This document states what protects that today, what does not yet, and the target
 
 1. ~~Single shared API key~~ — closed: users, memberships, roles, per-organisation scoped keys and
    service accounts (XEN-060–063, ADR-0011). `XENON_API_KEY` remains as the bootstrap credential
-   until an operator unsets it.
+   until an operator unsets it; set `NODE_ENV=production` when doing so (the Hub image does).
+   Without it the Hub is in dev mode, which is open to anonymous callers until an admin key or
+   admin user exists (checked at start and every 5 s, then closed for the life of the process).
 2. **API key in query strings** — closed for browsers signed in with a cookie (the dashboard's
    stream WebSocket and media send no key). Still used when the dashboard runs in key mode and by
    non-browser media clients (`?apiKey=`). → short-lived signed stream tokens (XEN-065).
@@ -54,18 +56,25 @@ This document states what protects that today, what does not yet, and the target
     time. → retired with the legacy path (XEN-070).
 11. **Sign-in rate limiting lives in one Hub process** (in memory). Restarting the Hub resets it,
     and a second Hub would not share it. → a shared store when Hub HA (XEN-072) arrives.
-12. **Changes made with the admin CLI do not close live connections.** The CLI writes the database
-    but cannot reach the running Hub's sockets; affected sessions fail on their next request or
-    stream re-check instead of immediately.
-13. **Disabling a service account does not close its open streams at once**; they end at the next
-    periodic re-check, and its keys are refused from the next request.
+12. **Changes made with the admin CLI do not close live connections at once.** The CLI writes the
+    database but cannot reach the running Hub's sockets; REST requests are refused from the next
+    one, and open stream viewers and /dashboard sockets close at their next periodic re-check (every
+    2 s). A re-check that cannot reach the database keeps the connection (a stream viewer loses
+    control meanwhile) and tries again.
+13. **Disabling a service account, revoking a key from the CLI, signing out or a session expiring
+    close open connections within one re-check (2 s), not at once.** Revoking a key through the Hub
+    closes its /dashboard sockets at once; its stream viewers follow at the next re-check. Re-checks
+    do not count as use, so an idle dashboard tab still reaches the 12-hour idle limit.
 14. **No self-service sign-out of other sessions, no MFA, no OIDC** (IAM-006/009/012); no route to
     disable a user (service level and revocation exist).
-15. **Same-organisation WebDriver session takeover** (severity: medium). `/wd/hub` checks the
-    caller's organisation and `sessions:create`, but not who created the session: any engineer (or
-    engineer key) of the organisation who learns another's WebDriver session id can send it commands
-    or end it. Other organisations get 404. → bind `/wd/hub` commands to the session's creator, as
-    stream control already is (org admins excepted).
+15. **Same-organisation session takeover** (severity: medium). `/wd/hub` checks the caller's
+    organisation and `sessions:create`, but not who created the session: any engineer (or engineer
+    key) of the organisation who learns another's WebDriver session id can send it commands or end
+    it. The same holds for v1 sessions: `POST /xenon/api/v1/sessions/:id/renew` and
+    `DELETE /xenon/api/v1/sessions/:id` (`routers/v1-session.router.ts`) check the organisation and
+    `sessions:create`, not the creator, so such a caller can keep another's lease alive or end it.
+    Other organisations get 404. → bind `/wd/hub` commands and v1 renew/end to the session's
+    creator, as stream control already is (org admins excepted).
 
 ## Target model (Planned)
 

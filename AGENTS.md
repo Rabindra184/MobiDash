@@ -139,10 +139,15 @@ node packages/hub/dist/index.js admin reset-link --email <e>     # needs XENON_P
 ```
 
 `create-user` prompts for the password, or reads `XENON_ADMIN_PASSWORD` when stdin is not a
-terminal. CLI changes do not close the running Hub's live connections.
+terminal. CLI changes reach the running Hub's open connections at their next periodic re-check
+(about 2 s), not at once. Before unsetting `XENON_API_KEY` once real credentials exist, set
+`NODE_ENV=production` (the Hub image does): outside production a Hub with no `XENON_API_KEY` treats
+anonymous requests as the default organisation's admin until the first admin key or admin user
+exists (then it refuses them for the rest of the process).
 
 Hub environment beyond `DATABASE_URL`: `XENON_API_KEY` (bootstrap credential; without it production
-refuses to start unless an admin key or user exists), `XENON_NODE_TOKEN` (Node enrollment, turns on
+refuses to start unless an admin key or user exists, and dev mode is open until one exists),
+`NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (Node enrollment, turns on
 the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
 hop: client address for rate limiting, HTTPS for the cookie; default off), `XENON_PUBLIC_URL` (base
 of invite and reset links).

@@ -18,8 +18,10 @@ Every request resolves to a **principal** (organisation, actor, role, scopes) th
 
 Keys are `xk_<prefix>_<secret>` and belong to one organisation. `XENON_API_KEY`, when set, is the
 bootstrap credential: a platform admin of the default organisation (`org_default`). With no
-`XENON_API_KEY` outside production every caller is that principal; in production the Hub refuses to
-start unless an org-admin key or user exists.
+`XENON_API_KEY` outside production (`NODE_ENV` not `production`) every caller is that principal, but
+only until a usable admin key or admin user exists; from then on anonymous callers get `401` for the
+life of the process. In production the Hub refuses to start unless an org-admin key or user exists.
+Set `NODE_ENV=production` whenever `XENON_API_KEY` is unset.
 
 Rules on every surface:
 
@@ -90,7 +92,7 @@ organisation. Another organisation's session id answers `404`.
     "appium:platformVersion": "17",
     "appium:udid": "optional",
     "xenon:tags": ["smoke"],
-    "xenon:reservedBy": "alice",
+    "xenon:reservedBy": "<your actor id>",
     "xenon:build": "nightly-42",
     "xenon:name": "login"
   },
@@ -103,7 +105,10 @@ organisation. Another organisation's session id answers `404`.
 
 Matching: `platformName` (case-insensitive), `appium:platformVersion` (prefix), `appium:udid`,
 `xenon:tags` (all), only among the caller's organisation's devices. The caller's own reserved devices
-are eligible and preferred; `xenon:reservedBy`, if given, must be the caller's actor id (else `403`).
+are eligible and preferred, with or without `xenon:reservedBy`. For a user or service-account key,
+`xenon:reservedBy`, if given, must be the caller's own actor id (else `403`). The bootstrap key
+(`XENON_API_KEY`) keeps the pre-identity contract: it may name any owner, free text included (for
+example `"xenon:reservedBy": "ci-bot"`), and is allocated that owner's reservation.
 `waitMs` (≤ 120 000) holds the request open until served.
 
 | Status | Body                                                                                                                             |
