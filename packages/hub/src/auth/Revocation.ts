@@ -63,4 +63,22 @@ export class Revocation {
       );
     }
   }
+
+  /**
+   * Closes the /dashboard sockets opened with API key `keyId` at once, after it was revoked through
+   * this Hub. Its stream viewers, and keys revoked elsewhere (the CLI), end at the next periodic
+   * re-check. Never throws.
+   */
+  async forKey(keyId: string): Promise<void> {
+    try {
+      const sockets = await this.deps.io.of('/dashboard').fetchSockets();
+      for (const socket of sockets) {
+        if (socket.data?.principal?.keyId === keyId) socket.disconnect(true);
+      }
+    } catch (err) {
+      log.error(
+        `Could not close the dashboard sockets of key ${keyId}: ${(err as Error)?.message}`,
+      );
+    }
+  }
 }

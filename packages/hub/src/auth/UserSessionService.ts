@@ -1,6 +1,6 @@
 import { createLogger } from '@xenon/core';
 import type { CsrfTokenSource } from './middleware';
-import type { SessionVerifier } from './PrincipalResolver';
+import type { ResolveOptions, SessionVerifier } from './PrincipalResolver';
 import type { Principal, Role } from './principal';
 import { randomToken, sha256Hex } from './secrets';
 
@@ -60,9 +60,10 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
    * The principal for a session token, or null when it is unknown, revoked, idle for more than
    * 12 hours, older than 7 days, older than the user's last password change, its user is
    * disabled, or the user no longer belongs to the
-   * selected organisation (platform admins keep it, as org admin). Slides the idle window.
+   * selected organisation (platform admins keep it, as org admin). Slides the idle window, unless
+   * `opts.touch` is false (a background re-check is not use).
    */
-  async verify(token: string): Promise<Principal | null> {
+  async verify(token: string, opts: ResolveOptions = {}): Promise<Principal | null> {
     if (typeof token !== 'string' || token.length === 0 || token.length > 256) return null;
     const row = await this.db.userSession.findUnique({
       where: { tokenHash: sha256Hex(token) },
@@ -87,7 +88,7 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
     else if (user.platformAdmin) role = 'org_admin';
     else return null;
 
-    await this.touch(row, now);
+    if (opts.touch !== false) await this.touch(row, now);
     return {
       orgId: row.organizationId,
       actor: { type: 'user', id: user.id },

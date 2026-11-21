@@ -178,11 +178,73 @@ interface Conn {
 
     expect(await within(otherWs.closed, 1_000), 'other session stream closed').to.equal(true);
     expect(await within(otherDash.closed, 1_000), 'other session dashboard closed').to.equal(true);
-    await sleep(500);
+    // Past one periodic re-check (2 s): the re-checks must not end the current session's sockets.
+    await sleep(2_500);
     expect(currentWs.isOpen(), 'current session stream').to.equal(true);
     expect(currentDash.isOpen(), 'current session dashboard').to.equal(true);
     expect(keyWs.isOpen(), 'API-key stream').to.equal(true);
     expect(keyDash.isOpen(), 'API-key dashboard').to.equal(true);
+  });
+
+  describe('/dashboard sockets are re-checked (final review, important 1)', () => {
+    it('revoking a key through the API closes its dashboard socket', async () => {
+      const u = await person('engineer');
+      const { key, record } = await keys.create({
+        orgId: DEFAULT_ORG_ID,
+        owner: { type: 'user', id: u.id },
+        name: 'ci',
+        scopes: 'all',
+      });
+      const dash = await dashboard({ 'X-Xenon-API-Key': key });
+      const bystander = await dashboard({ 'X-Xenon-API-Key': BOOTSTRAP_KEY });
+      await request(server)
+        .delete(`/xenon/api/v1/api-keys/${record.id}`)
+        .set('X-Xenon-API-Key', key)
+        .expect(204);
+      expect(await within(dash.closed, 3_000), 'revoked key socket closed').to.equal(true);
+      expect(bystander.isOpen(), 'bootstrap socket stays').to.equal(true);
+    });
+
+    it('a key revoked outside the Hub process (CLI) closes its socket within ~3 s', async () => {
+      const u = await person('engineer');
+      const { key, record } = await keys.create({
+        orgId: DEFAULT_ORG_ID,
+        owner: { type: 'user', id: u.id },
+        name: 'ci',
+        scopes: 'all',
+      });
+      const dash = await dashboard({ 'X-Xenon-API-Key': key });
+      await keys.revoke(DEFAULT_ORG_ID, record.id); // not the Hub's instance: no hook
+      expect(await within(dash.closed, 3_000), 'socket closed by re-check').to.equal(true);
+    });
+
+    it("logging out closes that session's dashboard socket, not another session's", async () => {
+      const u = await person('engineer');
+      const a = await signIn(u.email);
+      const b = await signIn(u.email);
+      const dashA = await dashboard({ Cookie: a.cookie });
+      const dashB = await dashboard({ Cookie: b.cookie });
+      await request(server)
+        .post('/xenon/api/v1/auth/logout')
+        .set('Cookie', a.cookie)
+        .set('X-Xenon-CSRF', a.csrf)
+        .expect(204);
+      expect(await within(dashA.closed, 3_000), 'logged-out socket closed').to.equal(true);
+      expect(dashB.isOpen(), 'other session socket stays').to.equal(true);
+    });
+
+    it("disabling a service account closes its key's dashboard socket within ~3 s", async () => {
+      const sa = await users.createServiceAccount(DEFAULT_ORG_ID, `bot${++n}`, 'engineer', 'x');
+      const { key } = await keys.create({
+        orgId: DEFAULT_ORG_ID,
+        owner: { type: 'service_account', id: sa.id },
+        name: 'bot',
+        scopes: 'all',
+      });
+      const dash = await dashboard({ 'X-Xenon-API-Key': key });
+      await users.updateServiceAccount(DEFAULT_ORG_ID, sa.id, { disabled: true });
+      expect(await within(dash.closed, 3_000), 'service account socket closed').to.equal(true);
+    });
   });
 
   it('disabling the user closes cookie and API-key connections alike', async () => {

@@ -78,7 +78,13 @@ function parsePrefix(key: unknown): string | null {
 export class ApiKeyService implements KeyVerifier {
   private readonly lastTouched = new Map<string, number>();
 
-  constructor(private readonly db: any) {}
+  constructor(
+    private readonly db: any,
+    private readonly options: {
+      /** Called after a key is revoked here (the Hub closes its open sockets); never throws. */
+      onRevoke?: (keyId: string) => Promise<void> | void;
+    } = {},
+  ) {}
 
   async create(input: CreateApiKeyInput): Promise<{ key: string; record: ApiKeyRecord }> {
     const scopes = input.scopes === 'all' ? [ALL_SCOPES_MARKER] : input.scopes;
@@ -144,6 +150,13 @@ export class ApiKeyService implements KeyVerifier {
       data: { revokedAt: new Date() },
     });
     this.lastTouched.delete(id);
+    if (count > 0 && this.options.onRevoke) {
+      try {
+        await this.options.onRevoke(id);
+      } catch (err) {
+        log.warn(`Closing the connections of revoked key ${id} failed: ${(err as Error).message}`);
+      }
+    }
     return count > 0;
   }
 

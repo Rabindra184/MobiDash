@@ -48,8 +48,21 @@ function ensureSocket(): Socket {
     auth: mode === 'key' && apiKey ? { key: apiKey } : {},
   });
 
-  socket.on('connect', () => statusListeners.forEach((l) => l(true)));
-  socket.on('disconnect', () => statusListeners.forEach((l) => l(false)));
+  let connectedAt = 0;
+  socket.on('connect', () => {
+    connectedAt = Date.now();
+    statusListeners.forEach((l) => l(true));
+  });
+  socket.on('disconnect', (reason: string) => {
+    statusListeners.forEach((l) => l(false));
+    // The Hub closed this socket on purpose: its credential stopped resolving (signed out, key
+    // revoked, session expired) or the organisation changed in another tab. Socket.io does not
+    // reconnect by itself then; reloading re-checks the sign-in and shows the right organisation.
+    // Only after a socket that stayed up a while, so a refusal at once cannot loop.
+    if (reason === 'io server disconnect' && Date.now() - connectedAt > 5_000) {
+      window.location.reload();
+    }
+  });
   socket.on('connect_error', (err: Error) => {
     // Clears the stored key only under key sign-in; a cookie session just returns to the form.
     if (err?.message === 'UNAUTHORIZED') clearApiKeyAndSignalUnauth();

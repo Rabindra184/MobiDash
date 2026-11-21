@@ -42,6 +42,7 @@ import {
 import { makeIdentityRouter } from './routers/identity.router';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
+import { SocketRecheck } from './auth/SocketRecheck';
 import { DEFAULT_ORG_ID } from './auth/principal';
 import { DashboardBroadcaster } from './dashboard/DashboardBroadcaster';
 
@@ -115,11 +116,13 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       },
     },
   );
-  // One instance for verification and the key management API (it keeps the last-used throttle).
-  const apiKeys = new ApiKeyService(lazyDb);
-  const userSessions = new UserSessionService(lazyDb);
   // Set once Socket.io exists below; until then (and if it never is) revoking only ends sessions.
   const revocationRef: { current?: Revocation } = {};
+  // One instance for verification and the key management API (it keeps the last-used throttle).
+  const apiKeys = new ApiKeyService(lazyDb, {
+    onRevoke: (keyId) => revocationRef.current?.forKey(keyId),
+  });
+  const userSessions = new UserSessionService(lazyDb);
   const userService = new UserService(lazyDb, {
     onRevoke: async (userId, reason, opts) => {
       if (revocationRef.current) await revocationRef.current.forUser(userId, { reason, ...opts });
@@ -371,6 +374,11 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── /dashboard namespace (Hub ↔ Browser) ───
   const dashboardNs = io.of('/dashboard');
   dashboardNs.use(socketGuard);
+  // Every socket's credential is resolved again periodically: a revoked key, an ended or expired
+  // sign-in or a disabled service account closes it, whichever process made the change.
+  const socketRecheck = new SocketRecheck(resolver, config.socketRecheckMs);
+  dashboardNs.on('connection', (socket) => socketRecheck.watch(socket));
+  closers.push(() => socketRecheck.stop());
 
   // ── Node dead handler ───
   nodeRegistry.on('node:dead', (node) => {

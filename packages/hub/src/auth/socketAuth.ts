@@ -5,6 +5,17 @@ import type { PrincipalResolver } from './PrincipalResolver';
 import { safeEqual } from './secrets';
 
 /**
+ * The credential each socket was admitted with, so it can be resolved again later. Kept here, on
+ * the server only and outside `socket.data`, so it is never serialised, emitted or logged.
+ */
+const admittedWith = new WeakMap<object, Credential | null>();
+
+/** The credential `socketAuth` admitted this socket with; undefined if it did not admit it. */
+export function admittedCredential(socket: object): Credential | null | undefined {
+  return admittedWith.has(socket) ? admittedWith.get(socket)! : undefined;
+}
+
+/**
  * Socket.io middleware: the handshake's `auth.key`, else the upgrade request's own credentials
  * (session cookie, `X-Xenon-API-Key`, Bearer), must resolve to a principal, which is kept on
  * `socket.data.principal`. Refusals carry the message `UNAUTHORIZED`, or `FORBIDDEN_ORIGIN` for a
@@ -40,6 +51,7 @@ export function socketAuth(
           }
         }
         socket.data.principal = principal;
+        admittedWith.set(socket, credential);
         next();
       },
       () => next(new Error('UNAUTHORIZED')),

@@ -535,6 +535,16 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(await svc.verify(token)).to.equal(null);
     });
 
+    it('a background re-check (touch: false) does not slide the idle window', async () => {
+      const { token } = await svc.create(userId, DEFAULT_ORG_ID, {});
+      for (let i = 0; i < 6; i++) {
+        now += 2 * HOUR;
+        expect(await svc.verify(token, { touch: false }), `at ${(i + 1) * 2} h`).to.not.equal(null);
+      }
+      now += 1 * HOUR; // 13 h after the last real use
+      expect(await svc.verify(token, { touch: false })).to.equal(null);
+    });
+
     it('revokes one session, or all of a user’s sessions but one', async () => {
       const a = await svc.create(userId, DEFAULT_ORG_ID, {});
       const b = await svc.create(userId, DEFAULT_ORG_ID, {});

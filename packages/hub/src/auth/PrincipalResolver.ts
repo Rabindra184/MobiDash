@@ -14,9 +14,18 @@ export interface KeyVerifier {
   verify(key: string): Promise<Principal | null>;
 }
 
+/** How a credential is resolved. */
+export interface ResolveOptions {
+  /**
+   * False for a background re-check (an open /dashboard socket): it must not count as use, or an
+   * open tab would keep its session from ever going idle. True by default.
+   */
+  touch?: boolean;
+}
+
 /** Resolves a session cookie token to its principal; implemented by the session service. */
 export interface SessionVerifier {
-  verify(token: string): Promise<Principal | null>;
+  verify(token: string, opts?: ResolveOptions): Promise<Principal | null>;
 }
 
 export interface PrincipalResolverOptions {
@@ -92,14 +101,14 @@ export class PrincipalResolver {
    * at all, so a revoked key or an expired session is never quietly upgraded to admin. A cookie
    * that does not verify falls through to a key sent beside it, never to the open dev mode.
    */
-  async resolve(c: Credential | null): Promise<Principal | null> {
+  async resolve(c: Credential | null, opts: ResolveOptions = {}): Promise<Principal | null> {
     const { bootstrapKey, keys, sessions } = this.opts;
     if (!c) return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
     if (c.kind === 'cookie') {
       // A verifier error propagates (503); only a cookie that does not verify falls through.
-      const viaCookie = sessions ? await sessions.verify(c.token) : null;
+      const viaCookie = sessions ? await sessions.verify(c.token, opts) : null;
       if (viaCookie) return viaCookie;
-      return c.fallback ? this.resolve(c.fallback) : null;
+      return c.fallback ? this.resolve(c.fallback, opts) : null;
     }
     if (bootstrapKey && safeEqual(c.key, bootstrapKey)) return BOOTSTRAP_PRINCIPAL;
     if (c.key.startsWith('xk_')) return keys ? keys.verify(c.key) : null;
