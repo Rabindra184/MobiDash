@@ -1,4 +1,5 @@
 import { createLogger } from '@xenon/core';
+import { DEFAULT_ORG_ID } from '../auth/principal';
 import { WebhookRegistry, WebhookConfigRecord } from './WebhookRegistry';
 import { WebhookDeliveryLog } from './WebhookDeliveryLog';
 
@@ -30,7 +31,11 @@ export class WebhookDispatcher {
   }
 
   async dispatch(eventType: string, payload: Record<string, any>): Promise<void> {
-    const configs = await this.registry.findByEvent(eventType);
+    // Only the owning organisation's hooks hear an event; no orgId means the default organisation.
+    const orgId: string = payload.orgId ?? DEFAULT_ORG_ID;
+    const configs = (await this.registry.findByEvent(eventType, orgId)).filter(
+      (c) => (c.organizationId ?? DEFAULT_ORG_ID) === orgId,
+    );
     if (configs.length === 0) return;
 
     log.info(`Dispatching "${eventType}" to ${configs.length} webhook(s)`);
@@ -153,8 +158,7 @@ export class WebhookDispatcher {
           text,
           fields: Object.keys(payload).map((k) => ({
             title: k,
-            value:
-              typeof payload[k] === 'object' ? JSON.stringify(payload[k]) : String(payload[k]),
+            value: typeof payload[k] === 'object' ? JSON.stringify(payload[k]) : String(payload[k]),
             short: true,
           })),
           footer: 'Xenon Orchestrator',

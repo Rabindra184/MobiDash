@@ -302,7 +302,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   try {
     const { getDbClient } = await import('@xenon/core');
     const { createDashboardRouter } = await import('./routers/dashboard.router');
-    const { DashboardBroadcaster } = await import('./dashboard/DashboardBroadcaster');
+    const { DashboardBroadcaster, joinOrgRoom } = await import('./dashboard/DashboardBroadcaster');
     const { DashboardEventHandler } = await import('./dashboard/DashboardEventHandler');
     const { FailureAnalysisService } = await import('./dashboard/FailureAnalysisService');
     const { MetricsService } = await import('./dashboard/services/metrics-service');
@@ -334,9 +334,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       failureAnalysis,
     );
 
-    // Allow browser clients to join the dashboard room
+    // Browser clients join their own organisation's room
     io.of('/dashboard').on('connection', (socket) => {
-      socket.join('dashboard');
+      joinOrgRoom(socket);
       log.info(`Dashboard client connected: ${socket.id}`);
     });
 

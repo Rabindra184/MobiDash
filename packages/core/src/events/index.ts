@@ -121,6 +121,15 @@ export const WebhookEventTypes = {
 export type WebhookEventType = (typeof WebhookEventTypes)[keyof typeof WebhookEventTypes];
 
 /**
+ * Payload of a webhook-triggering event. `orgId` names the owning organisation; emitters that
+ * know it set it, and the dispatcher treats an event without one as the default organisation.
+ */
+export interface WebhookEventPayload {
+  orgId?: string;
+  [key: string]: any;
+}
+
+/**
  * Global in-process event bus for emitting webhook-triggering events.
  * Any module can import this and call `.emit(WebhookEventTypes.X, payload)`.
  * The Hub wires `WebhookDispatcher` to subscribe to all WebhookEventTypes.

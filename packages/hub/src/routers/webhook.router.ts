@@ -1,5 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { createLogger } from '@xenon/core';
+// Brings in the `req.principal` augmentation when this file is compiled on its own.
+import type {} from '../auth/middleware';
 import type { WebhookRegistry } from '../webhooks/WebhookRegistry';
 import type { WebhookDispatcher } from '../webhooks/WebhookDispatcher';
 
@@ -12,13 +14,17 @@ export function createWebhookRouter(
   const router = Router();
 
   // GET /xenon/api/webhooks — list all webhook configs with parsed events
-  router.get('/', async (_req: Request, res: Response) => {
+  router.get('/', async (req: Request, res: Response) => {
     try {
-      const configs = await registry.list();
+      const configs = await registry.list(req.principal!.orgId);
       const parsed = configs.map((c: any) => ({
         ...c,
         events: (() => {
-          try { return JSON.parse(c.events); } catch { return []; }
+          try {
+            return JSON.parse(c.events);
+          } catch {
+            return [];
+          }
         })(),
       }));
       res.json(parsed);
@@ -37,11 +43,21 @@ export function createWebhookRouter(
     }
 
     try {
-      const config = await registry.create(url, events, type, payloadTemplate);
+      const config = await registry.create(
+        url,
+        events,
+        type,
+        payloadTemplate,
+        req.principal!.orgId,
+      );
       res.status(201).json({
         ...config,
         events: (() => {
-          try { return JSON.parse((config as any).events); } catch { return events; }
+          try {
+            return JSON.parse((config as any).events);
+          } catch {
+            return events;
+          }
         })(),
       });
     } catch (err: any) {
@@ -53,7 +69,8 @@ export function createWebhookRouter(
   // DELETE /xenon/api/webhooks/:id — delete a webhook config
   router.delete('/:id', async (req: Request, res: Response) => {
     try {
-      await registry.delete(req.params.id);
+      const deleted = await registry.delete(req.params.id, req.principal!.orgId);
+      if (!deleted) return res.status(404).json({ error: 'Not found' });
       res.sendStatus(204);
     } catch (err: any) {
       log.error(`Failed to delete webhook ${req.params.id}: ${err.message}`);

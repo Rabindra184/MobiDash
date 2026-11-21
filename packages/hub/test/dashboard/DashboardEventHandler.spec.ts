@@ -71,7 +71,39 @@ describe('DashboardEventHandler', () => {
 
       expect(mockPrisma.session.create.calledOnce).to.be.true;
       expect(mockBroadcaster.emitSessionStarted.calledOnce).to.be.true;
+      expect(mockBroadcaster.emitSessionStarted.firstCall.args[0]).to.equal('org_default');
       expect(mockMetrics.incrementSessionStart.calledOnce).to.be.true;
+    });
+  });
+
+  describe('organisation routing', () => {
+    it("broadcasts a session start to the event's organisation", async () => {
+      await handler.onSessionStarted({
+        sessionId: 's2',
+        buildName: 'CI Build',
+        deviceUdid: 'd1',
+        devicePlatform: 'android',
+        deviceName: 'Pixel 7',
+        nodeId: 'n1',
+        organizationId: 'org_b',
+      });
+      expect(mockPrisma.session.create.firstCall.args[0].data.organizationId).to.equal('org_b');
+      expect(mockBroadcaster.emitSessionStarted.firstCall.args[0]).to.equal('org_b');
+    });
+
+    it("broadcasts a session stop to the session row's organisation", async () => {
+      mockPrisma.session.findFirst.resolves({
+        id: 's1',
+        status: 'running',
+        organizationId: 'org_b',
+      });
+      await handler.onSessionStopped('s1');
+      expect(mockBroadcaster.emitSessionStopped.firstCall.args[0]).to.equal('org_b');
+    });
+
+    it("broadcasts a device event to the device's organisation", () => {
+      handler.onDeviceAdded({ udid: 'd1', platform: 'ios', organizationId: 'org_b' });
+      expect(mockBroadcaster.emitDeviceAdded.firstCall.args[0]).to.equal('org_b');
     });
   });
 

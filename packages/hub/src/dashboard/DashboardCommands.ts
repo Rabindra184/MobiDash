@@ -1,3 +1,4 @@
+import { DEFAULT_ORG_ID } from '../auth/principal';
 import { createLogger } from '@xenon/core';
 import { DashboardBroadcaster } from './DashboardBroadcaster';
 
@@ -71,12 +72,12 @@ export class DashboardCommands {
 
     const normalizedStatus = inputStatus === 'passed' ? 'success' : inputStatus;
 
-    await this.prisma.session.update({
+    const updated = await this.prisma.session.update({
       where: { id: sessionId },
       data: { status: normalizedStatus, failureReason: statusArg.reason || undefined },
     });
 
-    this.broadcaster?.emitSessionStopped({
+    this.broadcaster?.emitSessionStopped(updated?.organizationId ?? DEFAULT_ORG_ID, {
       id: sessionId,
       status: normalizedStatus,
       failure_reason: statusArg.reason,
@@ -88,7 +89,8 @@ export class DashboardCommands {
   private async debug(sessionId: string, req: any, res: any): Promise<void> {
     const { args } = req.body;
     const logData = Array.isArray(args) ? args[0] : args;
-    const message = typeof logData === 'string' ? logData : logData.message || JSON.stringify(logData);
+    const message =
+      typeof logData === 'string' ? logData : logData.message || JSON.stringify(logData);
 
     await this.prisma.log.create({
       data: {

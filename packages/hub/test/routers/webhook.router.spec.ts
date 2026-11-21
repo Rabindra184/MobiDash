@@ -10,7 +10,7 @@ function makeRegistry() {
       { id: 'wh-1', url: 'https://example.com/hook', type: 'slack', events: '["session.start"]', active: true },
     ]),
     create: sinon.stub().resolves({ id: 'wh-new', url: 'https://new.com', type: 'generic', events: '["session.end"]', active: true }),
-    delete: sinon.stub().resolves(),
+    delete: sinon.stub().resolves(true),
     getById: sinon.stub().resolves(null),
   };
 }
@@ -31,6 +31,10 @@ describe('Webhook router', () => {
     dispatcher = makeDispatcher();
     app = express();
     app.use(express.json());
+    app.use((req: any, _res, next) => {
+      req.principal = { orgId: 'org_b' };
+      next();
+    });
     app.use('/xenon/api/webhooks', createWebhookRouter(registry as any, dispatcher as any));
   });
 
@@ -41,7 +45,7 @@ describe('Webhook router', () => {
     expect(res.status).to.equal(200);
     expect(res.body).to.be.an('array');
     expect(res.body[0].events).to.deep.equal(['session.start']);
-    expect(registry.list.calledOnce).to.be.true;
+    expect(registry.list.calledOnceWith('org_b')).to.be.true;
   });
 
   it('POST / should create a webhook when url + events are valid', async () => {
@@ -49,7 +53,7 @@ describe('Webhook router', () => {
       .post('/xenon/api/webhooks')
       .send({ url: 'https://new.com', events: ['session.end'], type: 'generic' });
     expect(res.status).to.equal(201);
-    expect(registry.create.calledOnceWith('https://new.com', ['session.end'], 'generic')).to.be.true;
+    expect(registry.create.calledOnceWith('https://new.com', ['session.end'], 'generic', undefined, 'org_b')).to.be.true;
     expect(res.body.events).to.deep.equal(['session.end']);
   });
 
@@ -64,7 +68,13 @@ describe('Webhook router', () => {
   it('DELETE /:id should return 204', async () => {
     const res = await request(app).delete('/xenon/api/webhooks/wh-1');
     expect(res.status).to.equal(204);
-    expect(registry.delete.calledOnceWith('wh-1')).to.be.true;
+    expect(registry.delete.calledOnceWith('wh-1', 'org_b')).to.be.true;
+  });
+
+  it("DELETE /:id should 404 for another organisation's webhook", async () => {
+    registry.delete.resolves(false);
+    const res = await request(app).delete('/xenon/api/webhooks/wh-other');
+    expect(res.status).to.equal(404);
   });
 
   it('POST /test should deliver a test event to a URL', async () => {

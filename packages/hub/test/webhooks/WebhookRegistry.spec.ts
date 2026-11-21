@@ -13,6 +13,7 @@ describe('WebhookRegistry', () => {
         findUnique: sinon.stub(),
         create: sinon.stub(),
         delete: sinon.stub(),
+        deleteMany: sinon.stub(),
         update: sinon.stub(),
       },
     };
@@ -57,12 +58,12 @@ describe('WebhookRegistry', () => {
   });
 
   it('should delete a webhook config', async () => {
-    prismaStub.webhookConfig.delete.resolves({ id: 'wh-1' });
+    prismaStub.webhookConfig.deleteMany.resolves({ count: 1 });
 
-    await registry.delete('wh-1');
-    expect(prismaStub.webhookConfig.delete.calledOnce).to.be.true;
-    expect(prismaStub.webhookConfig.delete.firstCall.args[0]).to.deep.include({
-      where: { id: 'wh-1' },
+    expect(await registry.delete('wh-1', 'org_default')).to.equal(true);
+    expect(prismaStub.webhookConfig.deleteMany.calledOnce).to.be.true;
+    expect(prismaStub.webhookConfig.deleteMany.firstCall.args[0]).to.deep.include({
+      where: { id: 'wh-1', organizationId: 'org_default' },
     });
   });
 
