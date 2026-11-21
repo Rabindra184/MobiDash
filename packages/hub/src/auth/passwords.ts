@@ -66,10 +66,13 @@ export async function verifyPassword(password: string, stored: string): Promise<
 
 /** null when the password is acceptable, otherwise the reason it is not. No composition rules. */
 export function checkPasswordPolicy(password: string): string | null {
-  if (typeof password !== 'string' || [...password].length < MIN_LENGTH) {
+  if (typeof password !== 'string') return `Password must be at least ${MIN_LENGTH} characters`;
+  // Hashing uses the NFKC form, so the policy must judge that same form.
+  const form = password.normalize('NFKC');
+  if ([...form].length < MIN_LENGTH) {
     return `Password must be at least ${MIN_LENGTH} characters`;
   }
-  if (COMMON_PASSWORDS.has(password.toLowerCase())) {
+  if (COMMON_PASSWORDS.has(form.toLowerCase())) {
     return 'Password is too common; choose a less guessable one';
   }
   return null;

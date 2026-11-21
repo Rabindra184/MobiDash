@@ -37,6 +37,11 @@ describe('passwords', function () {
     expect(await verifyPassword('another long passphrase', stored)).to.equal(true);
   });
 
+  it('verifies composed and decomposed input identically', async () => {
+    const h = await hashPassword('café au lait 2024');
+    expect(await verifyPassword('café au lait 2024', h)).to.equal(true);
+  });
+
   it('returns false, never throws, on a malformed stored hash', async () => {
     for (const bad of [
       '',
@@ -64,6 +69,12 @@ describe('passwords', function () {
     it('refuses a common password, compared case-insensitively', () => {
       expect(checkPasswordPolicy('password1234')).to.match(/common/);
       expect(checkPasswordPolicy('PassWord1234')).to.match(/common/);
+    });
+    it('checks the NFKC form: full-width common passwords are refused', () => {
+      expect(checkPasswordPolicy('ｐａｓｓｗｏｒｄ１２３４')).to.match(/common/);
+    });
+    it('measures length on the NFKC form: combining pairs do not pad the length', () => {
+      expect(checkPasswordPolicy('é'.repeat(6))).to.match(/at least 12/);
     });
     it('has no composition rules', () => {
       expect(checkPasswordPolicy('alllowercasebutlongenough')).to.equal(null);
