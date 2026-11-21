@@ -115,20 +115,26 @@ export function makeLoginRouter({ db, sessions, limiter }: AuthRouterDeps): Rout
         return;
       }
       const ip = clientIp(req);
-      const gate = limiter.check(email, ip);
+      const gate = limiter.begin(email, ip);
       if (!gate.allowed) {
         res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
         res.status(429).json({ error: 'Too many sign-in attempts; try again later' });
         return;
       }
 
-      const user = await users.findByEmail(normalizeEmail(email));
-      const hash: string = user?.passwordHash ?? (await dummyPasswordHash());
-      const matches = await verifyPassword(password, hash);
-      if (!user || !user.passwordHash || user.status !== 'active' || !matches) {
-        limiter.recordFailure(email, ip);
-        res.status(401).json({ error: LOGIN_FAILED });
-        return;
+      let user: any;
+      try {
+        user = await users.findByEmail(normalizeEmail(email));
+        const hash: string = user?.passwordHash ?? (await dummyPasswordHash());
+        const matches = await verifyPassword(password, hash);
+        if (!user || !user.passwordHash || user.status !== 'active' || !matches) {
+          limiter.recordFailure(email, ip);
+          res.status(401).json({ error: LOGIN_FAILED });
+          return;
+        }
+        limiter.recordSuccess(email, ip);
+      } finally {
+        limiter.end(email, ip);
       }
 
       const organizations = await organizationsOf(db, user);
@@ -137,7 +143,6 @@ export function makeLoginRouter({ db, sessions, limiter }: AuthRouterDeps): Rout
         res.status(403).json({ error: 'Your account does not belong to any organisation' });
         return;
       }
-      limiter.recordSuccess(email, ip);
       const session = await sessions.create(user.id, organizations[0].id, {
         userAgent: first(req.headers['user-agent']),
         ip,
@@ -195,17 +200,21 @@ export function makeAuthRouter({ db, sessions, limiter }: AuthRouterDeps): Route
         return;
       }
       const ip = clientIp(req);
-      const gate = limiter.check(user.email, ip);
+      const gate = limiter.begin(user.email, ip);
       if (!gate.allowed) {
         res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
         res.status(429).json({ error: 'Too many attempts; try again later' });
         return;
       }
-      // Not 401: the dashboard treats any 401 as "signed out".
-      if (!user.passwordHash || !(await verifyPassword(current, user.passwordHash))) {
-        limiter.recordFailure(user.email, ip);
-        res.status(403).json({ error: 'Current password is incorrect' });
-        return;
+      try {
+        // Not 401: the dashboard treats any 401 as "signed out".
+        if (!user.passwordHash || !(await verifyPassword(current, user.passwordHash))) {
+          limiter.recordFailure(user.email, ip);
+          res.status(403).json({ error: 'Current password is incorrect' });
+          return;
+        }
+      } finally {
+        limiter.end(user.email, ip);
       }
       const problem = checkPasswordPolicy(next);
       if (problem) {

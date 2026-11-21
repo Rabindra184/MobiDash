@@ -89,4 +89,45 @@ describe('LoginRateLimiter', () => {
     l.recordFailure('late@example.com', '10.9.9.9');
     expect(l.size()).to.equal(2);
   });
+
+  describe('attempts in flight (begin/end)', () => {
+    it('admits only as many parallel attempts as failures remain before a block', () => {
+      const { l } = limiter();
+      l.recordFailure('a@example.com', '10.0.0.1');
+      const gates = Array.from({ length: 8 }, () => l.begin('a@example.com', '10.0.0.1'));
+      expect(gates.filter((g) => g.allowed)).to.have.length(4);
+      expect(gates[4]).to.deep.equal({ allowed: false, retryAfterMs: 1_000 });
+    });
+
+    it('frees the slot when an attempt ends', () => {
+      const { l } = limiter();
+      for (let i = 0; i < 4; i++) l.recordFailure('a@example.com', '10.0.0.1');
+      expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(true);
+      expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(false);
+      l.recordSuccess('a@example.com', '10.0.0.1');
+      l.end('a@example.com', '10.0.0.1');
+      expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(true);
+    });
+
+    it('lets one attempt at a time through once a block has passed', () => {
+      const { l, advance } = limiter();
+      for (let i = 0; i < 5; i++) l.recordFailure('a@example.com', '10.0.0.1');
+      expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(false);
+      advance(1_000);
+      expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(true);
+      expect(l.begin('a@example.com', '10.0.0.1').allowed).to.equal(false);
+      l.recordFailure('a@example.com', '10.0.0.1');
+      l.end('a@example.com', '10.0.0.1');
+      expect(l.begin('a@example.com', '10.0.0.1')).to.deep.equal({
+        allowed: false,
+        retryAfterMs: 2_000,
+      });
+    });
+
+    it('caps parallel attempts from one address at twenty', () => {
+      const { l } = limiter();
+      const gates = Array.from({ length: 25 }, (_, i) => l.begin(`u${i}@example.com`, '10.0.0.1'));
+      expect(gates.filter((g) => g.allowed)).to.have.length(20);
+    });
+  });
 });

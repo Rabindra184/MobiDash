@@ -161,7 +161,11 @@ real device; say so if you could not do one.
   once on `/xenon/api` in `createHubServer`, before and outside the lazy-import try blocks; don't add
   per-router key checks. It accepts the `X-Xenon-API-Key` header, Bearer, or `?apiKey=` (for
   `<img>`/`<video>`, which can't set headers). Reverse proxies should scrub query strings from logs.
-  `test/auth/route-inventory.spec.ts` fails if any `/xenon/api` route answers without credentials.
+  People sign in at `POST /xenon/api/v1/auth/login` (the one route mounted before the guard), which
+  sets the `xenon_session` cookie (`UserSessionService`). Cookie-authenticated POST/PUT/PATCH/DELETE
+  need `X-Xenon-CSRF` (`csrfGuard`), and cookie WebSocket/Socket.io upgrades need an allowed
+  `Origin` (`auth/origin.ts`); API keys are exempt from both. `test/auth/route-inventory.spec.ts`
+  fails if any other `/xenon/api` route answers without credentials.
 - **Appium plugin handlers** receive `(next, driver, ...payloadFields, sessionId)`: the session id
   is last. More legacy plugin traps in `docs/legacy-path.md`.
 - **iOS App IDs**: the iOS agent and input runner share `dev.xenon.InputAgent` (free teams get ten

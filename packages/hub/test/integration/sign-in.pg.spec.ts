@@ -4,8 +4,8 @@
  * Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  *
  * Every request comes from 127.0.0.1 and the Hub has one rate limiter, which blocks an IP after
- * 20 failed sign-ins: keep the suite's total failures well under that, and use a fresh email for
- * each test that fails on purpose.
+ * 20 failed sign-ins: keep the suite's total failures under that (about 15 today), and use a fresh
+ * email for each test that fails on purpose.
  */
 import { expect } from 'chai';
 import http from 'http';
@@ -197,6 +197,17 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       // Another user from the same address is not blocked by it.
       const other = await person('engineer');
       await login(other.email).expect(200);
+    });
+
+    it('lets no more than five wrong attempts through when they arrive at once', async () => {
+      const u = await person('engineer');
+      const answers = await Promise.all(
+        Array.from({ length: 8 }, () => login(u.email, 'wrong password!!')),
+      );
+      const statuses = answers.map((r) => r.status).sort();
+      expect(statuses.filter((s) => s === 401)).to.have.length.at.most(5);
+      expect(statuses.filter((s) => s === 429)).to.have.length.at.least(3);
+      expect(statuses.every((s) => s === 401 || s === 429)).to.equal(true);
     });
 
     it('refuses a body without strings for email and password with 400', async () => {

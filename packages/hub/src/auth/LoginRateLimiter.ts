@@ -24,6 +24,8 @@ interface Entry {
 export class LoginRateLimiter {
   private readonly now: () => number;
   private readonly entries = new Map<string, Entry>();
+  /** Attempts admitted by `begin` and not yet ended, per email and address. */
+  private readonly inFlight = new Map<string, number>();
   private lastSweep: number;
 
   constructor(opts: { now?: () => number } = {}) {
@@ -42,6 +44,34 @@ export class LoginRateLimiter {
       : { allowed: true, retryAfterMs: 0 };
   }
 
+  /**
+   * `check`, and also admits the attempt as in flight, so a burst of parallel attempts cannot all
+   * pass `check` before the first failure is recorded: attempts in flight count as failures until
+   * they finish. Every admitted attempt must be closed with `end`, whatever its outcome.
+   */
+  begin(email: string, ip: string): { allowed: boolean; retryAfterMs: number } {
+    const gate = this.check(email, ip);
+    if (!gate.allowed) return gate;
+    const now = this.now();
+    const e = emailKey(email);
+    const i = ipKey(ip);
+    if (!this.hasRoom(e, EMAIL_LIMIT, now) || !this.hasRoom(i, IP_LIMIT, now)) {
+      return { allowed: false, retryAfterMs: BASE_DELAY_MS };
+    }
+    this.inFlight.set(e, (this.inFlight.get(e) ?? 0) + 1);
+    this.inFlight.set(i, (this.inFlight.get(i) ?? 0) + 1);
+    return gate;
+  }
+
+  /** Closes an attempt admitted by `begin`; record its failure or success first. */
+  end(email: string, ip: string): void {
+    for (const key of [emailKey(email), ipKey(ip)]) {
+      const left = (this.inFlight.get(key) ?? 0) - 1;
+      if (left > 0) this.inFlight.set(key, left);
+      else this.inFlight.delete(key);
+    }
+  }
+
   recordFailure(email: string, ip: string): void {
     const now = this.now();
     this.sweep(now);
@@ -57,6 +87,16 @@ export class LoginRateLimiter {
   /** Emails and addresses currently tracked; for tests. */
   size(): number {
     return this.entries.size;
+  }
+
+  /**
+   * Whether one more attempt may run now. Below the limit, as many may run as failures remain
+   * before a block (the last of them sets it); at or past it, once the delay is over, one at a time.
+   */
+  private hasRoom(key: string, limit: number, now: number): boolean {
+    const e = this.entries.get(key);
+    const failures = e && now - e.lastFailureAt <= WINDOW_MS ? e.failures : 0;
+    return (this.inFlight.get(key) ?? 0) < Math.max(1, limit - failures);
   }
 
   private blockedUntil(key: string, now: number): number {
