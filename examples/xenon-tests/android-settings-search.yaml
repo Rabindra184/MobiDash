@@ -1,0 +1,16 @@
+# Runs on the native Android agent, no Appium:
+#   ./target/release/xenon-node run-test examples/xenon-tests/android-settings-search.yaml --udid <serial>
+name: android-settings-search
+devices:
+  phone: { platform: android }
+steps:
+  # Start from the app's first screen, not wherever an earlier run left it.
+  - terminateApp: { appId: com.android.settings }
+  - launchApp: { appId: com.android.settings }
+  - assertApp: { appId: com.android.settings }
+  - tap: { text: Search Settings }
+  - type: { text: battery }
+  - assertVisible: { text: { contains: Battery } }
+  - screenshot: { name: results }
+  - pressKey: back
+  - pressKey: home

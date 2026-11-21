@@ -155,7 +155,7 @@ export interface HubErrorPayload {
   [k: string]: unknown;
 }
 /**
- * An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token "0"; input sent over a stream is fenced instead (see MediaInput). Every command is refused once its deadline has passed.
+ * An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token "0"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.
  */
 export interface Command {
   protocol_version: ProtocolVersion;
@@ -169,7 +169,13 @@ export interface CommandPayload {
    * Idempotency key. A Node that receives the same command_id twice runs it once.
    */
   command_id: string;
-  command_type: 'lease.grant' | 'lease.end' | 'stream.open' | 'stream.close';
+  command_type:
+    | 'lease.grant'
+    | 'lease.end'
+    | 'stream.open'
+    | 'stream.close'
+    | 'automation.start'
+    | 'automation.stop';
   device_udid: string;
   fencing_token: FencingToken;
   /**
@@ -177,7 +183,7 @@ export interface CommandPayload {
    */
   deadline: string;
   /**
-   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id.
+   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id.
    */
   params: {
     [k: string]: unknown;
@@ -222,6 +228,35 @@ export interface KeyEvent {
 export interface TextEvent {
   kind: 'text';
   text: string;
+  [k: string]: unknown;
+}
+
+/**
+ * Tunnel channel, Hub to Node: one HTTP request for the Appium server the Node runs for an automation session. A Node serving automation.start connects to /ws/nodes/tunnel/{tunnel_id} with headers x-xenon-node-id and x-xenon-node-credential once Appium is up; each text frame from the Hub is a TunnelRequest and the Node answers each with a TunnelResponse of the same id. Bodies are UTF-8 text (WebDriver JSON). Not part of the /ws/nodes message union.
+ */
+export interface TunnelRequest {
+  type: 'http.request';
+  id: number;
+  method: 'GET' | 'POST' | 'DELETE';
+  /**
+   * Path on the Appium server, e.g. /session/abc/source.
+   */
+  path: string;
+  body?: string;
+  [k: string]: unknown;
+}
+
+/**
+ * Tunnel channel, Node to Hub: the Appium server's answer to the TunnelRequest with the same id.
+ */
+export interface TunnelResponse {
+  type: 'http.response';
+  id: number;
+  /**
+   * HTTP status; 502 when the Node could not reach Appium.
+   */
+  status: number;
+  body: string;
   [k: string]: unknown;
 }
 
@@ -642,7 +677,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     "Command": {
       "title": "Command",
-      "description": "An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token \"0\"; input sent over a stream is fenced instead (see MediaInput). Every command is refused once its deadline has passed.",
+      "description": "An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token \"0\"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.",
       "type": "object",
       "required": [
         "protocol_version",
@@ -684,7 +719,9 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
                 "lease.grant",
                 "lease.end",
                 "stream.open",
-                "stream.close"
+                "stream.close",
+                "automation.start",
+                "automation.stop"
               ]
             },
             "device_udid": {
@@ -700,7 +737,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
             },
             "params": {
               "type": "object",
-              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id."
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id."
             }
           }
         }
@@ -822,6 +859,70 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
               }
             }
           ]
+        }
+      }
+    },
+    "TunnelRequest": {
+      "title": "TunnelRequest",
+      "description": "Tunnel channel, Hub to Node: one HTTP request for the Appium server the Node runs for an automation session. A Node serving automation.start connects to /ws/nodes/tunnel/{tunnel_id} with headers x-xenon-node-id and x-xenon-node-credential once Appium is up; each text frame from the Hub is a TunnelRequest and the Node answers each with a TunnelResponse of the same id. Bodies are UTF-8 text (WebDriver JSON). Not part of the /ws/nodes message union.",
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "method",
+        "path"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "http.request"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "GET",
+            "POST",
+            "DELETE"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "description": "Path on the Appium server, e.g. /session/abc/source."
+        },
+        "body": {
+          "type": "string"
+        }
+      }
+    },
+    "TunnelResponse": {
+      "title": "TunnelResponse",
+      "description": "Tunnel channel, Node to Hub: the Appium server's answer to the TunnelRequest with the same id.",
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "status",
+        "body"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "http.response"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "integer",
+          "description": "HTTP status; 502 when the Node could not reach Appium."
+        },
+        "body": {
+          "type": "string"
         }
       }
     }

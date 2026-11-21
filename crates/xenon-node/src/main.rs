@@ -8,12 +8,18 @@
 //!   XENON_NODE_STATE         credential and fencing state file, default ~/.xenon/node-<name>.json
 //!   XENON_ADB                adb binary, default "adb"
 //!   RUST_LOG                 log filter, default "info"
+//!
+//! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the
+//! native agents instead (src/native, ADR-0009).
 
 mod adb;
+mod automation;
 mod config;
+mod http;
 mod hub;
 mod ios;
 mod leases;
+mod native;
 mod scrcpy;
 mod state;
 mod stream;
@@ -30,6 +36,12 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("run-test") {
+        let code = native::cli(&args[1..]).await?;
+        std::process::exit(code);
+    }
 
     let config = config::Config::from_env()?;
     let state = state::State::load(&config.state_path)?;
@@ -52,12 +64,14 @@ async fn main() -> Result<()> {
 
     let agent = hub::Agent::new(config, state, inventory_rx);
     let streams = agent.streams();
+    let automation = agent.automation();
     tokio::select! {
         result = agent.run() => result,
         _ = shutdown_signal() => {
             info!("shutting down");
             // Stop scrcpy sessions so their adb port forwards are removed, not left behind.
             streams.close_all();
+            automation.close_all();
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             Ok(())
         }

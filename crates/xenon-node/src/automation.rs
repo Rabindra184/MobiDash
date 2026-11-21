@@ -1,0 +1,286 @@
+//! Appium sessions for the Hub's WebDriver endpoint. On automation.start the Node starts an Appium
+//! server for the leased device on a free local port, then opens an outbound tunnel to the Hub and
+//! answers each forwarded WebDriver request from that Appium server.
+
+use crate::http;
+use anyhow::{anyhow, bail, Context, Result};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use tokio::process::{Child, Command as Process};
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+use tokio::time::sleep;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tracing::{info, warn};
+use xenon_proto::{Command, CommandResult, TunnelRequest, TunnelResponse};
+
+/// A WebDriver command can take minutes (session creation installs helper apps).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+pub struct Automation {
+    appium: String,
+    appium_args: Vec<String>,
+    /// e.g. ws://hub:4723/ws/nodes/tunnel/
+    tunnel_base: String,
+    identity: Mutex<Option<(String, String)>>,
+    running: Mutex<HashMap<String, AbortHandle>>,
+}
+
+/// The tunnel channel prefix on the same Hub as the Node endpoint.
+pub fn tunnel_base(hub_url: &str) -> String {
+    crate::stream::media_base(hub_url).replace(
+        xenon_proto::NODE_MEDIA_WS_PREFIX,
+        xenon_proto::NODE_TUNNEL_WS_PREFIX,
+    )
+}
+
+/// Only WebDriver paths are forwarded to Appium; nothing else on it is reachable through the Hub.
+pub fn allowed_path(path: &str) -> bool {
+    (path == "/session" || path.starts_with("/session/") || path == "/status")
+        && !path.contains("..")
+}
+
+impl Automation {
+    pub fn new(appium: String, appium_args: Vec<String>, hub_url: &str) -> Self {
+        Automation {
+            appium,
+            appium_args,
+            tunnel_base: tunnel_base(hub_url),
+            identity: Mutex::new(None),
+            running: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn set_identity(&self, node_id: &str, credential: &str) {
+        *self.identity.lock().unwrap() = Some((node_id.to_string(), credential.to_string()));
+    }
+
+    pub fn close_all(&self) {
+        for (_, task) in self.running.lock().unwrap().drain() {
+            task.abort();
+        }
+    }
+
+    pub async fn start(self: Arc<Self>, command: &Command) -> CommandResult {
+        let id = &command.command_id;
+        let Some(tunnel_id) = command
+            .params
+            .get("tunnel_id")
+            .and_then(Value::as_str)
+            .map(String::from)
+        else {
+            return CommandResult::error(id, "invalid_params", "tunnel_id is required");
+        };
+        match self.clone().run(&command.device_udid, &tunnel_id).await {
+            Ok(port) => CommandResult::ok(
+                id,
+                object(json!({ "tunnel_id": tunnel_id, "appium_port": port })),
+            ),
+            Err(e) => {
+                warn!(device = command.device_udid, error = %e, "could not start Appium");
+                CommandResult::error(id, "automation_failed", format!("{e:#}"))
+            }
+        }
+    }
+
+    pub fn stop(&self, command: &Command) -> CommandResult {
+        let tunnel_id = command
+            .params
+            .get("tunnel_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(task) = self.running.lock().unwrap().remove(tunnel_id) {
+            task.abort();
+            info!(
+                device = command.device_udid,
+                "Appium session stopped by Hub"
+            );
+        }
+        CommandResult::ok(&command.command_id, Map::new())
+    }
+
+    async fn run(self: Arc<Self>, udid: &str, tunnel_id: &str) -> Result<u16> {
+        let (node_id, credential) = self
+            .identity
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| anyhow!("not connected to the Hub"))?;
+        let port = free_port().await?;
+        let log = std::env::temp_dir().join(format!("xenon-appium-{udid}.log"));
+        let log_file = std::fs::File::create(&log)?;
+        let appium: Child = Process::new(&self.appium)
+            .args([
+                "--address",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--base-path",
+                "/",
+            ])
+            .args(&self.appium_args)
+            .stdin(Stdio::null())
+            .stdout(log_file.try_clone()?)
+            .stderr(log_file)
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("starting {} (set XENON_APPIUM)", self.appium))?;
+
+        let started = Instant::now();
+        loop {
+            if let Ok(r) = http::request(port, "GET", "/status", None, Duration::from_secs(2)).await
+            {
+                if r.status == 200 {
+                    break;
+                }
+            }
+            if started.elapsed() > Duration::from_secs(90) {
+                bail!("Appium did not start within 90 s; see {}", log.display());
+            }
+            sleep(Duration::from_millis(300)).await;
+        }
+        info!(
+            device = udid,
+            port,
+            ms = started.elapsed().as_millis() as u64,
+            "Appium ready"
+        );
+
+        let mut request = format!("{}{}", self.tunnel_base, tunnel_id).into_client_request()?;
+        request
+            .headers_mut()
+            .insert("x-xenon-node-id", HeaderValue::from_str(&node_id)?);
+        request.headers_mut().insert(
+            "x-xenon-node-credential",
+            HeaderValue::from_str(&credential)?,
+        );
+        let (socket, _) = connect_async(request)
+            .await
+            .context("opening the Appium tunnel")?;
+        let (mut sink, mut inbound) = socket.split();
+
+        let udid = udid.to_string();
+        let key = tunnel_id.to_string();
+        let me = self.clone();
+        let task = tokio::spawn(async move {
+            let _appium = appium; // killed when the tunnel ends
+            let (replies_tx, mut replies) = mpsc::channel::<TunnelResponse>(64);
+            let outcome: Result<()> = async {
+                loop {
+                    tokio::select! {
+                        Some(reply) = replies.recv() => {
+                            sink.send(WsMessage::Text(serde_json::to_string(&reply)?)).await?;
+                        }
+                        message = inbound.next() => match message {
+                            None | Some(Ok(WsMessage::Close(_))) => return Ok(()),
+                            Some(Err(e)) => return Err(e.into()),
+                            Some(Ok(WsMessage::Text(text))) => {
+                                let request: TunnelRequest = match serde_json::from_str(&text) {
+                                    Ok(r) => r,
+                                    Err(e) => { warn!(error = %e, "ignoring malformed tunnel request"); continue }
+                                };
+                                // Each request runs on its own, so a slow command never blocks others.
+                                let replies = replies_tx.clone();
+                                tokio::spawn(async move {
+                                    let _ = replies.send(answer(port, request).await).await;
+                                });
+                            }
+                            Some(Ok(_)) => {}
+                        },
+                    }
+                }
+            }
+            .await;
+            match outcome {
+                Ok(()) => info!(device = udid, "Appium tunnel closed by Hub"),
+                Err(e) => warn!(device = udid, error = %e, "Appium tunnel stopped"),
+            }
+            me.running.lock().unwrap().remove(&key);
+        });
+        self.running
+            .lock()
+            .unwrap()
+            .insert(tunnel_id.to_string(), task.abort_handle());
+        Ok(port)
+    }
+}
+
+async fn answer(port: u16, request: TunnelRequest) -> TunnelResponse {
+    let refuse = |status: u16, error: &str, message: String| TunnelResponse {
+        id: request.id,
+        status,
+        body: json!({ "value": { "error": error, "message": message, "stacktrace": "" } })
+            .to_string(),
+    };
+    if !matches!(request.method.as_str(), "GET" | "POST" | "DELETE") || !allowed_path(&request.path)
+    {
+        return refuse(
+            403,
+            "unknown command",
+            format!("{} {} is not forwarded", request.method, request.path),
+        );
+    }
+    match http::request(
+        port,
+        &request.method,
+        &request.path,
+        request.body.as_deref(),
+        REQUEST_TIMEOUT,
+    )
+    .await
+    {
+        Ok(r) => TunnelResponse {
+            id: request.id,
+            status: r.status,
+            body: r.body,
+        },
+        Err(e) => refuse(
+            502,
+            "unknown error",
+            format!("Appium on the Node did not answer: {e}"),
+        ),
+    }
+}
+
+pub async fn free_port() -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    Ok(listener.local_addr()?.port())
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forwards_only_webdriver_paths() {
+        assert!(allowed_path("/session"));
+        assert!(allowed_path("/session/abc/element/1/click"));
+        assert!(allowed_path("/status"));
+        assert!(!allowed_path("/appium/sessions"));
+        assert!(!allowed_path("/session/../appium"));
+        assert!(!allowed_path("/"));
+    }
+
+    #[test]
+    fn derives_the_tunnel_prefix_from_the_node_endpoint() {
+        assert_eq!(
+            tunnel_base("ws://hub:4723/ws/nodes"),
+            "ws://hub:4723/ws/nodes/tunnel/"
+        );
+    }
+}

@@ -162,5 +162,21 @@
         "max_size": 1280
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 3,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-a1",
+      "command_type": "automation.start",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "7",
+      "deadline": "2026-11-21T12:00:00.000Z",
+      "params": {
+        "tunnel_id": "tn-1",
+        "platform": "android"
+      }
+    }
   }
 ]

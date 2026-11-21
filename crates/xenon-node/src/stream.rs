@@ -428,6 +428,8 @@ mod tests {
             ios_capture_app: None,
             ios_input_xctestrun: None,
             ios_input_port_base: 8200,
+            appium: "appium".into(),
+            appium_args: Vec::new(),
         };
         Streams::new(&config, book, watch::channel(Vec::new()).1)
     }

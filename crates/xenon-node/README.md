@@ -40,6 +40,13 @@ set, the Node enrolls again.
   `stream.close`, when the Hub connection drops, and on Ctrl-C or SIGTERM, which also removes their
   adb port forwards.
 
+## Appium sessions (ADR-0008)
+
+On `automation.start` the Node starts Appium (`XENON_APPIUM`, default `appium`, plus
+`XENON_APPIUM_ARGS`) on a free local port for that session, then opens an outbound tunnel to the
+Hub and answers the WebDriver requests the Hub forwards. Only `/session...` and `/status` are
+reachable through it. Appium stops when the Hub ends the session or the connection drops.
+
 ## iOS (macOS hosts)
 
 - Discovery: USB iPhones through usbmuxd (`idevice_id`, `ideviceinfo`; `brew install
@@ -47,11 +54,12 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
 - Video: set `XENON_IOS_CAPTURE_APP` to `XenonCapture.app` (build it with
   `native/ios-capture/build-app.sh`). The first stream on a Mac shows a camera prompt that someone at
   the Mac must allow, and again after the helper is rebuilt. iPhones on one Mac need unique names.
-- Input: set `XENON_IOS_INPUT_XCTESTRUN` to the xctestrun of the Xenon input runner (ADR-0007).
+- Input: set `XENON_IOS_INPUT_XCTESTRUN` to the xctestrun of the Xenon input runner (ADR-0007),
+  built with `native/ios-input-runner/build.sh`.
   Without it iOS streams are view-only. Ports from `XENON_IOS_INPUT_PORT_BASE` (default 8200), two
   per device.
 
-Not yet: Appium sessions, device cleanup on lease end, screen rotation (scrcpy 2.7
+Not yet: device cleanup on lease end, screen rotation (scrcpy 2.7
 sends the frame size once, so touch positions are wrong after the device rotates).
 
 ## Test
@@ -62,3 +70,17 @@ cargo clippy --all-targets
 ```
 
 These are not part of `pnpm test` or the pre-push hook.
+
+## Native tests (no Appium)
+
+`xenon-node run-test <test.yaml> --udid <udid> [--out <dir>]` runs a Xenon test on a device attached
+to this host through the native agents (ADR-0010). Build the agents first:
+
+```bash
+(cd native/android-agent && gradle assembleDebug assembleDebugAndroidTest)
+export XENON_IOS_AGENT_XCTESTRUN=$(XENON_DEVELOPMENT_TEAM=<team> native/ios-agent/build.sh)
+./target/release/xenon-node run-test examples/xenon-tests/android-settings-search.yaml --udid <serial>
+```
+
+`XENON_ANDROID_AGENT` points at a different APK directory. Results go to
+`xenon-results/<test>-<time>/` by default (`timeline.json` and step screenshots).

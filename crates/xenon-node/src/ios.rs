@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, watch};
@@ -209,28 +209,15 @@ pub async fn start_capture(
 
 // ── Input runner ─────────────────────────────────────────────────────────────
 
-/// One HTTP request to the input runner on localhost. Connection-per-request keeps it simple;
-/// the runner answers in a few milliseconds.
+/// One HTTP request to the input runner; it answers in a few milliseconds.
 async fn http(port: u16, method: &str, path: &str, body: Option<Value>) -> Result<(u16, Value)> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
-    let body = body.map(|b| b.to_string()).unwrap_or_default();
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(request.as_bytes()).await?;
-    let mut response = Vec::new();
-    timeout(Duration::from_secs(20), stream.read_to_end(&mut response)).await??;
-    let text = String::from_utf8_lossy(&response);
-    let (head, payload) = text
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| anyhow!("malformed HTTP response"))?;
-    let status = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    Ok((status, serde_json::from_str(payload).unwrap_or(Value::Null)))
+    let body = body.map(|b| b.to_string());
+    let response =
+        crate::http::request(port, method, path, body.as_deref(), Duration::from_secs(20)).await?;
+    Ok((
+        response.status,
+        serde_json::from_str(&response.body).unwrap_or(Value::Null),
+    ))
 }
 
 /// The Xenon input runner (a second XCTest runner, not Appium's WebDriverAgent) on one device.

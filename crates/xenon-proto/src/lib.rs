@@ -167,10 +167,15 @@ pub enum CommandType {
     StreamOpen,
     #[serde(rename = "stream.close")]
     StreamClose,
+    #[serde(rename = "automation.start")]
+    AutomationStart,
+    #[serde(rename = "automation.stop")]
+    AutomationStop,
 }
 
 impl CommandType {
-    /// Stream commands are not ownership: they carry fencing token 0 and are not fenced.
+    /// Lease commands move the device's fencing token. Stream commands carry token 0 and are not
+    /// fenced; automation.start must carry the current lease's token but does not change it.
     pub fn is_fenced(self) -> bool {
         matches!(self, CommandType::LeaseGrant | CommandType::LeaseEnd)
     }
@@ -198,6 +203,29 @@ impl Command {
 
 /// Media channel path a Node opens per stream; append the stream id.
 pub const NODE_MEDIA_WS_PREFIX: &str = "/ws/nodes/media/";
+/// Tunnel channel path a Node opens per automation session; append the tunnel id.
+pub const NODE_TUNNEL_WS_PREFIX: &str = "/ws/nodes/tunnel/";
+
+/// One HTTP request for the Node's Appium server, Hub to Node over a tunnel channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "http.request")]
+pub struct TunnelRequest {
+    pub id: u64,
+    pub method: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+/// Appium's answer to the TunnelRequest with the same id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "http.response")]
+pub struct TunnelResponse {
+    pub id: u64,
+    pub status: u16,
+    pub body: String,
+}
+
 /// Bits of the flags byte that starts every binary media frame.
 pub const MEDIA_FLAG_CONFIG: u8 = 0x01;
 pub const MEDIA_FLAG_KEYFRAME: u8 = 0x02;

@@ -63,8 +63,14 @@ impl LeaseBook {
         }
         let needs_device = matches!(
             command.command_type,
-            CommandType::LeaseGrant | CommandType::StreamOpen
+            CommandType::LeaseGrant | CommandType::StreamOpen | CommandType::AutomationStart
         );
+        // Appium may only be started for the lease the device is currently under.
+        if command.command_type == CommandType::AutomationStart
+            && !self.allows_input(&command.device_udid, token)
+        {
+            return Verdict::Refuse("lease_not_current");
+        }
         if !attached && needs_device {
             return Verdict::Refuse("unknown_device");
         }
@@ -106,7 +112,10 @@ impl LeaseBook {
                     self.current.remove(&command.device_udid);
                 }
             }
-            CommandType::StreamOpen | CommandType::StreamClose => {}
+            CommandType::StreamOpen
+            | CommandType::StreamClose
+            | CommandType::AutomationStart
+            | CommandType::AutomationStop => {}
         }
         changed
     }
@@ -240,6 +249,31 @@ mod tests {
         );
         assert!(book.allows_input("pixel", 10));
         assert!(!book.allows_input("pixel", 0));
+    }
+
+    #[test]
+    fn automation_starts_only_under_the_current_lease() {
+        let mut book = LeaseBook::default();
+        let start = |token| command("a1", CommandType::AutomationStart, token, LATER);
+        assert_eq!(
+            book.check(&start(5), Utc::now(), true),
+            Verdict::Refuse("lease_not_current")
+        );
+        book.apply(&command("g1", CommandType::LeaseGrant, 5, LATER));
+        assert_eq!(book.check(&start(5), Utc::now(), true), Verdict::Run);
+        assert!(
+            !book.apply(&start(5)),
+            "starting Appium does not move the token"
+        );
+        assert_eq!(
+            book.check(&start(5), Utc::now(), false),
+            Verdict::Refuse("unknown_device")
+        );
+        book.apply(&command("g2", CommandType::LeaseGrant, 6, LATER));
+        assert_eq!(
+            book.check(&start(5), Utc::now(), true),
+            Verdict::Refuse("lease_not_current")
+        );
     }
 
     #[test]

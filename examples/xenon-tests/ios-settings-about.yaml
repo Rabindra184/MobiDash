@@ -1,0 +1,15 @@
+# Runs on the native iOS agent, no Appium or WDA session:
+#   XENON_IOS_AGENT_XCTESTRUN=$(native/ios-agent/build.sh) \
+#     ./target/release/xenon-node run-test examples/xenon-tests/ios-settings-about.yaml --udid <udid>
+name: ios-settings-about
+devices:
+  phone: { platform: ios }
+steps:
+  # Start from the app's first screen, not wherever an earlier run left it.
+  - terminateApp: { appId: com.apple.Preferences }
+  - launchApp: { appId: com.apple.Preferences }
+  - tap: { accessibilityId: com.apple.settings.general }
+  - tap: { text: About }
+  - assertVisible: { text: { contains: Version } }
+  - screenshot: { name: about }
+  - pressKey: home

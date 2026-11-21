@@ -1,0 +1,434 @@
+import { randomUUID } from 'crypto';
+import type http from 'http';
+import { WebSocket, WebSocketServer } from 'ws';
+import { createLogger, nodeProtocol } from '@xenon/core';
+import type { NodeGateway } from '../node-gateway/NodeGateway';
+import { hashCredential, safeEqual } from '../node-gateway/NodeGateway';
+import type { AllocatedSession, LeasedSessionService } from '../session/LeasedSessionService';
+
+const log = createLogger('AutomationService');
+
+/** What the WebDriver endpoint answers with: an HTTP status and a JSON-ish body. */
+export interface WebDriverReply {
+  status: number;
+  body: string;
+}
+
+export interface AutomationOptions {
+  db: any;
+  gateway: Pick<NodeGateway, 'sendCommand'>;
+  sessions: Pick<LeasedSessionService, 'create' | 'renew' | 'end' | 'get'>;
+  /** Lease length for an automation session; renewed by every command. */
+  leaseTtlMs?: number;
+  /** How long a new session may wait for a device. */
+  queueTimeoutMs?: number;
+  /** Appium start-up plus the Node opening its tunnel. */
+  startTimeoutMs?: number;
+  /** One WebDriver command, end to end. Appium session creation can take minutes. */
+  requestTimeoutMs?: number;
+  sweepIntervalMs?: number;
+}
+
+interface Tunnel {
+  id: string;
+  nodeId: string;
+  socket: WebSocket | null;
+  connected: Promise<void>;
+  resolveConnected: () => void;
+  rejectConnected: (err: Error) => void;
+  nextId: number;
+  pending: Map<number, { resolve: (r: WebDriverReply) => void; timer: NodeJS.Timeout }>;
+}
+
+interface AutomationSession {
+  /** Appium's session id, which the client uses in every URL. */
+  appiumId: string;
+  /** The v1 session that holds the device's lease. */
+  leaseSession: AllocatedSession;
+  tunnel: Tunnel;
+  lastRenewedAt: number;
+}
+
+/** WebDriver error body, as clients expect it. */
+export function webdriverError(status: number, error: string, message: string): WebDriverReply {
+  return { status, body: JSON.stringify({ value: { error, message, stacktrace: '' } }) };
+}
+
+const DEFAULT_AUTOMATION: Record<string, string> = { android: 'UiAutomator2', ios: 'XCUITest' };
+
+/** W3C capabilities: alwaysMatch merged with the first firstMatch entry. */
+export function mergeCapabilities(body: any): Record<string, unknown> {
+  const caps = body?.capabilities ?? {};
+  const first =
+    Array.isArray(caps.firstMatch) && caps.firstMatch.length > 0 ? caps.firstMatch[0] : {};
+  return { ...(caps.alwaysMatch ?? {}), ...first };
+}
+
+/** The capabilities Appium gets: pinned to the leased device, with a sensible driver. */
+export function capabilitiesForDevice(
+  requested: Record<string, unknown>,
+  device: AllocatedSession['device'],
+): Record<string, unknown> {
+  const platform = (device.platform ?? '').toLowerCase();
+  const caps: Record<string, unknown> = { ...requested, 'appium:udid': device.udid };
+  if (!caps['appium:automationName'] && DEFAULT_AUTOMATION[platform]) {
+    caps['appium:automationName'] = DEFAULT_AUTOMATION[platform];
+  }
+  return caps;
+}
+
+/**
+ * Appium sessions through the Hub. A client opens a WebDriver session at the Hub; the Hub leases
+ * a matching device, tells its Node to start Appium for it, and forwards every WebDriver command
+ * over a tunnel the Node opens outbound, so the Hub never needs to reach the Node. The device's
+ * lease lives as long as the client keeps sending commands.
+ */
+export class AutomationService {
+  private readonly db: any;
+  private readonly gateway: AutomationOptions['gateway'];
+  private readonly sessions: AutomationOptions['sessions'];
+  private readonly leaseTtlMs: number;
+  private readonly queueTimeoutMs: number;
+  private readonly startTimeoutMs: number;
+  private readonly requestTimeoutMs: number;
+  private readonly sweepIntervalMs: number;
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
+  private readonly tunnels = new Map<string, Tunnel>();
+  private readonly active = new Map<string, AutomationSession>();
+  private sweepTimer: NodeJS.Timeout | null = null;
+  private server: http.Server | null = null;
+  private readonly onUpgrade = (req: http.IncomingMessage, socket: any, head: Buffer) => {
+    const path = (req.url ?? '').split('?')[0];
+    if (!path.startsWith(nodeProtocol.NODE_TUNNEL_WS_PREFIX)) return;
+    void this.acceptTunnel(
+      req,
+      socket,
+      head,
+      decodeURIComponent(path.slice(nodeProtocol.NODE_TUNNEL_WS_PREFIX.length)),
+    );
+  };
+
+  constructor(options: AutomationOptions) {
+    this.db = options.db;
+    this.gateway = options.gateway;
+    this.sessions = options.sessions;
+    this.leaseTtlMs = options.leaseTtlMs ?? 10 * 60_000;
+    this.queueTimeoutMs = options.queueTimeoutMs ?? 5 * 60_000;
+    this.startTimeoutMs = options.startTimeoutMs ?? 120_000;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 10 * 60_000;
+    this.sweepIntervalMs = options.sweepIntervalMs ?? 15_000;
+  }
+
+  attach(server: http.Server): void {
+    this.server = server;
+    server.on('upgrade', this.onUpgrade);
+    this.sweepTimer = setInterval(() => void this.sweep(), this.sweepIntervalMs);
+    this.sweepTimer.unref();
+  }
+
+  async close(): Promise<void> {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.server?.off('upgrade', this.onUpgrade);
+    for (const session of [...this.active.values()])
+      await this.finish(session, 'hub shutting down', 'failed');
+    for (const client of this.wss.clients) client.terminate();
+    await new Promise<void>((resolve) => this.wss.close(() => resolve()));
+  }
+
+  activeSessions(): { appiumId: string; udid: string; sessionId: string }[] {
+    return [...this.active.values()].map((s) => ({
+      appiumId: s.appiumId,
+      udid: s.leaseSession.device.udid,
+      sessionId: s.leaseSession.sessionId,
+    }));
+  }
+
+  /** POST /session */
+  async newSession(body: any): Promise<WebDriverReply> {
+    const requested = mergeCapabilities(body);
+    const queueTimeoutMs = Number(requested['xenon:queueTimeoutMs']) || this.queueTimeoutMs;
+    const outcome = await this.sessions.create(requested, {
+      ttlMs: this.leaseTtlMs,
+      queueTimeoutMs,
+      waitMs: queueTimeoutMs,
+    });
+    if (outcome.status !== 'ALLOCATED') {
+      const why =
+        outcome.status === 'QUEUED'
+          ? `no matching device became free within ${queueTimeoutMs} ms`
+          : `${outcome.status.toLowerCase()}: ${'reason' in outcome ? outcome.reason : ''}`;
+      if (outcome.status === 'QUEUED') await this.sessions.end(outcome.sessionId, 'no_device');
+      return webdriverError(
+        500,
+        'session not created',
+        `Xenon could not allocate a device: ${why}`,
+      );
+    }
+
+    const tunnel = this.openTunnel(outcome.device.nodeId);
+    try {
+      await this.gateway.sendCommand(outcome.device.nodeId, {
+        commandType: 'automation.start',
+        deviceUdid: outcome.device.udid,
+        fencingToken: BigInt(outcome.fencingToken),
+        timeoutMs: this.startTimeoutMs,
+        params: { tunnel_id: tunnel.id, platform: outcome.device.platform },
+      });
+      await withTimeout(
+        tunnel.connected,
+        this.startTimeoutMs,
+        'the Node did not open its Appium tunnel',
+      );
+    } catch (err) {
+      this.closeTunnel(tunnel, (err as Error).message);
+      await this.sessions.end(outcome.sessionId, 'appium_start_failed', 'failed');
+      return webdriverError(
+        500,
+        'session not created',
+        `Appium did not start on the device's Node: ${(err as Error).message}`,
+      );
+    }
+
+    const caps = capabilitiesForDevice(requested, outcome.device);
+    const reply = await this.forward(
+      tunnel,
+      'POST',
+      '/session',
+      JSON.stringify({
+        capabilities: { alwaysMatch: caps, firstMatch: [{}] },
+      }),
+    );
+    const appiumId = sessionIdOf(reply);
+    if (!appiumId) {
+      this.closeTunnel(tunnel, 'appium refused the session');
+      await this.stopOnNode(outcome, tunnel);
+      await this.sessions.end(outcome.sessionId, 'appium_session_failed', 'failed');
+      return reply.status >= 400
+        ? reply
+        : webdriverError(500, 'session not created', 'Appium returned no session id');
+    }
+    this.active.set(appiumId, {
+      appiumId,
+      leaseSession: outcome,
+      tunnel,
+      lastRenewedAt: Date.now(),
+    });
+    await this.db.session
+      .updateMany({
+        where: { id: outcome.sessionId },
+        data: { sessionCapabilities: reply.body.slice(0, 64_000) },
+      })
+      .catch(() => undefined);
+    log.info(
+      `Automation session ${appiumId} on ${outcome.device.udid} (lease ${outcome.sessionId})`,
+    );
+    return reply;
+  }
+
+  /** Any command on an existing session. DELETE /session/:id ends it. */
+  async command(
+    method: 'GET' | 'POST' | 'DELETE',
+    appiumId: string,
+    rest: string,
+    body?: string,
+  ): Promise<WebDriverReply> {
+    const session = this.active.get(appiumId);
+    if (!session) return webdriverError(404, 'invalid session id', `No active session ${appiumId}`);
+    // Every command keeps the device's lease alive; at most one renewal every 30 s.
+    if (Date.now() - session.lastRenewedAt > 30_000) {
+      session.lastRenewedAt = Date.now();
+      const renewed = await this.sessions.renew(session.leaseSession.sessionId, this.leaseTtlMs);
+      if (!renewed) {
+        await this.finish(session, 'lease lost', 'failed');
+        return webdriverError(
+          404,
+          'invalid session id',
+          'The device lease for this session has ended',
+        );
+      }
+    }
+    const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
+    const reply = await this.forward(
+      session.tunnel,
+      method,
+      path,
+      method === 'POST' ? (body ?? '{}') : undefined,
+    );
+    if (method === 'DELETE' && rest === '')
+      await this.finish(session, 'ended_by_client', 'success');
+    return reply;
+  }
+
+  private async finish(session: AutomationSession, reason: string, result: 'success' | 'failed') {
+    if (!this.active.delete(session.appiumId)) return;
+    this.closeTunnel(session.tunnel, reason);
+    await this.stopOnNode(session.leaseSession, session.tunnel);
+    await this.sessions.end(session.leaseSession.sessionId, reason, result).catch(() => undefined);
+    log.info(`Automation session ${session.appiumId} ended (${reason})`);
+  }
+
+  private async stopOnNode(lease: AllocatedSession, tunnel: Tunnel): Promise<void> {
+    await this.gateway
+      .sendCommand(lease.device.nodeId, {
+        commandType: 'automation.stop',
+        deviceUdid: lease.device.udid,
+        fencingToken: 0n,
+        timeoutMs: 15_000,
+        params: { tunnel_id: tunnel.id },
+      })
+      .catch(() => undefined);
+  }
+
+  /** End sessions whose lease ran out because the client went quiet or disappeared. */
+  private async sweep(): Promise<void> {
+    for (const session of [...this.active.values()]) {
+      const state = await this.sessions.get(session.leaseSession.sessionId).catch(() => null);
+      if (state && state.status !== 'ALLOCATED')
+        await this.finish(session, 'lease expired', 'failed');
+    }
+  }
+
+  // ── Tunnels ──────────────────────────────────────────────────────────────
+
+  private openTunnel(nodeId: string): Tunnel {
+    let resolveConnected!: () => void;
+    let rejectConnected!: (err: Error) => void;
+    const connected = new Promise<void>((resolve, reject) => {
+      resolveConnected = resolve;
+      rejectConnected = reject;
+    });
+    connected.catch(() => undefined);
+    const tunnel: Tunnel = {
+      id: randomUUID(),
+      nodeId,
+      socket: null,
+      connected,
+      resolveConnected,
+      rejectConnected,
+      nextId: 0,
+      pending: new Map(),
+    };
+    this.tunnels.set(tunnel.id, tunnel);
+    return tunnel;
+  }
+
+  private closeTunnel(tunnel: Tunnel, reason: string): void {
+    if (!this.tunnels.delete(tunnel.id)) return;
+    tunnel.rejectConnected(new Error(reason));
+    for (const [id, pending] of tunnel.pending) {
+      clearTimeout(pending.timer);
+      pending.resolve(webdriverError(502, 'unknown error', `Device connection closed: ${reason}`));
+      tunnel.pending.delete(id);
+    }
+    tunnel.socket?.close(1000, 'session ended');
+  }
+
+  private forward(
+    tunnel: Tunnel,
+    method: string,
+    path: string,
+    body?: string,
+  ): Promise<WebDriverReply> {
+    const socket = tunnel.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      return Promise.resolve(
+        webdriverError(502, 'unknown error', 'The device connection is not open'),
+      );
+    }
+    const id = tunnel.nextId++;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        tunnel.pending.delete(id);
+        resolve(
+          webdriverError(
+            504,
+            'timeout',
+            `No answer from the device within ${this.requestTimeoutMs} ms`,
+          ),
+        );
+      }, this.requestTimeoutMs);
+      tunnel.pending.set(id, { resolve, timer });
+      const request: nodeProtocol.TunnelRequest = {
+        type: 'http.request',
+        id,
+        method: method as any,
+        path,
+      };
+      if (body !== undefined) request.body = body;
+      socket.send(JSON.stringify(request));
+    });
+  }
+
+  private refuse(socket: any, status: number, message: string): void {
+    socket.write(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\n\r\n`);
+    socket.destroy();
+  }
+
+  private async acceptTunnel(
+    req: http.IncomingMessage,
+    socket: any,
+    head: Buffer,
+    tunnelId: string,
+  ) {
+    try {
+      const nodeId = req.headers['x-xenon-node-id'];
+      const credential = req.headers['x-xenon-node-credential'];
+      if (typeof nodeId !== 'string' || typeof credential !== 'string')
+        return this.refuse(socket, 401, 'Unauthorized');
+      const node = await this.db.node.findUnique({ where: { id: nodeId } });
+      if (!node?.credentialHash || !safeEqual(hashCredential(credential), node.credentialHash)) {
+        return this.refuse(socket, 401, 'Unauthorized');
+      }
+      const tunnel = this.tunnels.get(tunnelId);
+      // A Node may only connect a tunnel the Hub asked it for.
+      if (!tunnel || tunnel.nodeId !== nodeId) return this.refuse(socket, 404, 'Unknown tunnel');
+      if (tunnel.socket) return this.refuse(socket, 409, 'Tunnel already connected');
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        tunnel.socket = ws;
+        ws.on('message', (data) => {
+          let reply: nodeProtocol.TunnelResponse;
+          try {
+            reply = JSON.parse(data.toString());
+          } catch {
+            return;
+          }
+          const pending = tunnel.pending.get(reply.id);
+          if (reply.type !== 'http.response' || !pending) return;
+          clearTimeout(pending.timer);
+          tunnel.pending.delete(reply.id);
+          pending.resolve({ status: reply.status, body: reply.body });
+        });
+        ws.on('close', () => {
+          const session = [...this.active.values()].find((s) => s.tunnel === tunnel);
+          if (session) void this.finish(session, 'device connection lost', 'failed');
+          else this.closeTunnel(tunnel, 'device connection lost');
+        });
+        ws.on('error', (err) => log.warn(`Tunnel ${tunnel.id}: ${err.message}`));
+        tunnel.resolveConnected();
+      });
+    } catch (err) {
+      log.error(`Tunnel ${tunnelId} failed: ${(err as Error).message}`);
+      this.refuse(socket, 500, 'Internal error');
+    }
+  }
+}
+
+function sessionIdOf(reply: WebDriverReply): string | null {
+  if (reply.status !== 200) return null;
+  try {
+    const parsed = JSON.parse(reply.body);
+    return parsed?.value?.sessionId ?? parsed?.sessionId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout;
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}

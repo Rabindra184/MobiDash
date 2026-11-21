@@ -17,3 +17,6 @@ selfIdentity.plist
 
 # Rust workspace build output
 /target/
+
+# Output of `xenon-node run-test`
+xenon-results/

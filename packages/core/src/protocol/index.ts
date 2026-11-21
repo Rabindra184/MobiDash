@@ -25,6 +25,9 @@ export const NODE_WS_PATH = '/ws/nodes';
 /** Media channel a Node opens per stream; see MediaMeta in the schema. */
 export const NODE_MEDIA_WS_PREFIX = '/ws/nodes/media/';
 
+/** Tunnel channel a Node opens per automation session; see TunnelRequest in the schema. */
+export const NODE_TUNNEL_WS_PREFIX = '/ws/nodes/tunnel/';
+
 /** Flags byte at the start of every binary media frame. */
 export const MEDIA_FLAG_CONFIG = 0x01;
 export const MEDIA_FLAG_KEYFRAME = 0x02;

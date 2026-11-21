@@ -99,3 +99,26 @@ fn media_channel_messages_match_the_schema_shape() {
     let frame = encode_media_frame(false, true, 0x0102, &[0, 0, 0, 1, 0x65]);
     assert_eq!(frame, vec![0x02, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1, 0x65]);
 }
+
+#[test]
+fn tunnel_messages_match_the_schema_shape() {
+    use xenon_proto::{TunnelRequest, TunnelResponse};
+    let request: TunnelRequest = serde_json::from_str(
+        r#"{"type":"http.request","id":3,"method":"POST","path":"/session","body":"{}"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (request.id, request.method.as_str(), request.body.as_deref()),
+        (3, "POST", Some("{}"))
+    );
+    let response = serde_json::to_value(TunnelResponse {
+        id: 3,
+        status: 200,
+        body: "{\"value\":null}".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::json!({"type": "http.response", "id": 3, "status": 200, "body": "{\"value\":null}"})
+    );
+}

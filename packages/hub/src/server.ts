@@ -27,7 +27,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
   // ── Middleware ───
   app.use(helmet({ contentSecurityPolicy: false }));
-  app.use(express.json());
+  // The WebDriver endpoint parses its own bodies with a much larger limit (apps, files).
+  const jsonBody = express.json();
+  app.use((req, res, next) => (req.path.startsWith('/wd/hub') ? next() : jsonBody(req, res, next)));
   app.use(
     cors({
       origin: config.allowedOrigins.length > 0 ? config.allowedOrigins : false,
@@ -231,6 +233,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { SessionHistory } = await import('./session/SessionHistory');
       const { StreamRelay } = await import('./stream/StreamRelay');
       const { makeV1DeviceRouter } = await import('./routers/v1-device.router');
+      const { AutomationService } = await import('./automation/AutomationService');
+      const { makeWebDriverRouter } = await import('./routers/webdriver.router');
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
       const db = getDbClient();
       const leases = new LeaseService(db as any);
@@ -252,6 +256,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         apiKey: config.apiKey ?? null,
       });
       relay.attach(server);
+      const automation = new AutomationService({ db, gateway, sessions });
+      automation.attach(server);
+      app.use('/wd/hub', makeWebDriverRouter(automation, config.apiKey ?? null));
       app.use(
         '/xenon/api/v1/devices',
         makeApiKeyMiddleware(config.apiKey ?? null),
@@ -266,6 +273,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         leases.stopSweep();
         sessions.stop();
         void relay.close();
+        void automation.close();
         void gateway.close();
       });
       log.info('Node protocol v1 gateway listening on /ws/nodes');

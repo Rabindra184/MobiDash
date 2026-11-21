@@ -44,6 +44,12 @@ export class FakeNode {
   readonly newestToken = new Map<string, bigint>();
   /** Streams opened by stream.open, by stream id. */
   readonly streams = new Map<string, FakeStream>();
+  /** What automation.start does: run a fake Appium, fail, or start one that refuses sessions. */
+  appiumBehaviour: 'ok' | 'fail-start' | 'refuse-session' = 'ok';
+  /** Open fake Appium tunnels, by tunnel id; and every request they received. */
+  readonly tunnels = new Map<string, WebSocket>();
+  readonly tunnelRequests: nodeProtocol.TunnelRequest[] = [];
+  private appiumSessions = 0;
   /** What a stream.open does: connect a media channel, fail, or ignore it. */
   streamBehaviour: 'connect' | 'fail' | 'never-connect' = 'connect';
 
@@ -142,6 +148,10 @@ export class FakeNode {
       void this.onStreamCommand(command);
       return;
     }
+    if (command.command_type === 'automation.start' || command.command_type === 'automation.stop') {
+      void this.onAutomationCommand(command);
+      return;
+    }
 
     const token = BigInt(command.fencing_token);
     const newest = this.newestToken.get(command.device_udid) ?? -1n;
@@ -227,6 +237,78 @@ export class FakeNode {
       command_id: command.command_id,
       status: 'ok',
       result: { stream_id: streamId, width: 576, height: 1280 },
+    });
+  }
+
+  private async onAutomationCommand(command: nodeProtocol.CommandPayload): Promise<void> {
+    const tunnelId = String(command.params.tunnel_id);
+    if (command.command_type === 'automation.stop') {
+      this.send('command.ack', { command_id: command.command_id, accepted: true });
+      this.tunnels.get(tunnelId)?.close();
+      this.tunnels.delete(tunnelId);
+      this.send('command.result', { command_id: command.command_id, status: 'ok', result: {} });
+      return;
+    }
+    // A real Node only starts Appium under the device's current lease.
+    const current = this.newestToken.get(command.device_udid);
+    if (current === undefined || BigInt(command.fencing_token) !== current) {
+      this.send('command.ack', {
+        command_id: command.command_id,
+        accepted: false,
+        reason: 'lease_not_current',
+      });
+      return;
+    }
+    this.send('command.ack', { command_id: command.command_id, accepted: true });
+    if (this.appiumBehaviour === 'fail-start') {
+      this.send('command.result', {
+        command_id: command.command_id,
+        status: 'error',
+        error: { code: 'automation_failed', message: 'simulated: appium not installed' },
+      });
+      return;
+    }
+    const socket = new WebSocket(this.url.replace(/\/ws\/nodes$/, `/ws/nodes/tunnel/${tunnelId}`), {
+      headers: { 'x-xenon-node-id': this.nodeId!, 'x-xenon-node-credential': this.credential! },
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.once('open', resolve);
+      socket.once('error', reject);
+    });
+    this.tunnels.set(tunnelId, socket);
+    socket.on('message', (data) => {
+      const request: nodeProtocol.TunnelRequest = JSON.parse(data.toString());
+      this.tunnelRequests.push(request);
+      const reply = (status: number, value: unknown) =>
+        socket.send(
+          JSON.stringify({
+            type: 'http.response',
+            id: request.id,
+            status,
+            body: JSON.stringify({ value }),
+          }),
+        );
+      if (request.method === 'POST' && request.path === '/session') {
+        if (this.appiumBehaviour === 'refuse-session') {
+          return reply(500, { error: 'session not created', message: 'simulated: no such driver' });
+        }
+        const capabilities = JSON.parse(request.body ?? '{}').capabilities?.alwaysMatch ?? {};
+        return reply(200, { sessionId: `appium-${++this.appiumSessions}`, capabilities });
+      }
+      if (request.method === 'GET' && /^\/session\/[^/]+\/source$/.test(request.path)) {
+        return reply(200, '<hierarchy><node text="Settings"/></hierarchy>');
+      }
+      if (request.method === 'POST' && /\/element$/.test(request.path)) {
+        return reply(404, { error: 'no such element', message: 'simulated: not found' });
+      }
+      if (request.method === 'DELETE' && /^\/session\/[^/]+$/.test(request.path))
+        return reply(200, null);
+      reply(404, { error: 'unknown command', message: request.path });
+    });
+    this.send('command.result', {
+      command_id: command.command_id,
+      status: 'ok',
+      result: { tunnel_id: tunnelId, appium_port: 4799 },
     });
   }
 }
