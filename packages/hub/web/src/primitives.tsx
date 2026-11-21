@@ -11,7 +11,7 @@ import type { Platform as PlatformOS } from './types';
 import { isLegacyForbidden } from './api';
 
 // ======================== ICONS ========================
-// Tiny inline SVGs. stroke=1.5, 14x14 default. Match JetBrains/Linear feel.
+// Tiny inline SVGs. stroke=1.5, 14x14 default. Line icons at 1.6 stroke.
 
 export interface IconProps {
   size?: number;
