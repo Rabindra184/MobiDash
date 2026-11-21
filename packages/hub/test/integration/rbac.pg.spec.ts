@@ -201,7 +201,7 @@ class Viewer {
         await request(server).delete(`/xenon/api/v1/sessions/${id}`).set(as.engineerA).expect(204);
       });
 
-      it('needs reservations:own to reserve, list or release', async () => {
+      it('lets a viewer list reservations; reserving and releasing need reservations:own', async () => {
         const reserve = (h: any) =>
           request(server)
             .post('/xenon/api/reservation/pixel/reserve')
@@ -209,10 +209,7 @@ class Viewer {
             .send({ reservedBy: 'someone', duration: 60_000 });
         const refused = await reserve(as.viewer).expect(403);
         expect(refused.body).to.deep.equal({ error: 'Forbidden', permission: 'reservations:own' });
-        expect(
-          (await request(server).get('/xenon/api/reservation').set(as.viewer).expect(403)).body
-            .permission,
-        ).to.equal('reservations:own');
+        await request(server).get('/xenon/api/reservation').set(as.viewer).expect(200);
         await request(server)
           .post('/xenon/api/reservation/pixel/release')
           .set(as.viewer)
@@ -228,7 +225,7 @@ class Viewer {
           .expect(200);
       });
 
-      it('needs devices:maintain to block, quarantine or tag a device', async () => {
+      it('lets a viewer read tags; block, quarantine and tag changes need devices:maintain', async () => {
         const devices = '/xenon/api/devices';
         for (const who of [as.viewer, as.engineerA]) {
           const res = await request(server)
@@ -249,7 +246,7 @@ class Viewer {
             .set(who)
             .send({ tags: ['x'] })
             .expect(403);
-          await request(server).get(`${devices}/pixel/tags`).set(who).expect(403);
+          await request(server).get(`${devices}/pixel/tags`).set(who).expect(200);
         }
         await request(server).post(`${devices}/pixel/block`).set(as.admin).send({}).expect(200);
         await request(server).post(`${devices}/pixel/unblock`).set(as.admin).send({}).expect(200);

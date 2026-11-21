@@ -10,10 +10,10 @@ export function createReservationRouter(manager: ReservationManager): Router {
   const canReserve = requirePermission('reservations:own');
 
   // Everything here is within the caller's organisation; another one's device is "not found".
-  // Every route needs `reservations:own`.
+  // Listing needs `devices:read`; reserving and releasing need `reservations:own`.
 
   // GET /xenon/api/reservation — list the organisation's active reservations
-  router.get('/', canReserve, async (req: Request, res: Response) => {
+  router.get('/', requirePermission('devices:read'), async (req: Request, res: Response) => {
     try {
       const reservations = await manager.listReservations(req.principal!.orgId);
       res.json({

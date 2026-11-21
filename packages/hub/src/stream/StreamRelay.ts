@@ -19,10 +19,9 @@ const MAX_VIEWER_BUFFER_BYTES = 8 * 1024 * 1024;
 /** Frames kept since the last keyframe, so a late viewer can start decoding at once. */
 const MAX_GOP_FRAMES = 900;
 const LEASE_CHECK_TTL_MS = 2_000;
-/** Close codes for a viewer whose credential stopped resolving, lost access, or could not be checked. */
+/** Close codes for a viewer whose credential stopped resolving, or that lost access. */
 export const VIEWER_CLOSE_UNAUTHORIZED = 4401;
 export const VIEWER_CLOSE_FORBIDDEN = 4403;
-export const VIEWER_CLOSE_AUTH_UNAVAILABLE = 4503;
 
 export interface StreamRelayOptions {
   db: any;
@@ -317,8 +316,9 @@ export class StreamRelay {
 
   /**
    * Resolve the viewer's credential again, then its right to control. Closes the viewer when the
-   * credential no longer resolves (4401), no longer allows watching (4403) or cannot be checked
-   * (4503). A viewer that may watch but not control keeps its picture; its token is null.
+   * credential no longer resolves (4401) or no longer allows watching (4403). A viewer that may
+   * watch but not control, or whose credential cannot be checked right now, keeps its picture;
+   * its token is null.
    */
   private recheck(stream: Stream, viewer: Viewer): Promise<string | null> {
     viewer.checkedAt = Date.now();
@@ -327,8 +327,9 @@ export class StreamRelay {
       try {
         principal = await this.resolver.resolve(viewer.credential);
       } catch (err) {
-        log.error(`Authentication unavailable for a viewer: ${(err as Error)?.message}`);
-        this.dropViewer(viewer, VIEWER_CLOSE_AUTH_UNAVAILABLE, 'authentication unavailable');
+        // A transient failure (the database is down, say) keeps the picture but not control,
+        // until a later re-check succeeds. Only a credential that no longer resolves closes it.
+        log.warn(`Could not re-check a viewer's credential: ${(err as Error)?.message}`);
         return null;
       }
       if (!principal) {

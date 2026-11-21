@@ -17,8 +17,8 @@ function statusFor(err: any): number {
 
 export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router {
   const router = Router();
-  // Every route, reading tags included, needs `devices:maintain`. Guarded per route, not with
-  // router.use: other routers share the /xenon/api/devices prefix.
+  // Changes need `devices:maintain`; reading tags needs `devices:read`. Guarded per route, not
+  // with router.use: other routers share the /xenon/api/devices prefix.
   const canMaintain = requirePermission('devices:maintain');
 
   // POST /xenon/api/devices/:udid/block
@@ -88,16 +88,20 @@ export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router
   });
 
   // GET /xenon/api/devices/:udid/tags — get tags
-  router.get('/:udid/tags', canMaintain, async (req: Request, res: Response) => {
-    try {
-      const tags = await blockManager.getTags(req.principal!.orgId, req.params.udid);
-      res.json({ success: true, tags });
-    } catch (err: any) {
-      log.error(`Failed to get tags for ${req.params.udid}: ${err.message}`);
-      const status = statusFor(err);
-      res.status(status).json({ success: false, error: err.message });
-    }
-  });
+  router.get(
+    '/:udid/tags',
+    requirePermission('devices:read'),
+    async (req: Request, res: Response) => {
+      try {
+        const tags = await blockManager.getTags(req.principal!.orgId, req.params.udid);
+        res.json({ success: true, tags });
+      } catch (err: any) {
+        log.error(`Failed to get tags for ${req.params.udid}: ${err.message}`);
+        const status = statusFor(err);
+        res.status(status).json({ success: false, error: err.message });
+      }
+    },
+  );
 
   return router;
 }

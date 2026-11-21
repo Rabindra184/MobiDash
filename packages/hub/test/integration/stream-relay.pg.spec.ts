@@ -14,6 +14,8 @@ import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { StreamRelay, toInputEvent } from '../../src/stream/StreamRelay';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
+import type { Credential } from '../../src/auth/credentials';
+import type { Principal } from '../../src/auth/principal';
 import { FakeNode } from '../support/FakeNode';
 import type { FakeStream } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -28,6 +30,16 @@ const API_KEY = 'stream-key';
 const CONFIG = 0x01;
 const KEY = 0x02;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** How the test resolver answers: as configured, by throwing (database down), or with no one. */
+let resolverMode: 'real' | 'throw' | 'null' = 'real';
+class SwitchableResolver extends PrincipalResolver {
+  async resolve(c: Credential | null): Promise<Principal | null> {
+    if (resolverMode === 'throw') throw new Error('simulated: database unavailable');
+    if (resolverMode === 'null') return null;
+    return super.resolve(c);
+  }
+}
 
 /** A browser viewer: records text messages and binary frames. */
 class Viewer {
@@ -102,6 +114,7 @@ class Viewer {
   });
 
   beforeEach(async () => {
+    resolverMode = 'real';
     await db.sessionRequest.deleteMany();
     await db.deviceLease.deleteMany();
     await db.device.deleteMany();
@@ -117,7 +130,7 @@ class Viewer {
       db,
       gateway,
       leases,
-      resolver: new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false }),
+      resolver: new SwitchableResolver({ bootstrapKey: API_KEY, devMode: false }),
       idleCloseMs: 200,
       openTimeoutMs: 1_500,
       leaseCheckTtlMs: 300,
@@ -230,6 +243,47 @@ class Viewer {
     controller.touch(0, 5, 5);
     await controller.until(() => controller.messages.some((m) => m.type === 'error'));
     expect(media.inputs).to.have.length(4);
+  });
+
+  it('keeps a viewer read-only while its credential cannot be checked; closes it once it is gone', async () => {
+    const lease = await sessions.create(ME, { platformName: 'Android', 'appium:udid': 'pixel' });
+    expect(lease.status).to.equal('ALLOCATED');
+    const controller = viewer(`apiKey=${API_KEY}&session=${lease.sessionId}`);
+    const closed = new Promise<number>((resolve) =>
+      controller.socket.once('close', (code) => resolve(code)),
+    );
+    const media = await stream();
+    await controller.until(() => controller.messages.some((m) => m.type === 'meta'));
+    controller.touch(0, 1, 1);
+    for (let i = 0; i < 100 && media.inputs.length < 1; i++) await sleep(20);
+    expect(media.inputs).to.have.length(1);
+
+    // The resolver fails on the periodic re-check: the viewer stays, but read-only.
+    resolverMode = 'throw';
+    await sleep(700); // past the 300 ms re-check interval
+    controller.touch(0, 2, 2);
+    await controller.until(() => controller.messages.some((m) => m.type === 'error'));
+    expect(controller.messages.find((m) => m.type === 'error').message).to.match(/Read-only/);
+    await sleep(100);
+    expect(media.inputs).to.have.length(1);
+    expect(controller.socket.readyState).to.equal(WebSocket.OPEN);
+
+    // A later re-check succeeds: control is back.
+    resolverMode = 'real';
+    await sleep(700);
+    controller.touch(0, 3, 3);
+    for (let i = 0; i < 100 && media.inputs.length < 2; i++) await sleep(20);
+    expect(media.inputs.map((i) => i.event)).to.deep.equal([
+      { kind: 'touch', action: 'down', x: 1, y: 1 },
+      { kind: 'touch', action: 'down', x: 3, y: 3 },
+    ]);
+
+    // The credential no longer resolves at all: the viewer is closed.
+    resolverMode = 'null';
+    const result = await Promise.race([closed, sleep(300 + 1_000).then(() => null)]);
+    expect(result, 'socket still open').to.not.equal(null);
+    expect(result).to.equal(4401);
+    await sessions.end(lease.sessionId, ORG);
   });
 
   it('closes the stream on the Node after the last viewer leaves', async () => {
