@@ -394,6 +394,39 @@ export class LeaseService {
     return this.db.$transaction((tx) => this.expireDueTx(tx), TX_OPTIONS);
   }
 
+  /**
+   * End every active lease on a Node's devices that belongs to an organisation other than
+   * `orgId`, inside the caller's transaction, freeing each device through the state machine.
+   * Used when a Node (and so its devices) moves organisation: a lease must never belong to a
+   * different organisation than its device. Returns how many ended.
+   */
+  async endOutsideOrgTx(
+    tx: LeaseTx,
+    nodeId: string,
+    orgId: string,
+    reason = 'organization_changed',
+  ): Promise<number> {
+    const ended = await tx.$queryRawUnsafe<{ id: string; deviceId: string; kind: LeaseKind }[]>(
+      `WITH foreign_leases AS (
+         SELECT l.id FROM device_leases l JOIN "Device" d ON d.id = l.device_id
+          WHERE d.node_id = $1 AND l.state = 'ACTIVE' AND l.organization_id <> $2
+            FOR UPDATE OF l)
+       UPDATE device_leases l
+          SET state = 'RELEASED', released_at = ${NOW}, release_reason = $3
+         FROM foreign_leases f
+        WHERE l.id = f.id
+        RETURNING l.id, l.device_id AS "deviceId", l.kind`,
+      nodeId,
+      orgId,
+      reason,
+    );
+    for (const lease of ended) {
+      await this.freeDeviceTx(tx, lease.deviceId, lease.kind);
+      log.warn(`${lease.kind} lease ${lease.id} on device ${lease.deviceId} ended: ${reason}`);
+    }
+    return ended.length;
+  }
+
   private async expireDueTx(tx: LeaseTx): Promise<number> {
     // SKIP LOCKED lets several Hub processes sweep at once without waiting on each other.
     const expired = await tx.$queryRawUnsafe<{ id: string; deviceId: string; kind: LeaseKind }[]>(

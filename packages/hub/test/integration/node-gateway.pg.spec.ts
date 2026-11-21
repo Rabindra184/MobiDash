@@ -7,6 +7,11 @@ import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { DeviceState } from '@xenon/core';
+import express from 'express';
+import request from 'supertest';
+import type { Principal } from '../../src/auth/principal';
+import { DeviceAdminService, DeviceNotFoundError } from '../../src/device/DeviceAdminService';
+import { makeV1DeviceRouter } from '../../src/routers/v1-device.router';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { CommandError, NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
@@ -210,6 +215,97 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
         ORG_B,
       );
       expect(await orgOf('pixel-1')).to.equal(ORG_B);
+    });
+
+    /** GET /xenon/api/v1/devices as a caller in `orgId`. */
+    async function listedFor(orgId: string): Promise<string[]> {
+      const app = express();
+      app.use((req, _res, next) => {
+        req.principal = {
+          orgId,
+          actor: { type: 'user', id: 'tester' },
+          role: 'org_admin',
+          platformAdmin: false,
+          scopes: 'all',
+          via: 'key',
+        } as Principal;
+        next();
+      });
+      app.use('/devices', makeV1DeviceRouter(db, gateway));
+      const res = await request(app).get('/devices').expect(200);
+      return res.body.map((d: any) => d.udid).sort();
+    }
+
+    it('moves an unplugged device with its Node too', async () => {
+      const node = await enrolled('mac-1', ['pixel-1', 'pixel-2']);
+      await report(node, ['pixel-1']);
+      expect(await stateOf('pixel-2')).to.equal(DeviceState.DISCONNECTED);
+
+      await db.node.update({ where: { id: node.nodeId }, data: { organizationId: ORG_B } });
+      await report(node, ['pixel-1']);
+      expect(await orgOf('pixel-2')).to.equal(ORG_B);
+      expect(await listedFor(ORG)).to.deep.equal([]);
+      expect(await listedFor(ORG_B)).to.deep.equal(['pixel-1', 'pixel-2']);
+      const admin = new DeviceAdminService(db);
+      expect(await error(admin.enterMaintenance(ORG, 'pixel-2'))).to.be.instanceOf(
+        DeviceNotFoundError,
+      );
+      expect(await stateOf('pixel-2')).to.equal(DeviceState.DISCONNECTED);
+    });
+
+    it("ends the old organisation's leases and reservations when the Node moves", async () => {
+      const node = await enrolled('mac-1', ['pixel-1', 'pixel-2', 'pixel-3']);
+      const reservation = await leases.reserve({
+        organizationId: ORG,
+        udid: 'pixel-1',
+        reservedBy: 'alice',
+        ttlMs: 60_000,
+      });
+      const session = await leases.acquire({
+        organizationId: ORG,
+        owner: { type: 'session', id: 's-1' },
+        ttlMs: 60_000,
+        udid: 'pixel-2',
+      });
+      // Reserved while unplugged: the reservation must end too.
+      const unplugged = await leases.reserve({
+        organizationId: ORG,
+        udid: 'pixel-3',
+        reservedBy: 'alice',
+        ttlMs: 60_000,
+      });
+      await report(node, ['pixel-1', 'pixel-2']);
+      expect(await stateOf('pixel-1')).to.equal(DeviceState.RESERVED);
+      expect(await stateOf('pixel-2')).to.equal(DeviceState.LEASED);
+      expect(await stateOf('pixel-3')).to.equal(DeviceState.DISCONNECTED);
+
+      await db.node.update({ where: { id: node.nodeId }, data: { organizationId: ORG_B } });
+      await report(node, ['pixel-1', 'pixel-2']);
+
+      for (const held of [reservation, session, unplugged]) {
+        const row = await db.deviceLease.findUnique({ where: { id: held!.lease.id } });
+        expect(row).to.include({ state: 'RELEASED', releaseReason: 'organization_changed' });
+      }
+      expect(await leases.listActive(ORG, 'RESERVATION')).to.deep.equal([]);
+      expect(await stateOf('pixel-1')).to.equal(DeviceState.AVAILABLE);
+      expect(await stateOf('pixel-2')).to.equal(DeviceState.AVAILABLE);
+      // No active lease is left whose organisation differs from its device's.
+      const mismatched = await db.$queryRawUnsafe(
+        `SELECT l.id FROM device_leases l JOIN "Device" d ON d.id = l.device_id
+          WHERE l.state = 'ACTIVE' AND l.organization_id <> d.organization_id`,
+      );
+      expect(mismatched).to.deep.equal([]);
+
+      // The device is org B's to reserve now; and the unplugged one returns free, not RESERVED.
+      const ofB = await leases.reserve({
+        organizationId: ORG_B,
+        udid: 'pixel-1',
+        reservedBy: 'bob',
+        ttlMs: 60_000,
+      });
+      expect(ofB).to.not.equal(null);
+      await report(node, ['pixel-1', 'pixel-2', 'pixel-3']);
+      expect(await stateOf('pixel-3')).to.equal(DeviceState.AVAILABLE);
     });
   });
 

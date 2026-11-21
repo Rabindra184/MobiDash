@@ -7,6 +7,7 @@ import {
 } from '@xenon/core';
 import type { nodeProtocol } from '@xenon/core';
 import { DEFAULT_ORG_ID } from '../auth/principal';
+import { LeaseService } from '../lease/LeaseService';
 
 const log = createLogger('DeviceRegistry');
 
@@ -56,7 +57,11 @@ export function settleReportedState(
  * decides the lifecycle state. It never touches leases.
  */
 export class DeviceRegistry {
-  constructor(private readonly db: any) {}
+  private readonly leases: LeaseService;
+
+  constructor(private readonly db: any) {
+    this.leases = new LeaseService(db);
+  }
 
   /** Apply a full inventory snapshot from one Node. */
   async reconcile(
@@ -73,6 +78,15 @@ export class DeviceRegistry {
       // Without a Node row (callers that report for an id never enrolled) devices keep the
       // organisation they have, and new ones join the default.
       const organization = owner ? { organizationId: owner.organizationId as string } : {};
+      if (owner) {
+        // The Node moved: its devices move with it, reported or not, and no lease of the old
+        // organisation survives on them. Done before reading the devices, whose states it changes.
+        await this.leases.endOutsideOrgTx(tx, node.id, owner.organizationId);
+        await tx.device.updateMany({
+          where: { nodeId: node.id, organizationId: { not: owner.organizationId } },
+          data: { organizationId: owner.organizationId },
+        });
+      }
       const known: any[] = await tx.device.findMany({ where: { nodeId: node.id } });
       const byUdid = new Map(known.map((d) => [d.udid as string, d]));
       const summary: ReconcileSummary = { reported: devices.length, added: 0, disconnected: 0 };
