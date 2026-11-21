@@ -71,8 +71,8 @@ function isLoopback(ip: string): boolean {
 function wrap(handler: (req: Request, res: Response) => Promise<void>): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     handler(req, res).catch((err: Error) => {
-      // The message only: never the body, which holds passwords.
-      log.error(`${req.method} ${req.baseUrl}${req.path} failed: ${err?.message}`);
+      // The message and the route pattern only: never the body (passwords) or the concrete path.
+      log.error(`${req.method} ${req.baseUrl}${req.route?.path ?? ''} failed: ${err?.message}`);
       if (!res.headersSent) res.status(500).json({ error: 'Internal error' });
       else next(err);
     });
@@ -303,15 +303,15 @@ export interface TokenRouterDeps {
   users: UserService;
   tokens: UserTokenService;
   /** Counts failed token attempts per client address; a generous per-address one by default. */
-  limiter?: LoginRateLimiter;
+  limiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
 }
 
 /** Not found, whatever the reason: unknown, used, expired and wrong-purpose look the same. */
 const TOKEN_NOT_FOUND = { error: 'This link is invalid or has expired' };
 
 /**
- * The public one-time-link endpoints: `GET /token/:token`, `POST /accept-invite` and
- * `POST /reset-password`. Mount before the authentication guard, with `/login`. Tokens are 256 bits,
+ * The public one-time-link endpoints: `POST /token` (inspect), `POST /accept-invite` and
+ * `POST /reset-password`. The token travels in the body, never the URL, so no log line has it. Mount before the authentication guard, with `/login`. Tokens are 256 bits,
  * so a per-address limit on failed attempts is enough to make guessing pointless.
  */
 export function makeTokenRouter({
@@ -339,17 +339,21 @@ export function makeTokenRouter({
     res.status(404).json(TOKEN_NOT_FOUND);
   };
 
-  router.get(
-    '/token/:token',
+  router.post(
+    '/token',
     wrap(async (req, res) => {
+      const { token } = req.body ?? {};
+      if (typeof token !== 'string' || !token) {
+        res.status(400).json({ error: 'token is required' });
+        return;
+      }
       if (!admit(req, res)) return;
-      const t = await tokens.peek(String(req.params.token));
+      const t = await tokens.peek(token);
       if (!t || t.user.status !== 'active') return notFound(req, res);
       res.json({
         purpose: t.purpose,
         email: t.user.email,
         organization: t.organization ? { id: t.organization.id, name: t.organization.name } : null,
-        needsPassword: !t.user.passwordHash,
       });
     }),
   );
@@ -358,21 +362,23 @@ export function makeTokenRouter({
     '/accept-invite',
     wrap(async (req, res) => {
       const { token, password, name } = req.body ?? {};
-      if (typeof token !== 'string' || !token) {
-        res.status(400).json({ error: 'token is required' });
+      if (typeof token !== 'string' || !token || typeof password !== 'string' || !password) {
+        res.status(400).json({ error: 'token and password are required' });
         return;
       }
       if (!admit(req, res)) return;
       const t = await tokens.peek(token, 'invite');
       if (!t || !t.organization || t.user.status !== 'active') return notFound(req, res);
-      // Someone with a password keeps it: accepting only adds the membership.
-      const needsPassword = !t.user.passwordHash;
-      if (needsPassword) {
-        if (typeof password !== 'string' || !password) {
-          res.status(400).json({ error: 'password is required' });
+      // The password is always required: it is how the account's owner proves they are the person
+      // the link is for. Checked before the link is used up, so a mistake never burns it.
+      const claimed = !!t.user.passwordHash;
+      if (claimed) {
+        if (!(await verifyPassword(password, t.user.passwordHash!))) {
+          limiter.recordFailure(key(req), clientIp(req));
+          res.status(401).json({ error: LOGIN_FAILED });
           return;
         }
-        // Before the token is used up, so a weak password can be corrected and retried.
+      } else {
         const problem = checkPasswordPolicy(password);
         if (problem) {
           res.status(400).json({ error: problem });
@@ -381,10 +387,20 @@ export function makeTokenRouter({
       }
       const used = await tokens.consume(token, 'invite');
       if (!used || !used.organizationId || !used.role) return notFound(req, res);
-      if (needsPassword) {
-        await users.setPassword(t.user.id, password);
-        if (typeof name === 'string' && name.trim()) {
-          await db.user.update({ where: { id: t.user.id }, data: { name: name.trim() } });
+      if (!claimed) {
+        // Wins only while nobody has set a password; a concurrent accept that got there first
+        // owns the account, and this caller must then know that password.
+        if (await users.setInitialPassword(t.user.id, password)) {
+          if (typeof name === 'string' && name.trim()) {
+            await db.user.update({ where: { id: t.user.id }, data: { name: name.trim() } });
+          }
+        } else {
+          const owner = await db.user.findUnique({ where: { id: t.user.id } });
+          if (!owner?.passwordHash || !(await verifyPassword(password, owner.passwordHash))) {
+            limiter.recordFailure(key(req), clientIp(req));
+            res.status(401).json({ error: LOGIN_FAILED });
+            return;
+          }
         }
       }
       try {
@@ -392,14 +408,6 @@ export function makeTokenRouter({
       } catch (err) {
         // Already a member (a second invite, or an admin added them meanwhile): nothing to add.
         if (!/already a member/.test((err as Error)?.message ?? '')) throw err;
-      }
-      if (!needsPassword) {
-        res.json({
-          signInRequired: true,
-          email: t.user.email,
-          organization: { id: t.organization.id, name: t.organization.name },
-        });
-        return;
       }
       const user = await db.user.findUnique({ where: { id: t.user.id } });
       await signIn(db, sessions, req, res, user, await organizationsOf(db, user));

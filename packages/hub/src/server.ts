@@ -142,7 +142,13 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // The one-time-link endpoints (invite, reset) are public too: the token is the credential.
   app.use(
     '/xenon/api/v1/auth',
-    makeTokenRouter({ db: lazyDb, sessions: userSessions, users: userService, tokens: userTokens }),
+    makeTokenRouter({
+      db: lazyDb,
+      sessions: userSessions,
+      users: userService,
+      tokens: userTokens,
+      limiter: config.tokenLimiter,
+    }),
   );
   // Mounted on the whole prefix before any router and outside every try block, so a lazily
   // imported router that fails to load can never leave a /xenon/api route open. `?apiKey=` stays

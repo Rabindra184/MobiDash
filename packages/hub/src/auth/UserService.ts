@@ -104,6 +104,22 @@ export class UserService {
     await this.revoke(userId, 'password', opts);
   }
 
+  /**
+   * Sets the password only if the account has none yet (one conditional UPDATE), so two callers
+   * racing to claim a passwordless account cannot both win. False when it already had one.
+   * Nothing is revoked: an account without a password has no sign-ins.
+   */
+  async setInitialPassword(userId: string, password: string): Promise<boolean> {
+    const problem = checkPasswordPolicy(password);
+    if (problem) throw new Error(problem);
+    const passwordHash = await hashPassword(password);
+    const { count } = await this.db.user.updateMany({
+      where: { id: userId, passwordHash: null },
+      data: { passwordHash, passwordChangedAt: new Date() },
+    });
+    return count === 1;
+  }
+
   async addMembership(userId: string, orgId: string, role: MembershipRole) {
     assertRole(role);
     try {

@@ -3,13 +3,13 @@
  * single use under concurrency, expiry, session revocation on reset. Skipped unless
  * XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  *
- * Every request comes from 127.0.0.1 and the token endpoints share one per-address failure
- * limiter (20 failures, then blocked): keep the failures before the last test under that.
+ * The Hub's token limiter is injected (`tokenLimiter`), so the 429 test swaps in its own.
  */
 import { expect } from 'chai';
 import http from 'http';
 import request from 'supertest';
 import { runAdmin } from '../../src/cli/admin';
+import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
 import { UserService } from '../../src/auth/UserService';
 import { UserTokenService } from '../../src/auth/UserTokenService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
@@ -36,6 +36,12 @@ const BASE = '/xenon/api/v1/auth';
     let tokens: UserTokenService;
     let server: http.Server;
     let n = 0;
+    // The Hub's token limiter is this delegate, so a test can swap in a limiter of its own.
+    const limiterRef = { current: new LoginRateLimiter({ emailLimit: 20 }) };
+    const tokenLimiter: any = {
+      check: (...a: [string, string]) => limiterRef.current.check(...a),
+      recordFailure: (...a: [string, string]) => limiterRef.current.recordFailure(...a),
+    };
 
     /** The error a promise rejects with, or undefined. */
     const failure = (p: Promise<unknown>) =>
@@ -45,7 +51,7 @@ const BASE = '/xenon/api/v1/auth';
       );
     const tokenOf = (url: string) => url.split('/').pop()!;
     const email = (label: string) => `${label}${++n}@example.com`;
-    const getToken = (t: string) => request(server).get(`${BASE}/token/${t}`);
+    const getToken = (t: string) => request(server).post(`${BASE}/token`).send({ token: t });
     const accept = (token: string, body: Record<string, unknown> = {}) =>
       request(server)
         .post(`${BASE}/accept-invite`)
@@ -81,6 +87,7 @@ const BASE = '/xenon/api/v1/auth';
         isMultiNode: false,
         devMode: false,
         publicUrl: PUBLIC_URL,
+        tokenLimiter,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       tokens = (server as any).userTokens;
@@ -122,7 +129,6 @@ const BASE = '/xenon/api/v1/auth';
           purpose: 'invite',
           email: address.toLowerCase(),
           organization: { id: DEFAULT_ORG_ID, name: 'Default' },
-          needsPassword: true,
         });
 
         // Not a member and cannot sign in until the invite is accepted.
@@ -151,29 +157,94 @@ const BASE = '/xenon/api/v1/auth';
         await signIn(address);
       });
 
-      it('for an existing user: adds the membership, keeps the password and does not sign in', async () => {
+      it('for an existing user: needs their password, adds the membership, keeps the password and signs in', async () => {
         const admin = await person('org_admin');
         const existing = await person(null);
         await db.organization.create({ data: { id: 'org_inv', name: 'Inv', slug: 'inv' } });
         const { url } = await tokens.createInvite('org_inv', existing.email, 'viewer', admin.id);
         const token = tokenOf(url);
-        const shown = await getToken(token).expect(200);
-        expect(shown.body.needsPassword).to.equal(false);
+        await getToken(token).expect(200);
 
-        // A password in the body is ignored for someone who already has one.
-        const res = await accept(token, { password: NEW_PASSWORD }).expect(200);
-        expect(res.headers['set-cookie']).to.equal(undefined);
-        expect(res.body).to.deep.include({ signInRequired: true });
-        expect(res.body.organization).to.deep.equal({ id: 'org_inv', name: 'Inv' });
-        const m = await db.membership.findFirst({
-          where: { userId: existing.id, organizationId: 'org_inv' },
-        });
-        expect(m.role).to.equal('viewer');
+        // No password, or the wrong one: refused, and the link is not used up.
+        await accept(token, {}).expect(400);
+        const wrong = await accept(token, { password: NEW_PASSWORD }).expect(401);
+        expect(wrong.body).to.deep.equal({ error: 'Invalid email or password' });
+        expect(wrong.headers['set-cookie']).to.equal(undefined);
+        expect(await db.membership.count({ where: { userId: existing.id } })).to.equal(0);
+
+        const res = await accept(token, { password: PASSWORD }).expect(200);
+        expect(res.body.user.id).to.equal(existing.id);
+        expect(res.body.organizations).to.deep.equal([
+          { id: 'org_inv', name: 'Inv', role: 'viewer' },
+        ]);
+        expect((res.headers['set-cookie'] as any)[0]).to.match(/^xenon_session=/);
+        await signIn(existing.email, PASSWORD);
         await request(server)
           .post(`${BASE}/login`)
           .send({ email: existing.email, password: NEW_PASSWORD })
           .expect(401);
-        await signIn(existing.email, PASSWORD);
+      });
+
+      it('a pending invitee cannot be squatted: another organisation admin who sets a password on the row cannot hand org A the real person', async () => {
+        const adminA = await person('org_admin');
+        const adminB = await person('org_admin');
+        await db.organization.create({ data: { id: 'org_a2', name: 'A2', slug: 'a2' } });
+        await db.organization.create({ data: { id: 'org_b2', name: 'B2', slug: 'b2' } });
+        const victim = email('victim');
+        const linkA = tokenOf(
+          (await tokens.createInvite('org_a2', victim, 'engineer', adminA.id)).url,
+        );
+        const linkB = tokenOf(
+          (await tokens.createInvite('org_b2', victim, 'viewer', adminB.id)).url,
+        );
+        // Admin B accepts their own link and so chooses the account's password.
+        await accept(linkB, { password: NEW_PASSWORD }).expect(200);
+
+        // The real person opens org A's link without knowing that password.
+        const row = await db.user.findUnique({ where: { email: victim.toLowerCase() } });
+        await accept(linkA, { password: PASSWORD }).expect(401);
+        expect(
+          await db.membership.count({ where: { userId: row.id, organizationId: 'org_a2' } }),
+        ).to.equal(0);
+        // The refused attempt did not burn the link.
+        await getToken(linkA).expect(200);
+      });
+
+      it('with the right password a pending link joins the organisation and signs in', async () => {
+        const adminA = await person('org_admin');
+        await db.organization.create({ data: { id: 'org_a3', name: 'A3', slug: 'a3' } });
+        const existing = await person('viewer');
+        const link = tokenOf(
+          (await tokens.createInvite('org_a3', existing.email, 'engineer', adminA.id)).url,
+        );
+        await accept(link, { password: 'wrong wrong wrong wrong' }).expect(401);
+        await getToken(link).expect(200);
+        const ok = await accept(link, { password: PASSWORD }).expect(200);
+        expect(ok.body.organizations.map((o: any) => o.id).sort()).to.deep.equal(
+          [DEFAULT_ORG_ID, 'org_a3'].sort(),
+        );
+      });
+
+      it('two invites accepted at once on one passwordless account: exactly one sets the password', async () => {
+        const admin = await person('org_admin');
+        await db.organization.create({ data: { id: 'org_r1', name: 'R1', slug: 'r1' } });
+        await db.organization.create({ data: { id: 'org_r2', name: 'R2', slug: 'r2' } });
+        const address = email('twin');
+        const one = tokenOf((await tokens.createInvite('org_r1', address, 'viewer', admin.id)).url);
+        const two = tokenOf((await tokens.createInvite('org_r2', address, 'viewer', admin.id)).url);
+        const results = await Promise.all([
+          accept(one, { password: PASSWORD }),
+          accept(two, { password: NEW_PASSWORD }),
+        ]);
+        expect(results.map((r) => r.status).sort()).to.deep.equal([200, 401]);
+        const winner = results.find((r) => r.status === 200)!;
+        const winning = winner === results[0] ? PASSWORD : NEW_PASSWORD;
+        const losing = winning === PASSWORD ? NEW_PASSWORD : PASSWORD;
+        await signIn(address, winning);
+        await request(server)
+          .post(`${BASE}/login`)
+          .send({ email: address, password: losing })
+          .expect(401);
       });
 
       it('refuses to invite someone already in the organisation, and an unknown organisation or role', async () => {
@@ -297,7 +368,6 @@ const BASE = '/xenon/api/v1/auth';
           purpose: 'password_reset',
           email: u.email,
           organization: null,
-          needsPassword: false,
         });
 
         const res = await reset(token, NEW_PASSWORD).expect(200);
@@ -400,18 +470,23 @@ const BASE = '/xenon/api/v1/auth';
       });
     });
 
-    // Last: it uses up the per-address failure allowance.
     describe('rate limiting', () => {
       it('answers 429 with Retry-After once an address has failed too often', async () => {
-        let blocked: request.Response | undefined;
-        for (let i = 0; i < 40 && !blocked; i++) {
-          const res = await getToken(`${i}`.padStart(43, 'B'));
-          if (res.status === 429) blocked = res;
-          else expect(res.status).to.equal(404);
+        const original = limiterRef.current;
+        limiterRef.current = new LoginRateLimiter({ emailLimit: 20 });
+        try {
+          let blocked: request.Response | undefined;
+          for (let i = 0; i < 40 && !blocked; i++) {
+            const res = await getToken(`${i}`.padStart(43, 'B'));
+            if (res.status === 429) blocked = res;
+            else expect(res.status).to.equal(404);
+          }
+          expect(blocked, 'a 429 within 40 bad tokens').to.not.equal(undefined);
+          expect(Number(blocked!.headers['retry-after'])).to.be.at.least(1);
+          await reset('x', NEW_PASSWORD).expect(429);
+        } finally {
+          limiterRef.current = original;
         }
-        expect(blocked, 'a 429 within 40 bad tokens').to.not.equal(undefined);
-        expect(Number(blocked!.headers['retry-after'])).to.be.at.least(1);
-        await reset('x', NEW_PASSWORD).expect(429);
       });
     });
   },

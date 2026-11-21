@@ -92,7 +92,7 @@ function walk(stack: any[], prefix: string, out: Probe[], mounts: Set<string>): 
 /** The only routes under /xenon/api reachable without a principal: signing in needs none yet. */
 const UNAUTHENTICATED = new Set([
   'POST /xenon/api/v1/auth/login',
-  'GET /xenon/api/v1/auth/token/probe',
+  'POST /xenon/api/v1/auth/token',
   'POST /xenon/api/v1/auth/accept-invite',
   'POST /xenon/api/v1/auth/reset-password',
 ]);
@@ -173,7 +173,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const open = probes.filter(isUnauthenticated).map((p) => `${p.method} ${p.path}`);
       expect(open).to.deep.equal([
         'post /xenon/api/v1/auth/login',
-        'get /xenon/api/v1/auth/token/probe',
+        'post /xenon/api/v1/auth/token',
         'post /xenon/api/v1/auth/accept-invite',
         'post /xenon/api/v1/auth/reset-password',
       ]);
@@ -181,6 +181,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       await request(base).post('/xenon/api/v1/auth/login').expect(400);
       await request(base).post('/xenon/api/v1/auth/accept-invite').expect(400);
       await request(base).post('/xenon/api/v1/auth/reset-password').expect(400);
+      await request(base).post('/xenon/api/v1/auth/token').expect(400);
       await expectAllRefused(base, [
         { method: 'post', path: '/xenon/api/v1/auth/logout' },
         { method: 'post', path: '/xenon/api/v1/auth/password' },
