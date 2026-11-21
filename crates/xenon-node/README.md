@@ -33,7 +33,15 @@ set, the Node enrolls again.
   `device_unreachable`, which counts toward quarantine on the Hub.
 - Reconnects to the Hub forever with jittered backoff.
 
-Not yet: iOS devices, streaming, manual input, Appium sessions, device cleanup on lease end.
+- Streams: on `stream.open` the Node starts scrcpy-server (embedded, see `vendor/README.md`) on
+  the device and opens an outbound media channel to the Hub at `/ws/nodes/media/<stream_id>`,
+  authenticated with its credential. It sends H.264 frames and applies input the Hub forwards, but
+  only when the input carries the fencing token of the device's current lease. Streams stop on
+  `stream.close`, when the Hub connection drops, and on Ctrl-C or SIGTERM, which also removes their
+  adb port forwards.
+
+Not yet: iOS devices, Appium sessions, device cleanup on lease end, screen rotation (scrcpy 2.7
+sends the frame size once, so touch positions are wrong after the device rotates).
 
 ## Test
 

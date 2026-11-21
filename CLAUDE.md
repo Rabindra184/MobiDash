@@ -147,6 +147,12 @@ The Rust Node agent lives in the Cargo workspace at the repo root (`crates/xenon
 turbo and the pre-push hook do not cover Rust. It is meant to replace `@xenon/node` as the device agent;
 the TypeScript Node stays on the legacy Socket.io path until then.
 
+The dashboard's **Remote control** screen streams v1 devices live: the Node opens an outbound media
+WebSocket per stream (`/ws/nodes/media/:streamId`), and `StreamRelay` (`packages/hub/src/stream/`) fans it
+out to viewers at `/xenon/api/v1/devices/:udid/screen`. "Take control" creates a v1 session for that device;
+input is forwarded only for the session holding the lease. The device list comes from
+`GET /xenon/api/v1/devices` (database), not the legacy in-memory registry.
+
 v1 sessions are recorded in the dashboard's `Session` table by `SessionHistory`; a client ends a run as
 failed with `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`.
 

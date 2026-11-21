@@ -155,7 +155,7 @@ export interface HubErrorPayload {
   [k: string]: unknown;
 }
 /**
- * An instruction from the Hub about one device. The Node must reject it when the fencing token is older than the newest one it has seen for that device, or when the deadline has passed.
+ * An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token "0"; input sent over a stream is fenced instead (see MediaInput). Every command is refused once its deadline has passed.
  */
 export interface Command {
   protocol_version: ProtocolVersion;
@@ -169,16 +169,59 @@ export interface CommandPayload {
    * Idempotency key. A Node that receives the same command_id twice runs it once.
    */
   command_id: string;
-  command_type: 'lease.grant' | 'lease.end';
+  command_type: 'lease.grant' | 'lease.end' | 'stream.open' | 'stream.close';
   device_udid: string;
   fencing_token: FencingToken;
   /**
    * RFC 3339 UTC time after which the Node must not start the command.
    */
   deadline: string;
+  /**
+   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id.
+   */
   params: {
     [k: string]: unknown;
   };
+  [k: string]: unknown;
+}
+
+/**
+ * Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit. Not part of the /ws/nodes message union.
+ */
+export interface MediaMeta {
+  type: 'stream.meta';
+  codec: 'h264';
+  width: number;
+  height: number;
+  [k: string]: unknown;
+}
+
+export type InputEvent = TouchEvent | KeyEvent | TextEvent;
+
+/**
+ * Media channel, Hub to Node: one input event as a text frame. The Node applies it only when fencing_token is the token of the lease the device is currently under. Coordinates are in stream pixels.
+ */
+export interface MediaInput {
+  type: 'input';
+  fencing_token: FencingToken;
+  event: InputEvent;
+  [k: string]: unknown;
+}
+export interface TouchEvent {
+  kind: 'touch';
+  action: 'down' | 'move' | 'up';
+  x: number;
+  y: number;
+  [k: string]: unknown;
+}
+export interface KeyEvent {
+  kind: 'key';
+  keycode: number;
+  [k: string]: unknown;
+}
+export interface TextEvent {
+  kind: 'text';
+  text: string;
   [k: string]: unknown;
 }
 
@@ -599,7 +642,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     "Command": {
       "title": "Command",
-      "description": "An instruction from the Hub about one device. The Node must reject it when the fencing token is older than the newest one it has seen for that device, or when the deadline has passed.",
+      "description": "An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token \"0\"; input sent over a stream is fenced instead (see MediaInput). Every command is refused once its deadline has passed.",
       "type": "object",
       "required": [
         "protocol_version",
@@ -639,7 +682,9 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
               "type": "string",
               "enum": [
                 "lease.grant",
-                "lease.end"
+                "lease.end",
+                "stream.open",
+                "stream.close"
               ]
             },
             "device_udid": {
@@ -654,9 +699,129 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
               "type": "string"
             },
             "params": {
-              "type": "object"
+              "type": "object",
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id."
             }
           }
+        }
+      }
+    },
+    "MediaMeta": {
+      "title": "MediaMeta",
+      "description": "Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit. Not part of the /ws/nodes message union.",
+      "type": "object",
+      "required": [
+        "type",
+        "codec",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "stream.meta"
+        },
+        "codec": {
+          "type": "string",
+          "const": "h264"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "MediaInput": {
+      "title": "MediaInput",
+      "description": "Media channel, Hub to Node: one input event as a text frame. The Node applies it only when fencing_token is the token of the lease the device is currently under. Coordinates are in stream pixels.",
+      "type": "object",
+      "required": [
+        "type",
+        "fencing_token",
+        "event"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "input"
+        },
+        "fencing_token": {
+          "$ref": "#/definitions/FencingToken"
+        },
+        "event": {
+          "title": "InputEvent",
+          "oneOf": [
+            {
+              "title": "TouchEvent",
+              "type": "object",
+              "required": [
+                "kind",
+                "action",
+                "x",
+                "y"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "touch"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "down",
+                    "move",
+                    "up"
+                  ]
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              }
+            },
+            {
+              "title": "KeyEvent",
+              "type": "object",
+              "required": [
+                "kind",
+                "keycode"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "key"
+                },
+                "keycode": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            {
+              "title": "TextEvent",
+              "type": "object",
+              "required": [
+                "kind",
+                "text"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "text"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 300
+                }
+              }
+            }
+          ]
         }
       }
     }

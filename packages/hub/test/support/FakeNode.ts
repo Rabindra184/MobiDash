@@ -22,6 +22,17 @@ export class HubRefused extends Error {
   }
 }
 
+/** A media channel the fake Node opened for a stream.open command. */
+export interface FakeStream {
+  streamId: string;
+  udid: string;
+  socket: WebSocket;
+  /** Input events the Hub forwarded. */
+  inputs: nodeProtocol.MediaInput[];
+  /** Send one binary media frame: flags, pts, payload. */
+  frame(flags: number, pts: number, payload: number[]): void;
+}
+
 export class FakeNode {
   nodeId: string | null = null;
   credential: string | null = null;
@@ -31,6 +42,10 @@ export class FakeNode {
   /** Commands the Node actually ran (accepted and not a duplicate). */
   readonly executed: nodeProtocol.CommandPayload[] = [];
   readonly newestToken = new Map<string, bigint>();
+  /** Streams opened by stream.open, by stream id. */
+  readonly streams = new Map<string, FakeStream>();
+  /** What a stream.open does: connect a media channel, fail, or ignore it. */
+  streamBehaviour: 'connect' | 'fail' | 'never-connect' = 'connect';
 
   private ws: WebSocket | null = null;
   private seq = 0;
@@ -123,6 +138,11 @@ export class FakeNode {
       return;
     }
 
+    if (command.command_type === 'stream.open' || command.command_type === 'stream.close') {
+      void this.onStreamCommand(command);
+      return;
+    }
+
     const token = BigInt(command.fencing_token);
     const newest = this.newestToken.get(command.device_udid) ?? -1n;
     let refusal: string | null = null;
@@ -157,5 +177,56 @@ export class FakeNode {
           };
     this.results.set(command.command_id, result);
     this.send('command.result', result);
+  }
+
+  private async onStreamCommand(command: nodeProtocol.CommandPayload): Promise<void> {
+    const streamId = String(command.params.stream_id);
+    this.send('command.ack', { command_id: command.command_id, accepted: true });
+    if (command.command_type === 'stream.close') {
+      this.streams.get(streamId)?.socket.close();
+      this.streams.delete(streamId);
+      this.send('command.result', { command_id: command.command_id, status: 'ok', result: {} });
+      return;
+    }
+    if (this.streamBehaviour === 'fail') {
+      this.send('command.result', {
+        command_id: command.command_id,
+        status: 'error',
+        error: { code: 'stream_failed', message: 'simulated scrcpy failure' },
+      });
+      return;
+    }
+    if (this.streamBehaviour === 'never-connect') {
+      this.send('command.result', { command_id: command.command_id, status: 'ok', result: {} });
+      return;
+    }
+    const socket = new WebSocket(this.url.replace(/\/ws\/nodes$/, `/ws/nodes/media/${streamId}`), {
+      headers: { 'x-xenon-node-id': this.nodeId!, 'x-xenon-node-credential': this.credential! },
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.once('open', resolve);
+      socket.once('error', reject);
+    });
+    const stream: FakeStream = {
+      streamId,
+      udid: command.device_udid,
+      socket,
+      inputs: [],
+      frame(flags, pts, payload) {
+        const buffer = Buffer.alloc(9 + payload.length);
+        buffer[0] = flags;
+        buffer.writeBigUInt64BE(BigInt(pts), 1);
+        Buffer.from(payload).copy(buffer, 9);
+        socket.send(buffer);
+      },
+    };
+    socket.on('message', (data) => stream.inputs.push(JSON.parse(data.toString())));
+    this.streams.set(streamId, stream);
+    socket.send(JSON.stringify({ type: 'stream.meta', codec: 'h264', width: 576, height: 1280 }));
+    this.send('command.result', {
+      command_id: command.command_id,
+      status: 'ok',
+      result: { stream_id: streamId, width: 576, height: 1280 },
+    });
   }
 }

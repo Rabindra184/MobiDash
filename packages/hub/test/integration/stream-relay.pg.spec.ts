@@ -1,0 +1,298 @@
+/**
+ * Live device screens through the Hub: a fake Node feeds a media channel, browser-style viewers
+ * watch, and input reaches the Node only from a viewer whose session holds the device's lease.
+ * Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
+ */
+import { expect } from 'chai';
+import { once } from 'events';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import { WebSocket } from 'ws';
+import { LeaseService } from '../../src/lease/LeaseService';
+import { NodeGateway } from '../../src/node-gateway/NodeGateway';
+import { LeasedSessionService } from '../../src/session/LeasedSessionService';
+import { SessionQueue } from '../../src/session/SessionQueue';
+import { StreamRelay, toInputEvent } from '../../src/stream/StreamRelay';
+import { FakeNode } from '../support/FakeNode';
+import type { FakeStream } from '../support/FakeNode';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const API_KEY = 'stream-key';
+const CONFIG = 0x01;
+const KEY = 0x02;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A browser viewer: records text messages and binary frames. */
+class Viewer {
+  readonly messages: any[] = [];
+  readonly frames: Buffer[] = [];
+  readonly socket: WebSocket;
+  readonly opened: Promise<void>;
+  readonly closed: Promise<number>;
+
+  constructor(url: string) {
+    this.socket = new WebSocket(url);
+    this.opened = new Promise((resolve, reject) => {
+      this.socket.once('open', () => resolve());
+      this.socket.once('unexpected-response', (_req, res) =>
+        reject(new Error(String(res.statusCode))),
+      );
+      this.socket.once('error', reject);
+    });
+    this.opened.catch(() => undefined);
+    this.closed = new Promise((resolve) => this.socket.once('close', (code) => resolve(code)));
+    this.socket.on('message', (data, isBinary) => {
+      if (isBinary) this.frames.push(data as Buffer);
+      else this.messages.push(JSON.parse(data.toString()));
+    });
+  }
+
+  touch(a: number, x: number, y: number) {
+    this.socket.send(JSON.stringify({ t: 'touch', a, x, y }));
+  }
+
+  async until(check: () => boolean, ms = 3_000): Promise<void> {
+    const end = Date.now() + ms;
+    while (!check()) {
+      if (Date.now() > end) throw new Error('timed out waiting for the viewer');
+      await sleep(20);
+    }
+  }
+}
+
+(TEST_DATABASE_URL ? describe : describe.skip)('Stream relay (real Postgres)', function () {
+  this.timeout(120_000);
+
+  let testDb: TestDb;
+  let db: any;
+  let server: http.Server;
+  let gateway: NodeGateway;
+  let relay: StreamRelay;
+  let sessions: LeasedSessionService;
+  let node: FakeNode;
+  let base: string;
+  const viewers: Viewer[] = [];
+
+  const viewer = (query: string): Viewer => {
+    const v = new Viewer(`${base}/xenon/api/v1/devices/pixel/screen?${query}`);
+    viewers.push(v);
+    return v;
+  };
+  const stream = async (): Promise<FakeStream> => {
+    for (let i = 0; i < 150 && node.streams.size === 0; i++) await sleep(20);
+    const [only] = [...node.streams.values()];
+    if (!only) throw new Error('the Node never opened a stream');
+    return only;
+  };
+
+  before(() => {
+    testDb = createTestDb('stream_test');
+    db = testDb.db;
+  });
+
+  after(async () => {
+    if (testDb) await testDb.drop();
+  });
+
+  beforeEach(async () => {
+    await db.sessionRequest.deleteMany();
+    await db.deviceLease.deleteMany();
+    await db.device.deleteMany();
+    await db.node.deleteMany();
+    server = http.createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    base = `ws://127.0.0.1:${port}`;
+    gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
+    gateway.attach(server);
+    const leases = new LeaseService(db);
+    relay = new StreamRelay({
+      db,
+      gateway,
+      leases,
+      apiKey: API_KEY,
+      idleCloseMs: 200,
+      openTimeoutMs: 1_500,
+      leaseCheckTtlMs: 300,
+    });
+    relay.attach(server);
+    sessions = new LeasedSessionService({ leases, queue: new SessionQueue(db), gateway });
+    node = new FakeNode(`${base}/ws/nodes`);
+    await node.connect({ name: 'mac-1', enrollmentToken: 'enroll' });
+    const stored = once(gateway, 'inventory');
+    node.inventory([{ udid: 'pixel', os_version: '17' }]);
+    await stored;
+  });
+
+  afterEach(async () => {
+    for (const v of viewers.splice(0)) v.socket.terminate();
+    await node.crash();
+    await relay.close();
+    await gateway.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('refuses viewers without the API key, for unknown devices and offline Nodes', async () => {
+    expect(await viewer('apiKey=wrong').opened.catch((e) => e.message)).to.equal('401');
+    const unknown = new Viewer(`${base}/xenon/api/v1/devices/nope/screen?apiKey=${API_KEY}`);
+    viewers.push(unknown);
+    expect(await unknown.opened.catch((e) => e.message)).to.equal('404');
+    const down = once(gateway, 'node:down');
+    await node.crash();
+    await down;
+    expect(await viewer(`apiKey=${API_KEY}`).opened.catch((e) => e.message)).to.equal('409');
+  });
+
+  it('streams frames to a viewer, and gives a late viewer the cached frames first', async () => {
+    const first = viewer(`apiKey=${API_KEY}`);
+    await first.opened;
+    const media = await stream();
+    expect(media.udid).to.equal('pixel');
+    await first.until(() => first.messages.some((m) => m.type === 'meta'));
+    expect(first.messages.find((m) => m.type === 'meta')).to.deep.equal({
+      type: 'meta',
+      width: 576,
+      height: 1280,
+    });
+
+    media.frame(CONFIG, 0, [0, 0, 0, 1, 0x67]);
+    media.frame(KEY, 1, [0, 0, 0, 1, 0x65]);
+    media.frame(0, 2, [0, 0, 0, 1, 0x41]);
+    await first.until(() => first.frames.length === 3);
+    expect(first.frames.map((f) => f[0])).to.deep.equal([CONFIG, KEY, 0]);
+
+    const late = viewer(`apiKey=${API_KEY}`);
+    await late.until(() => late.frames.length === 3);
+    expect(late.messages.find((m) => m.type === 'meta')).to.include({ width: 576 });
+    expect(late.frames.map((f) => f.readBigUInt64BE(1))).to.deep.equal([0n, 1n, 2n]);
+
+    // A new keyframe drops everything before it from the cache, keeping the codec config.
+    media.frame(KEY, 3, [0, 0, 0, 1, 0x65]);
+    await late.until(() => late.frames.length === 4);
+    const third = viewer(`apiKey=${API_KEY}`);
+    await third.until(() => third.frames.length === 2);
+    expect(third.frames.map((f) => f[0])).to.deep.equal([CONFIG, KEY]);
+    expect(node.streams.size).to.equal(1);
+    expect(relay.openStreams()).to.deep.equal([{ udid: 'pixel', viewers: 3, streaming: true }]);
+  });
+
+  it('ignores input from a read-only viewer', async () => {
+    const watcher = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await watcher.until(() => watcher.messages.some((m) => m.type === 'meta'));
+    watcher.touch(0, 10, 10);
+    await watcher.until(() => watcher.messages.some((m) => m.type === 'error'));
+    expect(watcher.messages.find((m) => m.type === 'error').message).to.match(/Read-only/);
+    await sleep(100);
+    expect(media.inputs).to.have.length(0);
+  });
+
+  it('forwards input from the lease holder with its fencing token, and stops when it ends', async () => {
+    const lease = await sessions.create({ platformName: 'Android', 'appium:udid': 'pixel' });
+    expect(lease.status).to.equal('ALLOCATED');
+    const token = (lease as any).fencingToken;
+
+    const controller = viewer(`apiKey=${API_KEY}&session=${lease.sessionId}`);
+    const media = await stream();
+    await controller.until(() => controller.messages.some((m) => m.type === 'meta'));
+    controller.touch(0, 100, 200);
+    controller.touch(2, 110, 260);
+    controller.touch(1, 110, 260);
+    controller.socket.send(JSON.stringify({ t: 'key', code: 3 }));
+    controller.socket.send(JSON.stringify({ t: 'shell', cmd: 'rm -rf /' }));
+    for (let i = 0; i < 100 && media.inputs.length < 4; i++) await sleep(20);
+    expect(media.inputs.map((i) => i.fencing_token)).to.deep.equal([token, token, token, token]);
+    expect(media.inputs.map((i) => i.event)).to.deep.equal([
+      { kind: 'touch', action: 'down', x: 100, y: 200 },
+      { kind: 'touch', action: 'move', x: 110, y: 260 },
+      { kind: 'touch', action: 'up', x: 110, y: 260 },
+      { kind: 'key', keycode: 3 },
+    ]);
+
+    // Someone else's session cannot be used to control this device.
+    const other = viewer(`apiKey=${API_KEY}&session=not-a-real-session`);
+    await other.until(() => other.messages.some((m) => m.type === 'meta'));
+    other.touch(0, 1, 1);
+    await other.until(() => other.messages.some((m) => m.type === 'error'));
+
+    await sessions.end(lease.sessionId);
+    await sleep(400); // past the relay's lease re-check interval
+    controller.touch(0, 5, 5);
+    await controller.until(() => controller.messages.some((m) => m.type === 'error'));
+    expect(media.inputs).to.have.length(4);
+  });
+
+  it('closes the stream on the Node after the last viewer leaves', async () => {
+    const only = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await only.until(() => only.messages.some((m) => m.type === 'meta'));
+    const closed = new Promise((resolve) => media.socket.once('close', resolve));
+    only.socket.close();
+    await closed;
+    expect(node.streams.size).to.equal(0);
+    expect(relay.openStreams()).to.deep.equal([]);
+  });
+
+  it('tells viewers when the device stream stops, or never starts', async () => {
+    const watcher = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await watcher.until(() => watcher.messages.some((m) => m.type === 'meta'));
+    media.socket.close();
+    await watcher.closed;
+    expect(watcher.messages.at(-1)).to.deep.equal({
+      type: 'ended',
+      reason: 'device stream stopped',
+    });
+
+    node.streamBehaviour = 'fail';
+    const failing = viewer(`apiKey=${API_KEY}`);
+    await failing.closed;
+    expect(failing.messages.find((m) => m.type === 'error').message).to.match(
+      /simulated scrcpy failure/,
+    );
+
+    node.streamBehaviour = 'never-connect';
+    const silent = viewer(`apiKey=${API_KEY}`);
+    await silent.closed;
+    expect(silent.messages.find((m) => m.type === 'error').message).to.match(
+      /did not start the stream/,
+    );
+  });
+
+  it('refuses media channels with a wrong credential or for a stream it did not ask for', async () => {
+    const watcher = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    const attempt = (headers: Record<string, string>, id = media.streamId) =>
+      new Promise<number>((resolve) => {
+        const ws = new WebSocket(`${base}/ws/nodes/media/${id}`, { headers });
+        ws.once('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+        ws.once('open', () => resolve(101));
+      });
+    expect(
+      await attempt({ 'x-xenon-node-id': node.nodeId!, 'x-xenon-node-credential': 'guess' }),
+    ).to.equal(401);
+    expect(await attempt({})).to.equal(401);
+    const good = { 'x-xenon-node-id': node.nodeId!, 'x-xenon-node-credential': node.credential! };
+    expect(await attempt(good, 'made-up-stream')).to.equal(404);
+    expect(await attempt(good)).to.equal(409);
+    await watcher.until(() => watcher.messages.some((m) => m.type === 'meta'));
+  });
+
+  it('only translates known input messages', () => {
+    expect(toInputEvent({ t: 'touch', a: 0, x: 1, y: 2 })).to.deep.equal({
+      kind: 'touch',
+      action: 'down',
+      x: 1,
+      y: 2,
+    });
+    expect(toInputEvent({ t: 'touch', a: 9, x: 1, y: 2 })).to.equal(null);
+    expect(toInputEvent({ t: 'touch', a: 0, x: 'a', y: 2 })).to.equal(null);
+    expect(toInputEvent({ t: 'text', s: 'x'.repeat(500) })).to.deep.equal({
+      kind: 'text',
+      text: 'x'.repeat(300),
+    });
+    expect(toInputEvent({ t: 'key', code: -1 })).to.equal(null);
+    expect(toInputEvent({ t: 'exec' })).to.equal(null);
+  });
+});

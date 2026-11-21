@@ -81,10 +81,11 @@ interface PendingCommand {
   deadlineTimer: NodeJS.Timeout;
 }
 
-const hashCredential = (credential: string): string =>
+/** How a Node credential is stored. Shared with the media channel, which authenticates Nodes too. */
+export const hashCredential = (credential: string): string =>
   createHash('sha256').update(credential).digest('hex');
 
-function safeEqual(a: string, b: string): boolean {
+export function safeEqual(a: string, b: string): boolean {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);

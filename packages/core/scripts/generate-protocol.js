@@ -16,10 +16,36 @@ async function main() {
     additionalProperties: true,
     style: { singleQuote: true, printWidth: 100, trailingComma: 'all' },
   });
+  // MediaMeta and MediaInput describe the media channel, outside the message union, so the
+  // compiler does not reach them from the root. Compile each on its own; shared types such as
+  // FencingToken are already declared above.
+  let media = '';
+  for (const name of ['MediaMeta', 'MediaInput']) {
+    media +=
+      '\n' +
+      (await compile({ ...schema.definitions[name], definitions: schema.definitions }, name, {
+        bannerComment: '',
+        additionalProperties: true,
+        style: { singleQuote: true, printWidth: 100, trailingComma: 'all' },
+      }));
+  }
+  // Drop declarations the main pass already emitted, with their doc comments. Shared types are
+  // one-line aliases (FencingToken); a shared interface would need handling here.
+  const declared = new Set(
+    [...types.matchAll(/^export (?:type|interface) (\w+)/gm)].map((m) => m[1]),
+  );
+  media = media.replace(
+    /(\/\*\*(?:(?!\*\/)[\s\S])*\*\/\n)?export type (\w+) = [^\n]*;\n/g,
+    (whole, _comment, name) => (declared.has(name) ? '' : whole),
+  );
+  for (const [, name] of media.matchAll(/^export interface (\w+)/gm)) {
+    if (declared.has(name)) throw new Error(`${name} is declared twice; extend the de-duplication`);
+  }
   const output =
     '// GENERATED from proto/node-v1/protocol.schema.json by scripts/generate-protocol.js.\n' +
     '// Do not edit. Run `pnpm --filter @xenon/core proto:gen` after changing the schema.\n\n' +
     types +
+    media +
     '\nexport const NODE_PROTOCOL_V1_SCHEMA = ' +
     JSON.stringify(schema, null, 2) +
     ' as const;\n';

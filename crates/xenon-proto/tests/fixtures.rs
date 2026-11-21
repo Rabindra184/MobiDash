@@ -59,3 +59,43 @@ fn a_node_refuses_messages_only_a_node_may_send() {
     let text = r#"{"protocol_version":1,"seq":0,"type":"node.heartbeat","payload":{}}"#;
     assert!(parse_hub_message(text).is_err());
 }
+
+#[test]
+fn media_channel_messages_match_the_schema_shape() {
+    use xenon_proto::{encode_media_frame, InputEvent, MediaInput, MediaMeta, TouchAction};
+    let meta = serde_json::to_value(MediaMeta {
+        codec: "h264".into(),
+        width: 576,
+        height: 1280,
+    })
+    .unwrap();
+    assert_eq!(
+        meta,
+        serde_json::json!({"type": "stream.meta", "codec": "h264", "width": 576, "height": 1280})
+    );
+
+    let touch: MediaInput = serde_json::from_str(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"touch","action":"move","x":10.5,"y":20}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        touch.event,
+        InputEvent::Touch {
+            action: TouchAction::Move,
+            x: 10.5,
+            y: 20.0
+        }
+    );
+    let key: MediaInput = serde_json::from_str(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"key","keycode":3}}"#,
+    )
+    .unwrap();
+    assert_eq!(key.event, InputEvent::Key { keycode: 3 });
+    assert!(serde_json::from_str::<MediaInput>(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"shell"}}"#
+    )
+    .is_err());
+
+    let frame = encode_media_frame(false, true, 0x0102, &[0, 0, 0, 1, 0x65]);
+    assert_eq!(frame, vec![0x02, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1, 0x65]);
+}

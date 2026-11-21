@@ -13,7 +13,9 @@ mod adb;
 mod config;
 mod hub;
 mod leases;
+mod scrcpy;
 mod state;
+mod stream;
 
 use anyhow::Result;
 use tokio::sync::watch;
@@ -40,11 +42,33 @@ async fn main() -> Result<()> {
     let (inventory_tx, inventory_rx) = watch::channel(Vec::new());
     tokio::spawn(adb::discover(config.adb.clone(), inventory_tx));
 
+    let agent = hub::Agent::new(config, state, inventory_rx);
+    let streams = agent.streams();
     tokio::select! {
-        result = hub::Agent::new(config, state, inventory_rx).run() => result,
-        _ = tokio::signal::ctrl_c() => {
+        result = agent.run() => result,
+        _ = shutdown_signal() => {
             info!("shutting down");
+            // Stop scrcpy sessions so their adb port forwards are removed, not left behind.
+            streams.close_all();
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             Ok(())
         }
+    }
+}
+
+/// Ctrl-C, or SIGTERM from a service manager or `kill`.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("installing the SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }

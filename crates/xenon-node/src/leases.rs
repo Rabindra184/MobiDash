@@ -50,7 +50,8 @@ impl LeaseBook {
             return Verdict::Replay(result.clone());
         }
         let token = command.fencing_token();
-        if token < self.newest.get(&command.device_udid).copied().unwrap_or(0) {
+        let fenced = command.command_type.is_fenced();
+        if fenced && token < self.newest.get(&command.device_udid).copied().unwrap_or(0) {
             return Verdict::Refuse("stale_fencing_token");
         }
         match DateTime::parse_from_rfc3339(&command.deadline) {
@@ -60,7 +61,11 @@ impl LeaseBook {
             Ok(_) => {}
             Err(_) => return Verdict::Refuse("invalid_deadline"),
         }
-        if !attached && command.command_type == CommandType::LeaseGrant {
+        let needs_device = matches!(
+            command.command_type,
+            CommandType::LeaseGrant | CommandType::StreamOpen
+        );
+        if !attached && needs_device {
             return Verdict::Refuse("unknown_device");
         }
         Verdict::Run
@@ -69,6 +74,9 @@ impl LeaseBook {
     /// Record an accepted command before it runs, so a stale command arriving meanwhile is
     /// already refused. Returns true when the newest token changed and should be persisted.
     pub fn apply(&mut self, command: &Command) -> bool {
+        if !command.command_type.is_fenced() {
+            return false;
+        }
         let token = command.fencing_token();
         let newest = self.newest.entry(command.device_udid.clone()).or_insert(0);
         let changed = token > *newest;
@@ -98,8 +106,15 @@ impl LeaseBook {
                     self.current.remove(&command.device_udid);
                 }
             }
+            CommandType::StreamOpen | CommandType::StreamClose => {}
         }
         changed
+    }
+
+    /// Input may drive the device only under the lease it is currently granted to.
+    pub fn allows_input(&self, udid: &str, token: u64) -> bool {
+        let newest = self.newest.get(udid).copied().unwrap_or(0);
+        token >= newest && self.current.get(udid).map(|l| l.fencing_token) == Some(token)
     }
 
     pub fn remember(&mut self, result: CommandResult) {
@@ -209,6 +224,22 @@ mod tests {
             book.check(&old, Utc::now(), true),
             Verdict::Refuse("stale_fencing_token")
         );
+    }
+
+    #[test]
+    fn stream_commands_are_not_fenced_and_do_not_move_the_token() {
+        let mut book = LeaseBook::default();
+        book.apply(&command("g1", CommandType::LeaseGrant, 10, LATER));
+        let open = command("s1", CommandType::StreamOpen, 0, LATER);
+        assert_eq!(book.check(&open, Utc::now(), true), Verdict::Run);
+        assert!(!book.apply(&open));
+        assert_eq!(book.newest.get("pixel"), Some(&10));
+        assert_eq!(
+            book.check(&open, Utc::now(), false),
+            Verdict::Refuse("unknown_device")
+        );
+        assert!(book.allows_input("pixel", 10));
+        assert!(!book.allows_input("pixel", 0));
     }
 
     #[test]

@@ -229,6 +229,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { SessionQueue } = await import('./session/SessionQueue');
       const { DeviceAdminService } = await import('./device/DeviceAdminService');
       const { SessionHistory } = await import('./session/SessionHistory');
+      const { StreamRelay } = await import('./stream/StreamRelay');
+      const { makeV1DeviceRouter } = await import('./routers/v1-device.router');
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
       const db = getDbClient();
       const leases = new LeaseService(db as any);
@@ -243,6 +245,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         gateway,
       });
       sessions.start(gateway);
+      const relay = new StreamRelay({
+        db,
+        gateway,
+        leases,
+        apiKey: config.apiKey ?? null,
+      });
+      relay.attach(server);
+      app.use(
+        '/xenon/api/v1/devices',
+        makeApiKeyMiddleware(config.apiKey ?? null),
+        makeV1DeviceRouter(db, gateway, relay),
+      );
       app.use(
         '/xenon/api/v1/sessions',
         makeApiKeyMiddleware(config.apiKey ?? null),
@@ -251,6 +265,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       server.on('close', () => {
         leases.stopSweep();
         sessions.stop();
+        void relay.close();
         void gateway.close();
       });
       log.info('Node protocol v1 gateway listening on /ws/nodes');

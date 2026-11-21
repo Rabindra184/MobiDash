@@ -553,3 +553,72 @@ export function useResource<T>(
 
   return { data, loading, error, refetch: load };
 }
+
+// ───────── Remote control (v1 path) ─────────
+export interface FarmDevice {
+  id: string;
+  udid: string;
+  name: string | null;
+  platform: string | null;
+  osVersion: string | null;
+  /** Device lifecycle state, e.g. AVAILABLE, LEASED, DISCONNECTED. */
+  state: string;
+  stateReason: string | null;
+  nodeName: string | null;
+  nodeOnline: boolean;
+  viewers: number;
+}
+
+export const fetchFarmDevices = (): Promise<FarmDevice[]> => apiFetch<FarmDevice[]>('/v1/devices');
+
+export type ControlOutcome =
+  | { ok: true; sessionId: string; expiresAt: string }
+  | { ok: false; reason: string };
+
+/** Lease one device for manual control. Gives up at once if it is in use. */
+export async function takeControl(udid: string): Promise<ControlOutcome> {
+  const outcome = await apiFetch<any>('/v1/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      capabilities: { 'appium:udid': udid, 'xenon:name': 'Manual control' },
+      ttlMs: 120_000,
+      queueTimeoutMs: 1_000,
+    }),
+  }).catch((err: ApiError) => ({ status: 'FAILED', reason: err.message }));
+  if (outcome.status === 'ALLOCATED') {
+    return { ok: true, sessionId: outcome.sessionId, expiresAt: outcome.expiresAt };
+  }
+  if (outcome.status === 'QUEUED') await releaseControl(outcome.sessionId);
+  return {
+    ok: false,
+    reason:
+      outcome.status === 'QUEUED' ? 'The device is in use' : (outcome.reason ?? outcome.status),
+  };
+}
+
+export const renewControl = (sessionId: string): Promise<unknown> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/renew`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ttlMs: 120_000 }),
+  });
+
+export async function releaseControl(sessionId: string): Promise<void> {
+  const key = getApiKey();
+  await fetch(`${API_BASE}/v1/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+    headers: key ? { 'X-Xenon-API-Key': key } : {},
+    keepalive: true, // also sent when the tab is closing
+  }).catch(() => undefined);
+}
+
+/** WebSocket URL of a device's live screen. `session` makes the viewer able to send input. */
+export function screenUrl(udid: string, session: string | null): string {
+  const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  const params = new URLSearchParams();
+  const key = getApiKey();
+  if (key) params.set('apiKey', key);
+  if (session) params.set('session', session);
+  return `${scheme}://${window.location.host}${API_BASE}/v1/devices/${encodeURIComponent(udid)}/screen?${params}`;
+}

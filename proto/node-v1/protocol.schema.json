@@ -4,14 +4,30 @@
   "title": "NodeProtocolV1Message",
   "description": "Every message exchanged between a Xenon Hub and a Node agent on /ws/nodes. Source of truth for the TypeScript and Rust types (docs/adr/0003-node-protocol-v1.md). Unknown properties must be ignored by receivers.",
   "oneOf": [
-    { "$ref": "#/definitions/NodeHello" },
-    { "$ref": "#/definitions/NodeInventory" },
-    { "$ref": "#/definitions/NodeHeartbeat" },
-    { "$ref": "#/definitions/CommandAck" },
-    { "$ref": "#/definitions/CommandResult" },
-    { "$ref": "#/definitions/HubWelcome" },
-    { "$ref": "#/definitions/HubError" },
-    { "$ref": "#/definitions/Command" }
+    {
+      "$ref": "#/definitions/NodeHello"
+    },
+    {
+      "$ref": "#/definitions/NodeInventory"
+    },
+    {
+      "$ref": "#/definitions/NodeHeartbeat"
+    },
+    {
+      "$ref": "#/definitions/CommandAck"
+    },
+    {
+      "$ref": "#/definitions/CommandResult"
+    },
+    {
+      "$ref": "#/definitions/HubWelcome"
+    },
+    {
+      "$ref": "#/definitions/HubError"
+    },
+    {
+      "$ref": "#/definitions/Command"
+    }
   ],
   "definitions": {
     "ProtocolVersion": {
@@ -36,12 +52,27 @@
       "type": "object",
       "required": ["udid", "platform", "os_version", "ready"],
       "properties": {
-        "udid": { "type": "string", "minLength": 1 },
-        "platform": { "type": "string", "enum": ["android", "ios"] },
-        "os_version": { "type": "string" },
-        "model": { "type": "string" },
-        "name": { "type": "string" },
-        "device_type": { "type": "string", "enum": ["real", "simulator", "emulator"] },
+        "udid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["android", "ios"]
+        },
+        "os_version": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "device_type": {
+          "type": "string",
+          "enum": ["real", "simulator", "emulator"]
+        },
         "ready": {
           "description": "False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).",
           "type": "boolean"
@@ -54,20 +85,41 @@
       "type": "object",
       "required": ["protocol_version", "seq", "type", "payload"],
       "properties": {
-        "protocol_version": { "$ref": "#/definitions/ProtocolVersion" },
-        "seq": { "$ref": "#/definitions/Seq" },
-        "type": { "type": "string", "const": "node.hello" },
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "node.hello"
+        },
         "payload": {
           "title": "NodeHelloPayload",
           "type": "object",
           "required": ["name", "agent_version", "host_platform"],
           "properties": {
-            "name": { "type": "string", "minLength": 1 },
-            "node_id": { "type": "string" },
-            "credential": { "type": "string" },
-            "enrollment_token": { "type": "string" },
-            "agent_version": { "type": "string" },
-            "host_platform": { "type": "string", "enum": ["macos", "linux", "windows"] }
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "node_id": {
+              "type": "string"
+            },
+            "credential": {
+              "type": "string"
+            },
+            "enrollment_token": {
+              "type": "string"
+            },
+            "agent_version": {
+              "type": "string"
+            },
+            "host_platform": {
+              "type": "string",
+              "enum": ["macos", "linux", "windows"]
+            }
           }
         }
       }
@@ -78,15 +130,27 @@
       "type": "object",
       "required": ["protocol_version", "seq", "type", "payload"],
       "properties": {
-        "protocol_version": { "$ref": "#/definitions/ProtocolVersion" },
-        "seq": { "$ref": "#/definitions/Seq" },
-        "type": { "type": "string", "const": "node.inventory" },
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "node.inventory"
+        },
         "payload": {
           "title": "NodeInventoryPayload",
           "type": "object",
           "required": ["devices"],
           "properties": {
-            "devices": { "type": "array", "items": { "$ref": "#/definitions/ReportedDevice" } }
+            "devices": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ReportedDevice"
+              }
+            }
           }
         }
       }
@@ -96,10 +160,20 @@
       "type": "object",
       "required": ["protocol_version", "seq", "type", "payload"],
       "properties": {
-        "protocol_version": { "$ref": "#/definitions/ProtocolVersion" },
-        "seq": { "$ref": "#/definitions/Seq" },
-        "type": { "type": "string", "const": "node.heartbeat" },
-        "payload": { "title": "NodeHeartbeatPayload", "type": "object" }
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "node.heartbeat"
+        },
+        "payload": {
+          "title": "NodeHeartbeatPayload",
+          "type": "object"
+        }
       }
     },
     "CommandAck": {
@@ -108,16 +182,28 @@
       "type": "object",
       "required": ["protocol_version", "seq", "type", "payload"],
       "properties": {
-        "protocol_version": { "$ref": "#/definitions/ProtocolVersion" },
-        "seq": { "$ref": "#/definitions/Seq" },
-        "type": { "type": "string", "const": "command.ack" },
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "command.ack"
+        },
         "payload": {
           "title": "CommandAckPayload",
           "type": "object",
           "required": ["command_id", "accepted"],
           "properties": {
-            "command_id": { "type": "string", "minLength": 1 },
-            "accepted": { "type": "boolean" },
+            "command_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "accepted": {
+              "type": "boolean"
+            },
             "reason": {
               "description": "Why the command was refused, e.g. stale_fencing_token, deadline_passed, unknown_device.",
               "type": "string"
@@ -132,26 +218,45 @@
       "type": "object",
       "required": ["protocol_version", "seq", "type", "payload"],
       "properties": {
-        "protocol_version": { "$ref": "#/definitions/ProtocolVersion" },
-        "seq": { "$ref": "#/definitions/Seq" },
-        "type": { "type": "string", "const": "command.result" },
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "command.result"
+        },
         "payload": {
           "title": "CommandResultPayload",
           "type": "object",
           "required": ["command_id", "status"],
           "properties": {
-            "command_id": { "type": "string", "minLength": 1 },
-            "status": { "type": "string", "enum": ["ok", "error"] },
+            "command_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": ["ok", "error"]
+            },
             "error": {
               "title": "CommandError",
               "type": "object",
               "required": ["code", "message"],
               "properties": {
-                "code": { "type": "string" },
-                "message": { "type": "string" }
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
               }
             },
-            "result": { "type": "object" }
+            "result": {
+              "type": "object"
+            }
           }
         }
       }
@@ -162,18 +267,35 @@
       "type": "object",
       "required": ["protocol_version", "seq", "type", "payload"],
       "properties": {
-        "protocol_version": { "$ref": "#/definitions/ProtocolVersion" },
-        "seq": { "$ref": "#/definitions/Seq" },
-        "type": { "type": "string", "const": "hub.welcome" },
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "hub.welcome"
+        },
         "payload": {
           "title": "HubWelcomePayload",
           "type": "object",
           "required": ["node_id", "heartbeat_interval_ms", "dead_after_ms"],
           "properties": {
-            "node_id": { "type": "string" },
-            "credential": { "type": "string" },
-            "heartbeat_interval_ms": { "type": "integer", "minimum": 1 },
-            "dead_after_ms": { "type": "integer", "minimum": 1 }
+            "node_id": {
+              "type": "string"
+            },
+            "credential": {
+              "type": "string"
+            },
+            "heartbeat_interval_ms": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "dead_after_ms": {
+              "type": "integer",
+              "minimum": 1
+            }
           }
         }
       }
@@ -184,9 +306,16 @@
       "type": "object",
       "required": ["protocol_version", "seq", "type", "payload"],
       "properties": {
-        "protocol_version": { "$ref": "#/definitions/ProtocolVersion" },
-        "seq": { "$ref": "#/definitions/Seq" },
-        "type": { "type": "string", "const": "hub.error" },
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "hub.error"
+        },
         "payload": {
           "title": "HubErrorPayload",
           "type": "object",
@@ -196,20 +325,29 @@
               "type": "string",
               "enum": ["unauthorized", "unsupported_version", "invalid_message", "hello_required"]
             },
-            "message": { "type": "string" }
+            "message": {
+              "type": "string"
+            }
           }
         }
       }
     },
     "Command": {
       "title": "Command",
-      "description": "An instruction from the Hub about one device. The Node must reject it when the fencing token is older than the newest one it has seen for that device, or when the deadline has passed.",
+      "description": "An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token \"0\"; input sent over a stream is fenced instead (see MediaInput). Every command is refused once its deadline has passed.",
       "type": "object",
       "required": ["protocol_version", "seq", "type", "payload"],
       "properties": {
-        "protocol_version": { "$ref": "#/definitions/ProtocolVersion" },
-        "seq": { "$ref": "#/definitions/Seq" },
-        "type": { "type": "string", "const": "command" },
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "command"
+        },
         "payload": {
           "title": "CommandPayload",
           "type": "object",
@@ -227,15 +365,121 @@
               "type": "string",
               "minLength": 1
             },
-            "command_type": { "type": "string", "enum": ["lease.grant", "lease.end"] },
-            "device_udid": { "type": "string", "minLength": 1 },
-            "fencing_token": { "$ref": "#/definitions/FencingToken" },
+            "command_type": {
+              "type": "string",
+              "enum": ["lease.grant", "lease.end", "stream.open", "stream.close"]
+            },
+            "device_udid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "fencing_token": {
+              "$ref": "#/definitions/FencingToken"
+            },
             "deadline": {
               "description": "RFC 3339 UTC time after which the Node must not start the command.",
               "type": "string"
             },
-            "params": { "type": "object" }
+            "params": {
+              "type": "object",
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id."
+            }
           }
+        }
+      }
+    },
+    "MediaMeta": {
+      "title": "MediaMeta",
+      "description": "Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit. Not part of the /ws/nodes message union.",
+      "type": "object",
+      "required": ["type", "codec", "width", "height"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "stream.meta"
+        },
+        "codec": {
+          "type": "string",
+          "const": "h264"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "MediaInput": {
+      "title": "MediaInput",
+      "description": "Media channel, Hub to Node: one input event as a text frame. The Node applies it only when fencing_token is the token of the lease the device is currently under. Coordinates are in stream pixels.",
+      "type": "object",
+      "required": ["type", "fencing_token", "event"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "input"
+        },
+        "fencing_token": {
+          "$ref": "#/definitions/FencingToken"
+        },
+        "event": {
+          "title": "InputEvent",
+          "oneOf": [
+            {
+              "title": "TouchEvent",
+              "type": "object",
+              "required": ["kind", "action", "x", "y"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "touch"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": ["down", "move", "up"]
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              }
+            },
+            {
+              "title": "KeyEvent",
+              "type": "object",
+              "required": ["kind", "keycode"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "key"
+                },
+                "keycode": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            {
+              "title": "TextEvent",
+              "type": "object",
+              "required": ["kind", "text"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "text"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 300
+                }
+              }
+            }
+          ]
         }
       }
     }

@@ -22,6 +22,14 @@ export * from './v1.generated';
 
 export const NODE_PROTOCOL_VERSION = 1;
 export const NODE_WS_PATH = '/ws/nodes';
+/** Media channel a Node opens per stream; see MediaMeta in the schema. */
+export const NODE_MEDIA_WS_PREFIX = '/ws/nodes/media/';
+
+/** Flags byte at the start of every binary media frame. */
+export const MEDIA_FLAG_CONFIG = 0x01;
+export const MEDIA_FLAG_KEYFRAME = 0x02;
+/** flags (1) + presentation time (8). */
+export const MEDIA_HEADER_BYTES = 9;
 
 export type NodeToHubMessage =
   | NodeHello

@@ -5,6 +5,7 @@ use crate::adb;
 use crate::config::Config;
 use crate::leases::{LeaseBook, Verdict};
 use crate::state::State;
+use crate::stream::Streams;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
@@ -32,6 +33,7 @@ pub struct Agent {
     state: State,
     inventory: watch::Receiver<Vec<ReportedDevice>>,
     book: Arc<Mutex<LeaseBook>>,
+    streams: Arc<Streams>,
 }
 
 /// Why a connection ended, and whether retrying can help.
@@ -47,20 +49,34 @@ impl Agent {
         state: State,
         inventory: watch::Receiver<Vec<ReportedDevice>>,
     ) -> Self {
-        let book = LeaseBook::new(state.newest_tokens.clone());
+        let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
+        let streams = Arc::new(Streams::new(
+            config.adb.clone(),
+            &config.hub_url,
+            book.clone(),
+        ));
         Agent {
             config,
             state,
             inventory,
-            book: Arc::new(Mutex::new(book)),
+            book,
+            streams,
         }
+    }
+
+    /// Handle for stopping streams from outside the connection loop, e.g. on shutdown.
+    pub fn streams(&self) -> Arc<Streams> {
+        self.streams.clone()
     }
 
     pub async fn run(mut self) -> Result<()> {
         let mut backoff = MIN_BACKOFF;
         loop {
             let started = Instant::now();
-            match self.session().await {
+            let ended = self.session().await;
+            // The Hub forgets streams with the connection; do not leave scrcpy running.
+            self.streams.close_all();
+            match ended {
                 Ended::Fatal(e) => return Err(e),
                 Ended::Retry(e) => warn!(error = %e, "disconnected from Hub"),
             }
@@ -146,6 +162,14 @@ impl Agent {
             Ok(Ok(Ok(welcome))) => welcome,
         };
 
+        // The media channel authenticates with whichever credential is now current.
+        if let Some(credential) = welcome
+            .credential
+            .as_ref()
+            .or(self.state.credential.as_ref())
+        {
+            self.streams.set_identity(&welcome.node_id, credential);
+        }
         if let Some(credential) = welcome.credential.clone() {
             self.state.node_id = Some(welcome.node_id.clone());
             self.state.credential = Some(credential);
@@ -271,8 +295,15 @@ impl Agent {
                 let adb_path = self.config.adb.clone();
                 let book = self.book.clone();
                 let results = results.clone();
+                let streams = self.streams.clone();
                 tokio::spawn(async move {
-                    let result = execute(&adb_path, &command).await;
+                    let result = match command.command_type {
+                        CommandType::StreamOpen => streams.open(&command).await,
+                        CommandType::StreamClose => streams.close(&command),
+                        CommandType::LeaseGrant | CommandType::LeaseEnd => {
+                            execute(&adb_path, &command).await
+                        }
+                    };
                     book.lock().unwrap().remember(result.clone());
                     let _ = results.send(result).await;
                 });
@@ -311,6 +342,11 @@ async fn execute(adb_path: &str, command: &Command) -> CommandResult {
             );
             CommandResult::ok(id, Map::new())
         }
+        CommandType::StreamOpen | CommandType::StreamClose => CommandResult::error(
+            id,
+            "internal_error",
+            "stream commands are handled by Streams",
+        ),
     }
 }
 

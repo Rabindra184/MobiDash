@@ -12,6 +12,7 @@ import {
 } from './screens/Other';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
+import { RemoteControlScreen } from './screens/RemoteControl';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import type { Session, Density, Theme, FleetState } from './types';
@@ -21,6 +22,7 @@ type RouteKey =
   | 'sessions'
   | 'builds'
   | 'devices'
+  | 'remote'
   | 'nodes'
   | 'reservations'
   | 'apps'
@@ -48,6 +50,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   sessions: ['Xenon', 'Sessions'],
   builds: ['Xenon', 'Builds'],
   devices: ['Xenon', 'Devices'],
+  remote: ['Xenon', 'Remote control'],
   nodes: ['Xenon', 'Nodes'],
   reservations: ['Xenon', 'Reservations'],
   apps: ['Xenon', 'Apps'],
@@ -120,6 +123,7 @@ export function App() {
         sessions: <SessionsScreen onOpenSession={setSelectedSession} />,
         builds: <BuildsScreen />,
         devices: <DevicesScreen />,
+        remote: <RemoteControlScreen />,
         nodes: <NodesScreen />,
         webhooks: <WebhooksScreen />,
         reservations: <ReservationsScreen />,

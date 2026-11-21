@@ -163,6 +163,17 @@ pub enum CommandType {
     LeaseGrant,
     #[serde(rename = "lease.end")]
     LeaseEnd,
+    #[serde(rename = "stream.open")]
+    StreamOpen,
+    #[serde(rename = "stream.close")]
+    StreamClose,
+}
+
+impl CommandType {
+    /// Stream commands are not ownership: they carry fencing token 0 and are not fenced.
+    pub fn is_fenced(self) -> bool {
+        matches!(self, CommandType::LeaseGrant | CommandType::LeaseEnd)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,6 +194,62 @@ impl Command {
         // Validated in `parse`, so this cannot fail for a parsed message.
         self.fencing_token.parse().unwrap_or(0)
     }
+}
+
+/// Media channel path a Node opens per stream; append the stream id.
+pub const NODE_MEDIA_WS_PREFIX: &str = "/ws/nodes/media/";
+/// Bits of the flags byte that starts every binary media frame.
+pub const MEDIA_FLAG_CONFIG: u8 = 0x01;
+pub const MEDIA_FLAG_KEYFRAME: u8 = 0x02;
+
+/// First text frame on a media channel, Node to Hub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "stream.meta")]
+pub struct MediaMeta {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One input event, Hub to Node over a media channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "input")]
+pub struct MediaInput {
+    /// Must be the token of the lease the device is currently under.
+    pub fencing_token: String,
+    pub event: InputEvent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TouchAction {
+    Down,
+    Move,
+    Up,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum InputEvent {
+    Touch { action: TouchAction, x: f64, y: f64 },
+    Key { keycode: u32 },
+    Text { text: String },
+}
+
+/// Build one binary media frame: flags, big-endian presentation time, then the access unit.
+pub fn encode_media_frame(config: bool, keyframe: bool, pts_us: u64, data: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(9 + data.len());
+    let mut flags = 0u8;
+    if config {
+        flags |= MEDIA_FLAG_CONFIG;
+    }
+    if keyframe {
+        flags |= MEDIA_FLAG_KEYFRAME;
+    }
+    frame.push(flags);
+    frame.extend_from_slice(&pts_us.to_be_bytes());
+    frame.extend_from_slice(data);
+    frame
 }
 
 /// Every message body, by its `type`.
