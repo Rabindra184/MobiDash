@@ -31,6 +31,9 @@ export interface SessionRequest {
   leaseId: string | null;
   queuedAt: Date;
   deadlineAt: Date;
+  /** Who asked (created_by_type / created_by_id), when recorded. */
+  createdByType: string | null;
+  createdById: string | null;
 }
 
 export interface EnqueueRequest {
@@ -52,7 +55,8 @@ interface QueueDb {
 
 const COLUMNS = `id, organization_id AS "organizationId", state, capabilities, priority,
   lease_ttl_ms AS "leaseTtlMs", attempts, failure_reason AS "failureReason", lease_id AS "leaseId",
-  queued_at AS "queuedAt", deadline_at AS "deadlineAt"`;
+  queued_at AS "queuedAt", deadline_at AS "deadlineAt",
+  created_by_type AS "createdByType", created_by_id AS "createdById"`;
 
 export class SessionQueue {
   constructor(private readonly db: QueueDb) {}

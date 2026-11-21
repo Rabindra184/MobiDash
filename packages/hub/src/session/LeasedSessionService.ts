@@ -3,6 +3,7 @@ import { EventEmitter } from 'events';
 import { createLogger } from '@xenon/core';
 import type { AcquireResult, LeaseService } from '../lease/LeaseService';
 import { LeaseNotHeldError } from '../lease/LeaseService';
+import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import type { DeviceAdminService } from '../device/DeviceAdminService';
@@ -116,6 +117,11 @@ export class LeasedSessionService {
   ): Promise<SessionOutcome> {
     const sessionId = randomUUID();
     const orgId = principal.orgId;
+    // A reservation is the caller's own: naming someone else's is refused before anything is queued.
+    const named = asString(capabilities['xenon:reservedBy']);
+    if (named !== undefined && named !== principal.actor.id) {
+      throw new ReservationOwnerError('reservation belongs to another user');
+    }
     await this.queue.enqueue({
       id: sessionId,
       organizationId: orgId,
@@ -287,8 +293,8 @@ export class LeasedSessionService {
       versionPrefix: asString(capabilities['appium:platformVersion']),
       udid: asString(capabilities['appium:udid']),
       tags: Array.isArray(tags) ? tags.map(String) : undefined,
-      // Lets the holder of a reservation use the device set aside for them.
-      reservedBy: asString(capabilities['xenon:reservedBy']),
+      // The caller's own reservations are used automatically; create() has refused anyone else's.
+      reservedBy: request.createdById ?? undefined,
     });
     if (!acquired) {
       await this.queue.unclaim(request.id);

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requirePermission } from '../auth/middleware';
+import { ReservationOwnerError } from '../reservation/ReservationManager';
 import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
 
 const MAX_WAIT_MS = 120_000;
@@ -45,6 +46,7 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
       });
       res.status(HTTP_STATUS[outcome.status]).json(outcome);
     } catch (err: any) {
+      if (err instanceof ReservationOwnerError) return res.status(403).json({ error: err.message });
       res.status(500).json({ error: err.message });
     }
   });

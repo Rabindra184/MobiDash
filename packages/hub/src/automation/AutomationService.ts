@@ -7,6 +7,7 @@ import { safeEqual } from '../auth/secrets';
 import { hashCredential } from '../node-gateway/NodeGateway';
 import type { AllocatedSession, LeasedSessionService } from '../session/LeasedSessionService';
 import type { Principal } from '../auth/principal';
+import { ReservationOwnerError } from '../reservation/ReservationManager';
 
 const log = createLogger('AutomationService');
 
@@ -156,11 +157,19 @@ export class AutomationService {
     const orgId = principal.orgId;
     const requested = mergeCapabilities(body);
     const queueTimeoutMs = Number(requested['xenon:queueTimeoutMs']) || this.queueTimeoutMs;
-    const outcome = await this.sessions.create(principal, requested, {
-      ttlMs: this.leaseTtlMs,
-      queueTimeoutMs,
-      waitMs: queueTimeoutMs,
-    });
+    let outcome;
+    try {
+      outcome = await this.sessions.create(principal, requested, {
+        ttlMs: this.leaseTtlMs,
+        queueTimeoutMs,
+        waitMs: queueTimeoutMs,
+      });
+    } catch (err) {
+      if (err instanceof ReservationOwnerError) {
+        return webdriverError(403, 'session not created', err.message);
+      }
+      throw err;
+    }
     if (outcome.status !== 'ALLOCATED') {
       const why =
         outcome.status === 'QUEUED'

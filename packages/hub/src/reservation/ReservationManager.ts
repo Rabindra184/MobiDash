@@ -106,15 +106,26 @@ export class ReservationManager {
   }
 
   /**
-   * End the reservation on a device of `orgId`. `actor` is who asks; it is not yet checked
-   * against the owner (who may release is decided by the caller's permissions, Task 11).
+   * End the reservation on a device of `orgId`. `actor` is who asks: releasing a reservation held
+   * by anyone else throws ReservationOwnerError unless `mayReleaseOthers` (the caller's
+   * `devices:maintain` permission) is set.
    */
-  async release(orgId: string, udid: string, _actor: string): Promise<void> {
+  async release(
+    orgId: string,
+    udid: string,
+    actor: string,
+    mayReleaseOthers = false,
+  ): Promise<void> {
     const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
     if (!existing) {
       const device = await this.findInOrg(orgId, udid);
       if (!device) throw new Error(`Device not found: ${udid}`);
       throw new Error(`Device ${udid} is not reserved`);
+    }
+    if (existing.lease.ownerId !== actor && !mayReleaseOthers) {
+      throw new ReservationOwnerError(
+        `Device ${udid} is reserved by another user; releasing it needs permission devices:maintain`,
+      );
     }
     await this.leases.release(
       existing.lease.id,
@@ -154,6 +165,9 @@ export class ReservationManager {
     return ms;
   }
 }
+
+/** The reservation belongs to someone else than the caller. */
+export class ReservationOwnerError extends Error {}
 
 function alreadyReserved(udid: string, held: AcquireResult): Error {
   return new Error(

@@ -9,7 +9,9 @@ import { DeviceState } from '@xenon/core';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { DeviceRegistry } from '../../src/node-gateway/DeviceRegistry';
 import { ReservationManager } from '../../src/reservation/ReservationManager';
+import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { createReservationRouter } from '../../src/routers/reservation.router';
+import { makeV1SessionRouter } from '../../src/routers/v1-session.router';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import type { AllocatedSession } from '../../src/session/LeasedSessionService';
 import { SessionQueue } from '../../src/session/SessionQueue';
@@ -20,6 +22,7 @@ import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 const ORG = DEFAULT_ORG_ID;
 /** Who creates the sessions in this suite. */
 const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
+const ALICE = { orgId: ORG, actor: { type: 'user' as const, id: 'alice' } };
 
 const ANDROID = { platformName: 'Android' };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -91,9 +94,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
 
     expect((await sessions.create(ME, ANDROID)).status).to.equal('QUEUED');
+    // Naming someone else's reservation is refused outright (see the REST tests below).
     expect(
-      (await sessions.create(ME, { ...ANDROID, 'xenon:reservedBy': 'mallory' })).status,
-    ).to.equal('QUEUED');
+      await failure(sessions.create(ME, { ...ANDROID, 'xenon:reservedBy': 'alice' })),
+    ).to.equal('reservation belongs to another user');
     expect(await reservations.listReservations(ORG)).to.have.length(1);
   });
 
@@ -104,18 +108,18 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const mine = { ...ANDROID, 'xenon:reservedBy': 'alice' };
 
     // Their reserved device is preferred over a free one.
-    const first = (await sessions.create(ME, mine)) as AllocatedSession;
+    const first = (await sessions.create(ALICE, mine)) as AllocatedSession;
     expect(first.device.udid).to.equal('a');
     expect(await stateOf('a')).to.equal(DeviceState.LEASED);
 
     await sessions.end(first.sessionId, ORG);
     expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
 
-    const second = (await sessions.create(ME, mine)) as AllocatedSession;
+    const second = (await sessions.create(ALICE, mine)) as AllocatedSession;
     expect(second.device.udid).to.equal('a');
     expect(BigInt(second.fencingToken) > BigInt(first.fencingToken)).to.equal(true);
     // A third request of theirs falls through to the general pool.
-    expect(((await sessions.create(ME, mine)) as AllocatedSession).device.udid).to.equal('free');
+    expect(((await sessions.create(ALICE, mine)) as AllocatedSession).device.udid).to.equal('free');
   });
 
   it('releasing a reservation returns the device to everyone and serves the queue', async () => {
@@ -141,7 +145,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   it('a reservation that runs out mid-session does not interrupt the session', async () => {
     const id = await addDevice('a');
     await reservations.reserve(ORG, 'a', 'alice', 200);
-    const session = (await sessions.create(ME, {
+    const session = (await sessions.create(ALICE, {
       ...ANDROID,
       'xenon:reservedBy': 'alice',
     })) as AllocatedSession;
@@ -240,67 +244,151 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect((await sessions.create(ME, ANDROID)).status).to.equal('QUEUED');
   });
 
-  it('keeps the REST contract of /xenon/api/reservation', async () => {
-    await addDevice('a');
-    const app = express();
-    app.use(express.json());
-    // The Hub's auth middleware sets the caller; here it is always the default organisation.
-    app.use((req, _res, next) => {
-      req.principal = {
+  describe('over REST, bound to the caller', () => {
+    let keys: ApiKeyService;
+    let app: express.Express;
+    const as = {} as Record<'alice' | 'alice2' | 'bob' | 'admin', Record<string, string>>;
+
+    async function user(name: string, role: string): Promise<string> {
+      const row = await db.user.create({
+        data: { email: `${name}@example.test`, name, status: 'active' },
+      });
+      await db.membership.create({ data: { userId: row.id, organizationId: ORG, role } });
+      return row.id;
+    }
+    async function keyFor(userId: string): Promise<Record<string, string>> {
+      const { key } = await keys.create({
         orgId: ORG,
-        actor: { type: 'user', id: 'tester' },
-        role: 'org_admin',
-        platformAdmin: false,
+        owner: { type: 'user', id: userId },
+        name: 'k',
         scopes: 'all',
-        via: 'key',
-      };
-      next();
+      });
+      return { 'X-Xenon-API-Key': key };
+    }
+    const reserve = (who: Record<string, string>, udid: string, body: object = {}) =>
+      request(app)
+        .post(`/xenon/api/reservation/${udid}/reserve`)
+        .set(who)
+        .send({ duration: '1h', ...body });
+    const release = (who: Record<string, string>, udid: string) =>
+      request(app).post(`/xenon/api/reservation/${udid}/release`).set(who).send({});
+    const open = (who: Record<string, string>, capabilities: object) =>
+      request(app)
+        .post('/xenon/api/v1/sessions')
+        .set(who)
+        .send({ capabilities: { ...ANDROID, ...capabilities } });
+
+    beforeEach(async () => {
+      await db.apiKey.deleteMany();
+      await db.membership.deleteMany();
+      await db.user.deleteMany();
+      keys = new ApiKeyService(db);
+      const aliceId = await user('alice', 'engineer');
+      as.alice = await keyFor(aliceId);
+      as.alice2 = await keyFor(aliceId);
+      as.bob = await keyFor(await user('bob', 'engineer'));
+      as.admin = await keyFor(await user('admin', 'org_admin'));
+      app = express();
+      app.use(express.json());
+      app.use(async (req, res, next) => {
+        const principal = await keys.verify(String(req.header('X-Xenon-API-Key')));
+        if (!principal) return void res.status(401).end();
+        req.principal = principal;
+        next();
+      });
+      app.use('/xenon/api/reservation', createReservationRouter(reservations));
+      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
+      await addDevice('a');
     });
-    app.use('/xenon/api/reservation', createReservationRouter(reservations));
 
-    await request(app)
-      .post('/xenon/api/reservation/a/reserve')
-      .send({ reservedBy: 'alice' })
-      .expect(400);
-    await request(app)
-      .post('/xenon/api/reservation/a/reserve')
-      .send({ reservedBy: 'alice', duration: '3 days' })
-      .expect(400);
-    const reserved = await request(app)
-      .post('/xenon/api/reservation/a/reserve')
-      .send({ reservedBy: 'alice', duration: '1h', reason: 'demo' })
-      .expect(200);
-    expect(reserved.body.reservation).to.include({
-      udid: 'a',
-      reservedBy: 'alice',
-      reservationReason: 'demo',
+    it('owns the reservation as the caller, ignoring a reservedBy in the body', async () => {
+      const aliceId = (await db.user.findFirst({ where: { name: 'alice' } })).id;
+      const res = await reserve(as.alice, 'a', { reservedBy: 'mallory', reason: 'demo' }).expect(
+        200,
+      );
+      expect(res.body.reservation.reservedBy).to.equal(aliceId);
+      const [lease] = await db.deviceLease.findMany({ where: { state: 'ACTIVE' } });
+      expect(lease.ownerId).to.equal(aliceId);
     });
-    expect(Date.parse(reserved.body.reservation.expiresAt)).to.equal(
-      reserved.body.reservation.reservedUntil,
-    );
 
-    await request(app)
-      .post('/xenon/api/reservation/a/reserve')
-      .send({ reservedBy: 'bob', duration: '1h' })
-      .expect(409);
-    await request(app)
-      .post('/xenon/api/reservation/zzz/reserve')
-      .send({ reservedBy: 'bob', duration: '1h' })
-      .expect(404);
-
-    const list = await request(app).get('/xenon/api/reservation').expect(200);
-    expect(list.body.reservations).to.have.length(1);
-    expect(list.body.reservations[0]).to.include({
-      udid: 'a',
-      host: 'mac-1',
-      platform: 'android',
-      reservedBy: 'alice',
+    it('still needs a duration', async () => {
+      await request(app)
+        .post('/xenon/api/reservation/a/reserve')
+        .set(as.alice)
+        .send({ reservedBy: 'alice' })
+        .expect(400);
+      await reserve(as.alice, 'a', { duration: '3 days' }).expect(400);
     });
-    // Expiry is set on the database clock, so allow for skew against this process.
-    expect(list.body.reservations[0].remainingMs).to.be.closeTo(3_600_000, 60_000);
 
-    await request(app).post('/xenon/api/reservation/a/release').expect(200);
-    await request(app).post('/xenon/api/reservation/a/release').expect(400);
-    await request(app).post('/xenon/api/reservation/zzz/release').expect(404);
+    it("gives the owner's key, with no capability, the reserved device", async () => {
+      await addDevice('free');
+      await reserve(as.alice, 'a').expect(200);
+      const mine = await open(as.alice, {}).expect(201);
+      expect(mine.body.device.udid).to.equal('a');
+      // Someone else gets the general pool, never the reserved device.
+      const theirs = await open(as.bob, {}).expect(201);
+      expect(theirs.body.device.udid).to.equal('free');
+    });
+
+    it("refuses a session that names another user's reservation", async () => {
+      const aliceId = (await db.user.findFirst({ where: { name: 'alice' } })).id;
+      await reserve(as.alice, 'a').expect(200);
+      const res = await open(as.bob, { 'xenon:reservedBy': aliceId }).expect(403);
+      expect(res.body.error).to.equal('reservation belongs to another user');
+      expect(await db.sessionRequest.count()).to.equal(0);
+      // Naming your own is fine.
+      await open(as.alice, { 'xenon:reservedBy': aliceId }).expect(201);
+    });
+
+    it("lets only a device maintainer release another user's reservation", async () => {
+      await reserve(as.alice, 'a').expect(200);
+      const refused = await release(as.bob, 'a').expect(403);
+      expect(refused.body.error).to.match(/another user/);
+      expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
+      await release(as.admin, 'a').expect(200);
+      expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+
+      await reserve(as.bob, 'a').expect(200);
+      await release(as.bob, 'a').expect(200);
+    });
+
+    it('shares one reservation between two keys of the same user', async () => {
+      await reserve(as.alice, 'a').expect(200);
+      // The second key extends it, rather than finding it "already reserved".
+      await reserve(as.alice2, 'a', { reason: 'again' }).expect(200);
+      expect((await open(as.alice2, {}).expect(201)).body.device.udid).to.equal('a');
+      await reserve(as.bob, 'a').expect(409);
+      await release(as.alice2, 'a').expect(200);
+    });
+
+    it('keeps the REST contract of /xenon/api/reservation', async () => {
+      const aliceId = (await db.user.findFirst({ where: { name: 'alice' } })).id;
+      const reserved = await reserve(as.alice, 'a', { reason: 'demo' }).expect(200);
+      expect(reserved.body.reservation).to.include({
+        udid: 'a',
+        reservedBy: aliceId,
+        reservationReason: 'demo',
+      });
+      expect(Date.parse(reserved.body.reservation.expiresAt)).to.equal(
+        reserved.body.reservation.reservedUntil,
+      );
+      await reserve(as.bob, 'a').expect(409);
+      await reserve(as.bob, 'zzz').expect(404);
+
+      const list = await request(app).get('/xenon/api/reservation').set(as.bob).expect(200);
+      expect(list.body.reservations).to.have.length(1);
+      expect(list.body.reservations[0]).to.include({
+        udid: 'a',
+        host: 'mac-1',
+        platform: 'android',
+        reservedBy: aliceId,
+      });
+      // Expiry is set on the database clock, so allow for skew against this process.
+      expect(list.body.reservations[0].remainingMs).to.be.closeTo(3_600_000, 60_000);
+
+      await release(as.alice, 'a').expect(200);
+      await release(as.alice, 'a').expect(400);
+      await release(as.alice, 'zzz').expect(404);
+    });
   });
 });
