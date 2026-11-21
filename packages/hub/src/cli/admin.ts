@@ -1,5 +1,6 @@
 import { ApiKeyService } from '../auth/ApiKeyService';
 import { UserService } from '../auth/UserService';
+import { UserTokenService } from '../auth/UserTokenService';
 import { ALL_PERMISSIONS, type Permission, type Role } from '../auth/principal';
 
 /** Roles a service account can hold; platform admin is a user flag, not a role to hand out. */
@@ -10,6 +11,7 @@ const USAGE =
   '--name <name> [--scopes a,b]\n' +
   '       xenon-hub admin create-user --email <email> --org <id> ' +
   '--role <org_admin|engineer|viewer> [--platform-admin] [--name <name>]\n' +
+  '       xenon-hub admin reset-link --email <email>  (needs XENON_PUBLIC_URL)\n' +
   '       (create-user reads the password from a prompt, or XENON_ADMIN_PASSWORD when stdin ' +
   'is not a terminal)';
 
@@ -182,6 +184,8 @@ function promptHidden(question: string): Promise<string> {
 export interface RunAdminIo {
   /** Password for create-user; the CLI entry point reads it before calling. */
   password?: string;
+  /** XENON_PUBLIC_URL, the base of the reset link. */
+  publicUrl?: string;
 }
 
 /** Creates a user with one membership and returns its id. Nothing is left behind on failure. */
@@ -210,12 +214,37 @@ async function runCreateUser(argv: string[], db: any, password: string): Promise
   return user.id;
 }
 
+/** Prints one password-reset link for the user: the whole of stdout. */
+async function runResetLink(
+  argv: string[],
+  db: any,
+  publicUrl: string | undefined,
+): Promise<string> {
+  let email: string | undefined;
+  for (let i = 1; i < argv.length; i++) {
+    const eq = argv[i].indexOf('=');
+    const flag = eq < 0 ? argv[i] : argv[i].slice(0, eq);
+    if (flag !== '--email') throw new Error(`Unknown option: ${flag}\n${USAGE}`);
+    email = eq < 0 ? argv[++i] : argv[i].slice(eq + 1);
+    if (!email) throw new Error('Option --email needs a value');
+  }
+  if (!email) throw new Error(`Missing --email\n${USAGE}`);
+  if (!publicUrl) {
+    throw new Error("XENON_PUBLIC_URL must be set: the link is built on the Hub's public address");
+  }
+  const user = await new UserService(db).findByEmail(email);
+  if (!user) throw new Error(`No user with email ${email.trim().toLowerCase()}`);
+  const { url } = await new UserTokenService(db, { publicUrl }).createReset(user.id);
+  return url;
+}
+
 /** Creates a service account in the organisation and returns its first key, the only copy. */
 export async function runAdmin(argv: string[], db: any, io: RunAdminIo = {}): Promise<string> {
   if (argv[0] === 'create-user') {
     if (io.password === undefined) throw new Error('A password is required');
     return runCreateUser(argv, db, io.password);
   }
+  if (argv[0] === 'reset-link') return runResetLink(argv, db, io.publicUrl);
   const args = parseAdminArgs(argv);
   if (!(await db.organization.findUnique({ where: { id: args.orgId } }))) {
     throw new Error(`Organisation "${args.orgId}" does not exist`);
@@ -243,8 +272,9 @@ export async function runAdminCli(argv: string[]): Promise<number> {
     const { getDbClient, disconnectDb } = await import('@xenon/core');
     // Validate before touching the database so a typo never needs DATABASE_URL.
     const isUser = argv[0] === 'create-user';
+    const isLink = argv[0] === 'reset-link';
     if (isUser) parseCreateUserArgs(argv);
-    else parseAdminArgs(argv);
+    else if (!isLink) parseAdminArgs(argv);
     let password: string | undefined;
     if (isUser) {
       password = await readAdminPassword({
@@ -256,7 +286,12 @@ export async function runAdminCli(argv: string[]): Promise<number> {
     if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL environment variable is required');
     const db = getDbClient();
     try {
-      process.stdout.write(`${await runAdmin(argv, db, { password })}\n`);
+      process.stdout.write(
+        `${await runAdmin(argv, db, {
+          password,
+          publicUrl: process.env.XENON_PUBLIC_URL?.trim() || undefined,
+        })}\n`,
+      );
     } finally {
       await disconnectDb();
     }

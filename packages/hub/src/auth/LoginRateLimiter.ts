@@ -61,7 +61,10 @@ export class LoginRateLimiter {
   /** Attempts in flight that counted against the overflow entry. */
   private overflowInFlight = 0;
 
-  constructor(opts: { now?: () => number; maxEntries?: number } = {}) {
+  private readonly emailLimit: number;
+
+  constructor(opts: { now?: () => number; maxEntries?: number; emailLimit?: number } = {}) {
+    this.emailLimit = opts.emailLimit ?? EMAIL_LIMIT;
     this.now = opts.now ?? Date.now;
     this.maxEntries = Math.max(1, opts.maxEntries ?? DEFAULT_MAX_ENTRIES);
     this.lastSweep = this.now();
@@ -94,7 +97,7 @@ export class LoginRateLimiter {
     const now = this.now();
     const e = emailKey(email);
     const i = ipKey(ip);
-    if (!this.hasRoom(e, EMAIL_LIMIT, now) || !this.hasRoom(i, IP_LIMIT, now)) {
+    if (!this.hasRoom(e, this.emailLimit, now) || !this.hasRoom(i, IP_LIMIT, now)) {
       return { allowed: false, retryAfterMs: BASE_DELAY_MS };
     }
     const overflow =
@@ -126,7 +129,7 @@ export class LoginRateLimiter {
   recordFailure(email: string, ip: string): void {
     const now = this.now();
     this.sweep(now);
-    const trackedEmail = this.fail(emailKey(email), EMAIL_LIMIT, now);
+    const trackedEmail = this.fail(emailKey(email), this.emailLimit, now);
     const trackedIp = this.fail(ipKey(ip), IP_LIMIT, now);
     // One attempt counts once in the overflow, however many of its keys went untracked.
     if (!trackedEmail || !trackedIp) this.failOverflow(now);

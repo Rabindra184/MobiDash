@@ -90,7 +90,12 @@ function walk(stack: any[], prefix: string, out: Probe[], mounts: Set<string>): 
 }
 
 /** The only routes under /xenon/api reachable without a principal: signing in needs none yet. */
-const UNAUTHENTICATED = new Set(['POST /xenon/api/v1/auth/login']);
+const UNAUTHENTICATED = new Set([
+  'POST /xenon/api/v1/auth/login',
+  'GET /xenon/api/v1/auth/token/probe',
+  'POST /xenon/api/v1/auth/accept-invite',
+  'POST /xenon/api/v1/auth/reset-password',
+]);
 const isUnauthenticated = (p: Probe) => UNAUTHENTICATED.has(`${p.method.toUpperCase()} ${p.path}`);
 
 async function expectAllRefused(base: string, probes: Probe[]): Promise<void> {
@@ -162,13 +167,20 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       await expectAllRefused(base, api);
     });
 
-    it('leaves exactly the sign-in route open, and nothing else under /v1/auth', async () => {
+    it('leaves exactly the sign-in and one-time-link routes open, and nothing else under /v1/auth', async () => {
       const probes: Probe[] = [];
       walk(app._router.stack, '', probes, new Set());
       const open = probes.filter(isUnauthenticated).map((p) => `${p.method} ${p.path}`);
-      expect(open).to.deep.equal(['post /xenon/api/v1/auth/login']);
-      // Without a body it is refused before anything else happens.
+      expect(open).to.deep.equal([
+        'post /xenon/api/v1/auth/login',
+        'get /xenon/api/v1/auth/token/probe',
+        'post /xenon/api/v1/auth/accept-invite',
+        'post /xenon/api/v1/auth/reset-password',
+      ]);
+      // Without a body each is refused before anything else happens.
       await request(base).post('/xenon/api/v1/auth/login').expect(400);
+      await request(base).post('/xenon/api/v1/auth/accept-invite').expect(400);
+      await request(base).post('/xenon/api/v1/auth/reset-password').expect(400);
       await expectAllRefused(base, [
         { method: 'post', path: '/xenon/api/v1/auth/logout' },
         { method: 'post', path: '/xenon/api/v1/auth/password' },

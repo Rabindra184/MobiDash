@@ -2,7 +2,7 @@ import { Router } from 'express';
 import type { CookieOptions, NextFunction, Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@xenon/core';
 import { SESSION_COOKIE } from '../auth/credentials';
-import type { LoginRateLimiter } from '../auth/LoginRateLimiter';
+import { LoginRateLimiter } from '../auth/LoginRateLimiter';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
 import type {} from '../auth/middleware';
 import {
@@ -13,7 +13,8 @@ import {
 } from '../auth/passwords';
 import { DEFAULT_ORG_ID } from '../auth/principal';
 import { randomToken } from '../auth/secrets';
-import { UserService } from '../auth/UserService';
+import { UserService, type MembershipRole } from '../auth/UserService';
+import type { UserTokenService } from '../auth/UserTokenService';
 import type { UserSessionService } from '../auth/UserSessionService';
 
 const log = createLogger('AuthRouter');
@@ -128,6 +129,31 @@ async function organizationsOf(
   return orgs;
 }
 
+/** Starts a browser session for the user: cookie plus the sign-in response body. */
+async function signIn(
+  db: any,
+  sessions: UserSessionService,
+  req: Request,
+  res: Response,
+  user: { id: string; email: string; name: string },
+  organizations: { id: string; name: string; role: string }[],
+): Promise<void> {
+  const session = await sessions.create(user.id, organizations[0].id, {
+    userAgent: first(req.headers['user-agent']),
+    ip: clientIp(req),
+  });
+  await db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+  res.cookie(SESSION_COOKIE, session.token, {
+    ...cookieOptions(req),
+    expires: session.expiresAt,
+  });
+  res.json({
+    user: { id: user.id, email: user.email, name: user.name },
+    organizations,
+    csrfToken: session.csrfToken,
+  });
+}
+
 /**
  * `POST /login`. The only route under /xenon/api reachable without a principal; mount it before
  * the authentication guard. Unknown email, wrong password, disabled user and user without a
@@ -184,11 +210,6 @@ export function makeLoginRouter({
         res.status(403).json({ error: 'Your account does not belong to any organisation' });
         return;
       }
-      const session = await sessions.create(user.id, organizations[0].id, {
-        userAgent: first(req.headers['user-agent']),
-        ip,
-      });
-      await db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
       if (!req.secure && !isLoopback(ip) && !warnedPlainHttp) {
         warnedPlainHttp = true;
         warnOnce(
@@ -196,15 +217,7 @@ export function makeLoginRouter({
             'unencrypted. Put the Hub behind TLS (and set XENON_TRUST_PROXY if a proxy terminates it).',
         );
       }
-      res.cookie(SESSION_COOKIE, session.token, {
-        ...cookieOptions(req),
-        expires: session.expiresAt,
-      });
-      res.json({
-        user: { id: user.id, email: user.email, name: user.name },
-        organizations,
-        csrfToken: session.csrfToken,
-      });
+      await signIn(db, sessions, req, res, user, organizations);
     }),
   );
   return router;
@@ -278,6 +291,142 @@ export function makeAuthRouter({ db, sessions, limiter, users: usersDep }: AuthR
         exceptSessionId: p.via === 'cookie' ? p.sessionId : undefined,
       });
       res.status(204).end();
+    }),
+  );
+  return router;
+}
+
+export interface TokenRouterDeps {
+  db: any;
+  sessions: UserSessionService;
+  /** The Hub's user service (its revocation hook ends live connections); never built per request. */
+  users: UserService;
+  tokens: UserTokenService;
+  /** Counts failed token attempts per client address; a generous per-address one by default. */
+  limiter?: LoginRateLimiter;
+}
+
+/** Not found, whatever the reason: unknown, used, expired and wrong-purpose look the same. */
+const TOKEN_NOT_FOUND = { error: 'This link is invalid or has expired' };
+
+/**
+ * The public one-time-link endpoints: `GET /token/:token`, `POST /accept-invite` and
+ * `POST /reset-password`. Mount before the authentication guard, with `/login`. Tokens are 256 bits,
+ * so a per-address limit on failed attempts is enough to make guessing pointless.
+ */
+export function makeTokenRouter({
+  db,
+  sessions,
+  users,
+  tokens,
+  limiter: limiterDep,
+}: TokenRouterDeps): Router {
+  const router = Router();
+  // Only the per-address limit applies: the "email" side is the address too.
+  const limiter = limiterDep ?? new LoginRateLimiter({ emailLimit: 20 });
+  const key = (req: Request) => `token:${clientIp(req)}`;
+
+  /** Answers 429 and returns false when this address has failed too often. */
+  const admit = (req: Request, res: Response): boolean => {
+    const gate = limiter.check(key(req), clientIp(req));
+    if (gate.allowed) return true;
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
+    res.status(429).json({ error: 'Too many attempts; try again later' });
+    return false;
+  };
+  const notFound = (req: Request, res: Response): void => {
+    limiter.recordFailure(key(req), clientIp(req));
+    res.status(404).json(TOKEN_NOT_FOUND);
+  };
+
+  router.get(
+    '/token/:token',
+    wrap(async (req, res) => {
+      if (!admit(req, res)) return;
+      const t = await tokens.peek(String(req.params.token));
+      if (!t || t.user.status !== 'active') return notFound(req, res);
+      res.json({
+        purpose: t.purpose,
+        email: t.user.email,
+        organization: t.organization ? { id: t.organization.id, name: t.organization.name } : null,
+        needsPassword: !t.user.passwordHash,
+      });
+    }),
+  );
+
+  router.post(
+    '/accept-invite',
+    wrap(async (req, res) => {
+      const { token, password, name } = req.body ?? {};
+      if (typeof token !== 'string' || !token) {
+        res.status(400).json({ error: 'token is required' });
+        return;
+      }
+      if (!admit(req, res)) return;
+      const t = await tokens.peek(token, 'invite');
+      if (!t || !t.organization || t.user.status !== 'active') return notFound(req, res);
+      // Someone with a password keeps it: accepting only adds the membership.
+      const needsPassword = !t.user.passwordHash;
+      if (needsPassword) {
+        if (typeof password !== 'string' || !password) {
+          res.status(400).json({ error: 'password is required' });
+          return;
+        }
+        // Before the token is used up, so a weak password can be corrected and retried.
+        const problem = checkPasswordPolicy(password);
+        if (problem) {
+          res.status(400).json({ error: problem });
+          return;
+        }
+      }
+      const used = await tokens.consume(token, 'invite');
+      if (!used || !used.organizationId || !used.role) return notFound(req, res);
+      if (needsPassword) {
+        await users.setPassword(t.user.id, password);
+        if (typeof name === 'string' && name.trim()) {
+          await db.user.update({ where: { id: t.user.id }, data: { name: name.trim() } });
+        }
+      }
+      try {
+        await users.addMembership(t.user.id, used.organizationId, used.role as MembershipRole);
+      } catch (err) {
+        // Already a member (a second invite, or an admin added them meanwhile): nothing to add.
+        if (!/already a member/.test((err as Error)?.message ?? '')) throw err;
+      }
+      if (!needsPassword) {
+        res.json({
+          signInRequired: true,
+          email: t.user.email,
+          organization: { id: t.organization.id, name: t.organization.name },
+        });
+        return;
+      }
+      const user = await db.user.findUnique({ where: { id: t.user.id } });
+      await signIn(db, sessions, req, res, user, await organizationsOf(db, user));
+    }),
+  );
+
+  router.post(
+    '/reset-password',
+    wrap(async (req, res) => {
+      const { token, password } = req.body ?? {};
+      if (typeof token !== 'string' || !token || typeof password !== 'string' || !password) {
+        res.status(400).json({ error: 'token and password are required' });
+        return;
+      }
+      if (!admit(req, res)) return;
+      const t = await tokens.peek(token, 'password_reset');
+      if (!t || t.user.status !== 'active') return notFound(req, res);
+      const problem = checkPasswordPolicy(password);
+      if (problem) {
+        res.status(400).json({ error: problem });
+        return;
+      }
+      const used = await tokens.consume(token, 'password_reset');
+      if (!used) return notFound(req, res);
+      // No session is spared: every browser sign-in of the user ends (API keys keep working).
+      await users.setPassword(used.userId, password);
+      res.json({ ok: true });
     }),
   );
   return router;

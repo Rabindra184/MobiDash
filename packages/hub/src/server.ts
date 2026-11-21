@@ -31,8 +31,14 @@ import { csrfGuard, requireAuth } from './auth/middleware';
 import { LoginRateLimiter } from './auth/LoginRateLimiter';
 import { UserSessionService } from './auth/UserSessionService';
 import { UserService } from './auth/UserService';
+import { UserTokenService } from './auth/UserTokenService';
 import { Revocation, type StreamRelayCloser } from './auth/Revocation';
-import { makeAuthRouter, makeLoginRouter, trustProxySetting } from './routers/auth.router';
+import {
+  makeAuthRouter,
+  makeLoginRouter,
+  makeTokenRouter,
+  trustProxySetting,
+} from './routers/auth.router';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
 import { DEFAULT_ORG_ID } from './auth/principal';
@@ -118,6 +124,11 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   });
   // Exposed so admin surfaces and tests change users through the instance that closes sockets.
   (server as any).userService = userService;
+  const userTokens = new UserTokenService(lazyDb, {
+    users: userService,
+    publicUrl: config.publicUrl,
+  });
+  (server as any).userTokens = userTokens;
   const authDeps = {
     db: lazyDb,
     sessions: userSessions,
@@ -128,6 +139,11 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Signing in needs no principal yet: the one route mounted ahead of the guard. Logout and
   // password change are mounted behind it (and behind csrfGuard) below.
   app.use('/xenon/api/v1/auth', makeLoginRouter(authDeps));
+  // The one-time-link endpoints (invite, reset) are public too: the token is the credential.
+  app.use(
+    '/xenon/api/v1/auth',
+    makeTokenRouter({ db: lazyDb, sessions: userSessions, users: userService, tokens: userTokens }),
+  );
   // Mounted on the whole prefix before any router and outside every try block, so a lazily
   // imported router that fails to load can never leave a /xenon/api route open. `?apiKey=` stays
   // accepted here for <img>/<video> elements, which cannot send headers.

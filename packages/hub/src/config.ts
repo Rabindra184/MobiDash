@@ -10,6 +10,8 @@ export interface HubConfig {
    * for the sign-in limiter, HTTPS for the cookie, the Hub's own origin). Off unless set.
    */
   trustProxy?: boolean;
+  /** XENON_PUBLIC_URL: the Hub's public base URL, used in invite and password-reset links. */
+  publicUrl?: string;
   isMultiNode: boolean;
   /** True unless NODE_ENV is 'production'. With no API key, dev mode admits every request. */
   devMode: boolean;
@@ -36,6 +38,7 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     apiKey,
     allowedOrigins: origins,
     trustProxy: ['1', 'true', 'yes'].includes((env.XENON_TRUST_PROXY ?? '').trim().toLowerCase()),
+    publicUrl: env.XENON_PUBLIC_URL?.trim() || undefined,
     isMultiNode: nodeToken !== null,
     devMode: env.NODE_ENV !== 'production',
   };
