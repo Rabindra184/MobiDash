@@ -1,0 +1,47 @@
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type { PrincipalResolver } from './PrincipalResolver';
+import { can, type Permission, type Principal } from './principal';
+
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace Express {
+    interface Request {
+      principal?: Principal;
+    }
+  }
+}
+
+/** Resolves the caller and sets `req.principal`; answers 401 when there is none. */
+export function requireAuth(
+  resolver: PrincipalResolver,
+  opts: { allowQuery?: boolean } = {},
+): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    resolver
+      .resolveRequest(req, opts)
+      .then((principal) => {
+        if (!principal) {
+          res.status(401).json({ error: 'Unauthorized' });
+          return;
+        }
+        req.principal = principal;
+        next();
+      })
+      .catch(next);
+  };
+}
+
+/** Answers 403 unless `req.principal` holds `perm`. Mount after `requireAuth`. */
+export function requirePermission(perm: Permission): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.principal) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    if (!can(req.principal, perm)) {
+      res.status(403).json({ error: 'Forbidden', permission: perm });
+      return;
+    }
+    next();
+  };
+}

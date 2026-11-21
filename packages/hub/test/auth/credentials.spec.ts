@@ -1,0 +1,75 @@
+import { expect } from 'chai';
+import type * as http from 'http';
+import { extractCredential } from '../../src/auth/credentials';
+
+function req(headers: Record<string, string> = {}, url = '/x'): http.IncomingMessage {
+  return { headers, url } as unknown as http.IncomingMessage;
+}
+
+describe('extractCredential', () => {
+  it('returns null when there is nothing', () => {
+    expect(extractCredential(req())).to.equal(null);
+  });
+
+  it('reads the session cookie', () => {
+    const c = extractCredential(req({ cookie: 'a=1; xenon_session=tok123; b=2' }));
+    expect(c).to.deep.equal({ kind: 'cookie', token: 'tok123' });
+  });
+
+  it('reads X-Xenon-API-Key', () => {
+    expect(extractCredential(req({ 'x-xenon-api-key': 'k1' }))).to.deep.equal({
+      kind: 'key',
+      key: 'k1',
+      source: 'header',
+    });
+  });
+
+  it('reads a bearer token', () => {
+    expect(extractCredential(req({ authorization: 'Bearer k2' }))).to.deep.equal({
+      kind: 'key',
+      key: 'k2',
+      source: 'bearer',
+    });
+  });
+
+  it('reads the Basic password and ignores the username', () => {
+    const b64 = Buffer.from('anyone:p:ass').toString('base64');
+    expect(extractCredential(req({ authorization: `Basic ${b64}` }))).to.deep.equal({
+      kind: 'key',
+      key: 'p:ass',
+      source: 'basic',
+    });
+  });
+
+  it('ignores ?apiKey= unless allowQuery', () => {
+    const r = req({}, '/x?apiKey=k3');
+    expect(extractCredential(r)).to.equal(null);
+    expect(extractCredential(r, { allowQuery: true })).to.deep.equal({
+      kind: 'key',
+      key: 'k3',
+      source: 'query',
+    });
+  });
+
+  it('prefers cookie, then header, then bearer, then basic, then query', () => {
+    const all = {
+      cookie: 'xenon_session=c',
+      'x-xenon-api-key': 'h',
+      authorization: 'Bearer b',
+    };
+    expect(extractCredential(req(all, '/x?apiKey=q'), { allowQuery: true })?.kind).to.equal(
+      'cookie',
+    );
+    const { cookie: _c, ...noCookie } = all;
+    expect(extractCredential(req(noCookie))).to.include({ source: 'header' });
+    expect(
+      extractCredential(req({ authorization: 'Bearer b' }, '/x?apiKey=q'), { allowQuery: true }),
+    ).to.include({ source: 'bearer' });
+  });
+
+  it('ignores empty and malformed values', () => {
+    expect(extractCredential(req({ authorization: 'Bearer ' }))).to.equal(null);
+    expect(extractCredential(req({ authorization: 'Basic !!!' }))).to.equal(null);
+    expect(extractCredential(req({ cookie: 'xenon_session=' }))).to.equal(null);
+  });
+});
