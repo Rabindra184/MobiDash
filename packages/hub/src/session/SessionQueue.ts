@@ -200,13 +200,18 @@ export class SessionQueue {
     return rows.length > 0;
   }
 
-  /** How many requests are ahead of this one, or null when it is not waiting. */
+  /**
+   * How many requests of the same organisation are ahead of this one, or null when it is not
+   * waiting. Other organisations' requests never compete for this one's devices, and counting
+   * them would show their queue depth.
+   */
   async positionOf(id: string): Promise<number | null> {
     const rows = await this.db.$queryRawUnsafe<{ ahead: bigint }[]>(
       `SELECT count(*) AS ahead
          FROM session_requests other, session_requests me
         WHERE me.id = $1 AND me.state IN ('QUEUED', 'DISPATCHING')
           AND other.state IN ('QUEUED', 'DISPATCHING') AND other.id <> me.id
+          AND other.organization_id = me.organization_id
           AND (other.priority > me.priority
                OR (other.priority = me.priority
                    AND (other.queued_at, other.id) < (me.queued_at, me.id)))

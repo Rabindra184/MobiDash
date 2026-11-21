@@ -127,6 +127,19 @@ function principalOf(orgId: string, userId: string): Principal {
     });
   });
 
+  it("counts only the organisation's own requests in a queue position", async () => {
+    expect((await sessions.create(bob, ANDROID)).status).to.equal('ALLOCATED');
+    expect((await sessions.create(alice, ANDROID)).status).to.equal('ALLOCATED');
+    const a1 = await sessions.create(alice, ANDROID);
+    const a2 = await sessions.create(alice, ANDROID);
+    expect([a1.status, a2.status]).to.deep.equal(['QUEUED', 'QUEUED']);
+
+    // Org A's waiting requests never compete for org B's device, and must not be visible.
+    const b1 = await sessions.create(bob, ANDROID);
+    expect(b1).to.include({ status: 'QUEUED', position: 0 });
+    expect(await sessions.get(a2.sessionId, ORG_A)).to.include({ position: 1 });
+  });
+
   it("does not show, renew or end another organisation's session", async () => {
     const ofA = (await sessions.create(alice, ANDROID)) as AllocatedSession;
     expect(ofA.status).to.equal('ALLOCATED');
