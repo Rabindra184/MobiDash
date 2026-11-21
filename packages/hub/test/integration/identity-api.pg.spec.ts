@@ -587,6 +587,70 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
         expect(m.role).to.equal('viewer');
       });
 
+      describe('a member who holds more than the key (final review, important 4)', () => {
+        /** A narrowed key whose org also has a second org admin and an engineer. */
+        async function setup() {
+          const { org, key } = await narrowAdmin();
+          const admin2 = await person(org.id, 'org_admin');
+          const eng = await person(org.id, 'engineer');
+          const viewer = await person(org.id, 'viewer');
+          return { org, key, admin2, eng, viewer };
+        }
+        const roleOf = async (orgId: string, userId: string) =>
+          (
+            await db.membership.findUnique({
+              where: { userId_organizationId: { userId, organizationId: orgId } },
+            })
+          )?.role;
+
+        it('reset-link: 403 for an org admin or engineer, 200 for a viewer', async () => {
+          const { key, admin2, eng, viewer } = await setup();
+          await as(key).post(`/members/${admin2.id}/reset-link`).expect(403);
+          await as(key).post(`/members/${eng.id}/reset-link`).expect(403);
+          await as(key).post(`/members/${viewer.id}/reset-link`).expect(200);
+        });
+
+        it('DELETE /members/:id: 403 for an org admin or engineer, 204 for a viewer', async () => {
+          const { org, key, admin2, eng, viewer } = await setup();
+          await as(key).delete(`/members/${admin2.id}`).expect(403);
+          await as(key).delete(`/members/${eng.id}`).expect(403);
+          expect(await roleOf(org.id, admin2.id)).to.equal('org_admin');
+          expect(await roleOf(org.id, eng.id)).to.equal('engineer');
+          await as(key).delete(`/members/${viewer.id}`).expect(204);
+        });
+
+        it('PATCH /members/:id: cannot demote a member who holds more than the key', async () => {
+          const { org, key, admin2, eng } = await setup();
+          await as(key).patch(`/members/${admin2.id}`, { role: 'viewer' }).expect(403);
+          await as(key).patch(`/members/${eng.id}`, { role: 'viewer' }).expect(403);
+          expect(await roleOf(org.id, admin2.id)).to.equal('org_admin');
+          expect(await roleOf(org.id, eng.id)).to.equal('engineer');
+        });
+
+        it('still 404 for someone who is not a member', async () => {
+          const { key } = await setup();
+          const outsider = await person(await newOrg().then((o: any) => o.id), 'viewer');
+          await as(key).post(`/members/${outsider.id}/reset-link`).expect(404);
+          await as(key).delete(`/members/${outsider.id}`).expect(404);
+          await as(key).patch(`/members/${outsider.id}`, { role: 'viewer' }).expect(404);
+        });
+
+        it('a narrowed platform-admin key cannot reset an account that holds more', async () => {
+          const pa = await person(DEFAULT_ORG_ID, 'org_admin', { platformAdmin: true });
+          const narrowPa = await keyFor(pa.id, DEFAULT_ORG_ID, [
+            'members:manage',
+            'devices:read',
+            'streams:view',
+          ]);
+          const otherPa = await person(DEFAULT_ORG_ID, 'viewer', { platformAdmin: true });
+          const elsewhere = await orgWithAdmin();
+          await as(narrowPa).post(`/members/${otherPa.id}/reset-link`).expect(403);
+          await as(narrowPa).post(`/members/${elsewhere.admin.id}/reset-link`).expect(403);
+          const plain = await person(await newOrg().then((o: any) => o.id), 'viewer');
+          await as(narrowPa).post(`/members/${plain.id}/reset-link`).expect(200);
+        });
+      });
+
       it('service accounts: create and re-role only within the key', async () => {
         const { key } = await narrowAdmin();
         await as(key).post('/service-accounts', { name: 'x', role: 'org_admin' }).expect(403);

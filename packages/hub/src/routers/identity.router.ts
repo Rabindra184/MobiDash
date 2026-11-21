@@ -64,6 +64,25 @@ function refuseRoleBeyondGrantor(p: Principal, role: MembershipRole, res: Respon
   return true;
 }
 
+/**
+ * Answers 403 and returns true when `held`, what the target member holds, includes a permission the
+ * caller does not hold. Removing, re-roling or resetting a member is acting on everything they can
+ * do, so a narrowed key can never do it to someone who holds more than the key.
+ */
+function refuseTargetBeyondCaller(
+  p: Principal,
+  held: Iterable<Permission>,
+  res: Response,
+): boolean {
+  for (const perm of held) {
+    if (!can(p, perm)) {
+      res.status(403).json({ error: 'This member holds permissions the caller does not' });
+      return true;
+    }
+  }
+  return false;
+}
+
 /** What the principal can actually do: its role's (or platform admin's) grants within its scopes. */
 function effectivePermissions(p: Principal): Permission[] {
   return ALL_PERMISSIONS.filter((perm) => can(p, perm));
@@ -113,6 +132,15 @@ export function makeIdentityRouter({
 }: IdentityRouterDeps): Router {
   const router = Router();
   const membersManage = requirePermission('members:manage');
+
+  /** The member's role in `orgId`, or null when they are not a member there. */
+  async function memberRole(orgId: string, userId: string): Promise<MembershipRole | null> {
+    const m = await db.membership.findUnique({
+      where: { userId_organizationId: { userId, organizationId: orgId } },
+      select: { role: true },
+    });
+    return m ? (m.role as MembershipRole) : null;
+  }
   const orgsManage = requirePermission('orgs:manage');
 
   /** The `/me` body for `p` (the organisation it acts in, its role and effective permissions). */
@@ -341,6 +369,12 @@ export function makeIdentityRouter({
         return;
       }
       if (refuseRoleBeyondGrantor(p, role, res)) return;
+      const current = await memberRole(p.orgId, req.params.userId);
+      if (!current) {
+        res.status(404).json({ error: 'Member not found' });
+        return;
+      }
+      if (refuseTargetBeyondCaller(p, ROLE_PERMISSIONS[current], res)) return;
       try {
         await users.changeRole(p.orgId, req.params.userId, role);
       } catch (err) {
@@ -362,8 +396,15 @@ export function makeIdentityRouter({
     '/members/:userId',
     membersManage,
     wrap(async (req, res) => {
+      const p = req.principal!;
+      const current = await memberRole(p.orgId, req.params.userId);
+      if (!current) {
+        res.status(404).json({ error: 'Member not found' });
+        return;
+      }
+      if (refuseTargetBeyondCaller(p, ROLE_PERMISSIONS[current], res)) return;
       try {
-        await users.removeMembership(req.principal!.orgId, req.params.userId);
+        await users.removeMembership(p.orgId, req.params.userId);
       } catch (err) {
         if (NOT_A_MEMBER.test((err as Error)?.message ?? '')) {
           res.status(404).json({ error: 'Member not found' });
@@ -387,10 +428,13 @@ export function makeIdentityRouter({
       const p = req.principal!;
       const userId = req.params.userId;
       const user = await db.user.findUnique({ where: { id: userId } });
+      const memberships: Array<{ organizationId: string; role: MembershipRole }> = user
+        ? await db.membership.findMany({
+            where: { userId },
+            select: { organizationId: true, role: true },
+          })
+        : [];
       if (!p.platformAdmin) {
-        const memberships = user
-          ? await db.membership.findMany({ where: { userId }, select: { organizationId: true } })
-          : [];
         if (!memberships.some((m: any) => m.organizationId === p.orgId)) {
           res.status(404).json({ error: 'Member not found' });
           return;
@@ -405,6 +449,10 @@ export function makeIdentityRouter({
         res.status(404).json({ error: 'User not found' });
         return;
       }
+      // A reset link takes over the whole account: everything it holds, in every organisation.
+      const held = new Set<Permission>(user.platformAdmin ? ALL_PERMISSIONS : []);
+      for (const m of memberships) for (const perm of ROLE_PERMISSIONS[m.role]) held.add(perm);
+      if (refuseTargetBeyondCaller(p, held, res)) return;
       res.json(await tokens.createReset(userId, { baseUrl: requestOrigin(req) }));
     }),
   );
