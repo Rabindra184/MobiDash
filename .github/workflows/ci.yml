@@ -82,3 +82,91 @@ jobs:
         env:
           SHADOW_DATABASE_URL: postgresql://xenon:xenon@localhost:5433/xenon_shadow
         run: pnpm --filter @xenon/core run prisma:drift-check
+
+  postgres-suites:
+    name: Hub tests against PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build core
+        run: pnpm --filter @xenon/core build
+
+      # Only the hub has Postgres suites; each *.pg.spec.ts migrates and drops its own schema.
+      - name: Hub tests including the real-Postgres suites
+        env:
+          XENON_TEST_DATABASE_URL: postgresql://postgres:test@localhost:54329/postgres
+        run: pnpm --filter @xenon/hub test
+
+  rust:
+    name: Rust Node (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test (includes the shared protocol fixtures)
+        run: cargo test --locked
+
+  macos-native:
+    name: macOS Node build and iOS capture helper
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build and test the Node on macOS
+        run: cargo test --locked -p xenon-node
+
+      - name: Build the iOS capture helper
+        run: swift build -c release --package-path native/ios-capture
