@@ -19,8 +19,17 @@ export interface HubConfig {
   loginLimiter?: LoginRateLimiter;
   tokenLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   isMultiNode: boolean;
-  /** True unless NODE_ENV is 'production'. With no API key, dev mode admits every request. */
+  /**
+   * True unless NODE_ENV is 'production'. With no API key, dev mode admits every request until
+   * the first usable admin key or admin user exists; from then on it is closed for good.
+   */
   devMode: boolean;
+  /** Tests only: replaces the database lookup that ends open dev mode. */
+  adminExists?: () => Promise<boolean>;
+  /** Tests only: how long open dev mode trusts a "no admin yet" answer (5 s by default). */
+  openCheckTtlMs?: number;
+  /** How often each /dashboard socket's credential is resolved again (2 s by default). */
+  socketRecheckMs?: number;
 }
 
 export function parseConfig(env: Record<string, string | undefined> = process.env): HubConfig {

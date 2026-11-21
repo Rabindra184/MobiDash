@@ -59,6 +59,10 @@ RUN groupadd -r xenon && useradd -r -g xenon xenon
 RUN chown -R xenon:xenon /app
 USER xenon
 
+# Production mode: without XENON_API_KEY the Hub refuses to start unless an admin key or admin
+# user exists, instead of treating anonymous requests as the default organisation's admin. Set
+# after install and build so dev dependencies were available to them.
+ENV NODE_ENV=production
 ENV XENON_PORT=4723
 EXPOSE 4723
 

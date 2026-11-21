@@ -111,7 +111,13 @@ describe('/dashboard namespace handshake auth (real server)', function () {
     let url: string;
 
     before(async () => {
-      ({ server, url } = await start({ ...baseConfig, apiKey: null, devMode: true }));
+      // No database here: no admin exists, so the Hub stays open.
+      ({ server, url } = await start({
+        ...baseConfig,
+        apiKey: null,
+        devMode: true,
+        adminExists: async () => false,
+      }));
     });
 
     after(async () => {

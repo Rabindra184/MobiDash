@@ -118,12 +118,6 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // One instance for verification and the key management API (it keeps the last-used throttle).
   const apiKeys = new ApiKeyService(lazyDb);
   const userSessions = new UserSessionService(lazyDb);
-  const resolver = new PrincipalResolver({
-    bootstrapKey: config.apiKey ?? null,
-    devMode: config.devMode,
-    keys: apiKeys,
-    sessions: userSessions,
-  });
   // Set once Socket.io exists below; until then (and if it never is) revoking only ends sessions.
   const revocationRef: { current?: Revocation } = {};
   const userService = new UserService(lazyDb, {
@@ -132,6 +126,32 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
     },
   });
+  const resolver = new PrincipalResolver({
+    bootstrapKey: config.apiKey ?? null,
+    devMode: config.devMode,
+    keys: apiKeys,
+    sessions: userSessions,
+    // Open dev mode lasts only while nobody could sign in as an admin (a CLI-created one included).
+    adminExists:
+      config.adminExists ??
+      (async () => (await apiKeys.hasUsableAdminKey()) || (await userService.hasUsableAdminUser())),
+    openCheckTtlMs: config.openCheckTtlMs,
+  });
+  if (!config.apiKey && config.devMode) {
+    // Decide at boot, so the log says straight away whether this Hub is open.
+    resolver.isOpen().then(
+      (open) => {
+        if (open) {
+          log.warn(
+            'Open dev mode: no XENON_API_KEY and no admin yet, so every request is the default ' +
+              "organisation's admin until an admin key or admin user is created.",
+          );
+        }
+      },
+      (err: Error) =>
+        log.warn(`Open dev mode could not be checked (requests refused): ${err?.message}`),
+    );
+  }
   // Exposed so admin surfaces and tests change users through the instance that closes sockets.
   (server as any).userService = userService;
   const userTokens = new UserTokenService(lazyDb, {

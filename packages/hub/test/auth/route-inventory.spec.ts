@@ -216,7 +216,13 @@ describe('route inventory: no /xenon/api route without a principal', function ()
 
   describe('with no API key', () => {
     it('admits every REST request in dev mode, as before, even with a stale key', async () => {
-      const { server, base } = await boot({ ...baseConfig, apiKey: null, devMode: true });
+      // No database here: no admin exists, so the Hub stays open.
+      const { server, base } = await boot({
+        ...baseConfig,
+        apiKey: null,
+        devMode: true,
+        adminExists: async () => false,
+      });
       try {
         await request(base).get('/xenon/api/nodes').expect(200);
         await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'stale').expect(200);

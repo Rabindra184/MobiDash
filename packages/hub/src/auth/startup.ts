@@ -46,7 +46,8 @@ export async function checkAuthStartup(
   }
   return {
     warn:
-      'XENON_API_KEY is not set (dev mode): every request is treated as the default ' +
-      'organisation admin. Set XENON_API_KEY or NODE_ENV=production before exposing this Hub.',
+      'XENON_API_KEY is not set and NODE_ENV is not production (dev mode): until an admin key ' +
+      'or admin user exists, every request is treated as the default organisation admin. Set ' +
+      'XENON_API_KEY or NODE_ENV=production before exposing this Hub.',
   };
 }

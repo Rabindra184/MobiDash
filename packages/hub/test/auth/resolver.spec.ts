@@ -150,6 +150,72 @@ describe('PrincipalResolver', () => {
     });
   });
 
+  describe('dev mode with no bootstrap key closes once an admin exists (critical 1)', () => {
+    const dev = (adminExists: () => Promise<boolean>, openCheckTtlMs = 0) =>
+      new PrincipalResolver({ bootstrapKey: null, devMode: true, adminExists, openCheckTtlMs });
+
+    it('is the bootstrap principal while no admin key or admin user exists', async () => {
+      const r = dev(async () => false);
+      expect(await r.resolve(null)).to.deep.equal(BOOTSTRAP_PRINCIPAL);
+      expect(await r.resolve(key('stale'))).to.deep.equal(BOOTSTRAP_PRINCIPAL);
+    });
+
+    it('refuses an anonymous or legacy-string caller as soon as an admin exists', async () => {
+      let exists = false;
+      const r = dev(async () => exists);
+      expect(await r.resolve(null)).to.deep.equal(BOOTSTRAP_PRINCIPAL);
+      exists = true;
+      expect(await r.resolve(null)).to.equal(null);
+      expect(await r.resolve(key('stale'))).to.equal(null);
+    });
+
+    it('never opens again in this process once closed', async () => {
+      let exists = true;
+      let calls = 0;
+      const r = dev(async () => {
+        calls++;
+        return exists;
+      });
+      expect(await r.resolve(null)).to.equal(null);
+      exists = false; // the admin was deleted: still closed
+      expect(await r.resolve(null)).to.equal(null);
+      expect(calls).to.equal(1);
+    });
+
+    it('re-reads at most once per TTL and shares a check in flight', async () => {
+      let calls = 0;
+      const r = dev(async () => {
+        calls++;
+        return false;
+      }, 60_000);
+      await Promise.all([r.resolve(null), r.resolve(null), r.resolve(null)]);
+      await r.resolve(null);
+      expect(calls).to.equal(1);
+    });
+
+    it('fails closed (throws, so 503) when the check cannot run', async () => {
+      const r = dev(async () => {
+        throw new Error('db down');
+      });
+      let err: Error | undefined;
+      await r.resolve(null).catch((e) => (err = e));
+      expect(err?.message).to.equal('db down');
+    });
+
+    it('does not consult the check for a caller with a real credential', async () => {
+      const keys = { verify: async (k: string) => (k === 'xk_good' ? user : null) };
+      const r = new PrincipalResolver({
+        bootstrapKey: null,
+        devMode: true,
+        keys,
+        adminExists: async () => {
+          throw new Error('should not be called');
+        },
+      });
+      expect(await r.resolve(key('xk_good'))).to.equal(user);
+    });
+  });
+
   it('returns null for a non-bootstrap key when no verifier is given', async () => {
     const r = new PrincipalResolver({ bootstrapKey: 'boot', devMode: false });
     expect(await r.resolve(key('xk_any'))).to.equal(null);
