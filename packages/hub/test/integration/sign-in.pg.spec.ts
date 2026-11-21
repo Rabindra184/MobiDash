@@ -445,6 +445,23 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     });
   });
 
+  it('refuses a cookie POST to /wd/hub without X-Xenon-CSRF with a WebDriver error', async () => {
+    const u = await person('engineer');
+    const { cookie } = await signIn(u.email);
+    // The router parses any content type as JSON, so a same-site text/plain form POST would
+    // otherwise reach it; the CSRF check is what stops it.
+    const res = await request(server)
+      .post('/wd/hub/session')
+      .set('Cookie', cookie)
+      .set('Content-Type', 'text/plain')
+      .send('{"capabilities":{}}')
+      .expect(403);
+    const body = JSON.parse(res.text);
+    expect(body.value.error).to.equal('unknown error');
+    expect(body.value.message).to.match(/CSRF/);
+    await request(server).get('/wd/hub/status').set('Cookie', cookie).expect(200);
+  });
+
   it("shares one reservation between a user's cookie session and that user's API key", async () => {
     const u = await person('engineer');
     const { key } = await keys.create({

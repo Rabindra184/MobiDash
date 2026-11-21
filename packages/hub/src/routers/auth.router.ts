@@ -26,6 +26,8 @@ export interface AuthRouterDeps {
   limiter: LoginRateLimiter;
   /** Where the one-time plain-HTTP warning goes; the logger by default (tests capture it). */
   warn?: (message: string) => void;
+  /** Builds the dummy hash for unknown emails; a fresh random password hashed by default. */
+  dummyHash?: () => Promise<string>;
 }
 
 /**
@@ -74,11 +76,30 @@ function wrap(handler: (req: Request, res: Response) => Promise<void>): RequestH
   };
 }
 
-let dummyHash: Promise<string> | null = null;
-/** A real scrypt hash of nothing anyone knows, so an unknown email costs as much as a wrong password. */
-function dummyPasswordHash(): Promise<string> {
-  dummyHash ??= hashPassword(randomToken());
-  return dummyHash;
+/**
+ * Used when the dummy hash could not be built: a real scrypt hash (same parameters) of a random
+ * password that was discarded, so verifying against it costs the same and never matches.
+ */
+const FALLBACK_DUMMY_HASH =
+  'scrypt$32768$8$1$8xpemZlus2tur+pPmi4igg==$33NsCn3J0Tczzwm18AAL/dnlUozpotg1xmWL17ObTsFu1ezYsFBAzhh33CSmESnFLshDlmUj2qgCy3gnHzEaOQ==';
+
+/**
+ * The hash an unknown email is verified against, so it costs as much as a wrong password. Built
+ * when the router is built (the first unknown email must not pay for a second scrypt), and never
+ * fails: a failed build is not cached (the next need retries) and falls back to a fixed hash.
+ */
+function dummyHashSource(build: () => Promise<string>): () => Promise<string> {
+  let pending: Promise<string> | null = null;
+  const get = (): Promise<string> => {
+    pending ??= build().catch((err: Error) => {
+      pending = null;
+      log.warn(`Could not build the sign-in dummy hash: ${err?.message}`);
+      return FALLBACK_DUMMY_HASH;
+    });
+    return pending;
+  };
+  void get();
+  return get;
 }
 
 /** The user's organisations, sorted by name then id; a platform admin without any gets Default. */
@@ -107,8 +128,15 @@ async function organizationsOf(
  * the authentication guard. Unknown email, wrong password, disabled user and user without a
  * password all answer the same 401 after the same scrypt work.
  */
-export function makeLoginRouter({ db, sessions, limiter, warn }: AuthRouterDeps): Router {
+export function makeLoginRouter({
+  db,
+  sessions,
+  limiter,
+  warn,
+  dummyHash,
+}: AuthRouterDeps): Router {
   const router = Router();
+  const dummyPasswordHash = dummyHashSource(dummyHash ?? (() => hashPassword(randomToken())));
   const users = new UserService(db);
   const warnOnce = warn ?? ((m: string) => log.warn(m));
   let warnedPlainHttp = false;

@@ -71,7 +71,18 @@ export interface CsrfTokenSource {
  * the bootstrap principal are exempt: a browser never adds those on its own. Mount after
  * `requireAuth`.
  */
-export function csrfGuard(tokens: CsrfTokenSource): RequestHandler {
+export function csrfGuard(
+  tokens: CsrfTokenSource,
+  opts: {
+    /** Writes a refusal (403, or 503 when the token cannot be read); JSON `{error}` by default. */
+    refuse?: (res: Response, status: 403 | 503, message: string) => void;
+  } = {},
+): RequestHandler {
+  const refuse =
+    opts.refuse ??
+    ((res: Response, status: number, message: string) => {
+      res.status(status).json({ error: message });
+    });
   return (req: Request, res: Response, next: NextFunction): void => {
     const p = req.principal;
     if (!p || p.via !== 'cookie' || !UNSAFE_METHODS.has(req.method.toUpperCase())) {
@@ -81,21 +92,21 @@ export function csrfGuard(tokens: CsrfTokenSource): RequestHandler {
     const sent = req.headers[CSRF_HEADER];
     const header = Array.isArray(sent) ? sent[0] : sent;
     if (!header || !p.sessionId) {
-      res.status(403).json({ error: 'CSRF token missing or invalid' });
+      refuse(res, 403, 'CSRF token missing or invalid');
       return;
     }
     tokens
       .csrfTokenFor(p.sessionId)
       .then((expected) => {
         if (!expected || !safeEqual(header, expected)) {
-          res.status(403).json({ error: 'CSRF token missing or invalid' });
+          refuse(res, 403, 'CSRF token missing or invalid');
           return;
         }
         next();
       })
       .catch((err: Error) => {
         log.error(`CSRF check unavailable: ${err?.message ?? 'unknown error'}`);
-        res.status(503).json({ error: 'Authentication unavailable' });
+        refuse(res, 503, 'Authentication unavailable');
       });
   };
 }

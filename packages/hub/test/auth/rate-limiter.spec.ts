@@ -90,6 +90,55 @@ describe('LoginRateLimiter', () => {
     expect(l.size()).to.equal(2);
   });
 
+  it('holds the 15-minute cap: a retry just after a cap block is blocked for 15 minutes again', () => {
+    const { l, advance } = limiter();
+    // Fail at every opportunity until the delay reaches the cap.
+    let delay = 0;
+    for (let i = 0; i < 30 && delay < 15 * MIN; i++) {
+      l.recordFailure('a@example.com', `10.0.0.${i}`);
+      delay = l.check('a@example.com', '10.9.9.9').retryAfterMs;
+      advance(delay);
+    }
+    expect(delay).to.equal(15 * MIN);
+    for (let round = 0; round < 3; round++) {
+      advance(1); // just after the cap block ends
+      expect(l.check('a@example.com', '10.9.9.9').allowed).to.equal(true);
+      l.recordFailure('a@example.com', `10.1.0.${round}`);
+      expect(l.check('a@example.com', '10.9.9.9').retryAfterMs, `round ${round}`).to.equal(
+        15 * MIN,
+      );
+      advance(15 * MIN);
+    }
+  });
+
+  it('measures the quiet 15 minutes from the end of a block', () => {
+    const { l, advance } = limiter();
+    for (let i = 0; i < 5; i++) l.recordFailure('a@example.com', `10.0.0.${i}`);
+    l.recordFailure('a@example.com', '10.0.0.9'); // 6th: blocked 2 s
+    advance(15 * MIN + 1); // over 15 min since the last failure, under 15 since the block ended
+    l.recordFailure('a@example.com', '10.0.0.8');
+    expect(l.check('a@example.com', '10.9.9.9').retryAfterMs).to.equal(4_000);
+    advance(4_000 + 15 * MIN + 1);
+    l.recordFailure('a@example.com', '10.0.0.7');
+    expect(l.check('a@example.com', '10.9.9.9').allowed).to.equal(true);
+  });
+
+  it('never tracks more than its cap, and a flood never evicts a blocked entry', () => {
+    // The clock stands still, so the victim's 1 s block lasts through the whole flood.
+    const now = 1_000_000;
+    const l = new LoginRateLimiter({ now: () => now, maxEntries: 100 });
+    for (let i = 0; i < 5; i++) l.recordFailure('victim@example.com', `10.0.0.${i}`);
+    expect(l.check('victim@example.com', '10.9.9.9').allowed).to.equal(false);
+    for (let i = 0; i < 5_000; i++) {
+      l.recordFailure(
+        `flood${i}@example.com`,
+        `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`,
+      );
+      expect(l.size()).to.be.at.most(100);
+    }
+    expect(l.check('victim@example.com', '10.9.9.9').allowed).to.equal(false);
+  });
+
   describe('attempts in flight (begin/end)', () => {
     it('admits only as many parallel attempts as failures remain before a block', () => {
       const { l } = limiter();

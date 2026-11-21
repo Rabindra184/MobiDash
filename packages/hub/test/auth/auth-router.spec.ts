@@ -109,4 +109,49 @@ describe('login route and proxy trust', function () {
     expect(warnings[0]).to.match(/plain HTTP/);
     expect(warnings[0]).to.not.include('198.51.100');
   });
+
+  describe('the dummy hash for unknown emails', () => {
+    function routerWith(dummy: () => Promise<string>) {
+      const db = { user: { findUnique: async () => null, update: async () => ({}) } };
+      const a = express();
+      a.use(express.json());
+      a.use(
+        '/auth',
+        makeLoginRouter({
+          db,
+          sessions: {} as any,
+          limiter: new LoginRateLimiter(),
+          dummyHash: dummy,
+        }),
+      );
+      return a;
+    }
+
+    it('is computed when the router is built, not on the first unknown email', async () => {
+      let calls = 0;
+      routerWith(async () => {
+        calls++;
+        return hash;
+      });
+      expect(calls).to.equal(1);
+    });
+
+    it('answers 401 for an unknown email even when the dummy work fails, and retries it', async () => {
+      let calls = 0;
+      const a = routerWith(async () => {
+        calls++;
+        throw new Error('scrypt unavailable');
+      });
+      await new Promise((r) => setImmediate(r));
+      for (let i = 0; i < 2; i++) {
+        const res = await request(a)
+          .post('/auth/login')
+          .send({ email: `nobody${i}@example.com`, password: 'whatever it is' });
+        expect(res.status).to.equal(401);
+        expect(res.body).to.deep.equal({ error: 'Invalid email or password' });
+      }
+      // A failed attempt is not cached: each later need tries again.
+      expect(calls).to.equal(3);
+    });
+  });
 });

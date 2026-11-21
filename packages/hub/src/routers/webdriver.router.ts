@@ -1,9 +1,9 @@
 import { createLogger } from '@xenon/core';
 import express, { Router } from 'express';
-import type { Request, RequestHandler, Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
-import type {} from '../auth/middleware';
+import { csrfGuard, type CsrfTokenSource } from '../auth/middleware';
 import { can } from '../auth/principal';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
 import { webdriverError } from '../automation/AutomationService';
@@ -22,9 +22,15 @@ const log = createLogger('WebDriverRouter');
 export function makeWebDriverRouter(
   automation: AutomationService,
   resolver: PrincipalResolver,
-  csrf?: RequestHandler,
+  csrfTokens?: CsrfTokenSource,
 ): Router {
   const router = Router();
+  const csrf = csrfTokens
+    ? csrfGuard(csrfTokens, {
+        refuse: (res, status, message) =>
+          send(res, webdriverError(status, 'unknown error', message)),
+      })
+    : undefined;
   router.use(express.json({ limit: '64mb', type: () => true }));
 
   router.use((req: Request, res: Response, next: NextFunction) => {
@@ -38,8 +44,9 @@ export function makeWebDriverRouter(
           );
         }
         req.principal = principal;
-        // A cookie (Path=/xenon) is not sent here by browsers; if a client sends one anyway,
-        // state-changing commands need its CSRF token like everywhere else.
+        // The session cookie (Path=/) reaches this endpoint too, and the body parser accepts any
+        // content type, so a same-site text/plain form POST would get through on the cookie
+        // alone: cookie callers need X-Xenon-CSRF on POST/DELETE, refused WebDriver-style.
         if (principal.via === 'cookie' && csrf) return csrf(req, res, next);
         next();
       })

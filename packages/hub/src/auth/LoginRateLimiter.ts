@@ -6,8 +6,8 @@ const IP_LIMIT = 20;
 const BASE_DELAY_MS = 1_000;
 const MAX_DELAY_MS = 15 * 60_000;
 const SWEEP_INTERVAL_MS = 60_000;
-/** Above this many tracked emails and addresses a sweep runs on every failure. */
-const SOFT_MAX_ENTRIES = 50_000;
+/** Hard cap on tracked emails and addresses together. */
+const DEFAULT_MAX_ENTRIES = 50_000;
 
 interface Entry {
   failures: number;
@@ -17,9 +17,15 @@ interface Entry {
 
 /**
  * Brute-force protection for sign-in, in the Hub process (one Hub today). Failures are counted per
- * email and per client address; a count is forgotten after 15 minutes without a failure. From the
- * 5th failure for an email, or the 20th from an address, each further failure blocks sign-in for
- * a delay that doubles from 1 s up to 15 min.
+ * email and per client address; a count is forgotten after 15 quiet minutes, measured from the
+ * later of the last failure and the end of its block (so the 15-minute cap holds: retrying as
+ * soon as a cap block ends is blocked for 15 minutes again). From the 5th failure for an email,
+ * or the 20th from an address, each further failure blocks sign-in for a delay that doubles from
+ * 1 s up to 15 min.
+ *
+ * At most `maxEntries` emails and addresses are tracked. Entries sit in the Map in order of last
+ * failure; a new one evicts the least recently failed entry that is not blocked. A blocked entry
+ * is never evicted: when every tracked entry is blocked, the new failure is not tracked.
  */
 export class LoginRateLimiter {
   private readonly now: () => number;
@@ -27,9 +33,11 @@ export class LoginRateLimiter {
   /** Attempts admitted by `begin` and not yet ended, per email and address. */
   private readonly inFlight = new Map<string, number>();
   private lastSweep: number;
+  private readonly maxEntries: number;
 
-  constructor(opts: { now?: () => number } = {}) {
+  constructor(opts: { now?: () => number; maxEntries?: number } = {}) {
     this.now = opts.now ?? Date.now;
+    this.maxEntries = Math.max(1, opts.maxEntries ?? DEFAULT_MAX_ENTRIES);
     this.lastSweep = this.now();
   }
 
@@ -95,7 +103,7 @@ export class LoginRateLimiter {
    */
   private hasRoom(key: string, limit: number, now: number): boolean {
     const e = this.entries.get(key);
-    const failures = e && now - e.lastFailureAt <= WINDOW_MS ? e.failures : 0;
+    const failures = e && !expired(e, now) ? e.failures : 0;
     return (this.inFlight.get(key) ?? 0) < Math.max(1, limit - failures);
   }
 
@@ -106,9 +114,10 @@ export class LoginRateLimiter {
 
   private fail(key: string, limit: number, now: number): void {
     let e = this.entries.get(key);
-    if (!e || now - e.lastFailureAt > WINDOW_MS) {
+    if (e && expired(e, now)) e = undefined;
+    if (!e) {
+      if (!this.entries.has(key) && !this.makeRoom(now)) return;
       e = { failures: 0, lastFailureAt: now, blockedUntil: 0 };
-      this.entries.set(key, e);
     }
     e.failures++;
     e.lastFailureAt = now;
@@ -116,15 +125,42 @@ export class LoginRateLimiter {
       const doublings = Math.min(e.failures - limit, 30);
       e.blockedUntil = now + Math.min(BASE_DELAY_MS * 2 ** doublings, MAX_DELAY_MS);
     }
+    // Re-inserting keeps the Map ordered by last failure, oldest first.
+    this.entries.delete(key);
+    this.entries.set(key, e);
+  }
+
+  /**
+   * Frees one slot when the cap is reached by evicting the oldest entry that is not blocked.
+   * Blocked entries met on the way move to the back, so each is passed over at most once per
+   * cycle: amortised O(1). False when every entry is blocked.
+   */
+  private makeRoom(now: number): boolean {
+    let budget = this.entries.size;
+    while (this.entries.size >= this.maxEntries) {
+      if (budget-- <= 0) return false;
+      const oldest = this.entries.keys().next();
+      if (oldest.done) return true;
+      const key = oldest.value;
+      const e = this.entries.get(key)!;
+      this.entries.delete(key);
+      if (e.blockedUntil > now) this.entries.set(key, e);
+    }
+    return true;
   }
 
   private sweep(now: number): void {
-    if (now - this.lastSweep < SWEEP_INTERVAL_MS && this.entries.size < SOFT_MAX_ENTRIES) return;
+    if (now - this.lastSweep < SWEEP_INTERVAL_MS) return;
     this.lastSweep = now;
     for (const [key, e] of this.entries) {
-      if (now - e.lastFailureAt > WINDOW_MS && e.blockedUntil <= now) this.entries.delete(key);
+      if (expired(e, now)) this.entries.delete(key);
     }
   }
+}
+
+/** 15 quiet minutes have passed since the later of the last failure and the end of its block. */
+function expired(e: Entry, now: number): boolean {
+  return now - Math.max(e.lastFailureAt, e.blockedUntil) > WINDOW_MS;
 }
 
 function emailKey(email: string): string {

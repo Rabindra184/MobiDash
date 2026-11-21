@@ -338,7 +338,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       relay.attach(server);
       const automation = new AutomationService({ db, gateway, sessions });
       automation.attach(server);
-      app.use('/wd/hub', makeWebDriverRouter(automation, resolver, csrf));
+      app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
       app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
       server.on('close', () => {
