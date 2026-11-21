@@ -2,6 +2,11 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+Start with `AGENTS.md` (the short contract for every change) and `docs/spec/` (constitution, PRD,
+**feature catalogue** — the master list of target features with status — architecture, data model, API
+and protocol contracts, lifecycle, streaming, automation runtime, security, testing, tasks).
+This file holds the detailed working notes.
+
 ## Monorepo layout
 
 pnpm + Turborepo monorepo, three workspace packages under `packages/*`:
@@ -156,6 +161,17 @@ input is forwarded only for the session holding the lease. The device list comes
 iOS in the Rust Node (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (polling devicectl
 makes macOS drop the iPhone's screen-capture device; see ADR-0006). Video comes from the
 `native/ios-capture` helper app, launched per stream; input from the input runner (ADR-0007).
+
+Appium tests run through the Hub at `/wd/hub` (`AutomationService`, `routers/webdriver.router.ts`): the Hub
+leases a device, the Node starts Appium for it and opens an outbound tunnel (`/ws/nodes/tunnel/:id`), and
+WebDriver traffic is forwarded over it (ADR-0008). `/wd/hub` parses its own bodies with a 64 MB limit; the
+global JSON parser skips it.
+
+Xenon's own automation engine (ADR-0009, ADR-0010) runs without Appium: on-device agents in
+`native/android-agent` (Kotlin instrumentation) and `native/ios-agent` (Swift XCTest) answer JSON-line
+commands, and `xenon-node run-test <test.yaml> --udid <udid>` runs a YAML test against them
+(`crates/xenon-node/src/native`), writing `timeline.json` and screenshots. Agents never wait; waits,
+retries and assertions live in the runtime. Not yet wired to the Hub.
 
 v1 sessions are recorded in the dashboard's `Session` table by `SessionHistory`; a client ends a run as
 failed with `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`.

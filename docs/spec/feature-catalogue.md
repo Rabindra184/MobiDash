@@ -1,0 +1,487 @@
+# Feature catalogue
+
+The master list of everything Xenon must do by the end. Every feature has an id, a priority and its
+status today. `prd.md` gives the why; `tasks.md` the order; each area's spec the how.
+
+**Priority** — P0 foundation (credible first release), P1 enterprise, P2 advanced.
+**Status** — ✅ Built (works, verified) · 🟡 Partial (works with stated limits) · ⬜ Planned.
+
+Guiding constraint: Xenon owns the automation engine, device lifecycle, execution model, streaming
+and control plane. Appium, Maestro and similar frameworks are never required; where Xenon speaks
+WebDriver it is a compatibility adapter (ADR-0008, ADR-0009). Native OS facilities (XCTest,
+Android instrumentation, adb, CoreMediaIO) are implementation building blocks, not the public model.
+Features the OS, hardware or carrier does not allow are reported as unsupported through the device
+capability matrix, never faked.
+
+## 1. Device discovery and inventory
+
+| Id      | Feature                                    | Pri | Status | Notes                                                       |
+| ------- | ------------------------------------------ | --- | ------ | ----------------------------------------------------------- |
+| DEV-001 | Automatic iOS discovery                    | P0  | ✅     | usbmuxd on macOS Nodes                                      |
+| DEV-002 | Automatic Android discovery                | P0  | ✅     | `adb track-devices`                                         |
+| DEV-003 | Registration and unique identity           | P0  | ✅     | `Device.id`; UDID per Node                                  |
+| DEV-004 | Model, manufacturer, OS, build             | P0  | 🟡     | model + OS; manufacturer (Android) in name; build number ⬜ |
+| DEV-005 | Connection status and health               | P0  | 🟡     | presence + readiness; health checks ⬜                      |
+| DEV-006 | Battery, storage, memory, temperature      | P1  | ⬜     |                                                             |
+| DEV-007 | Capability detection                       | P0  | ⬜     | capability matrix per device                                |
+| DEV-008 | Tags, labels, custom metadata              | P0  | 🟡     | tags; metadata ⬜                                           |
+| DEV-009 | Groups and pools                           | P0  | ⬜     |                                                             |
+| DEV-010 | History and state transitions              | P1  | ⬜     | `device_events`                                             |
+| DEV-011 | Maintenance mode                           | P0  | ✅     |                                                             |
+| DEV-012 | Quarantine and recovery                    | P0  | ✅     | auto after 3 failed grants                                  |
+| DEV-013 | Duplicate / conflicting identity detection | P0  | ⬜     | same UDID on two Nodes                                      |
+| DEV-014 | Inventory import/export                    | P1  | ⬜     |                                                             |
+| DEV-015 | Hardware/OS compatibility matrix           | P1  | ⬜     |                                                             |
+| DEV-016 | Ownership and physical location            | P1  | ⬜     |                                                             |
+| DEV-017 | Health scoring                             | P2  | ⬜     |                                                             |
+| DEV-018 | Predictive failure detection               | P2  | ⬜     |                                                             |
+
+A device has two independent states: **connection** (connected, disconnected, unstable) and
+**operational** (available, reserved, executing, maintenance, quarantined). Today one
+`lifecycle_state` carries both; splitting them is planned (`device-lifecycle.md`).
+
+## 2. Distributed Node infrastructure
+
+| Id      | Feature                           | Pri | Status | Notes                                            |
+| ------- | --------------------------------- | --- | ------ | ------------------------------------------------ |
+| NOD-001 | Installable Node agent            | P0  | 🟡     | Rust binary; installer, launchd/systemd units ⬜ |
+| NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential           |
+| NOD-003 | mTLS authentication               | P0  | ⬜     | credential over TLS today                        |
+| NOD-004 | Discovery on each Node            | P0  | ✅     |                                                  |
+| NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health ⬜                        |
+| NOD-006 | Online / offline / degraded       | P0  | 🟡     | degraded ⬜                                      |
+| NOD-007 | Resource monitoring               | P1  | ⬜     |                                                  |
+| NOD-008 | Reconnection                      | P0  | ✅     | jittered backoff                                 |
+| NOD-009 | Restart and device reconciliation | P0  | ✅     | leases survive Node restarts                     |
+| NOD-010 | Draining before maintenance       | P1  | ⬜     |                                                  |
+| NOD-011 | Remote configuration              | P1  | ⬜     |                                                  |
+| NOD-012 | Upgrades and version management   | P1  | ⬜     |                                                  |
+| NOD-013 | Capability registration           | P0  | 🟡     | host platform; command/feature capabilities ⬜   |
+| NOD-014 | Many Nodes under one Hub          | P0  | ✅     |                                                  |
+| NOD-015 | Geographically distributed Nodes  | P1  | 🟡     | outbound-only design; untested over WAN          |
+| NOD-016 | Node workload limits              | P1  | ⬜     |                                                  |
+| NOD-017 | Offline recovery and local policy | P1  | 🟡     | leases kept; local-operation policy ⬜           |
+| NOD-018 | Clustering and HA                 | P2  | ⬜     |                                                  |
+
+## 3. Allocation and scheduling
+
+| Id      | Feature                            | Pri | Status | Notes                                 |
+| ------- | ---------------------------------- | --- | ------ | ------------------------------------- |
+| SCH-001 | Reserve a specific device          | P0  | ✅     |                                       |
+| SCH-002 | Allocate by platform and OS        | P0  | ✅     |                                       |
+| SCH-003 | Allocate by model and manufacturer | P0  | ⬜     |                                       |
+| SCH-004 | Allocate by tags and capabilities  | P0  | 🟡     | tags; capabilities ⬜                 |
+| SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
+| SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
+| SCH-007 | Automatic release and cleanup      | P0  | 🟡     | release ✅; device cleanup ⬜         |
+| SCH-008 | Atomic multi-device allocation     | P1  | ⬜     |                                       |
+| SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                             |
+| SCH-010 | Priority scheduling                | P1  | ✅     |                                       |
+| SCH-011 | Reservation calendar               | P1  | 🟡     | reservations with expiry; calendar ⬜ |
+| SCH-012 | Team and project quotas            | P1  | ⬜     |                                       |
+| SCH-013 | Fair scheduling across teams       | P1  | ⬜     |                                       |
+| SCH-014 | Cross-Node allocation              | P1  | ✅     |                                       |
+| SCH-015 | Quarantine after failed cleanup    | P0  | 🟡     | after failed grants; after cleanup ⬜ |
+| SCH-016 | Fencing tokens                     | P0  | ✅     |                                       |
+| SCH-017 | Health-aware allocation            | P2  | ⬜     |                                       |
+| SCH-018 | Cost/utilisation-aware scheduling  | P2  | ⬜     |                                       |
+
+## 4. Remote access and live streaming
+
+| Id      | Feature                           | Pri | Status | Notes                            |
+| ------- | --------------------------------- | --- | ------ | -------------------------------- |
+| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                |
+| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps           |
+| STR-003 | Browser viewer                    | P0  | ✅     |                                  |
+| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen        |
+| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                  |
+| STR-006 | Configurable FPS                  | P1  | ⬜     |                                  |
+| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation |
+| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜   |
+| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                  |
+| STR-010 | Session recording                 | P0  | ⬜     |                                  |
+| STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard               |
+| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜ |
+| STR-013 | Audio                             | P2  | ⬜     |                                  |
+| STR-014 | Stream access permissions         | P0  | 🟡     | API key; per-user ⬜             |
+| STR-015 | Shareable time-limited viewing    | P1  | ⬜     |                                  |
+| STR-016 | Quality controls                  | P1  | ⬜     |                                  |
+| STR-017 | Several screens in one view       | P1  | ⬜     |                                  |
+| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                  |
+
+A stream failure never ends an automation execution, and streaming never uses the automation
+engine or WDA screenshots.
+
+## 5. Remote interaction and control
+
+| Id       | Feature                          | Pri | Status | Notes                                                   |
+| -------- | -------------------------------- | --- | ------ | ------------------------------------------------------- |
+| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                         |
+| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                     |
+| CTRL-003 | Long press                       | P1  | ✅     |                                                         |
+| CTRL-004 | Text input                       | P1  | ✅     |                                                         |
+| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace                            |
+| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                         |
+| CTRL-007 | Rotation                         | P1  | ⬜     |                                                         |
+| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                         |
+| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease                            |
+| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device |
+| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                    |
+| CTRL-012 | Audit manual interactions        | P1  | ⬜     |                                                         |
+| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                    |
+| CTRL-014 | Remote clipboard                 | P2  | ⬜     |                                                         |
+| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                         |
+
+## 6. Native automation engine (core differentiator — ADR-0009)
+
+| Id      | Feature                          | Pri | Status | Notes                                                                                                   |
+| ------- | -------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------- |
+| AUT-001 | Native automation runtime        | P0  | 🟡     | native runtime in the Node (`xenon-node run-test`); not yet driven by the Hub; Appium path via ADR-0008 |
+| AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                             |
+| AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                  |
+| AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                     |
+| AUT-005 | Element discovery and inspection | P0  | ⬜     |                                                                                                         |
+| AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                      |
+| AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                     |
+| AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                   |
+| AUT-009 | Coordinate actions               | P0  | 🟡     | via remote-control input                                                                                |
+| AUT-010 | Tap, swipe, scroll, gestures     | P0  | 🟡     | native tap; swipe/scroll/gestures via remote-control input only                                         |
+| AUT-011 | Text entry and keyboard          | P0  | 🟡     | native type into a field or the focused one; keys home/back/enter                                       |
+| AUT-012 | Assertions                       | P0  | 🟡     | assertVisible, assertNotVisible, assertText, assertApp; soft assertions ⬜                              |
+| AUT-013 | Explicit and implicit waits      | P0  | 🟡     | implicit waits (10 s, per-step override) and waitFor                                                    |
+| AUT-014 | Visibility and state checks      | P0  | 🟡     | visible / not visible; enabled ⬜                                                                       |
+| AUT-015 | App launch and termination       | P0  | ✅     | native launch and terminate on both platforms                                                           |
+| AUT-016 | App lifecycle management         | P0  | ⬜     |                                                                                                         |
+| AUT-017 | Hooks and custom actions         | P1  | ⬜     |                                                                                                         |
+| AUT-018 | Test data and variables          | P1  | ⬜     |                                                                                                         |
+| AUT-019 | Reusable workflows               | P1  | ⬜     |                                                                                                         |
+| AUT-020 | Conditions and loops             | P1  | ⬜     |                                                                                                         |
+| AUT-021 | Setup and teardown               | P0  | ⬜     |                                                                                                         |
+| AUT-022 | Retry and recovery policies      | P1  | ⬜     |                                                                                                         |
+| AUT-023 | Cancellation and timeout         | P0  | 🟡     | Appium path: lease expiry ends the session                                                              |
+| AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                     |
+| AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                         |
+| AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                          |
+| AUT-027 | Step-level reporting             | P0  | 🟡     | step timeline JSON with timings and screenshots (local); dashboard ⬜                                   |
+| AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                         |
+| AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                         |
+| AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                         |
+
+## 7. App management
+
+| Id      | Feature                             | Pri | Status | Notes                                                          |
+| ------- | ----------------------------------- | --- | ------ | -------------------------------------------------------------- |
+| APP-001 | Upload APK                          | P0  | 🟡     | legacy app library                                             |
+| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                |
+| APP-003 | Upload IPA                          | P0  | 🟡     | legacy app library                                             |
+| APP-004 | Install                             | P0  | 🟡     | via Appium capabilities / legacy path; Node install command ⬜ |
+| APP-005 | Uninstall                           | P0  | ⬜     |                                                                |
+| APP-006 | Launch and terminate                | P0  | 🟡     | via Appium                                                     |
+| APP-007 | Version management                  | P1  | ⬜     |                                                                |
+| APP-008 | Application library                 | P0  | 🟡     | legacy                                                         |
+| APP-009 | Installation history                | P1  | ⬜     |                                                                |
+| APP-010 | Install several apps                | P1  | ⬜     |                                                                |
+| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                |
+| APP-012 | Clear app data                      | P1  | ⬜     |                                                                |
+| APP-013 | App permissions                     | P1  | ⬜     |                                                                |
+| APP-014 | Signing and provisioning validation | P0  | ⬜     |                                                                |
+| APP-015 | Private distribution                | P1  | ⬜     |                                                                |
+| APP-016 | Build metadata and SHA verification | P1  | 🟡     | md5 in legacy library                                          |
+| APP-017 | App access permissions              | P1  | ⬜     |                                                                |
+
+## 8. Device configuration and real-world conditions
+
+| Id      | Feature                               | Pri | Status |
+| ------- | ------------------------------------- | --- | ------ |
+| CFG-001 | GPS location simulation               | P1  | ⬜     |
+| CFG-002 | Language and locale                   | P1  | ⬜     |
+| CFG-003 | Time zone                             | P1  | ⬜     |
+| CFG-004 | Orientation                           | P0  | ⬜     |
+| CFG-005 | Network switching                     | P1  | ⬜     |
+| CFG-006 | Network throttling                    | P1  | ⬜     |
+| CFG-007 | Latency and packet loss               | P1  | ⬜     |
+| CFG-008 | Offline / airplane mode               | P1  | ⬜     |
+| CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
+| CFG-010 | Cellular / SIM                        | P2  | ⬜     |
+| CFG-011 | Camera image injection                | P1  | ⬜     |
+| CFG-012 | Video input injection                 | P2  | ⬜     |
+| CFG-013 | Microphone audio injection            | P2  | ⬜     |
+| CFG-014 | Biometric simulation                  | P1  | ⬜     |
+| CFG-015 | Passcode and authentication scenarios | P1  | ⬜     |
+| CFG-016 | Notifications and permissions         | P1  | ⬜     |
+| CFG-017 | Date / time manipulation              | P1  | ⬜     |
+| CFG-018 | Dark / light appearance               | P1  | ⬜     |
+| CFG-019 | Font size and display scaling         | P1  | ⬜     |
+| CFG-020 | Reset device configuration            | P0  | ⬜     |
+
+Many of these need OS-specific mechanisms (and some are impossible on some OS versions); each lands
+with a row in the capability matrix.
+
+## 9. Execution orchestration
+
+| Id      | Feature                     | Pri | Status | Notes                                             |
+| ------- | --------------------------- | --- | ------ | ------------------------------------------------- |
+| EXE-001 | Create execution            | P0  | 🟡     | v1 sessions / WebDriver sessions; `executions` ⬜ |
+| EXE-002 | Test suites                 | P1  | ⬜     |                                                   |
+| EXE-003 | Suite execution             | P0  | ⬜     |                                                   |
+| EXE-004 | Parallel execution          | P0  | ✅     |                                                   |
+| EXE-005 | Execution queues            | P1  | ✅     | session queue                                     |
+| EXE-006 | Priorities                  | P1  | ✅     |                                                   |
+| EXE-007 | Multi-device execution      | P1  | ⬜     |                                                   |
+| EXE-008 | Cancellation                | P0  | 🟡     | per session                                       |
+| EXE-009 | Timeout                     | P0  | 🟡     | queue deadline, lease expiry                      |
+| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data ⬜               |
+| EXE-011 | Retry policies              | P1  | ⬜     |                                                   |
+| EXE-012 | Grouping and tagging        | P1  | 🟡     | `xenon:build`                                     |
+| EXE-013 | Environment configuration   | P1  | ⬜     |                                                   |
+| EXE-014 | Scheduled execution         | P1  | ⬜     |                                                   |
+| EXE-015 | Selection and filtering     | P1  | ⬜     |                                                   |
+| EXE-016 | Sharding                    | P1  | ⬜     |                                                   |
+| EXE-017 | Dependencies                | P2  | ⬜     |                                                   |
+| EXE-018 | Recovery after Node failure | P1  | ⬜     |                                                   |
+| EXE-019 | History and comparison      | P0  | 🟡     | history ✅; comparison ⬜                         |
+| EXE-020 | Execution APIs and webhooks | P0  | 🟡     | APIs ✅; v1 webhooks ⬜                           |
+
+## 10. Diagnostics, logs and debugging
+
+| Id      | Feature                             | Pri | Status |
+| ------- | ----------------------------------- | --- | ------ |
+| DBG-001 | Automatic screenshots               | P0  | ⬜     |
+| DBG-002 | Full test video                     | P0  | ⬜     |
+| DBG-003 | Step-level screenshots              | P0  | ⬜     |
+| DBG-004 | Device logs                         | P0  | ⬜     |
+| DBG-005 | logcat collection                   | P0  | ⬜     |
+| DBG-006 | iOS diagnostic logs                 | P1  | ⬜     |
+| DBG-007 | Crash detection                     | P1  | ⬜     |
+| DBG-008 | ANR detection                       | P1  | ⬜     |
+| DBG-009 | Network request/response inspection | P1  | ⬜     |
+| DBG-010 | HAR export                          | P1  | ⬜     |
+| DBG-011 | Request timing                      | P1  | ⬜     |
+| DBG-012 | Console and app logs                | P1  | ⬜     |
+| DBG-013 | Distributed trace correlation       | P1  | ⬜     |
+| DBG-014 | Command timeline                    | P0  | ⬜     |
+| DBG-015 | Device state timeline               | P1  | ⬜     |
+| DBG-016 | Failure classification              | P1  | ⬜     |
+| DBG-017 | Automatic failure evidence          | P0  | ⬜     |
+| DBG-018 | Correlation ids across subsystems   | P0  | 🟡     |
+| DBG-019 | Shareable debug report              | P1  | ⬜     |
+| DBG-020 | Failure comparison across devices   | P1  | ⬜     |
+| DBG-021 | Flaky-test identification           | P2  | ⬜     |
+| DBG-022 | AI failure diagnosis                | P2  | ⬜     |
+
+The single execution timeline (allocation → install → steps → network → assertion → evidence →
+cleanup), every event carrying execution, device, session and trace ids, is a core feature.
+
+## 11. Multi-device testing
+
+| Id      | Feature                               | Pri | Status |
+| ------- | ------------------------------------- | --- | ------ |
+| MLT-001 | Atomic multi-device allocation        | P1  | ⬜     |
+| MLT-002 | Parent execution with child sessions  | P1  | ⬜     |
+| MLT-003 | Independent automation per device     | P1  | ⬜     |
+| MLT-004 | Synchronisation barriers              | P1  | ⬜     |
+| MLT-005 | Device-to-device coordination         | P1  | ⬜     |
+| MLT-006 | Shared test data                      | P1  | ⬜     |
+| MLT-007 | Cross-device event sync               | P1  | ⬜     |
+| MLT-008 | Group failure handling                | P1  | ⬜     |
+| MLT-009 | Group reporting                       | P1  | ⬜     |
+| MLT-010 | Synchronised recordings and timelines | P2  | ⬜     |
+| MLT-011 | Caller / receiver testing             | P1  | ⬜     |
+| MLT-012 | Messaging and collaboration scenarios | P1  | ⬜     |
+| MLT-013 | Multi-device video conference         | P2  | ⬜     |
+| MLT-014 | Device group templates                | P1  | ⬜     |
+
+## 12. Performance and quality monitoring
+
+| Id       | Feature                               | Pri | Status |
+| -------- | ------------------------------------- | --- | ------ |
+| PERF-001 | App launch time                       | P1  | ⬜     |
+| PERF-002 | Screen transition time                | P1  | ⬜     |
+| PERF-003 | UI responsiveness                     | P1  | ⬜     |
+| PERF-004 | CPU usage                             | P1  | ⬜     |
+| PERF-005 | Memory usage                          | P1  | ⬜     |
+| PERF-006 | Battery consumption                   | P2  | ⬜     |
+| PERF-007 | Network usage                         | P1  | ⬜     |
+| PERF-008 | Crash and ANR metrics                 | P1  | ⬜     |
+| PERF-009 | Frame rate and dropped frames         | P1  | ⬜     |
+| PERF-010 | Startup comparison                    | P2  | ⬜     |
+| PERF-011 | Performance thresholds and assertions | P1  | ⬜     |
+| PERF-012 | Performance trends                    | P2  | ⬜     |
+| PERF-013 | Device temperature                    | P2  | ⬜     |
+| PERF-014 | Long-running stability tests          | P1  | ⬜     |
+
+## 13. Artifacts and evidence
+
+| Id      | Feature                       | Pri | Status |
+| ------- | ----------------------------- | --- | ------ |
+| ART-001 | Screenshot storage            | P0  | ⬜     |
+| ART-002 | Video storage                 | P0  | ⬜     |
+| ART-003 | Device log storage            | P0  | ⬜     |
+| ART-004 | Evidence linked to executions | P0  | ⬜     |
+| ART-005 | Secure downloads              | P0  | ⬜     |
+| ART-006 | Retention policies            | P1  | ⬜     |
+| ART-007 | Automatic cleanup             | P1  | ⬜     |
+| ART-008 | Large / resumable uploads     | P1  | ⬜     |
+| ART-009 | Search                        | P1  | ⬜     |
+| ART-010 | Sharing                       | P1  | ⬜     |
+| ART-011 | Evidence export               | P1  | ⬜     |
+| ART-012 | Quotas and usage              | P1  | ⬜     |
+| ART-013 | Customer-managed storage      | P2  | ⬜     |
+
+## 14. CI/CD and developer integrations
+
+| Id      | Feature                         | Pri | Status | Notes                                    |
+| ------- | ------------------------------- | --- | ------ | ---------------------------------------- |
+| INT-001 | REST APIs                       | P0  | ✅     | `api-contracts.md`                       |
+| INT-002 | Webhooks                        | P0  | 🟡     | legacy dispatcher; v1 events ⬜          |
+| INT-003 | CLI                             | P0  | ⬜     |                                          |
+| INT-004 | GitHub Actions                  | P1  | ⬜     |                                          |
+| INT-005 | Jenkins                         | P1  | ⬜     |                                          |
+| INT-006 | GitLab CI                       | P1  | ⬜     |                                          |
+| INT-007 | Azure DevOps                    | P1  | ⬜     |                                          |
+| INT-008 | Build and release integration   | P1  | ⬜     |                                          |
+| INT-009 | Jira                            | P1  | ⬜     |                                          |
+| INT-010 | Slack                           | P1  | 🟡     | legacy webhook payload format            |
+| INT-011 | Microsoft Teams                 | P1  | ⬜     |                                          |
+| INT-012 | TypeScript SDK                  | P1  | ⬜     |                                          |
+| INT-013 | Java / Kotlin SDK               | P1  | ⬜     |                                          |
+| INT-014 | Python SDK                      | P2  | ⬜     |                                          |
+| INT-015 | OpenAPI documentation           | P0  | ⬜     |                                          |
+| INT-016 | Build-to-execution traceability | P1  | ⬜     |                                          |
+| INT-017 | Private-network testing tunnel  | P1  | ⬜     | reuse the Node's outbound-tunnel pattern |
+
+## 15. Identity and access management
+
+| Id      | Feature                          | Pri | Status | Notes                           |
+| ------- | -------------------------------- | --- | ------ | ------------------------------- |
+| IAM-001 | Organisations                    | P0  | ⬜     | `organization_id` columns exist |
+| IAM-002 | Users                            | P0  | ⬜     |                                 |
+| IAM-003 | RBAC                             | P0  | ⬜     |                                 |
+| IAM-004 | Project permissions              | P1  | ⬜     |                                 |
+| IAM-005 | Device-group permissions         | P1  | ⬜     |                                 |
+| IAM-006 | OIDC                             | P1  | ⬜     |                                 |
+| IAM-007 | SAML SSO                         | P1  | ⬜     |                                 |
+| IAM-008 | SCIM provisioning                | P2  | ⬜     |                                 |
+| IAM-009 | MFA enforcement                  | P1  | ⬜     |                                 |
+| IAM-010 | API keys and service accounts    | P0  | 🟡     | one global key                  |
+| IAM-011 | Token expiry and revocation      | P0  | ⬜     |                                 |
+| IAM-012 | Session management               | P1  | ⬜     |                                 |
+| IAM-013 | Audit logs                       | P1  | ⬜     |                                 |
+| IAM-014 | IP allowlisting                  | P1  | ⬜     |                                 |
+| IAM-015 | Fine-grained policies            | P1  | ⬜     |                                 |
+| IAM-016 | Multiple organisations / tenants | P1  | ⬜     |                                 |
+
+## 16. Security, compliance and data governance
+
+| Id      | Feature                              | Pri | Status | Notes                                                                |
+| ------- | ------------------------------------ | --- | ------ | -------------------------------------------------------------------- |
+| SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                     |
+| SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                      |
+| SEC-003 | Encrypted artifact storage           | P0  | ⬜     |                                                                      |
+| SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                             |
+| SEC-005 | Tenant isolation                     | P0  | ⬜     |                                                                      |
+| SEC-006 | Device access audit                  | P1  | ⬜     |                                                                      |
+| SEC-007 | Retention policies                   | P1  | ⬜     |                                                                      |
+| SEC-008 | Artifact access control              | P0  | ⬜     |                                                                      |
+| SEC-009 | Secure device reset between sessions | P0  | ⬜     |                                                                      |
+| SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                      |
+| SEC-011 | Data residency                       | P2  | ⬜     |                                                                      |
+| SEC-012 | Private device pools                 | P1  | ⬜     |                                                                      |
+| SEC-013 | Vulnerability / dependency scanning  | P1  | ⬜     |                                                                      |
+| SEC-014 | SBOM                                 | P1  | ⬜     |                                                                      |
+| SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                      |
+| SEC-016 | Audit export                         | P1  | ⬜     |                                                                      |
+| SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors |
+| SEC-018 | Backup and disaster recovery         | P1  | ⬜     |                                                                      |
+
+## 17. Analytics and administration
+
+| Id      | Feature                   | Pri | Status |
+| ------- | ------------------------- | --- | ------ |
+| ANA-001 | Device utilisation        | P1  | ⬜     |
+| ANA-002 | Node utilisation          | P1  | ⬜     |
+| ANA-003 | Success / failure trends  | P0  | ⬜     |
+| ANA-004 | Duration analytics        | P1  | ⬜     |
+| ANA-005 | Availability analytics    | P1  | ⬜     |
+| ANA-006 | Device failure rates      | P1  | ⬜     |
+| ANA-007 | Flaky-test trends         | P2  | ⬜     |
+| ANA-008 | Team usage                | P1  | ⬜     |
+| ANA-009 | Parallel utilisation      | P1  | ⬜     |
+| ANA-010 | Cost and capacity         | P1  | ⬜     |
+| ANA-011 | Custom dashboards         | P2  | ⬜     |
+| ANA-012 | Scheduled reports         | P1  | ⬜     |
+| ANA-013 | Usage and quota reports   | P1  | ⬜     |
+| ANA-014 | Platform health dashboard | P0  | ⬜     |
+
+## 18. Operations and support
+
+| Id      | Feature                     | Pri | Status | Notes                                                |
+| ------- | --------------------------- | --- | ------ | ---------------------------------------------------- |
+| OPS-001 | Platform status dashboard   | P0  | ⬜     |                                                      |
+| OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                      |
+| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | OpenTelemetry on the legacy path                     |
+| OPS-004 | Alerting                    | P1  | ⬜     |                                                      |
+| OPS-005 | Automated backup            | P1  | ⬜     |                                                      |
+| OPS-006 | Disaster recovery           | P1  | ⬜     |                                                      |
+| OPS-007 | Hub HA                      | P2  | 🟡     | ownership logic is multi-process safe; deployment ⬜ |
+| OPS-008 | Database failover           | P2  | ⬜     |                                                      |
+| OPS-009 | Rolling Node upgrades       | P1  | ⬜     |                                                      |
+| OPS-010 | Version compatibility       | P1  | 🟡     | protocol version checked; negotiation ⬜             |
+| OPS-011 | Support bundles             | P1  | ⬜     |                                                      |
+| OPS-012 | Configuration validation    | P0  | 🟡     | at startup                                           |
+| OPS-013 | Operational audit history   | P1  | ⬜     |                                                      |
+| OPS-014 | Support workflows           | P2  | ⬜     |                                                      |
+| OPS-015 | Branding / white-labelling  | P2  | ⬜     |                                                      |
+
+## 19. Further capabilities (tracked as epics)
+
+| Epic                           | Contents                                                                                                                                                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LAB — physical lab management  | USB hub/port discovery and mapping, disconnect detection, power/charging, host health, USB bandwidth diagnostics, reboot and recovery, lab inventory, replacement workflows, capacity                                     |
+| ADV — advanced device testing  | foldables, multi-window, tablets, accessibility and screen readers, camera/QR, NFC, Bluetooth, movement simulation, background/foreground, push notifications, deep and universal links, calls and SMS, upgrade/migration |
+| INTEL — test intelligence      | failure patterns, cross-device comparison, device-specific failures, flaky tests, coverage advice, performance regressions, backend trace correlation, failure summaries, app vs infrastructure classification            |
+| DX — developer experience      | element hierarchy inspector, live interaction, command history, request inspection, failure bundles, CLI device operations, SDK, IDE extension, local agent, interactive debugging, PR-triggered runs                     |
+| DEPLOY — enterprise deployment | self-hosted, customer Nodes, private pools, multi-DC and multi-region, HA, DR, customer storage, air-gapped, customer certificates and secrets, cross-org administration                                                  |
+
+Each epic is broken into ids when it is scheduled.
+
+## Product boundaries
+
+| Area                               | Decision                                               |
+| ---------------------------------- | ------------------------------------------------------ |
+| Native Android and iOS app testing | core                                                   |
+| Real-device manual testing         | core                                                   |
+| Native automation engine           | core                                                   |
+| Distributed device farm            | core                                                   |
+| Multi-device testing               | core differentiator                                    |
+| Mobile browser testing             | later expansion                                        |
+| Desktop browser testing            | separate product decision                              |
+| Apple TV, Android TV, OTT          | later expansion                                        |
+| Simulators and emulators           | later expansion (Android emulators already discovered) |
+| AI test generation                 | later expansion                                        |
+
+## Summary
+
+Counts are maintained by hand; recount when statuses change.
+
+| Area                | Features | ✅     | 🟡     | ⬜      |
+| ------------------- | -------- | ------ | ------ | ------- |
+| 1 Devices           | 18       | 5      | 3      | 10      |
+| 2 Nodes             | 18       | 6      | 5      | 7       |
+| 3 Scheduling        | 18       | 8      | 4      | 6       |
+| 4 Streaming         | 18       | 5      | 4      | 9       |
+| 5 Control           | 15       | 7      | 3      | 5       |
+| 6 Automation engine | 30       | 1      | 17     | 12      |
+| 7 Apps              | 17       | 0      | 6      | 11      |
+| 8 Configuration     | 20       | 0      | 0      | 20      |
+| 9 Execution         | 20       | 3      | 7      | 10      |
+| 10 Diagnostics      | 22       | 0      | 1      | 21      |
+| 11 Multi-device     | 14       | 0      | 0      | 14      |
+| 12 Performance      | 14       | 0      | 0      | 14      |
+| 13 Artifacts        | 13       | 0      | 0      | 13      |
+| 14 Integrations     | 17       | 1      | 2      | 14      |
+| 15 IAM              | 16       | 0      | 1      | 15      |
+| 16 Security         | 18       | 0      | 2      | 16      |
+| 17 Analytics        | 14       | 0      | 0      | 14      |
+| 18 Operations       | 15       | 0      | 5      | 10      |
+| **Total**           | **317**  | **36** | **60** | **221** |

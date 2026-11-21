@@ -1,0 +1,144 @@
+# Tasks
+
+The delivery plan towards the full feature catalogue (`feature-catalogue.md`). Tasks reference
+catalogue ids; a task is done when its acceptance criteria and the definition of done (bottom) hold.
+Status: ✅ done · 🟡 partial · ⬜ not started.
+
+Phases follow the catalogue's delivery roadmap. Enterprise-grade architecture (leases, fencing,
+outbound Nodes, organisation-scoped data) is in from the start; functionality lands in milestones.
+
+## Done so far
+
+| Id          | Task                                                                                                                                                                              | Catalogue                                                                     |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| XEN-001–003 | Spikes: Android scrcpy from Rust, iOS capture without WDA, iOS input runner (ADR-0005–0007)                                                                                       | STR-001/002, CTRL-001/002                                                     |
+| XEN-010–020 | Hub control plane: state machine, leases with fencing, protocol v1, gateway, registry, persisted queue, reservations, maintenance/quarantine, history, FakeNode + Postgres suites | DEV-001–003/011/012, SCH-001/002/005/006/009/010/014/016, NOD-002/008/009/014 |
+| XEN-030–034 | Rust Node: enrollment, fencing state, Android + iOS discovery, lease commands, clean shutdown                                                                                     | NOD-004/005/008/009                                                           |
+| XEN-040–043 | Remote control: media channel, relay, Android + iOS streams and input, dashboard screen                                                                                           | STR-001–004/009, CTRL-001–006/008/009                                         |
+| XEN-050     | WebDriver compatibility adapter over a Node tunnel (ADR-0008)                                                                                                                     | AUT-023/024 (partial)                                                         |
+
+## Next up (recommended order)
+
+| #   | Id          | Task                                                           | Why now                                                                                            |
+| --- | ----------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| 1   | XEN-071     | CI: Postgres suites + `cargo test` on every PR and in pre-push | cheap safety net before the codebase grows                                                         |
+| 2   | XEN-100 ✅  | **Native automation proof** (done 2026-11-21, ADR-0010)        | the most important architectural proof; de-risks the core differentiator before building on Appium |
+| 3   | XEN-060–063 | Organisations, users, RBAC, scoped API keys                    | IAM P0; everything after it must be scoped                                                         |
+| 4   | XEN-052     | Artifact storage                                               | evidence, recordings and logs all need it                                                          |
+| 5   | XEN-110     | Device cleanup and secure reset                                | SEC-009 / SCH-007 are P0                                                                           |
+
+## Phase 1 — Core device farm (remaining)
+
+| Id         | Task                                                                            | Catalogue                     | Depends on | Acceptance                                                                    |
+| ---------- | ------------------------------------------------------------------------------- | ----------------------------- | ---------- | ----------------------------------------------------------------------------- |
+| XEN-004    | Multi-device capture on one Mac; USB replug recovery                            | STR-002, DEV-005              | —          | 3 iPhones + 3 Android streaming on one host; replug recovers without restart  |
+| XEN-035    | Node installer and service units (launchd, systemd), bundled helpers            | NOD-001                       | —          | install on a clean Mac and Linux box in one command; survives reboot          |
+| XEN-044    | Orientation handling                                                            | STR-007, CTRL-007, CFG-004    | —          | rotate device; stream and touches stay correct                                |
+| XEN-046    | Signed capture helper and input runner                                          | STR-002, CTRL                 | —          | no permission re-prompt after upgrade                                         |
+| XEN-101    | Connection vs operational state split                                           | DEV-005, DEV-010              | —          | `connection_state` + history table; `device-lifecycle.md` updated             |
+| XEN-102    | Capability detection and matrix                                                 | DEV-007, NOD-013              | XEN-101    | Nodes report device capabilities; unsupported operations return `unsupported` |
+| XEN-103    | Groups, pools, metadata; allocate by model, manufacturer, capability            | DEV-008/009, SCH-003/004      | XEN-102    | request by group and capability; pools restrict who can allocate              |
+| XEN-104    | Duplicate identity detection                                                    | DEV-013                       | —          | same UDID on two Nodes flagged, not double-allocated                          |
+| XEN-105    | Health monitoring: battery, storage, memory, temperature                        | DEV-006, NOD-006/007          | —          | metrics in device detail; `degraded` Node state                               |
+| XEN-110    | Device cleanup and secure reset after every lease                               | SCH-007/015, SEC-009, CFG-020 | —          | app data cleared, home screen, forwards removed; failed cleanup quarantines   |
+| XEN-111    | App library on v1; install, uninstall, launch, terminate via Node commands      | APP-001/003–006/008           | XEN-052    | upload APK/IPA once, install on any leased device                             |
+| XEN-112    | App signing and provisioning validation                                         | APP-014                       | XEN-111    | unsigned or wrongly provisioned IPA rejected with a clear reason              |
+| XEN-052    | Object storage (S3/MinIO), `artifacts` table, presigned upload, signed download | ART-001–005, SEC-003/008      | —          | upload from Node, download via short-lived URL, encrypted at rest             |
+| XEN-053    | Session recording                                                               | STR-010, DBG-002              | XEN-052    | MP4 per session playable in the dashboard                                     |
+| XEN-113    | Screenshot from the dashboard                                                   | STR-011                       | XEN-052    | saved as an artifact                                                          |
+| XEN-066    | mTLS for Nodes; single-use enrollment tokens                                    | NOD-003, SEC-002              | —          | Node without a valid client certificate refused                               |
+| XEN-060    | Organisations, users, memberships                                               | IAM-001/002, SEC-005          | —          | isolation tests on every surface                                              |
+| XEN-062    | Scoped API keys, service accounts, expiry, revocation                           | IAM-010/011                   | XEN-060    | scopes enforced; `xenon:reservedBy` bound to the caller                       |
+| XEN-063    | RBAC on leases, streams, control, automation                                    | IAM-003, STR-014              | XEN-060    | viewer cannot control; engineer limited by policy                             |
+| XEN-065    | Signed short-lived stream tokens                                                | STR-014, STR-015              | XEN-062    | no API key in viewer URLs; shareable time-limited view links                  |
+| XEN-070    | Retire the legacy path                                                          | —                             | XEN-063    | dashboard and APIs use v1 only                                                |
+| XEN-071 ✅ | CI with Postgres and Rust tests                                                 | OPS                           | —          | red PR on any failure (all jobs pass locally; first GitHub run pending)       |
+
+## Phase 2 — Native automation platform
+
+| Id         | Task                                                                                                         | Catalogue                            | Depends on       | Acceptance                                                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------ | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| XEN-100 ✅ | **Native proof:** Android instrumentation agent + iOS XCTest agent + command protocol + minimal Node runtime | AUT-001–004/006/007/010/011/015      | —                | the `automation-runtime.md` example passes on a Pixel and an iPhone without Appium; step timeline produced; latency measured; ADR written |
+| XEN-120    | Locators, waits, assertions, state checks                                                                    | AUT-005–008/012–014                  | XEN-100          | conformance suite passes on both platforms                                                                                                |
+| XEN-121    | Test format (YAML) and execution submission API                                                              | AUT-018–021, EXE-001/003             | XEN-100          | run a test file from the CLI and API                                                                                                      |
+| XEN-122    | Execution manager: `executions`, cancellation, timeouts, cleanup, history                                    | EXE-001/008–010/019/020, AUT-023/026 | XEN-121          | executions listed with status and evidence                                                                                                |
+| XEN-123    | Timeline and evidence: command timeline, step screenshots, video, logcat, iOS logs                           | DBG-001–006/014/017/018, AUT-027     | XEN-052, XEN-122 | one correlated timeline per execution in the dashboard                                                                                    |
+| XEN-124    | Element inspector                                                                                            | AUT-005, DX                          | XEN-120          | click on screen → locator suggestion                                                                                                      |
+| XEN-125    | Parallel execution and suites                                                                                | AUT-024, EXE-002–004                 | XEN-122          | suite across 5 devices in parallel                                                                                                        |
+| XEN-126    | Retry and recovery policies                                                                                  | AUT-022, EXE-011                     | XEN-122          | configurable step and test retries                                                                                                        |
+| XEN-127    | WebDriver on the native runtime                                                                              | AUT-001                              | XEN-120          | `/wd/hub` suites run without Appium installed                                                                                             |
+| XEN-056    | Kill Appium's child processes with the session (while the adapter uses Appium)                               | —                                    | —                | no orphaned helpers after quit                                                                                                            |
+| XEN-051    | iOS sessions through the WebDriver adapter                                                                   | —                                    | —                | XCUITest session through `/wd/hub`                                                                                                        |
+
+## Phase 3 — Enterprise testing capabilities
+
+| Id      | Task                                                                                | Catalogue                        | Depends on       |
+| ------- | ----------------------------------------------------------------------------------- | -------------------------------- | ---------------- |
+| XEN-130 | Atomic multi-device allocation                                                      | SCH-008, MLT-001                 | —                |
+| XEN-131 | Multi-device executions: roles, barriers, shared data, group reporting              | MLT-002–009/011/012/014, AUT-025 | XEN-130, XEN-122 |
+| XEN-132 | Quotas, fair scheduling, reservation calendar                                       | SCH-011–013                      | XEN-060          |
+| XEN-133 | Network conditions: switching, throttling, latency, loss, offline                   | CFG-005–009                      | XEN-102          |
+| XEN-134 | Device settings: locale, time zone, appearance, font scale, date/time, location     | CFG-001–003/017–019              | XEN-102          |
+| XEN-135 | Camera image injection, biometrics, passcode, notifications and permissions         | CFG-011/014–016                  | XEN-102          |
+| XEN-136 | Network inspection and HAR                                                          | DBG-009–011                      | XEN-123          |
+| XEN-137 | Crash and ANR detection; failure classification                                     | DBG-007/008/016                  | XEN-123          |
+| XEN-138 | Performance metrics and thresholds                                                  | PERF-001–005/007–009/011/014     | XEN-123          |
+| XEN-139 | CLI, OpenAPI, SDKs (TypeScript, Java/Kotlin)                                        | INT-003/012/013/015              | XEN-121          |
+| XEN-140 | CI integrations (GitHub Actions, Jenkins, GitLab, Azure DevOps), build traceability | INT-004–008/016                  | XEN-139          |
+| XEN-141 | Webhooks on v1; Slack, Teams, Jira                                                  | INT-002/009–011                  | XEN-122          |
+| XEN-142 | Private-network testing tunnel                                                      | INT-017                          | —                |
+| XEN-143 | Manual takeover with automation pause                                               | CTRL-010/013                     | XEN-122          |
+
+## Phase 4 — Enterprise management
+
+| Id      | Task                                                                          | Catalogue                      |
+| ------- | ----------------------------------------------------------------------------- | ------------------------------ |
+| XEN-061 | OIDC and SAML SSO, MFA, session management                                    | IAM-006/007/009/012            |
+| XEN-064 | Audit log and export                                                          | IAM-013, SEC-006/016, CTRL-012 |
+| XEN-150 | Project and device-group permissions, fine-grained policies, IP allowlists    | IAM-004/005/014/015            |
+| XEN-151 | SCIM provisioning                                                             | IAM-008                        |
+| XEN-152 | Private device pools; multiple tenants                                        | SEC-012, IAM-016               |
+| XEN-067 | Retention policies and artifact lifecycle                                     | SEC-007, ART-006/007           |
+| XEN-153 | Analytics: utilisation, trends, failure rates, usage, cost, scheduled reports | ANA-001–006/008–010/012/013    |
+| XEN-154 | Platform health dashboard, alerting, support bundles                          | ANA-014, OPS-001/004/011       |
+| XEN-072 | Hub HA; database failover; backups and disaster recovery                      | OPS-005–008, SEC-018           |
+| XEN-155 | Node draining, remote configuration, rolling upgrades, version negotiation    | NOD-010–012, OPS-009/010       |
+| XEN-156 | Customer-managed storage                                                      | ART-013                        |
+| XEN-157 | Supply chain: dependency scanning, SBOM                                       | SEC-013/014                    |
+| XEN-073 | Observability: traces Hub → Node → agent, metrics, central Node logs          | OPS-003, DBG-013               |
+| XEN-074 | Load and soak (100 → 500 simulated devices; 24 h real-device)                 | NFR                            |
+| XEN-075 | Fault-injection suite (blueprint §13)                                         | NFR                            |
+| XEN-076 | Hosted Hub (hybrid): isolation review, monitoring, on-call                    | —                              |
+| XEN-077 | Billing and plans                                                             | —                              |
+
+## Phase 5 — Advanced and differentiation
+
+| Id      | Task                                                                        | Catalogue                |
+| ------- | --------------------------------------------------------------------------- | ------------------------ |
+| XEN-160 | AI failure diagnosis and summaries                                          | DBG-022, INTEL           |
+| XEN-161 | Flaky-test identification and trends                                        | DBG-021, ANA-007         |
+| XEN-162 | Device health scoring, predictive failure, health-aware allocation          | DEV-017/018, SCH-017     |
+| XEN-163 | Advanced performance profiling, battery, temperature                        | PERF-006/010/012/013     |
+| XEN-164 | Smart test distribution, cost-aware scheduling                              | SCH-018                  |
+| XEN-165 | Advanced multi-device: synchronised recordings, video conferencing          | MLT-010/013, STR-017/018 |
+| XEN-166 | Air-gapped and multi-region deployment, customer keys, data residency       | DEPLOY, SEC-010/011      |
+| XEN-167 | Audio streaming and injection; video injection; SIM                         | STR-013, CFG-010/012/013 |
+| XEN-168 | IDE extension, AI-assisted authoring                                        | AUT-029/030, DX          |
+| XEN-169 | Lab management epic (USB port mapping, power, bandwidth)                    | LAB                      |
+| XEN-170 | Advanced device testing epic (foldables, NFC, Bluetooth, deep links, calls) | ADV                      |
+
+## Realistic scale
+
+The catalogue is several years of work for a single builder and roughly 18–30 months for a small
+team. The order above front-loads what is P0 and what is riskiest (the native engine), so the
+product is credible and usable at each phase rather than complete only at the end.
+
+## Definition of done (every task)
+
+- Unit tests for rules; Postgres tests for anything touching ownership, queueing or channels;
+  three consecutive green runs.
+- Real-device run for device I/O, with what was not covered written down.
+- Failure and reconnect paths tested, not just the happy path.
+- Structured logs; no secrets.
+- `feature-catalogue.md` statuses, the area spec and ADRs updated in the same change.
+- `pnpm lint`, `pnpm test`, `cargo test`, `cargo clippy` clean.

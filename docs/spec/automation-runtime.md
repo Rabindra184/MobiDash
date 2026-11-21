@@ -1,0 +1,162 @@
+# Automation runtime (design; native proof built)
+
+Xenon's own automation engine (ADR-0009; catalogue area 6). This is the design to build against.
+The native proof (ADR-0010) built the two agents and a local Node runtime: see "Built today".
+
+## Layers
+
+```
+Xenon test (YAML/JSON spec, or an SDK in TypeScript / Kotlin / Python)
+        │  submitted as an execution
+        ▼
+Hub — Execution manager: lease devices (multi-device aware), record the execution, collect events
+        │  Xenon Command Protocol, over a Node-opened channel
+        ▼
+Node — Automation runtime: runs steps, waits, retries, timing, evidence (screenshots, video, logs)
+        │  local socket (adb forward / iproxy)
+        ▼
+Platform agent on the device
+   iOS:     Xenon XCTest agent (Swift)           — grows from the input runner (ADR-0007)
+   Android: Xenon instrumentation agent (Kotlin) — UiAutomator + accessibility APIs
+        ▼
+Physical device
+```
+
+The test format never depends on the agent protocol; the agent protocol never leaks into the test
+format. WebDriver (`/wd/hub`) is a separate compatibility adapter (ADR-0008).
+
+## Built today (ADR-0010)
+
+- `native/android-agent` and `native/ios-agent`: the agent command set below over JSON lines.
+- `xenon-node run-test <test.yaml> --udid <udid> [--out dir]`: installs and starts the agent,
+  runs a single-device test, writes `timeline.json` (per step: status, duration, attempts, agent
+  and round-trip time, matched element, error) and PNG screenshots. Exit code 0 passed, 1 failed.
+- Test format v0 actions: `launchApp`, `terminateApp`, `tap`, `type`, `pressKey`, `waitFor`,
+  `wait`, `assertVisible`, `assertNotVisible`, `assertText`, `assertApp`, `screenshot`; locators
+  `accessibilityId`, `id`, `text` (exact or `{contains}`); per-step `timeoutMs`.
+- Examples: `examples/xenon-tests/`.
+
+Not yet: running through the Hub on a leased device, multi-device roles, `scroll`/`swipe`,
+predicates and XPath, control flow, variables, soft assertions, the tree/inspector.
+
+Agent commands and replies:
+
+| Command        | Fields                                                   | Reply                                         |
+| -------------- | -------------------------------------------------------- | --------------------------------------------- |
+| `info`         | —                                                        | platform, OS version, model, screen size      |
+| `find`         | `target`                                                 | `found`, `element` (bounds, text, ids, class) |
+| `tap`          | `target` or `point {x,y}`                                | `element`                                     |
+| `type`         | `text`, optional `target`                                | —                                             |
+| `launchApp`    | `appId`                                                  | —                                             |
+| `terminateApp` | `appId`                                                  | —                                             |
+| `currentApp`   | —                                                        | `appId`                                       |
+| `pressKey`     | `key` (home, back, enter, appSwitcher; iOS: home, enter) | `confirmed` (Android)                         |
+| `screenshot`   | —                                                        | `png` (base64)                                |
+
+Every reply has `id`, `status` (`ok`/`error`), `agentMs`, and on error a `code`
+(`element_not_found`, `stale_element`, `timeout`, `invalid_request`, `unsupported`,
+`agent_error`) and `message`. Agents never wait; the runtime retries `element_not_found` and
+`stale_element` until the step times out.
+
+## Public model
+
+**Test** — metadata, devices (one or more roles, e.g. `caller`, `receiver`), apps, variables, setup,
+steps, teardown.
+
+**Locators** (in order of preference): `accessibilityId`, `id` (resource id / identifier), `text`
+(exact or contains), `predicate` (platform-neutral attribute match), `xpath` (last resort),
+`point` (coordinates).
+
+**Actions** — `launchApp`, `terminateApp`, `installApp`, `clearAppData`, `tap`, `longPress`,
+`doubleTap`, `swipe`, `scroll` (until a locator is visible), `type`, `clear`, `pressKey` (home, back,
+enter, app switcher), `setOrientation`, `openUrl` (deep links), `wait`.
+
+**Waits** — every action waits implicitly for its target (default 10 s, per step override);
+explicit `waitFor` with a condition (`visible`, `gone`, `enabled`, `text`).
+
+**Assertions** — `assertVisible`, `assertNotVisible`, `assertText`, `assertEnabled`, `assertCount`,
+`assertApp` (foreground app); soft assertions collect failures without stopping.
+
+**Control flow** — `if` (condition on an element or variable), `repeat`, reusable `flows` with
+parameters, `onFailure` hooks.
+
+**Multi-device** — steps target a device role; `barrier` waits for all roles to reach a point;
+shared variables pass data between roles.
+
+Example:
+
+```yaml
+name: settings-search
+devices:
+  phone: { platform: android, osVersion: '17' }
+steps:
+  - launchApp: { device: phone, appId: com.android.settings }
+  - tap: { text: 'Search Settings' }
+  - type: { text: 'battery' }
+  - assertVisible: { text: { contains: 'Battery' } }
+  - screenshot: { name: results }
+```
+
+## Xenon Command Protocol (draft)
+
+Carried Hub → Node on a Node-opened channel `/ws/nodes/automation/:executionId` (same
+authentication as media and tunnel channels), and Node → agent over a local socket with the same
+envelope.
+
+```json
+{
+  "id": 12,
+  "step": "tap-search",
+  "command": "tap",
+  "target": { "accessibilityId": "Search settings" },
+  "options": { "timeoutMs": 10000 }
+}
+```
+
+```json
+{
+  "id": 12,
+  "status": "ok",
+  "durationMs": 184,
+  "element": { "bounds": [24, 160, 552, 208], "attributes": { "label": "Search settings" } },
+  "evidence": { "screenshot": "artifact://…" }
+}
+```
+
+Errors carry a stable `code` (`element_not_found`, `timeout`, `assertion_failed`, `app_not_running`,
+`device_lost`, `unsupported`) and a message. `unsupported` is returned when the capability matrix
+says a platform cannot do something.
+
+Every command and result becomes a timeline event with execution, device, session, step and trace
+ids (catalogue DBG-014, DBG-018).
+
+## Agents
+
+|           | iOS agent                                                                                | Android agent                                                |
+| --------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Language  | Swift, XCTest UI testing bundle                                                          | Kotlin, instrumentation APK                                  |
+| Start     | `xcodebuild test-without-building` (iOS 17+ requires a host-initiated session; ADR-0006) | `adb shell am instrument -w …`                               |
+| Transport | `iproxy` port forward                                                                    | `adb forward`                                                |
+| Tree      | `XCUIApplication` snapshots, accessibility attributes                                    | `UiAutomation` / `AccessibilityNodeInfo`                     |
+| Input     | XCTest event synthesis (already used, ADR-0007)                                          | `UiAutomation.injectInputEvent` (or the scrcpy control path) |
+| Signing   | team provisioning profile                                                                | APK signing key                                              |
+
+Both agents expose the same small command set (tree, find, act, app lifecycle, screenshot,
+device info); the Node runtime builds waits, scrolling-to-find, retries and assertions on top, so
+that logic exists once.
+
+## Milestones
+
+1. ✅ **Native proof (P0, ADR-0010):** the example test above, plus its iOS equivalent, on a real Pixel and a
+   real iPhone without Appium: launch, find by accessibility id and id, tap, type, assert, screenshot,
+   timeline. Measure command latency.
+2. **Element inspector** in the dashboard (tree + screenshot, click to get a locator).
+3. **Execution manager + timeline UI**; step screenshots; video per execution.
+4. **Multi-device roles and barriers.**
+5. **WebDriver on the native runtime**, so `/wd/hub` no longer needs Appium.
+
+## Open questions
+
+- Test format: YAML first (readable, CI-friendly) with SDKs generating the same spec, or SDK first?
+- How much of XPath to support versus a platform-neutral predicate language.
+- Agent distribution: install per session or keep installed; versioning against the Node.
