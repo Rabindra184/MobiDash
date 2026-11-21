@@ -218,7 +218,8 @@ model Node {
 model DeviceLease {
   id             String    @id @default(uuid())
   deviceId       String    @map("device_id")
-  /// OWNERSHIP (automation or reservation) or CONTROL (manual input).
+  /// OWNERSHIP (the session using the device), RESERVATION (who it is set aside for) or
+  /// CONTROL (manual input).
   kind           String    @default("OWNERSHIP")
   /// ACTIVE, RELEASED, EXPIRED or REVOKED.
   state          String    @default("ACTIVE")
@@ -232,6 +233,8 @@ model DeviceLease {
   expiresAt      DateTime  @map("expires_at")
   releasedAt     DateTime? @map("released_at")
   releaseReason  String?   @map("release_reason")
+  /// Free text from whoever took the lease, e.g. why a device is reserved.
+  note           String?
   device         Device    @relation(fields: [deviceId], references: [id], onDelete: Cascade)
 
   @@index([state, expiresAt])

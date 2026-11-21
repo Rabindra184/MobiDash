@@ -57,9 +57,13 @@ export function createReservationRouter(manager: ReservationManager): Router {
       });
     } catch (err: any) {
       log.error(`Failed to reserve device ${udid}: ${err.message}`);
-      const status = err.message.includes('not found') ? 404
-        : err.message.includes('already reserved') || err.message.includes('busy') ? 409
-        : 500;
+      const status = err.message.includes('not found')
+        ? 404
+        : err.message.includes('already reserved') || err.message.includes('busy')
+          ? 409
+          : err.message.includes('Invalid duration')
+            ? 400
+            : 500;
       res.status(status).json({ success: false, error: err.message });
     }
   });
@@ -72,9 +76,11 @@ export function createReservationRouter(manager: ReservationManager): Router {
       res.json({ success: true, message: `Reservation released for device ${udid}` });
     } catch (err: any) {
       log.error(`Failed to release reservation for ${udid}: ${err.message}`);
-      const status = err.message.includes('not found') ? 404
-        : err.message.includes('not reserved') ? 400
-        : 500;
+      const status = err.message.includes('not found')
+        ? 404
+        : err.message.includes('not reserved')
+          ? 400
+          : 500;
       res.status(status).json({ success: false, error: err.message });
     }
   });

@@ -12,7 +12,11 @@ const log = createLogger('LeaseService');
 
 /** Stored timestamps are UTC without a zone, matching what Prisma writes. */
 const NOW = `(now() AT TIME ZONE 'utc')`;
+/** Who is using the device right now: one automation session at a time. */
 const OWNERSHIP = 'OWNERSHIP';
+/** Who the device is set aside for. Only that owner's sessions may take OWNERSHIP of it. */
+const RESERVATION = 'RESERVATION';
+export type LeaseKind = typeof OWNERSHIP | typeof RESERVATION;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 10_000 };
 
 const LEASE_FIELDS: [column: string, property: string][] = [
@@ -28,10 +32,13 @@ const LEASE_FIELDS: [column: string, property: string][] = [
   ['expires_at', 'expiresAt'],
   ['released_at', 'releasedAt'],
   ['release_reason', 'releaseReason'],
+  ['note', 'note'],
 ];
 const leaseColumns = (prefix = ''): string =>
   LEASE_FIELDS.map(([column, property]) => `${prefix}${column} AS "${property}"`).join(', ');
 const LEASE_COLUMNS = leaseColumns();
+const DEVICE_JSON = `json_build_object('id', d.id, 'udid', d.udid, 'host', d.host,
+  'nodeId', d.node_id, 'platform', d.platform, 'sdk', d.sdk, 'name', d.name)`;
 
 export interface LeaseTx {
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -55,6 +62,8 @@ export interface Lease {
   expiresAt: Date;
   releasedAt: Date | null;
   releaseReason: string | null;
+  /** Free text from whoever took the lease, e.g. why a device is reserved. */
+  note: string | null;
 }
 
 export interface LeasedDevice {
@@ -83,6 +92,19 @@ export interface AcquireRequest {
   /** Device must carry every tag. */
   tags?: string[];
   organizationId?: string;
+  /**
+   * Reservation owner the caller acts for. Their reserved devices become eligible and are
+   * preferred; without it, reserved devices are never granted.
+   */
+  reservedBy?: string;
+}
+
+export interface ReserveRequest {
+  udid: string;
+  /** Who the device is held for. */
+  reservedBy: string;
+  ttlMs: number;
+  note?: string;
 }
 
 export interface AcquireResult {
@@ -136,7 +158,15 @@ export class LeaseService {
       `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
               d.lifecycle_state AS "lifecycleState"
          FROM "Device" d
-        WHERE d.lifecycle_state = $1
+        WHERE ((d.lifecycle_state = $1
+                AND NOT EXISTS (SELECT 1 FROM device_leases r
+                                 WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
+                                   AND r.state = 'ACTIVE'
+                                   AND ($8::text IS NULL OR r.owner_id <> $8)))
+            OR ($8::text IS NOT NULL AND d.lifecycle_state = '${DeviceState.RESERVED}'
+                AND EXISTS (SELECT 1 FROM device_leases r
+                             WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
+                               AND r.state = 'ACTIVE' AND r.owner_id = $8)))
           AND ($2::text IS NULL OR lower(d.platform) = lower($2))
           AND ($3::text IS NULL OR starts_with(d.sdk, $3))
           AND ($4::text IS NULL OR d.udid = $4)
@@ -145,7 +175,8 @@ export class LeaseService {
                                         THEN d.tags::jsonb @> $6::jsonb ELSE false END)
           AND NOT EXISTS (SELECT 1 FROM device_leases l
                            WHERE l.device_id = d.id AND l.kind = $7 AND l.state = 'ACTIVE')
-        ORDER BY d.last_leased_at ASC NULLS FIRST, d.udid ASC
+        ORDER BY (d.lifecycle_state = '${DeviceState.RESERVED}') DESC,
+                 d.last_leased_at ASC NULLS FIRST, d.udid ASC
         LIMIT 1
           FOR UPDATE OF d SKIP LOCKED`,
       DeviceState.AVAILABLE,
@@ -155,6 +186,7 @@ export class LeaseService {
       request.organizationId ?? null,
       tags,
       OWNERSHIP,
+      request.reservedBy ?? null,
     );
     const candidate = candidates[0];
     if (!candidate) return null;
@@ -187,6 +219,56 @@ export class LeaseService {
     return { lease, device };
   }
 
+  /**
+   * Set one device aside for an owner. Returns null when the device is unknown, in use, or
+   * already reserved. The device stays RESERVED between that owner's sessions until the
+   * reservation is released or runs out.
+   */
+  async reserve(request: ReserveRequest): Promise<AcquireResult | null> {
+    if (!(request.ttlMs > 0)) throw new Error('ttlMs must be positive');
+    try {
+      return await this.db.$transaction(async (tx) => {
+        await this.expireDueTx(tx);
+        const candidates = await tx.$queryRawUnsafe<LeasedDevice[]>(
+          `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name
+             FROM "Device" d
+            WHERE d.udid = $1 AND d.lifecycle_state = $2
+              AND NOT EXISTS (SELECT 1 FROM device_leases l
+                               WHERE l.device_id = d.id AND l.state = 'ACTIVE')
+            LIMIT 1
+              FOR UPDATE OF d SKIP LOCKED`,
+          request.udid,
+          DeviceState.AVAILABLE,
+        );
+        const device = candidates[0];
+        if (!device) return null;
+        const [lease] = await tx.$queryRawUnsafe<Lease[]>(
+          `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id, note,
+                                      expires_at)
+           VALUES (gen_random_uuid()::text, $1, $2, 'ACTIVE', 'reservation', $3, $4,
+                   ${NOW} + ($5::double precision * interval '1 millisecond'))
+           RETURNING ${LEASE_COLUMNS}`,
+          device.id,
+          RESERVATION,
+          request.reservedBy,
+          request.note ?? null,
+          request.ttlMs,
+        );
+        await tx.$queryRawUnsafe(
+          `UPDATE "Device" SET lifecycle_state = $2, "updatedAt" = ${NOW} WHERE id = $1`,
+          device.id,
+          transition(DeviceState.AVAILABLE, DeviceEvent.RESERVE),
+        );
+        log.info(`Reserved device ${device.udid} for ${request.reservedBy}`);
+        return { lease, device };
+      }, TX_OPTIONS);
+    } catch (err) {
+      // Lost a race for the same device: it is reserved, just not by this caller.
+      if (isUniqueViolation(err)) return null;
+      throw err;
+    }
+  }
+
   /** Extend a lease the caller still holds. Throws LeaseNotHeldError otherwise. */
   async renew(leaseId: string, fencingToken: bigint, ttlMs: number): Promise<Lease> {
     if (!(ttlMs > 0)) throw new Error('ttlMs must be positive');
@@ -210,17 +292,17 @@ export class LeaseService {
    */
   async release(leaseId: string, fencingToken: bigint, reason = 'released'): Promise<boolean> {
     return this.db.$transaction(async (tx) => {
-      const ended = await tx.$queryRawUnsafe<{ deviceId: string }[]>(
+      const ended = await tx.$queryRawUnsafe<{ deviceId: string; kind: LeaseKind }[]>(
         `UPDATE device_leases
             SET state = 'RELEASED', released_at = ${NOW}, release_reason = $3
           WHERE id = $1 AND fencing_token = $2 AND state = 'ACTIVE'
-          RETURNING device_id AS "deviceId"`,
+          RETURNING device_id AS "deviceId", kind`,
         leaseId,
         fencingToken,
         reason,
       );
       if (ended[0]) {
-        await this.freeDeviceTx(tx, ended[0].deviceId);
+        await this.freeDeviceTx(tx, ended[0].deviceId, ended[0].kind);
         return true;
       }
       const known = await tx.$queryRawUnsafe<{ id: string }[]>(
@@ -244,22 +326,45 @@ export class LeaseService {
     return rows.length > 0;
   }
 
-  async getActiveLease(deviceId: string): Promise<Lease | null> {
+  async getActiveLease(deviceId: string, kind: LeaseKind = OWNERSHIP): Promise<Lease | null> {
     const rows = await this.db.$queryRawUnsafe<Lease[]>(
       `SELECT ${LEASE_COLUMNS} FROM device_leases
         WHERE device_id = $1 AND kind = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}`,
       deviceId,
-      OWNERSHIP,
+      kind,
     );
     return rows[0] ?? null;
+  }
+
+  /** Every live lease of a kind with its device, soonest to expire first. */
+  async listActive(kind: LeaseKind, udid?: string): Promise<AcquireResult[]> {
+    const rows = await this.db.$queryRawUnsafe<(Lease & { device: LeasedDevice })[]>(
+      `SELECT ${leaseColumns('l.')}, ${DEVICE_JSON} AS device
+         FROM device_leases l JOIN "Device" d ON d.id = l.device_id
+        WHERE l.kind = $1 AND l.state = 'ACTIVE' AND l.expires_at > ${NOW}
+          AND ($2::text IS NULL OR d.udid = $2)
+        ORDER BY l.expires_at ASC`,
+      kind,
+      udid ?? null,
+    );
+    return rows.map(({ device, ...lease }) => ({ lease, device }));
+  }
+
+  /** Replace the note on a lease the caller holds. */
+  async annotate(leaseId: string, fencingToken: bigint, note: string | null): Promise<void> {
+    await this.db.$queryRawUnsafe(
+      `UPDATE device_leases SET note = $3
+        WHERE id = $1 AND fencing_token = $2 AND state = 'ACTIVE'`,
+      leaseId,
+      fencingToken,
+      note,
+    );
   }
 
   /** The live lease an owner holds, with its device. Survives Hub restarts: read from the DB. */
   async findActiveByOwner(owner: LeaseOwner): Promise<AcquireResult | null> {
     const rows = await this.db.$queryRawUnsafe<(Lease & { device: LeasedDevice })[]>(
-      `SELECT ${leaseColumns('l.')},
-              json_build_object('id', d.id, 'udid', d.udid, 'host', d.host, 'nodeId', d.node_id,
-                                'platform', d.platform, 'sdk', d.sdk, 'name', d.name) AS device
+      `SELECT ${leaseColumns('l.')}, ${DEVICE_JSON} AS device
          FROM device_leases l JOIN "Device" d ON d.id = l.device_id
         WHERE l.owner_type = $1 AND l.owner_id = $2 AND l.kind = $3
           AND l.state = 'ACTIVE' AND l.expires_at > ${NOW}
@@ -281,7 +386,7 @@ export class LeaseService {
 
   private async expireDueTx(tx: LeaseTx): Promise<number> {
     // SKIP LOCKED lets several Hub processes sweep at once without waiting on each other.
-    const expired = await tx.$queryRawUnsafe<{ id: string; deviceId: string }[]>(
+    const expired = await tx.$queryRawUnsafe<{ id: string; deviceId: string; kind: LeaseKind }[]>(
       `WITH due AS (
          SELECT id FROM device_leases
           WHERE state = 'ACTIVE' AND expires_at <= ${NOW}
@@ -290,30 +395,50 @@ export class LeaseService {
           SET state = 'EXPIRED', released_at = ${NOW}, release_reason = 'expired'
          FROM due
         WHERE l.id = due.id
-        RETURNING l.id, l.device_id AS "deviceId"`,
+        RETURNING l.id, l.device_id AS "deviceId", l.kind`,
     );
     for (const lease of expired) {
-      await this.freeDeviceTx(tx, lease.deviceId);
-      log.warn(`Lease ${lease.id} expired; device ${lease.deviceId} freed`);
+      await this.freeDeviceTx(tx, lease.deviceId, lease.kind);
+      log.warn(`${lease.kind} lease ${lease.id} on device ${lease.deviceId} expired`);
     }
     return expired.length;
   }
 
   /**
-   * Move a device out of its owned state after its lease ended.
+   * Update a device's lifecycle state after one of its leases ended.
    * Cleanup is treated as instantly successful until the Node agent performs and reports it.
    */
-  private async freeDeviceTx(tx: LeaseTx, deviceId: string): Promise<void> {
+  private async freeDeviceTx(tx: LeaseTx, deviceId: string, kind: LeaseKind): Promise<void> {
     const rows = await tx.$queryRawUnsafe<{ lifecycleState: string }[]>(
       `SELECT lifecycle_state AS "lifecycleState" FROM "Device" WHERE id = $1 FOR UPDATE`,
       deviceId,
     );
-    let state = rows[0]?.lifecycleState as DeviceState | undefined;
-    // A device that was unplugged or quarantined meanwhile keeps that state.
-    if (!state || !canTransition(state, DeviceEvent.RELEASE)) return;
-    state = transition(state, DeviceEvent.RELEASE);
-    if (canTransition(state, DeviceEvent.CLEANUP_SUCCEEDED)) {
-      state = transition(state, DeviceEvent.CLEANUP_SUCCEEDED);
+    const before = rows[0]?.lifecycleState as DeviceState | undefined;
+    if (!before) return;
+    let state = before;
+
+    if (kind === RESERVATION) {
+      // A reservation that ends while its owner's session is running changes nothing yet:
+      // the session keeps the device, which then returns to the pool when the session ends.
+      if (state !== DeviceState.RESERVED) return;
+      state = transition(state, DeviceEvent.RELEASE);
+    } else {
+      // A device that was unplugged or quarantined meanwhile keeps that state.
+      if (state === DeviceState.RESERVED || !canTransition(state, DeviceEvent.RELEASE)) return;
+      state = transition(state, DeviceEvent.RELEASE);
+      if (canTransition(state, DeviceEvent.CLEANUP_SUCCEEDED)) {
+        state = transition(state, DeviceEvent.CLEANUP_SUCCEEDED);
+      }
+      // Still set aside for someone: back to RESERVED, not to the general pool.
+      const reserved = await tx.$queryRawUnsafe<{ id: string }[]>(
+        `SELECT id FROM device_leases
+          WHERE device_id = $1 AND kind = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}`,
+        deviceId,
+        RESERVATION,
+      );
+      if (reserved[0] && canTransition(state, DeviceEvent.RESERVE)) {
+        state = transition(state, DeviceEvent.RESERVE);
+      }
     }
     await tx.$queryRawUnsafe(
       `UPDATE "Device" SET lifecycle_state = $2, "updatedAt" = ${NOW} WHERE id = $1`,

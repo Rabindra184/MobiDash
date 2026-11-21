@@ -130,6 +130,12 @@ Direction and decisions: `docs/superpowers/specs/2026-11-21-standalone-device-fa
   that finds no device waits in the database and survives a Hub restart. Clients poll
   `GET /xenon/api/v1/sessions/:id` or pass `waitMs` to hold the POST open.
 
+Reservations (`/xenon/api/reservation`, `ReservationManager`) are leases of kind `RESERVATION`, separate
+from the `OWNERSHIP` lease a running session holds. A reserved device sits in state `RESERVED`; only a
+session whose capabilities carry `xenon:reservedBy` matching the reservation owner can take it, and it
+returns to `RESERVED` between that owner's sessions. The `Device.reservedBy` / `reservedUntil` columns
+are no longer written.
+
 Protocol v1 source of truth is `proto/node-v1/protocol.schema.json`. After editing it run
 `pnpm --filter @xenon/core proto:gen`; a core test fails if `v1.generated.ts` is stale. Never edit the
 generated file. Device lifecycle changes go through `DeviceStateMachine` in `@xenon/core`.

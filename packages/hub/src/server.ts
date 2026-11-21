@@ -545,7 +545,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     app.use('/xenon/api/control', apiAuth, createAppInstallRouter(installer, hubBaseUrl));
 
     // ReservationManager + router + sweep
-    const reservationManager = new ReservationManager(prisma);
+    const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
+    const reservationManager = new ReservationManager(new ReservationLeases(prisma as any), prisma);
     reservationManager.startSweep();
     app.use('/xenon/api/reservation', apiAuth, createReservationRouter(reservationManager));
 

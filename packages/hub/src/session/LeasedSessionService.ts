@@ -254,6 +254,8 @@ export class LeasedSessionService {
       versionPrefix: asString(capabilities['appium:platformVersion']),
       udid: asString(capabilities['appium:udid']),
       tags: Array.isArray(tags) ? tags.map(String) : undefined,
+      // Lets the holder of a reservation use the device set aside for them.
+      reservedBy: asString(capabilities['xenon:reservedBy']),
     });
     if (!acquired) {
       await this.queue.unclaim(request.id);

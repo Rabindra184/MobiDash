@@ -63,23 +63,24 @@ describe('Integration: Apps + Webhooks + Reservations', () => {
 
   describe('Reservation blocks allocation', () => {
     it('reserved device should have reservedBy set after reserve()', async () => {
-      const prismaStub = {
-        device: {
-          findFirst: sinon.stub().resolves({
-            id: 'db-1', udid: 'dev-1', busy: false, session_id: null,
-            reservedBy: null, reservedUntil: null,
-          }),
-          update: sinon.stub().resolves({
-            id: 'db-1', udid: 'dev-1', reservedBy: 'ci-user', reservedUntil: Date.now() + 3600000,
-          }),
-          findMany: sinon.stub().resolves([]),
-          updateMany: sinon.stub().resolves({ count: 0 }),
-        },
+      // Reservations are leases now; the lease service is stubbed at its boundary.
+      const leases = {
+        listActive: sinon.stub().resolves([]),
+        reserve: sinon.stub().resolves({
+          lease: {
+            id: 'lease-1',
+            ownerId: 'ci-user',
+            expiresAt: new Date(Date.now() + 3600000),
+            note: 'CI lock',
+          },
+          device: { id: 'db-1', udid: 'dev-1', host: 'node-1', name: 'Pixel', platform: 'android' },
+        }),
       };
 
-      const manager = new ReservationManager(prismaStub);
+      const manager = new ReservationManager(leases as any, {});
       const result = await manager.reserve('dev-1', 'ci-user', '1h', 'CI lock');
       expect(result.reservedBy).to.equal('ci-user');
+      expect(leases.reserve.firstCall.args[0]).to.include({ udid: 'dev-1', reservedBy: 'ci-user' });
     });
   });
 

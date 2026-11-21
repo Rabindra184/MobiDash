@@ -30,7 +30,7 @@ const ATTACHED_STATES = Object.values(DeviceState).filter((s) => canTransition(s
 export function settleReportedState(
   current: DeviceState,
   ready: boolean,
-  hasActiveLease: boolean,
+  heldBy: 'OWNERSHIP' | 'RESERVATION' | null,
 ): DeviceState {
   let state = current;
   const step = (event: E) => {
@@ -40,8 +40,9 @@ export function settleReportedState(
   if (state === DeviceState.DISCOVERED) step(E.REGISTER);
   if (ready) {
     step(E.READY);
-    // The owner kept its lease while the device was away; give it the device back.
-    if (hasActiveLease && state === DeviceState.AVAILABLE) step(E.LEASE);
+    // Whoever held the device while it was away still holds it.
+    if (state === DeviceState.AVAILABLE && heldBy === 'OWNERSHIP') step(E.LEASE);
+    else if (state === DeviceState.AVAILABLE && heldBy === 'RESERVATION') step(E.RESERVE);
   } else if (state === DeviceState.AVAILABLE) {
     // Visible but unusable (unauthorized, locked): must not be handed out.
     step(E.DISCONNECT);
@@ -85,7 +86,7 @@ export class DeviceRegistry {
               udid: reported.udid,
               host: node.name,
               ...facts,
-              lifecycleState: settleReportedState(DeviceState.DISCOVERED, reported.ready, false),
+              lifecycleState: settleReportedState(DeviceState.DISCOVERED, reported.ready, null),
             },
             // A row left over from before this Node had an id: adopt it, state settles below.
             update: facts,
@@ -95,12 +96,16 @@ export class DeviceRegistry {
         }
 
         const before = current.lifecycleState as DeviceState;
-        const hasActiveLease =
-          before === DeviceState.DISCONNECTED &&
-          (await tx.deviceLease.count({
+        let heldBy: 'OWNERSHIP' | 'RESERVATION' | null = null;
+        if (before === DeviceState.DISCONNECTED) {
+          const live: { kind: string }[] = await tx.deviceLease.findMany({
             where: { deviceId: current.id, state: 'ACTIVE', expiresAt: { gt: new Date() } },
-          })) > 0;
-        const after = settleReportedState(before, reported.ready, hasActiveLease);
+            select: { kind: true },
+          });
+          if (live.some((l) => l.kind === 'OWNERSHIP')) heldBy = 'OWNERSHIP';
+          else if (live.some((l) => l.kind === 'RESERVATION')) heldBy = 'RESERVATION';
+        }
+        const after = settleReportedState(before, reported.ready, heldBy);
 
         await tx.device.update({ where: { id: current.id }, data: facts });
         if (after !== before) {
