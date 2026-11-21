@@ -32,10 +32,19 @@ const KEY = 0x02;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** How the test resolver answers: as configured, by throwing (database down), or with no one. */
-let resolverMode: 'real' | 'throw' | 'null' = 'real';
+let resolverMode: 'real' | 'throw' | 'null' | 'slow' = 'real';
+/** Re-checks running at the same time, and the most seen at once ('slow' mode). */
+let inFlight = 0;
+let maxInFlight = 0;
 class SwitchableResolver extends PrincipalResolver {
   async resolve(c: Credential | null): Promise<Principal | null> {
     if (resolverMode === 'throw') throw new Error('simulated: database unavailable');
+    if (resolverMode === 'slow') {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await sleep(1_000); // several re-check intervals (300 ms)
+      inFlight--;
+    }
     if (resolverMode === 'null') return null;
     return super.resolve(c);
   }
@@ -284,6 +293,19 @@ class Viewer {
     expect(result, 'socket still open').to.not.equal(null);
     expect(result).to.equal(4401);
     await sessions.end(lease.sessionId, ORG);
+  });
+
+  it('does not stack re-checks while one is still running (slow database)', async () => {
+    const watcher = viewer(`apiKey=${API_KEY}`);
+    await stream();
+    await watcher.until(() => watcher.messages.some((m) => m.type === 'meta'));
+    inFlight = 0;
+    maxInFlight = 0;
+    resolverMode = 'slow';
+    await sleep(2_500);
+    resolverMode = 'real';
+    expect(maxInFlight, 're-checks of one viewer at once').to.equal(1);
+    expect(watcher.socket.readyState).to.equal(WebSocket.OPEN);
   });
 
   it('closes the stream on the Node after the last viewer leaves', async () => {

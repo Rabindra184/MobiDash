@@ -62,6 +62,8 @@ interface Viewer {
   checkedAt: number;
   /** The last credential and lease check, shared by inputs that arrive while it is still running. */
   check: Promise<string | null>;
+  /** True while `check` is still running; the periodic re-check skips a tick meanwhile. */
+  checking: boolean;
   /** Inputs are handled one at a time so they reach the device in the order sent. */
   queue: Promise<void>;
   warnedReadOnly: boolean;
@@ -222,6 +224,7 @@ export class StreamRelay {
           session: params.get('session') || null,
           checkedAt: 0,
           check: Promise.resolve(null),
+          checking: false,
           queue: Promise.resolve(),
           warnedReadOnly: false,
           primed: false,
@@ -257,10 +260,11 @@ export class StreamRelay {
     viewer.ws.on('close', () => this.leave(stream!, viewer));
     viewer.ws.on('error', () => this.leave(stream!, viewer));
     // Every viewer, read-only ones included, is re-checked so a revoked key loses the picture too.
-    viewer.recheckTimer = setInterval(
-      () => void this.recheck(stream!, viewer).catch(() => undefined),
-      this.leaseCheckTtlMs,
-    );
+    // A slow database must not pile re-checks up: a tick is skipped while one is still running.
+    viewer.recheckTimer = setInterval(() => {
+      if (viewer.checking) return;
+      void this.recheck(stream!, viewer).catch(() => undefined);
+    }, this.leaseCheckTtlMs);
     viewer.recheckTimer.unref();
 
     send({
@@ -327,8 +331,11 @@ export class StreamRelay {
   /** The fencing token this viewer may send input with; null when it may not control. */
   private controlToken(stream: Stream, viewer: Viewer): Promise<string | null> {
     if (!viewer.session) return Promise.resolve(null);
-    // Touch moves arrive many times a second; the check is re-run at most every leaseCheckTtlMs.
-    if (Date.now() - viewer.checkedAt < this.leaseCheckTtlMs) return viewer.check;
+    // Touch moves arrive many times a second; the check is re-run at most every leaseCheckTtlMs,
+    // and never while one is still running.
+    if (viewer.checking || Date.now() - viewer.checkedAt < this.leaseCheckTtlMs) {
+      return viewer.check;
+    }
     return this.recheck(stream, viewer);
   }
 
@@ -340,7 +347,8 @@ export class StreamRelay {
    */
   private recheck(stream: Stream, viewer: Viewer): Promise<string | null> {
     viewer.checkedAt = Date.now();
-    viewer.check = (async () => {
+    viewer.checking = true;
+    const check = (async () => {
       let principal: Principal | null;
       try {
         principal = await this.resolver.resolve(viewer.credential);
@@ -363,8 +371,11 @@ export class StreamRelay {
       const token = await this.controlTokenFor(stream, viewer, principal).catch(() => null);
       if (token) viewer.warnedReadOnly = false;
       return token;
-    })();
-    return viewer.check;
+    })().finally(() => {
+      if (viewer.check === check) viewer.checking = false;
+    });
+    viewer.check = check;
+    return check;
   }
 
   /**
