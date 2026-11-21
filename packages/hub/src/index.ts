@@ -19,6 +19,11 @@ async function main(): Promise<void> {
       const { ApiKeyService } = await import('./auth/ApiKeyService');
       return new ApiKeyService(getDbClient()).hasUsableAdminKey();
     },
+    async () => {
+      const { getDbClient } = await import('@xenon/core');
+      const { UserService } = await import('./auth/UserService');
+      return new UserService(getDbClient()).hasUsableAdminUser();
+    },
   );
   if (auth.refuse) {
     log.error(auth.refuse);

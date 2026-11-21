@@ -35,6 +35,39 @@ describe('checkAuthStartup', () => {
     expect(r.warn).to.match(/admin/);
   });
 
+  it('starts in production when only an admin user (not a key) exists', async () => {
+    expect(
+      await checkAuthStartup(
+        { apiKey: null, devMode: false },
+        async () => false,
+        async () => true,
+      ),
+    ).to.deep.equal({});
+    expect(
+      await checkAuthStartup({ apiKey: null, devMode: false }, undefined, async () => true),
+    ).to.deep.equal({});
+  });
+
+  it('refuses when neither an admin key nor an admin user exists', async () => {
+    const r = await checkAuthStartup(
+      { apiKey: null, devMode: false },
+      async () => false,
+      async () => false,
+    );
+    expect(r.refuse).to.match(/admin user/);
+  });
+
+  it('refuses, naming the cause, when the admin user lookup fails', async () => {
+    const r = await checkAuthStartup(
+      { apiKey: null, devMode: false },
+      async () => false,
+      async () => {
+        throw new Error('users down');
+      },
+    );
+    expect(r.refuse).to.match(/users down/);
+  });
+
   it('says nothing when a key is set', async () => {
     expect(await checkAuthStartup({ apiKey: 'k', devMode: false })).to.deep.equal({});
     expect(await checkAuthStartup({ apiKey: 'k', devMode: true })).to.deep.equal({});
