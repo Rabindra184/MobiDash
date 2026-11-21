@@ -50,6 +50,18 @@ const log = createLogger('HubServer');
 export async function createHubServer(config: HubConfig): Promise<http.Server> {
   const app = express();
   const server = http.createServer(app);
+  // Everything started below that outlives a request (intervals, sweeps, EventBus listeners) is
+  // undone here when the server closes, so a closed Hub leaves nothing running in the process.
+  const closers: Array<() => void> = [];
+  server.on('close', () => {
+    for (const close of closers.splice(0).reverse()) {
+      try {
+        close();
+      } catch (err) {
+        log.warn(`Shutting down a Hub component failed: ${(err as Error)?.message}`);
+      }
+    }
+  });
 
   // ── Middleware ───
   // XENON_TRUST_PROXY: only then are X-Forwarded-For/-Proto believed (req.ip, req.secure).
@@ -351,6 +363,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   });
 
   nodeRegistry.start();
+  closers.push(() => nodeRegistry.stop());
 
   // ── REST API ───
   mountRouters(app, { nodeRegistry, sessionRouter, buildService });
@@ -399,7 +412,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
       app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
-      server.on('close', () => {
+      closers.push(() => {
         leases.stopSweep();
         sessions.stop();
         void relay.close();
@@ -547,6 +560,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       thresholdDead: 6,
     });
     heartbeatMonitor.start();
+    closers.push(() => heartbeatMonitor.stop());
     log.info('SessionHeartbeatMonitor started (Prisma-backed)');
 
     // QueueProcessor — Prisma-backed
@@ -599,6 +613,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       },
     });
     queueProcessor.start();
+    closers.push(() => queueProcessor.stop());
     log.info('QueueProcessor started (Prisma-backed)');
   } catch (err: any) {
     log.warn('Session lifecycle wiring failed: ' + err.message);
@@ -713,6 +728,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
     const reservationManager = new ReservationManager(new ReservationLeases(prisma as any), prisma);
     reservationManager.startSweep();
+    closers.push(() => reservationManager.stopSweep());
     app.use('/xenon/api/reservation', createReservationRouter(reservationManager));
 
     // DeviceBlockManager + router
@@ -734,11 +750,13 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
     const allEvents = Object.values(WebhookEventTypes);
     for (const eventType of allEvents) {
-      EventBus.on(eventType as string, (payload: any) => {
+      const onEvent = (payload: any) => {
         dispatcher.dispatch(eventType as string, payload).catch((err: any) => {
           log.warn(`Webhook dispatch failed for ${eventType}: ${err.message}`);
         });
-      });
+      };
+      EventBus.on(eventType as string, onEvent);
+      closers.push(() => EventBus.off(eventType as string, onEvent));
     }
 
     log.info(
