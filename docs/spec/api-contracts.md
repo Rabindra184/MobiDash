@@ -110,7 +110,7 @@ Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password
 `control.take`, `control.release`, `stream.share`, `node_enrollment_token.create`,
 `node_enrollment_token.revoke`, `node.enroll`, `node.certificate_pin`, `node.certificate_mismatch`,
 `app.upload`, `app.delete`, `app.install`, `app.uninstall`, `app.launch`, `app.terminate`,
-`legacy.access`, `permission.denied`, `audit.export`.
+`session.screenshot`, `legacy.access`, `permission.denied`, `audit.export`.
 
 ## v1 sessions — `/xenon/api/v1/sessions` (Built)
 
@@ -197,6 +197,18 @@ organisation's; `403 { error: "session belongs to another user" }` when someone 
 organisation created it and the caller is not an org admin or platform admin (the bootstrap key
 included) holding `devices:maintain` in its scopes; a narrowed admin key acts on its own sessions
 only.
+
+### `POST /:sessionId/screenshots` (STR-011)
+
+Captures the screen of the device the session holds and stores it as a `screenshot` artifact of
+the session; needs `devices:control` and is bound to the creator like renew. The command carries
+the lease's fencing token, so nothing is captured for a lease that has moved on.
+
+`201` with the artifact (as `GET /artifacts/:id`) plus `width` and `height` in pixels. `404`
+unknown or another organisation's session, `403` someone else's, `409 lease_not_held` once the
+session holds no device, `501 unsupported` for iOS (no still capture yet) or
+`501 not_supported_by_node` for an older Node, `503` without artifact storage or with the Node
+offline, `502` when the capture or its upload failed.
 
 ### `DELETE /:sessionId[?result=failed&reason=...]`
 

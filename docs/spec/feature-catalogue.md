@@ -100,7 +100,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                   |
 | STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                  |
 | STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                          |
-| STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                               |
+| STR-011 | Screenshot capture                | P0  | 🟡     | dashboard and `POST /sessions/:id/screenshots`; Android full resolution; iOS ⬜                                  |
 | STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                 |
 | STR-013 | Audio                             | P2  | ⬜     | spike S4 (ADR-0017): Android 11+ call and media capture via scrcpy 3.x; iOS media + WebRTC                       |
 | STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015) |
@@ -335,21 +335,21 @@ text; needs STR-013 capture and a CFG-013 injection route (ADR-0017).
 
 ## 13. Artifacts and evidence
 
-| Id      | Feature                       | Pri | Status | Notes                                                                             |
-| ------- | ----------------------------- | --- | ------ | --------------------------------------------------------------------------------- |
-| ART-001 | Screenshot storage            | P0  | 🟡     | storage and Node upload path built (ADR-0012); no producer yet (XEN-113, XEN-123) |
-| ART-002 | Video storage                 | P0  | 🟡     | as ART-001; single PUT up to `XENON_ARTIFACT_MAX_BYTES`; recorder: ADR-0018       |
-| ART-003 | Device log storage            | P0  | 🟡     | as ART-001; log collection is XEN-123                                             |
-| ART-004 | Evidence linked to executions | P0  | 🟡     | artifacts link to a v1 session and device; executions ⬜ (XEN-121)                |
-| ART-005 | Secure downloads              | P0  | ✅     | organisation-checked, 60 s presigned GET, no Xenon credential in the URL          |
-| ART-006 | Retention policies            | P1  | ⬜     | `expires_at` column reserved (XEN-067)                                            |
-| ART-007 | Automatic cleanup             | P1  | ⬜     | abandoned `PENDING` uploads are not cleaned up yet                                |
-| ART-008 | Large / resumable uploads     | P1  | ⬜     |                                                                                   |
-| ART-009 | Search                        | P1  | 🟡     | list filtered by session, device, kind                                            |
-| ART-010 | Sharing                       | P1  | ⬜     |                                                                                   |
-| ART-011 | Evidence export               | P1  | ⬜     |                                                                                   |
-| ART-012 | Quotas and usage              | P1  | ⬜     |                                                                                   |
-| ART-013 | Customer-managed storage      | P2  | ⬜     |                                                                                   |
+| Id      | Feature                       | Pri | Status | Notes                                                                               |
+| ------- | ----------------------------- | --- | ------ | ----------------------------------------------------------------------------------- |
+| ART-001 | Screenshot storage            | P0  | 🟡     | built (ADR-0012); producer: session screenshots (XEN-113); step screenshots XEN-123 |
+| ART-002 | Video storage                 | P0  | 🟡     | as ART-001; single PUT up to `XENON_ARTIFACT_MAX_BYTES`; recorder: ADR-0018         |
+| ART-003 | Device log storage            | P0  | 🟡     | as ART-001; log collection is XEN-123                                               |
+| ART-004 | Evidence linked to executions | P0  | 🟡     | artifacts link to a v1 session and device; executions ⬜ (XEN-121)                  |
+| ART-005 | Secure downloads              | P0  | ✅     | organisation-checked, 60 s presigned GET, no Xenon credential in the URL            |
+| ART-006 | Retention policies            | P1  | ⬜     | `expires_at` column reserved (XEN-067)                                              |
+| ART-007 | Automatic cleanup             | P1  | ⬜     | abandoned `PENDING` uploads are not cleaned up yet                                  |
+| ART-008 | Large / resumable uploads     | P1  | ⬜     |                                                                                     |
+| ART-009 | Search                        | P1  | 🟡     | list filtered by session, device, kind                                              |
+| ART-010 | Sharing                       | P1  | ⬜     |                                                                                     |
+| ART-011 | Evidence export               | P1  | ⬜     |                                                                                     |
+| ART-012 | Quotas and usage              | P1  | ⬜     |                                                                                     |
+| ART-013 | Customer-managed storage      | P2  | ⬜     |                                                                                     |
 
 ## 14. CI/CD and developer integrations
 
