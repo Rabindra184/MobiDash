@@ -139,6 +139,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         '/xenon/api/reservation',
         '/xenon/api/webhooks',
         '/xenon/api/v1/artifacts',
+        '/xenon/api/v1/apps',
       ]) {
         expect([...mounts], expected).to.include(expected);
       }
@@ -199,6 +200,11 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/v1/sessions' },
         { method: 'get', path: '/xenon/api/v1/artifacts' },
         { method: 'get', path: '/xenon/api/v1/artifacts/some-id/download' },
+        { method: 'get', path: '/xenon/api/v1/apps' },
+        { method: 'post', path: '/xenon/api/v1/apps/uploads' },
+        { method: 'post', path: '/xenon/api/v1/apps/uploads/some-id/complete' },
+        { method: 'post', path: '/xenon/api/v1/apps/some-id/install' },
+        { method: 'delete', path: '/xenon/api/v1/apps/some-id' },
         { method: 'get', path: '/xenon/api/v1/audit' },
         { method: 'get', path: '/xenon/api/v1/audit/export' },
         { method: 'post', path: '/xenon/api/v1/stream-tokens' },
@@ -220,6 +226,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         '/xenon/api/nodes',
         '/xenon/api/v1/me',
         '/xenon/api/v1/artifacts/some-id/download',
+        '/xenon/api/v1/apps/some-id/download',
         '/xenon/api/control/u1/stream',
         '/xenon/api/dashboard/session/s1/video',
       ]) {

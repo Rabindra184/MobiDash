@@ -206,6 +206,25 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       });
     }
+    /** A library app of `orgId` and its available artifact, straight to the tables. */
+    async function appOf(orgId: string) {
+      const artifact = await artifactOf(orgId);
+      await db.artifact.update({ where: { id: artifact.id }, data: { kind: 'app' } });
+      return db.libraryApp.create({
+        data: {
+          id: randomUUID(),
+          organizationId: orgId,
+          artifactId: artifact.id,
+          platform: 'android',
+          packageId: `com.example.app${++n}`,
+          name: 'app.apk',
+          sizeBytes: BigInt(4),
+          sha256: randomUUID().replace(/-/g, '').padEnd(64, '0'),
+          createdByType: 'test',
+          createdById: 'test',
+        },
+      });
+    }
     async function invite(orgId: string, email: string) {
       const res = await call('post', `${V1}/members/invite`, orgId === ORG_A ? asA : asB, {
         email,
@@ -399,6 +418,118 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(url).to.not.match(/xk_/);
         },
       },
+
+      // ── app library (XEN-111) ───
+      {
+        method: 'get',
+        path: `${V1}/apps`,
+        kind: 'collection',
+        check: async () => {
+          const a = await appOf(ORG_A);
+          const b = await appOf(ORG_B);
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/apps?limit=200`, h).expect(200)).body.items.map(
+              (x: any) => x.id,
+            );
+          expect(await ids(asB)).to.include(b.id).and.not.include(a.id);
+          expect(await ids(asA)).to.include(a.id).and.not.include(b.id);
+          expect((await call('get', `${V1}/apps?after=${a.id}`, asB).expect(200)).body.items).to.deep.equal([]);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/apps/:appId`,
+        kind: 'by-id',
+        check: async () => {
+          const a = await appOf(ORG_A);
+          await expectHiddenFromB('get', (x) => `${V1}/apps/${x}`, a.id);
+          expect((await call('get', `${V1}/apps/${a.id}`, asA).expect(200)).body.id).to.equal(a.id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/apps/:appId/download`,
+        kind: 'by-id',
+        check: async () => {
+          const a = await appOf(ORG_A);
+          await expectHiddenFromB('get', (x) => `${V1}/apps/${x}/download`, a.id);
+          const url: string = (await call('get', `${V1}/apps/${a.id}/download`, asA).expect(200))
+            .body.url;
+          expect(url).to.include(`/orgs/${ORG_A}/artifacts/${a.artifactId}?`);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/apps/:appId`,
+        kind: 'by-id',
+        check: async () => {
+          const a = await appOf(ORG_A);
+          await expectHiddenFromB('delete', (x) => `${V1}/apps/${x}`, a.id);
+          await call('delete', `${V1}/apps/${a.id}`, asA).expect(204);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/apps/uploads`,
+        kind: 'create',
+        check: async () => {
+          // B names the bytes of A's app: it gets an upload of its own, never A's app.
+          const a = await appOf(ORG_A);
+          const res = await call('post', `${V1}/apps/uploads`, asB, {
+            fileName: 'shop.apk',
+            sizeBytes: 4,
+            sha256: a.sha256,
+          }).expect(201);
+          const row = await db.artifact.findUnique({ where: { id: res.body.uploadId } });
+          expect(row.organizationId).to.equal(ORG_B);
+          expect(res.body.upload.url).to.include(`/orgs/${ORG_B}/artifacts/`);
+          const mine = await call('post', `${V1}/apps/uploads`, asA, {
+            fileName: 'shop.apk',
+            sizeBytes: 4,
+            sha256: a.sha256,
+          }).expect(200);
+          expect(mine.body.app.id).to.equal(a.id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/apps/uploads/:uploadId/complete`,
+        kind: 'by-id',
+        check: async () => {
+          // An upload of A that was already completed: A gets its app back without the store.
+          const a = await appOf(ORG_A);
+          await expectHiddenFromB('post', (x) => `${V1}/apps/uploads/${x}/complete`, a.artifactId);
+          const done = await call('post', `${V1}/apps/uploads/${a.artifactId}/complete`, asA);
+          expect(done.status).to.equal(200);
+          expect(done.body.app.id).to.equal(a.id);
+        },
+      },
+      ...(['install', 'uninstall', 'launch', 'terminate'] as const).map(
+        (action): Row => ({
+          method: 'post',
+          path: `${V1}/apps/:appId/${action}`,
+          kind: 'by-id',
+          check: async () => {
+            const a = await appOf(ORG_A);
+            const sessionId = await sessionOfA();
+            try {
+              await expectHiddenFromB('post', (x) => `${V1}/apps/${x}/${action}`, a.id, { sessionId });
+              // B's own app on A's session: the session is unknown to B.
+              const b = await appOf(ORG_B);
+              const onSession = await call('post', `${V1}/apps/${b.id}/${action}`, asB, { sessionId });
+              expect(onSession.status).to.equal(404);
+              expect(onSession.body.error).to.equal('unknown_session');
+              // A passes every check; the matrix Node lists no app commands, so it stops there.
+              const res = await call('post', `${V1}/apps/${a.id}/${action}`, asA, { sessionId });
+              expect(res.status, JSON.stringify(res.body)).to.equal(501);
+              expect(res.body.error).to.equal('not_supported_by_node');
+              expect(nodeB.commands.some((c) => c.command_type.startsWith('app.'))).to.equal(false);
+            } finally {
+              await endSession(sessionId);
+            }
+          },
+        }),
+      ),
       {
         method: 'post',
         path: `${V1}/stream-tokens`,
@@ -1225,6 +1356,7 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           userSessions: await db.userSession.count({ where }),
           devices: await db.device.count({ where }),
           artifacts: await db.artifact.count({ where }),
+          libraryApps: await db.libraryApp.count({ where }),
         };
         expect(counts).to.deep.equal({
           sessionRequests: 0,
@@ -1238,6 +1370,7 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           userSessions: 0,
           devices: 0,
           artifacts: 0,
+          libraryApps: 0,
         });
         expect(await db.sessionRequest.count(), 'the matrix did create v1 rows').to.be.greaterThan(
           0,
