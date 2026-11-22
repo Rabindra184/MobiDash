@@ -15,6 +15,7 @@ pub mod ios;
 pub mod leases;
 pub mod mp4;
 pub mod native;
+pub mod process_tree;
 pub mod recording;
 pub mod scrcpy;
 pub mod screenshot;

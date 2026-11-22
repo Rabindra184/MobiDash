@@ -1,8 +1,11 @@
 //! Appium sessions for the Hub's WebDriver endpoint. On automation.start the Node starts an Appium
 //! server for the leased device on a free local port, then opens an outbound tunnel to the Hub and
-//! answers each forwarded WebDriver request from that Appium server.
+//! answers each forwarded WebDriver request from that Appium server. Appium runs as a
+//! [`ProcessTree`], so the helpers it starts end with it (XEN-056).
 
 use crate::http;
+use crate::process_tree::ProcessTree;
+use crate::tls::HubSocket;
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
@@ -11,7 +14,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
-use tokio::process::{Child, Command as Process};
+use tokio::process::Command as Process;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tokio::time::sleep;
@@ -23,6 +26,23 @@ use xenon_proto::{Command, CommandResult, TunnelRequest, TunnelResponse};
 
 /// A WebDriver command can take minutes (session creation installs helper apps).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long Appium gets after SIGTERM to delete its sessions (removing its port forwards and
+/// stopping its on-device servers) before what is left of its process group is killed.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// One Appium session: the tunnel task and the Appium process tree it serves.
+struct Running {
+    device: String,
+    task: AbortHandle,
+    appium: ProcessTree,
+}
+
+impl Running {
+    async fn stop(self) {
+        self.task.abort();
+        self.appium.stop().await;
+    }
+}
 
 pub struct Automation {
     appium: String,
@@ -31,8 +51,8 @@ pub struct Automation {
     tunnel_base: String,
     tls: crate::tls::HubTls,
     identity: Mutex<Option<(String, String)>>,
-    /// Running sessions by tunnel id, with the device each one drives.
-    running: Mutex<HashMap<String, (String, AbortHandle)>>,
+    /// Running sessions by tunnel id.
+    running: Mutex<HashMap<String, Running>>,
 }
 
 /// The tunnel channel prefix on the same Hub as the Node endpoint.
@@ -70,27 +90,34 @@ impl Automation {
         *self.identity.lock().unwrap() = Some((node_id.to_string(), credential.to_string()));
     }
 
-    pub fn close_all(&self) {
-        for (_, (_, task)) in self.running.lock().unwrap().drain() {
-            task.abort();
-        }
+    /// Stop every Appium session and wait until their process trees have gone.
+    pub async fn close_all(&self) {
+        let all: Vec<Running> = self
+            .running
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, r)| r)
+            .collect();
+        futures_util::future::join_all(all.into_iter().map(Running::stop)).await;
     }
 
-    /// Stop every Appium session on one device; returns how many were running. Killing Appium
-    /// also ends the helpers it started (UiAutomator2 server, WebDriverAgent, their forwards).
-    pub fn stop_device(&self, udid: &str) -> usize {
-        let mut running = self.running.lock().unwrap();
-        let tunnels: Vec<String> = running
-            .iter()
-            .filter(|(_, (device, _))| device == udid)
-            .map(|(tunnel, _)| tunnel.clone())
-            .collect();
-        for tunnel in &tunnels {
-            if let Some((_, task)) = running.remove(tunnel) {
-                task.abort();
-            }
-        }
-        tunnels.len()
+    /// Stop every Appium session on one device and wait until Appium and every helper it started
+    /// (chromedriver, the adb clients of the UiAutomator2 server, xcodebuild) have exited, so a
+    /// cleanup that follows never races them. Returns how many were running.
+    pub async fn stop_device(&self, udid: &str) -> usize {
+        let stopping: Vec<Running> = {
+            let mut running = self.running.lock().unwrap();
+            let tunnels: Vec<String> = running
+                .iter()
+                .filter(|(_, r)| r.device == udid)
+                .map(|(tunnel, _)| tunnel.clone())
+                .collect();
+            tunnels.iter().filter_map(|t| running.remove(t)).collect()
+        };
+        let count = stopping.len();
+        futures_util::future::join_all(stopping.into_iter().map(Running::stop)).await;
+        count
     }
 
     pub async fn start(self: Arc<Self>, command: &Command) -> CommandResult {
@@ -115,14 +142,15 @@ impl Automation {
         }
     }
 
-    pub fn stop(&self, command: &Command) -> CommandResult {
+    pub async fn stop(&self, command: &Command) -> CommandResult {
         let tunnel_id = command
             .params
             .get("tunnel_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if let Some((_, task)) = self.running.lock().unwrap().remove(tunnel_id) {
-            task.abort();
+        let running = self.running.lock().unwrap().remove(tunnel_id);
+        if let Some(running) = running {
+            running.stop().await;
             info!(
                 device = command.device_udid,
                 "Appium session stopped by Hub"
@@ -141,7 +169,8 @@ impl Automation {
         let port = free_port().await?;
         let log = std::env::temp_dir().join(format!("xenon-appium-{udid}.log"));
         let log_file = std::fs::File::create(&log)?;
-        let appium: Child = Process::new(&self.appium)
+        let mut command = Process::new(&self.appium);
+        command
             .args([
                 "--address",
                 "127.0.0.1",
@@ -153,11 +182,34 @@ impl Automation {
             .args(&self.appium_args)
             .stdin(Stdio::null())
             .stdout(log_file.try_clone()?)
-            .stderr(log_file)
-            .kill_on_drop(true)
-            .spawn()
+            .stderr(log_file);
+        let appium = ProcessTree::spawn(command, STOP_GRACE)
             .with_context(|| format!("starting {} (set XENON_APPIUM)", self.appium))?;
+        match self
+            .connect(udid, port, &log, &node_id, &credential, tunnel_id)
+            .await
+        {
+            Ok(socket) => {
+                self.serve(udid, tunnel_id, port, socket, appium);
+                Ok(port)
+            }
+            Err(e) => {
+                appium.stop().await;
+                Err(e)
+            }
+        }
+    }
 
+    /// Wait for Appium to answer, then open the tunnel to the Hub.
+    async fn connect(
+        &self,
+        udid: &str,
+        port: u16,
+        log: &std::path::Path,
+        node_id: &str,
+        credential: &str,
+        tunnel_id: &str,
+    ) -> Result<HubSocket> {
         let started = Instant::now();
         loop {
             if let Ok(r) = http::request(port, "GET", "/status", None, Duration::from_secs(2)).await
@@ -181,24 +233,38 @@ impl Automation {
         let mut request = format!("{}{}", self.tunnel_base, tunnel_id).into_client_request()?;
         request
             .headers_mut()
-            .insert("x-xenon-node-id", HeaderValue::from_str(&node_id)?);
+            .insert("x-xenon-node-id", HeaderValue::from_str(node_id)?);
         request.headers_mut().insert(
             "x-xenon-node-credential",
-            HeaderValue::from_str(&credential)?,
+            HeaderValue::from_str(credential)?,
         );
         let (socket, _) = self
             .tls
             .connect(request)
             .await
             .context("opening the Appium tunnel")?;
+        Ok(socket)
+    }
+
+    /// Answer the Hub's WebDriver requests from Appium until the tunnel ends, then stop Appium.
+    fn serve(
+        self: Arc<Self>,
+        udid: &str,
+        tunnel_id: &str,
+        port: u16,
+        socket: HubSocket,
+        appium: ProcessTree,
+    ) {
         let (mut sink, mut inbound) = socket.split();
 
         let device = udid.to_string();
         let udid = udid.to_string();
         let key = tunnel_id.to_string();
         let me = self.clone();
+        // Held while the task is spawned and registered, so a tunnel that ends at once still
+        // finds (and stops) its own entry.
+        let mut running = self.running.lock().unwrap();
         let task = tokio::spawn(async move {
-            let _appium = appium; // killed when the tunnel ends
             let (replies_tx, mut replies) = mpsc::channel::<TunnelResponse>(64);
             let outcome: Result<()> = async {
                 loop {
@@ -230,13 +296,20 @@ impl Automation {
                 Ok(()) => info!(device = udid, "Appium tunnel closed by Hub"),
                 Err(e) => warn!(device = udid, error = %e, "Appium tunnel stopped"),
             }
-            me.running.lock().unwrap().remove(&key);
+            // Absent if stop(), stop_device() or close_all() took it first; they stop Appium.
+            let ended = me.running.lock().unwrap().remove(&key);
+            if let Some(ended) = ended {
+                ended.appium.stop().await;
+            }
         });
-        self.running
-            .lock()
-            .unwrap()
-            .insert(tunnel_id.to_string(), (device, task.abort_handle()));
-        Ok(port)
+        running.insert(
+            tunnel_id.to_string(),
+            Running {
+                device,
+                task: task.abort_handle(),
+                appium,
+            },
+        );
     }
 }
 

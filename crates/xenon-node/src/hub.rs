@@ -134,7 +134,7 @@ impl Agent {
             let ended = self.session().await;
             // The Hub forgets streams with the connection; do not leave scrcpy running.
             self.streams.close_all();
-            self.automation.close_all();
+            self.automation.close_all().await;
             // Uploads waiting on the Hub fail over to the next connection.
             self.uploads.detach();
             match ended {
@@ -414,7 +414,7 @@ impl Agent {
                         CommandType::StreamOpen => streams.open(&command).await,
                         CommandType::StreamClose => streams.close(&command),
                         CommandType::AutomationStart => automation.start(&command).await,
-                        CommandType::AutomationStop => automation.stop(&command),
+                        CommandType::AutomationStop => automation.stop(&command).await,
                         CommandType::AppInstall
                         | CommandType::AppUninstall
                         | CommandType::AppLaunch
@@ -427,7 +427,7 @@ impl Agent {
                             // The recording ends first: it must not show the device being wiped.
                             recorder.stop(&command.device_udid, None, "cleanup").await;
                             let _device = locks.lock(&command.device_udid).await;
-                            let stopped = automation.stop_device(&command.device_udid);
+                            let stopped = automation.stop_device(&command.device_udid).await;
                             let runner = streams.ios_runner(&command.device_udid);
                             cleaner.run(&command, platform, stopped, runner).await
                         }
