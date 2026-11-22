@@ -10,6 +10,7 @@ code: no tests, not part of the pnpm workspace, not linted. Results are written 
 | S2    | Can an iPhone screen be captured at 30 FPS without WebDriverAgent?       | `ios-capture/`    |
 | S3    | Can manual input reach an iPhone separately from the automation session? | `ios-input/`      |
 | S1    | Can Rust drive scrcpy video and control sockets directly?                | `android-scrcpy/` |
+| S4    | Can speech said on one phone be verified as heard on another in a call?  | `call-audio/`     |
 
 ## Status
 
@@ -22,6 +23,11 @@ code: no tests, not part of the pnpm workspace, not linted. Results are written 
   the WebDriver gesture endpoints it takes about 0.9 s. Results in
   `docs/adr/0007-spike-s3-ios-input-second-xctest-runner.md`. Runners must be started with
   `xcodebuild test`; launching by bundle id crashes on iOS 27.2 (see ADR-0006).
+
+- **S4**: Android call audio is capturable on Android 11+ through scrcpy 3.x (`voice-call-downlink`
+  in a call, `playback` otherwise); iOS capture carries media audio but in-call capture is
+  unproven; only an app-side audio source injected reliably. Results in
+  `docs/adr/0016-spike-s4-call-audio-validation.md`.
 
 ## Running
 
