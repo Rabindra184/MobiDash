@@ -153,6 +153,15 @@ from `last_seen_at`.
 `id`, `user_id` (FK, cascade), `purpose` (`invite` / `password_reset`), `token_hash` (unique),
 `organization_id` + `role` (invites only), `expires_at` (7 days / 1 hour), `used_at` (single use).
 
+### `audit_events` (`AuditEvent`)
+
+Append-only trail (ADR-0014). `id` (bigserial, also the page cursor), `organization_id` (no FK:
+records outlive what they name), `occurred_at`, `actor_type` / `actor_id`, `key_id` (the API key
+that acted, by id), `action`, `target_type` / `target_id`, `outcome` (`success` / `failure`),
+`reason` (≤ 300 characters), `ip` (client address, trust-proxy aware), `detail` (small flat JSON).
+A trigger refuses `UPDATE` and `TRUNCATE`, and `DELETE` unless the transaction set
+`xenon.audit_purge = 'on'` (the retention sweep, `XENON_AUDIT_RETENTION_DAYS`, default 365).
+
 ### `organization_id` on existing tables
 
 Every tenant-scoped table has a required `organization_id` FK and index: `Device`, `nodes`,
@@ -179,7 +188,6 @@ Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required
 | Table               | Purpose                                   |
 | ------------------- | ----------------------------------------- |
 | `teams`, `projects` | finer tenancy inside an organisation      |
-| `audit_events`      | who did what to which resource            |
 | `executions`        | a test run grouping sessions and evidence |
 | `node_heartbeats`   | health history (CPU, memory, USB)         |
 | `policies`          | allocation and access rules               |

@@ -4,6 +4,7 @@ import { createLogger } from '@xenon/core';
 import type { PrincipalResolver } from './PrincipalResolver';
 import { can, type Permission, type Principal } from './principal';
 import { safeEqual } from './secrets';
+import { currentAuditContext } from '../audit/context';
 
 const log = createLogger('Auth');
 
@@ -28,11 +29,17 @@ const ROUTE_WORD = /^[a-z][a-z_-]{0,31}\d?$/i;
 export function describeFailedRequest(req: Request, res: Response): string {
   const id = randomBytes(4).toString('hex');
   if (!res.headersSent) res.setHeader('X-Xenon-Request-Id', id);
+  return `${req.method} ${maskedPath(req)} [${id}]`;
+}
+
+/** The request's path with every id-like segment masked; never the query string. */
+export function maskedPath(req: Request): string {
   const path = `${req.baseUrl ?? ''}${req.path ?? ''}`
     .split('/')
     .map((seg) => (seg === '' || ROUTE_WORD.test(seg) ? seg : ':id'))
-    .join('/');
-  return `${req.method} ${path || '/'} [${id}]`;
+    .join('/')
+    .replace(/(.)\/$/, '$1');
+  return path || '/';
 }
 
 /**
@@ -69,6 +76,20 @@ export function requirePermission(perm: Permission): RequestHandler {
       return;
     }
     if (!can(req.principal, perm)) {
+      const p = req.principal;
+      const route = `${req.method} ${maskedPath(req)}`;
+      // Repeated by polling clients, so recorded at most once per actor and route a while.
+      void currentAuditContext()?.sink?.recordThrottled(
+        `denied|${p.orgId}|${p.actor.type}:${p.actor.id}|${p.keyId ?? ''}|${perm}|${route}`,
+        {
+          orgId: p.orgId,
+          action: 'permission.denied',
+          target: { type: 'route', id: route },
+          outcome: 'failure',
+          reason: `needs ${perm}`,
+          detail: { permission: perm },
+        },
+      );
       res.status(403).json({ error: 'Forbidden', permission: perm });
       return;
     }

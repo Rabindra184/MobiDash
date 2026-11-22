@@ -6,10 +6,13 @@ import {
   transition,
 } from '@xenon/core';
 
+import { audited, type AuditAction, type AuditSink } from '../audit/AuditService';
+import { SYSTEM_ACTOR } from '../audit/context';
+
 const log = createLogger('DeviceAdminService');
 const NOW = `(now() AT TIME ZONE 'utc')`;
 const COLUMNS = `id, udid, lifecycle_state AS state, reported_ready AS "reportedReady",
-                 grant_failures AS "grantFailures"`;
+                 grant_failures AS "grantFailures", organization_id AS "orgId"`;
 
 interface AdminTx {
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -25,6 +28,7 @@ interface DeviceRow {
   state: DeviceState;
   reportedReady: boolean;
   grantFailures: number;
+  orgId: string;
 }
 
 export class DeviceNotFoundError extends Error {
@@ -49,6 +53,8 @@ export class DeviceStateConflictError extends Error {
 export interface DeviceAdminOptions {
   /** Failed grants in a row, on the device itself, before it is quarantined. */
   quarantineAfterFailures?: number;
+  /** Where maintenance and quarantine changes, operator and automatic, are audited. */
+  audit?: AuditSink;
 }
 
 /**
@@ -58,12 +64,30 @@ export interface DeviceAdminOptions {
  */
 export class DeviceAdminService {
   private readonly quarantineAfterFailures: number;
+  private readonly audit?: AuditSink;
 
   constructor(
     private readonly db: AdminDb,
     options: DeviceAdminOptions = {},
   ) {
     this.quarantineAfterFailures = options.quarantineAfterFailures ?? 3;
+    this.audit = options.audit;
+  }
+
+  /** Runs an operator change and audits it, refused or not. */
+  private audited(
+    orgId: string,
+    udid: string,
+    action: AuditAction,
+    reason: string | null,
+    run: () => Promise<DeviceState>,
+  ): Promise<DeviceState> {
+    return audited(
+      this.audit,
+      { orgId, action, target: { type: 'device', id: udid }, detail: { note: reason } },
+      run,
+      (state) => ({ detail: { note: reason, state } }),
+    );
   }
 
   /**
@@ -75,37 +99,45 @@ export class DeviceAdminService {
     udid: string,
     reason = 'blocked by operator',
   ): Promise<DeviceState> {
-    return this.change(orgId, udid, 'enter maintenance', (device) => ({
-      state: transition(device.state, E.ENTER_MAINTENANCE),
-      reason,
-      userBlocked: true,
-    }));
+    return this.audited(orgId, udid, 'device.maintenance_enter', reason, () =>
+      this.change(orgId, udid, 'enter maintenance', (device) => ({
+        state: transition(device.state, E.ENTER_MAINTENANCE),
+        reason,
+        userBlocked: true,
+      })),
+    );
   }
 
   /** Put a device back in service. It becomes AVAILABLE only if its Node reports it ready. */
   exitMaintenance(orgId: string, udid: string): Promise<DeviceState> {
-    return this.change(orgId, udid, 'exit maintenance', (device) => ({
-      state: recover(transition(device.state, E.EXIT_MAINTENANCE), device.reportedReady),
-      reason: null,
-      userBlocked: false,
-    }));
+    return this.audited(orgId, udid, 'device.maintenance_exit', null, () =>
+      this.change(orgId, udid, 'exit maintenance', (device) => ({
+        state: recover(transition(device.state, E.EXIT_MAINTENANCE), device.reportedReady),
+        reason: null,
+        userBlocked: false,
+      })),
+    );
   }
 
   /** Mark a device as faulty. Refused while it is leased, executing or reserved. */
   quarantine(orgId: string, udid: string, reason: string): Promise<DeviceState> {
-    return this.change(orgId, udid, 'quarantine', (device) => ({
-      state: transition(device.state, E.QUARANTINE),
-      reason,
-    }));
+    return this.audited(orgId, udid, 'device.quarantine', reason, () =>
+      this.change(orgId, udid, 'quarantine', (device) => ({
+        state: transition(device.state, E.QUARANTINE),
+        reason,
+      })),
+    );
   }
 
   /** Clear a quarantine and its failure count. */
   unquarantine(orgId: string, udid: string): Promise<DeviceState> {
-    return this.change(orgId, udid, 'leave quarantine', (device) => ({
-      state: recover(transition(device.state, E.UNQUARANTINE), device.reportedReady),
-      reason: null,
-      grantFailures: 0,
-    }));
+    return this.audited(orgId, udid, 'device.unquarantine', null, () =>
+      this.change(orgId, udid, 'leave quarantine', (device) => ({
+        state: recover(transition(device.state, E.UNQUARANTINE), device.reportedReady),
+        reason: null,
+        grantFailures: 0,
+      })),
+    );
   }
 
   /**
@@ -114,9 +146,9 @@ export class DeviceAdminService {
    * Returns true when this call quarantined it.
    */
   async recordGrantFailure(deviceId: string, detail: string): Promise<boolean> {
-    return this.db.$transaction(async (tx) => {
+    const done = await this.db.$transaction(async (tx) => {
       const device = await this.lockById(tx, deviceId);
-      if (!device) return false;
+      if (!device) return null;
       const failures = device.grantFailures + 1;
       const quarantine =
         failures >= this.quarantineAfterFailures && canTransition(device.state, E.QUARANTINE);
@@ -134,8 +166,18 @@ export class DeviceAdminService {
         quarantine ? reason : null,
       );
       if (quarantine) log.warn(`Device ${device.udid} ${reason}`);
-      return quarantine;
+      return quarantine ? { device, reason } : null;
     });
+    if (!done) return false;
+    // Nobody asked for this one: the Hub decided after repeated failures.
+    await this.audit?.record({
+      orgId: done.device.orgId,
+      action: 'device.quarantine',
+      actor: SYSTEM_ACTOR,
+      target: { type: 'device', id: done.device.udid },
+      detail: { note: done.reason, automatic: true },
+    });
+    return true;
   }
 
   /** A grant succeeded: the device is healthy again as far as allocation is concerned. */

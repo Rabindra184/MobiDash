@@ -11,6 +11,7 @@ export type Permission =
   | 'keys:manage_own'
   | 'keys:manage'
   | 'members:manage'
+  | 'audit:read'
   | 'nodes:manage'
   | 'orgs:manage'
   | 'legacy:access';
@@ -45,7 +46,13 @@ const ENGINEER: Permission[] = [
   'reservations:own',
   'keys:manage_own',
 ];
-const ORG_ADMIN: Permission[] = [...ENGINEER, 'devices:maintain', 'keys:manage', 'members:manage'];
+const ORG_ADMIN: Permission[] = [
+  ...ENGINEER,
+  'devices:maintain',
+  'keys:manage',
+  'members:manage',
+  'audit:read',
+];
 
 /**
  * What each role grants. `nodes:manage`, `orgs:manage` and `legacy:access` are held by no role;
