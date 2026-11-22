@@ -66,6 +66,17 @@ It then lists the apps again and fails if one it removed is still there. Any fai
 WebDriverAgent and `*.xctrunner` are never touched; add more with `XENON_CLEANUP_KEEP`
 (comma-separated ids, `prefix*` allowed).
 
+## Session recording (ADR-0018)
+
+A `lease.grant` with `recording` makes the Node record the device for the length of the lease, with
+a capture of its own (a second scrcpy server, or a second capture helper on iOS, so
+`XENON_IOS_CAPTURE_APP` must be set to record an iPhone). Frames go into MP4 files written by
+`mp4.rs`, no ffmpeg, in `<state>.recordings/` beside the Node state; a rotation starts a new file. Recording
+stops at `lease.end`, before `device.cleanup` touches the device, before a newer grant is answered,
+and at the Hub's size and time limits. Finished files are uploaded as `video` artifacts of the
+session; a file that cannot be uploaded stays in the spool and is retried at each connection for a
+day.
+
 ## Artifact uploads (ADR-0012)
 
 `artifacts::Uploads` (from `Agent::uploads()`) stores a file in the Hub's object storage: it sends
@@ -73,8 +84,7 @@ WebDriverAgent and `*.xctrunner` are never touched; add more with `XENON_CLEANUP
 (streamed, with the exact signed headers and length), then sends `artifact.upload_complete` and
 returns the artifact id once the Hub has verified the object. At most 8 run at once; a dropped
 connection retries with the same `request_id`. TLS uses the OS trust store (rustls, no OpenSSL).
-The signed URL is never logged. Nothing calls it yet: screenshots and recordings will (XEN-113,
-XEN-053). `cargo run --example upload_artifact` uploads one file through a running Hub; the Hub's
+The signed URL is never logged. Session recordings use it (above); screenshots will (XEN-113). `cargo run --example upload_artifact` uploads one file through a running Hub; the Hub's
 `artifacts.pg.spec.ts` runs it end to end.
 
 ## Appium sessions (ADR-0008)
