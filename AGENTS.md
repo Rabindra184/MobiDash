@@ -109,6 +109,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `AVAILABLE`. People read through `/xenon/api/v1/artifacts` (`artifacts:read`); downloads are 60 s
   presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases. The
   Rust Node uploads through `artifacts::Uploads` (`crates/xenon-node/src/artifacts.rs`).
+- **App library** (XEN-111, `packages/hub/src/apps/AppLibraryService.ts`): `/xenon/api/v1/apps`.
+  Uploads are `app` artifacts (presigned PUT, then `complete`); the Hub reads package/bundle id and
+  version from the stored file with ranged reads (`apps/appIdentity.ts`), never from the name.
+  `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
+  the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs`. The legacy `App`
+  table and `/xenon/api/apps` stay for the legacy path.
 - **Audit** (ADR-0014, `packages/hub/src/audit/`): services call `audit.record(...)` (or the
   `audited(...)` helper) next to the change they make, never routers; the actor and address come
   from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and

@@ -133,7 +133,8 @@ are marked where they are.
 | Viewer         | view devices, streams (read-only), results                             |
 
 Built today (`auth/principal.ts`): viewer `devices:read`, `streams:view`, `artifacts:read`; engineer adds
-`sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`, `streams:share`; org admin adds
+`sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`, `streams:share`,
+`apps:manage` (upload and delete library apps, XEN-111); org admin adds
 `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`; platform admin adds `nodes:manage`,
 `orgs:manage`, `legacy:access`. Teams, projects and policies are not built yet (IAM-004/005/015).
 

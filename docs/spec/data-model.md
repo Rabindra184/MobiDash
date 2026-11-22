@@ -192,8 +192,17 @@ Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required
 `orgs/<organization_id>/artifacts/<id>`, built by the Hub), `content_type`, `size_bytes` (BigInt),
 `sha256` (hex), `name` (display only), `session_id` (a `session_requests.id`, no FK), `device_id`
 (`Device.id`), `node_id` + `node_request_id` (unique together: idempotent Node retries),
-`created_by_type` / `created_by_id` (`node` today), `failure_reason`, `created_at`, `completed_at`,
+`created_by_type` / `created_by_id` (`node`, or the user / service account of an app upload; kind
+`app`), `failure_reason`, `created_at`, `completed_at`,
 `expires_at` (for retention, XEN-067; unused yet). Bytes are only in the bucket.
+
+### `library_apps` (`LibraryApp`)
+
+The v1 app library (XEN-111): `id`, `organization_id` (FK), `artifact_id` (FK, unique; the file),
+`platform` (`android` / `ios`), `package_id`, `version`, `build_number` (all read from the file),
+`name` (display file name), `size_bytes`, `sha256` (unique per organisation: the same bytes are
+stored once), `created_by_type` / `created_by_id`, `created_at`. Replaces the legacy `App` table
+for v1 callers; deleting a row deletes its artifact row and object.
 
 ## Planned entities
 
@@ -225,6 +234,7 @@ Every new table carries `organization_id` from the start.
 | `20261122010000_artifacts`               | `artifacts`                                                                     |
 | `20261122100000_device_cleanup`          | Device `cleanup_*` columns, `nodes.supported_commands`                          |
 | `20261122200000_audit_events`            | `audit_events`                                                                  |
+| `20261122300000_app_library`             | `library_apps`                                                                  |
 | `20261122310000_device_connection_state` | Device `connection_state` + backfill, `device_events` and its triggers          |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift

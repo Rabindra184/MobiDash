@@ -710,16 +710,17 @@ function adaptReservation(raw: RawReservation): Reservation {
   };
 }
 
+/** An app of the v1 library (`/xenon/api/v1/apps`, XEN-111). */
 interface RawAppRecord {
   id: string;
   name: string;
-  filename: string;
-  platform?: string | null;
-  version?: string | null;
-  packageName?: string | null;
-  size: number;
-  md5?: string | null;
-  createdAt: string | number;
+  platform: string;
+  packageId: string;
+  version: string | null;
+  buildNumber: string | null;
+  sizeBytes: number;
+  sha256: string;
+  createdAt: string;
 }
 
 function adaptApp(raw: RawAppRecord): AppRecord {
@@ -729,12 +730,12 @@ function adaptApp(raw: RawAppRecord): AppRecord {
   return {
     id: raw.id,
     name: raw.name,
-    filename: raw.filename,
     platform,
+    packageId: raw.packageId,
     version: raw.version ?? null,
-    packageName: raw.packageName ?? null,
-    size: raw.size,
-    md5: raw.md5 ?? null,
+    buildNumber: raw.buildNumber ?? null,
+    size: raw.sizeBytes,
+    sha256: raw.sha256,
     createdAt: new Date(raw.createdAt).getTime(),
   };
 }
@@ -791,7 +792,7 @@ export const fetchReservations = (): Promise<Reservation[]> =>
   );
 
 export const fetchApps = (): Promise<AppRecord[]> =>
-  apiFetch<RawAppRecord[]>('/apps').then((r) => r.map(adaptApp));
+  apiFetch<{ items: RawAppRecord[] }>('/v1/apps?limit=200').then((r) => r.items.map(adaptApp));
 
 interface RawSessionLog {
   id: string;
@@ -980,23 +981,51 @@ export const terminateSession = (id: string): Promise<void> =>
   ).then(() => undefined);
 
 export const deleteApp = (id: string): Promise<void> =>
-  apiFetch(`/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => undefined);
+  apiFetch(`/v1/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => undefined);
 
-export async function uploadApp(file: File): Promise<AppRecord> {
-  const body = new FormData();
-  body.append('app', file);
-  const res = await hubFetch('/apps', {
-    method: 'POST',
-    headers: { Accept: 'application/json' },
-    body,
-  });
-  if (!res.ok) {
-    const err = await failureOf(res);
-    err.message = `Upload failed: ${err.message}`;
-    throw err;
+/** Hex SHA-256 of a file. `crypto.subtle` exists only on HTTPS pages and localhost. */
+async function sha256Hex(file: File): Promise<string> {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Uploading needs the dashboard over HTTPS (or on localhost).');
   }
-  return adaptApp((await res.json()) as RawAppRecord);
+  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+/**
+ * Upload an APK or IPA to the v1 library: the browser hashes it, PUTs it straight to object
+ * storage through a presigned URL (the bucket must allow the dashboard's origin, CORS), and the
+ * Hub then reads the app's identity from the stored file. The same bytes again are not re-sent.
+ */
+export async function uploadApp(file: File): Promise<AppRecord> {
+  const sha256 = await sha256Hex(file);
+  const started = await apiFetch<
+    | { app: RawAppRecord; upload: null }
+    | {
+        uploadId: string;
+        upload: { url: string; method: 'PUT'; headers: Record<string, string> };
+      }
+  >('/v1/apps/uploads', jsonBody('POST', { fileName: file.name, sizeBytes: file.size, sha256 }));
+  if (started.upload === null) return adaptApp((started as { app: RawAppRecord }).app);
+  const { uploadId, upload } = started as { uploadId: string; upload: any };
+  let put: Response;
+  try {
+    // Exactly the signed headers; the browser adds Content-Length from the file.
+    put = await fetch(upload.url, { method: upload.method, headers: upload.headers, body: file });
+  } catch {
+    throw new Error('Upload failed: object storage could not be reached (check its CORS rules).');
+  }
+  if (!put.ok) throw new Error(`Upload failed: object storage answered ${put.status}`);
+  const done = await apiFetch<{ app: RawAppRecord }>(
+    `/v1/apps/uploads/${encodeURIComponent(uploadId)}/complete`,
+    { method: 'POST' },
+  );
+  return adaptApp(done.app);
+}
+
+/** A short-lived signed link to the app's file. */
+export const appDownloadUrl = (id: string): Promise<string> =>
+  apiFetch<{ url: string }>(`/v1/apps/${encodeURIComponent(id)}/download`).then((r) => r.url);
 
 // ───────── Hook: useResource(fn, opts) ─────────
 // Polls on interval, exposes { data, loading, error, refetch }.

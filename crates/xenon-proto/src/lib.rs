@@ -178,11 +178,20 @@ pub enum CommandType {
     /// Wipe what an ended lease left on the device (docs/adr/0013).
     #[serde(rename = "device.cleanup")]
     DeviceCleanup,
+    /// Install an app from the library through a signed download URL.
+    #[serde(rename = "app.install")]
+    AppInstall,
+    #[serde(rename = "app.uninstall")]
+    AppUninstall,
+    #[serde(rename = "app.launch")]
+    AppLaunch,
+    #[serde(rename = "app.terminate")]
+    AppTerminate,
 }
 
 impl CommandType {
     /// Every command type, in protocol order.
-    pub const ALL: [CommandType; 7] = [
+    pub const ALL: [CommandType; 11] = [
         CommandType::LeaseGrant,
         CommandType::LeaseEnd,
         CommandType::StreamOpen,
@@ -190,11 +199,15 @@ impl CommandType {
         CommandType::AutomationStart,
         CommandType::AutomationStop,
         CommandType::DeviceCleanup,
+        CommandType::AppInstall,
+        CommandType::AppUninstall,
+        CommandType::AppLaunch,
+        CommandType::AppTerminate,
     ];
 
     /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
-    /// and are not fenced; automation.start must carry the current lease's token but does not
-    /// change it.
+    /// and are not fenced; automation.start and the app commands must carry the current lease's
+    /// token but do not change it.
     pub fn is_fenced(self) -> bool {
         matches!(
             self,
@@ -203,6 +216,19 @@ impl CommandType {
     }
 
     /// The name on the wire, as listed in `node.hello` `supported_commands`.
+    /// Commands that act on the device for the lease it is under: refused unless their token is
+    /// that lease's.
+    pub fn needs_current_lease(self) -> bool {
+        matches!(
+            self,
+            CommandType::AutomationStart
+                | CommandType::AppInstall
+                | CommandType::AppUninstall
+                | CommandType::AppLaunch
+                | CommandType::AppTerminate
+        )
+    }
+
     pub fn wire_name(self) -> &'static str {
         match self {
             CommandType::LeaseGrant => "lease.grant",
@@ -212,6 +238,10 @@ impl CommandType {
             CommandType::AutomationStart => "automation.start",
             CommandType::AutomationStop => "automation.stop",
             CommandType::DeviceCleanup => "device.cleanup",
+            CommandType::AppInstall => "app.install",
+            CommandType::AppUninstall => "app.uninstall",
+            CommandType::AppLaunch => "app.launch",
+            CommandType::AppTerminate => "app.terminate",
         }
     }
 }

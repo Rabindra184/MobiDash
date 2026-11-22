@@ -94,6 +94,11 @@ attachment`. Upload URLs live `XENON_ARTIFACT_UPLOAD_TTL_S` (15 min by default, 
   the first is XEN-053/XEN-113), user uploads through REST
   (XEN-111), retention, expiry and cleanup of `PENDING` rows that were never completed (XEN-067,
   ART-006/007), deletion, search, sharing links (ART-009/010), quotas (ART-012).
+- Amended 2026-11-22 (XEN-111): people and service accounts now upload too, for the app library
+  (`POST /xenon/api/v1/apps/uploads`): the same presigned PUT and `HeadObject` verification, kind
+  `app`, created by the principal. The Hub then reads the app's identity with ranged GETs (the zip
+  index and one entry), so the file still never passes through the Hub. Deleting a library app
+  deletes its artifact row and object: the first deletion path.
 - The bucket is shared by all organisations; isolation is enforced by the Hub, which alone holds
   the storage credentials. Per-organisation buckets or customer-managed storage are ART-013.
 - Presigned URLs cannot be revoked before they expire; the short download lifetime bounds that.

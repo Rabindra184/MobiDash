@@ -27,6 +27,10 @@ export const ALL_COMMANDS = [
   'automation.start',
   'automation.stop',
   'device.cleanup',
+  'app.install',
+  'app.uninstall',
+  'app.launch',
+  'app.terminate',
 ];
 
 /**
@@ -84,6 +88,14 @@ export class FakeNode {
   cleanupDelayMs = 0;
   /** Each device.cleanup the fake ran (not replayed), in order. */
   readonly cleanups: nodeProtocol.CommandPayload[] = [];
+  /**
+   * What an app.* command does: succeed, fail with `appErrorCode`, or accept and never answer.
+   * Fenced like a real Node: only under the device's current lease.
+   */
+  appBehaviour: 'ok' | 'error' | 'ack-only' = 'ok';
+  appErrorCode = 'install_failed';
+  /** Each app.* command the fake ran, in order. */
+  readonly appCommands: nodeProtocol.CommandPayload[] = [];
 
   private ws: WebSocket | null = null;
   private seq = 0;
@@ -247,6 +259,10 @@ export class FakeNode {
       void this.onCleanup(command);
       return;
     }
+    if (command.command_type.startsWith('app.')) {
+      this.onAppCommand(command);
+      return;
+    }
 
     const token = BigInt(command.fencing_token);
     const newest = this.newestToken.get(command.device_udid) ?? -1n;
@@ -373,6 +389,37 @@ export class FakeNode {
       status: 'ok',
       result: { stream_id: streamId, width: 576, height: 1280 },
     });
+  }
+
+  private onAppCommand(command: nodeProtocol.CommandPayload): void {
+    // Like automation.start: only under the device's current lease, which it never moves.
+    const current = this.newestToken.get(command.device_udid);
+    if (current === undefined || BigInt(command.fencing_token) !== current) {
+      this.send('command.ack', {
+        command_id: command.command_id,
+        accepted: false,
+        reason: 'lease_not_current',
+      });
+      return;
+    }
+    this.send('command.ack', { command_id: command.command_id, accepted: true });
+    if (this.appBehaviour === 'ack-only') return;
+    this.appCommands.push(command);
+    this.executed.push(command);
+    const result: nodeProtocol.CommandResultPayload =
+      this.appBehaviour === 'error'
+        ? {
+            command_id: command.command_id,
+            status: 'error',
+            error: { code: this.appErrorCode, message: 'simulated app failure' },
+          }
+        : {
+            command_id: command.command_id,
+            status: 'ok',
+            result: { package_id: command.params.package_id },
+          };
+    this.results.set(command.command_id, result);
+    this.send('command.result', result);
   }
 
   private async onAutomationCommand(command: nodeProtocol.CommandPayload): Promise<void> {
