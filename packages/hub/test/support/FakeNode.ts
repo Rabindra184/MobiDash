@@ -14,7 +14,20 @@ export interface FakeNodeIdentity {
   enrollmentToken?: string;
   nodeId?: string;
   credential?: string;
+  /** Sent as `supported_commands` in node.hello; absent like an older Node by default. */
+  supportedCommands?: string[];
 }
+
+/** Every command type the fake can run, for a Node that advertises cleanup. */
+export const ALL_COMMANDS = [
+  'lease.grant',
+  'lease.end',
+  'stream.open',
+  'stream.close',
+  'automation.start',
+  'automation.stop',
+  'device.cleanup',
+];
 
 export class HubRefused extends Error {
   constructor(readonly payload: nodeProtocol.HubErrorPayload) {
@@ -52,6 +65,15 @@ export class FakeNode {
   private appiumSessions = 0;
   /** What a stream.open does: connect a media channel, fail, or ignore it. */
   streamBehaviour: 'connect' | 'fail' | 'never-connect' = 'connect';
+  /**
+   * What a device.cleanup does, separately from `behaviour` so grants can succeed while cleanup
+   * fails: report clean, report an error, refuse it, accept it and never answer, or say nothing.
+   */
+  cleanupBehaviour: 'ok' | 'error' | 'reject' | 'ack-only' | 'silent' = 'ok';
+  /** Delay before a cleanup result, to observe a device in CLEANUP. */
+  cleanupDelayMs = 0;
+  /** Each device.cleanup the fake ran (not replayed), in order. */
+  readonly cleanups: nodeProtocol.CommandPayload[] = [];
 
   private ws: WebSocket | null = null;
   private seq = 0;
@@ -80,6 +102,7 @@ export class FakeNode {
           ...(identity.enrollmentToken ? { enrollment_token: identity.enrollmentToken } : {}),
           ...(identity.nodeId ? { node_id: identity.nodeId } : {}),
           ...(identity.credential ? { credential: identity.credential } : {}),
+          ...(identity.supportedCommands ? { supported_commands: identity.supportedCommands } : {}),
         }),
       );
       ws.on('message', (data) => {
@@ -103,8 +126,13 @@ export class FakeNode {
   }
 
   /** Reconnect with the credential issued at enrollment. */
-  reconnect(name: string): Promise<nodeProtocol.HubWelcomePayload> {
-    return this.connect({ name, nodeId: this.nodeId!, credential: this.credential! });
+  reconnect(name: string, supportedCommands?: string[]): Promise<nodeProtocol.HubWelcomePayload> {
+    return this.connect({
+      name,
+      nodeId: this.nodeId!,
+      credential: this.credential!,
+      supportedCommands,
+    });
   }
 
   send(type: string, payload: object, seq = this.seq++): void {
@@ -201,6 +229,10 @@ export class FakeNode {
       void this.onAutomationCommand(command);
       return;
     }
+    if (command.command_type === 'device.cleanup') {
+      void this.onCleanup(command);
+      return;
+    }
 
     const token = BigInt(command.fencing_token);
     const newest = this.newestToken.get(command.device_udid) ?? -1n;
@@ -233,6 +265,45 @@ export class FakeNode {
             command_id: command.command_id,
             status: 'ok',
             result: { echoed: command.command_type },
+          };
+    this.results.set(command.command_id, result);
+    this.send('command.result', result);
+  }
+
+  private async onCleanup(command: nodeProtocol.CommandPayload): Promise<void> {
+    if (this.cleanupBehaviour === 'silent') return;
+    const token = BigInt(command.fencing_token);
+    const newest = this.newestToken.get(command.device_udid) ?? -1n;
+    let refusal: string | null = null;
+    if (token < newest) refusal = 'stale_fencing_token';
+    else if (Date.parse(command.deadline) < Date.now()) refusal = 'deadline_passed';
+    else if (this.cleanupBehaviour === 'reject') refusal = 'unknown_device';
+    if (refusal) {
+      this.send('command.ack', {
+        command_id: command.command_id,
+        accepted: false,
+        reason: refusal,
+      });
+      return;
+    }
+    // A cleanup follows the lease it cleans up after: nothing older may act on the device.
+    this.newestToken.set(command.device_udid, token);
+    this.send('command.ack', { command_id: command.command_id, accepted: true });
+    if (this.cleanupBehaviour === 'ack-only') return;
+    this.cleanups.push(command);
+    this.executed.push(command);
+    if (this.cleanupDelayMs > 0) await new Promise((r) => setTimeout(r, this.cleanupDelayMs));
+    const result: nodeProtocol.CommandResultPayload =
+      this.cleanupBehaviour === 'error'
+        ? {
+            command_id: command.command_id,
+            status: 'error',
+            error: { code: 'cleanup_failed', message: 'simulated: uninstall failed' },
+          }
+        : {
+            command_id: command.command_id,
+            status: 'ok',
+            result: { steps: [], uninstalled: ['com.example.shop'], cleared: [] },
           };
     this.results.set(command.command_id, result);
     this.send('command.result', result);

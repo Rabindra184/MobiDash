@@ -16,6 +16,9 @@ XENON_NODE_NAME=mac-lab-01 \
 
 The Hub serves `/ws/nodes` only when it runs with `XENON_NODE_TOKEN` set.
 
+To install it as a service (systemd or launchd), use `scripts/install-node.sh`. See
+`docs/node-install.md`.
+
 On first contact the Node presents the enrollment token and receives its own credential, stored in
 `~/.xenon/node-<name>.json` (mode 0600, or `XENON_NODE_STATE`). Later starts use that credential
 and need no enrollment token. If the Hub rejects the stored credential and an enrollment token is
@@ -40,6 +43,35 @@ set, the Node enrolls again.
   `stream.close`, when the Hub connection drops, and on Ctrl-C or SIGTERM, which also removes their
   adb port forwards.
 
+## Cleanup after every lease (ADR-0013)
+
+On `device.cleanup`, which the Hub sends after each session's lease ends, the Node stops the
+device's Appium sessions, uninstalls the apps installed since the device's baseline (the third-party
+apps present at its first grant, refreshed after each cleanup and kept in
+`~/.xenon/node-<name>.cleanup.json`), then:
+
+- Android: `pm clear` on every other third-party app, `KEYCODE_HOME`, removes the device's adb
+  forwards except a live stream's scrcpy forward, and `adb reverse --remove-all`.
+- iOS: uninstall through `ideviceinstaller` (`brew install ideviceinstaller`, or set
+  `XENON_IDEVICEINSTALLER`); Home through the input runner when a stream runs one. iOS cannot clear
+  the data of apps it keeps.
+
+It then lists the apps again and fails if one it removed is still there. Any failure, a missing
+`ideviceinstaller` included, makes the Hub quarantine the device. `dev.xenon.*`, `io.appium.*`,
+WebDriverAgent and `*.xctrunner` are never touched; add more with `XENON_CLEANUP_KEEP`
+(comma-separated ids, `prefix*` allowed).
+
+## Artifact uploads (ADR-0012)
+
+`artifacts::Uploads` (from `Agent::uploads()`) stores a file in the Hub's object storage: it sends
+`artifact.upload_request` over the control connection, PUTs the file straight to the presigned URL
+(streamed, with the exact signed headers and length), then sends `artifact.upload_complete` and
+returns the artifact id once the Hub has verified the object. At most 8 run at once; a dropped
+connection retries with the same `request_id`. TLS uses the OS trust store (rustls, no OpenSSL).
+The signed URL is never logged. Nothing calls it yet: screenshots and recordings will (XEN-113,
+XEN-053). `cargo run --example upload_artifact` uploads one file through a running Hub; the Hub's
+`artifacts.pg.spec.ts` runs it end to end.
+
 ## Appium sessions (ADR-0008)
 
 On `automation.start` the Node starts Appium (`XENON_APPIUM`, default `appium`, plus
@@ -59,7 +91,7 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
   Without it iOS streams are view-only. Ports from `XENON_IOS_INPUT_PORT_BASE` (default 8200), two
   per device.
 
-Not yet: device cleanup on lease end, screen rotation (scrcpy 2.7
+Not yet: screen rotation (scrcpy 2.7
 sends the frame size once, so touch positions are wrong after the device rotates).
 
 ## Test

@@ -4,6 +4,7 @@ import { createLogger } from '@xenon/core';
 import type { PrincipalResolver } from './PrincipalResolver';
 import { can, type Permission, type Principal } from './principal';
 import { safeEqual } from './secrets';
+import { currentAuditContext } from '../audit/context';
 
 const log = createLogger('Auth');
 
@@ -23,25 +24,37 @@ const ROUTE_WORD = /^[a-z][a-z_-]{0,31}\d?$/i;
  * For a log line about a failed request: its method, its path with every id-like segment masked
  * (`/xenon/api/v1/devices/:id/screen`) and a short random request id, which is also sent back in
  * `X-Xenon-Request-Id` so a client's report can be matched with the log. Never the query string
- * (it may carry `?apiKey=`) and never a credential.
+ * (it may carry a stream token) and never a credential.
  */
 export function describeFailedRequest(req: Request, res: Response): string {
   const id = randomBytes(4).toString('hex');
   if (!res.headersSent) res.setHeader('X-Xenon-Request-Id', id);
+  return `${req.method} ${maskedPath(req)} [${id}]`;
+}
+
+/** The request's path with every id-like segment masked; never the query string. */
+export function maskedPath(req: Request): string {
   const path = `${req.baseUrl ?? ''}${req.path ?? ''}`
     .split('/')
     .map((seg) => (seg === '' || ROUTE_WORD.test(seg) ? seg : ':id'))
-    .join('/');
-  return `${req.method} ${path || '/'} [${id}]`;
+    .join('/')
+    .replace(/(.)\/$/, '$1');
+  return path || '/';
 }
 
 /**
  * Resolves the caller and sets `req.principal`; answers 401 when there is none, and 503 when a
- * verifier fails (the database is down, say). `?apiKey=` counts only on the media paths of
- * `QUERY_KEY_PATHS` (auth/credentials.ts).
+ * verifier fails (the database is down, say). A stream token `?token=` counts only on the media
+ * paths of `STREAM_TOKEN_PATHS` (auth/credentials.ts); no API key is ever read from a URL.
  */
 export function requireAuth(resolver: PrincipalResolver): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
+    // Already resolved by a guard mounted further up (the control proxy names it again): resolving
+    // twice would spend a single-use stream token on the first pass.
+    if (req.principal) {
+      next();
+      return;
+    }
     resolver
       .resolveRequest(req)
       .then((principal) => {
@@ -69,6 +82,20 @@ export function requirePermission(perm: Permission): RequestHandler {
       return;
     }
     if (!can(req.principal, perm)) {
+      const p = req.principal;
+      const route = `${req.method} ${maskedPath(req)}`;
+      // Repeated by polling clients, so recorded at most once per actor and route a while.
+      void currentAuditContext()?.sink?.recordThrottled(
+        `denied|${p.orgId}|${p.actor.type}:${p.actor.id}|${p.keyId ?? ''}|${perm}|${route}`,
+        {
+          orgId: p.orgId,
+          action: 'permission.denied',
+          target: { type: 'route', id: route },
+          outcome: 'failure',
+          reason: `needs ${perm}`,
+          detail: { permission: perm },
+        },
+      );
       res.status(403).json({ error: 'Forbidden', permission: perm });
       return;
     }

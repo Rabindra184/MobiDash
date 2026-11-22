@@ -11,10 +11,16 @@ here="$(cd "$(dirname "$0")" && pwd)"
 bundle_id="${XENON_CAPTURE_BUNDLE_ID:-dev.xenon.ios-capture}"
 app="$here/build/XenonCapture.app"
 
-swift build -c release --package-path "$here"
+# XENON_CAPTURE_UNIVERSAL=1 builds for arm64 and x86_64 (the release archive, scripts/package-node.sh).
+arch_args=()
+if [ "${XENON_CAPTURE_UNIVERSAL:-}" = 1 ]; then
+  arch_args=(--arch arm64 --arch x86_64)
+fi
+swift build -c release --package-path "$here" ${arch_args[@]+"${arch_args[@]}"} >&2
+bin_dir="$(swift build -c release --package-path "$here" ${arch_args[@]+"${arch_args[@]}"} --show-bin-path)"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
-cp "$here/.build/release/xenon-ios-capture" "$app/Contents/MacOS/xenon-ios-capture"
+cp "$bin_dir/xenon-ios-capture" "$app/Contents/MacOS/xenon-ios-capture"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -25,6 +25,7 @@ change.
 | `native/ios-agent`        | Xenon iOS automation agent (Swift XCTest, XcodeGen); `build.sh` prints its xctestrun                     |
 | `native/android-agent`    | Xenon Android automation agent (Kotlin instrumentation); `gradle assembleDebug assembleDebugAndroidTest` |
 | `examples/xenon-tests`    | Xenon tests for the native runtime: `xenon-node run-test <file> --udid <udid>`                           |
+| `scripts/`                | Node installer (`install-node.sh`), release packaging and its container test (`docs/node-install.md`)    |
 | `spikes/`                 | Throwaway experiments; never imported by product code                                                    |
 
 pnpm + Turborepo for TypeScript (build order `core` → `hub` + `node`); a Cargo workspace at the root
@@ -58,9 +59,16 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Maintenance**: `POST /xenon/api/devices/:udid/block` → `MAINTENANCE` (`DeviceAdminService`), 409
   while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count
   against the device.
+- **Cleanup** (ADR-0013): every ended ownership lease leaves the device in `CLEANUP` with
+  `cleanup_id` set; `DeviceCleanupService` sends `device.cleanup` to the Node and moves it to
+  `AVAILABLE` on success, `QUARANTINED` on failure or timeout. `cleanup_id` stays set until a cleanup
+  succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. Nodes that do not
+  list `device.cleanup` in `node.hello` `supported_commands` get the device back at once.
 - **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
-  only for the session holding the lease. Device list: `GET /xenon/api/v1/devices`; Node list:
+  only for the session holding the lease. Browser elements that cannot send headers use signed,
+  view-only stream tokens (`POST /xenon/api/v1/stream-tokens`, ADR-0015), also behind share links
+  (`/xenon/#/watch/<token>`). Device list: `GET /xenon/api/v1/devices`; Node list:
   `GET /xenon/api/v1/nodes` (the dashboard's Devices, Nodes and Overview read both).
 - **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes
   macOS drop the capture device, ADR-0006); video from `native/ios-capture`; input from the input
@@ -90,7 +98,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `/ws/nodes` (`artifact.upload_request`), PUTs to the presigned URL (size, checksum and SSE are
   signed), then sends `artifact.upload_complete`; the Hub verifies the object before it is
   `AVAILABLE`. People read through `/xenon/api/v1/artifacts` (`artifacts:read`); downloads are 60 s
-  presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases.
+  presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases. The
+  Rust Node uploads through `artifacts::Uploads` (`crates/xenon-node/src/artifacts.rs`).
+- **Audit** (ADR-0014, `packages/hub/src/audit/`): services call `audit.record(...)` (or the
+  `audited(...)` helper) next to the change they make, never routers; the actor and address come
+  from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and
+  `/wd/hub`. `audit_events` is append-only (a trigger); reading and export
+  (`/xenon/api/v1/audit`) need `audit:read`. Never pass a secret, capabilities or a query string.
 - **Legacy path**, kept working until `docs/spec/tasks.md` retires it, never extended: Socket.io
   `/nodes`, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`, the `packages/node` agent.
   See `docs/legacy-path.md`.
@@ -144,8 +158,10 @@ docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 
 docker run -d --rm --name xenon-test-minio -p 59000:9000 -e MINIO_ROOT_USER=xenontest \
   -e MINIO_ROOT_PASSWORD=xenontest-secret -e MINIO_KMS_SECRET_KEY="xenon-key:$(head -c32 /dev/urandom | base64)" \
   cgr.dev/chainguard/minio server /data
+cargo build -p xenon-node --example upload_artifact   # the real Node, for the end-to-end upload case
 XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres \
-  XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 pnpm --filter @xenon/hub test
+  XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 \
+  XENON_TEST_NODE_UPLOAD_BIN=$PWD/target/debug/examples/upload_artifact pnpm --filter @xenon/hub test
 ```
 
 Hub admin CLI (needs `DATABASE_URL`; prints the secret or link once):
@@ -168,20 +184,27 @@ refuses to start unless an admin key or user exists, and dev mode is open until 
 `NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (Node enrollment, turns on
 the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
 hop: client address for rate limiting, HTTPS for the cookie; default off), `XENON_PUBLIC_URL` (base
-of invite and reset links). Artifact storage (ADR-0012), on when `XENON_S3_BUCKET` is set:
+of invite, reset and share links), `XENON_STREAM_TOKEN_SECRET` (signs stream tokens, comma-separated
+for rotation, each ≥ 32 characters; unset, a random one per process and share links end at
+restart). Artifact storage (ADR-0012), on when `XENON_S3_BUCKET` is set:
 `XENON_S3_ENDPOINT` (the Hub's own address for the store; unset for AWS),
 `XENON_S3_PUBLIC_ENDPOINT` (the address signed into URLs, reached by Nodes and browsers),
 `XENON_S3_REGION`, `XENON_S3_ACCESS_KEY_ID` / `XENON_S3_SECRET_ACCESS_KEY` (else the AWS credential
 chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_S3_KMS_KEY_ID`), `XENON_S3_CREATE_BUCKET` (development), `XENON_ARTIFACT_UPLOAD_TTL_S` (900),
 `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
+`XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
+`XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 
 Running things locally:
 
 - Hub: `node packages/hub/dist/index.js` (needs `DATABASE_URL`; set `XENON_NODE_TOKEN` to accept
   Nodes).
 - Rust Node: `XENON_HUB_URL=http://localhost:4723 XENON_ENROLLMENT_TOKEN=... ./target/release/xenon-node`
-  (environment documented in `crates/xenon-node/src/main.rs` and its README).
+  (environment documented in `crates/xenon-node/src/main.rs` and its README). As a service:
+  `scripts/install-node.sh --binary target/release/xenon-node --hub-url ...`. The release asset
+  names `xenon-node-<platform>.tar.gz` are the installer's contract with `release.yml`. Test the
+  installer with `scripts/test-install-node.sh <linux archive>`, which needs Docker.
 - Dashboard dev loop: `pnpm --filter @xenon/hub dev:web` (Vite on 5173, proxying `/xenon/api` and
   `/socket.io` to 4723).
 - Docker: `docker/docker-compose.yml` (single machine), `docker/docker-compose.multi.yml` (Hub plus
@@ -220,9 +243,11 @@ real device; say so if you could not do one.
 - **Auth** is mounted once on `/xenon/api` in `createHubServer`, before and outside the lazy-import
   try blocks; don't add per-router key checks. An explicit credential (key header, Bearer, Basic,
   Socket.io `auth.key`) wins over the session cookie everywhere, and a failing one is 401 with no
-  cookie fallback. `?apiKey=` counts only on the media paths in `QUERY_KEY_PATHS`
-  (`auth/credentials.ts`: stream WebSocket, control MJPEG stream, session video; reverse proxies
-  should scrub query strings from logs). Session renew/end, `/wd/hub` commands and stream input are
+  cookie fallback. No API key is ever read from a URL: the media paths in `STREAM_TOKEN_PATHS`
+  (`auth/credentials.ts`: stream WebSocket, control MJPEG stream, session video) take a signed
+  view-only `?token=` bound to that exact path (ADR-0015); never log tokens. A token principal
+  (`via: 'stream_token'`) holds `streams:view` only and the relay never gives it input. Session
+  renew/end, `/wd/hub` commands and stream input are
   bound to the session's creator (`auth/sessionOwnership.ts`). Sign-in rate
   limiting and live-socket revocation are in-process: one Hub only (`docs/spec/security.md` gaps).
 - **Appium plugin handlers** receive `(next, driver, ...payloadFields, sessionId)`: the session id

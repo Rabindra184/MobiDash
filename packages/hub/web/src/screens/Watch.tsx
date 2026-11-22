@@ -1,0 +1,179 @@
+import { useEffect, useRef, useState } from 'react';
+import { screenSocketUrl } from '../api';
+import { Btn, FieldError, IconAlert, Status } from '../primitives';
+import { decodeScreen, decoderSupported, streamTokenClaims } from '../screenStream';
+
+type WatchState = 'connecting' | 'starting' | 'streaming' | 'ended' | 'error';
+
+/**
+ * `#/watch/<token>`: a share link (ADR-0015). Anyone with it sees one device's live screen, view
+ * only, with no account and no sign-in; the token is the only credential and the Hub refuses it
+ * once it expires or its minter loses access.
+ */
+export function WatchScreen({ token }: { token: string }) {
+  const claims = streamTokenClaims(token);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [state, setState] = useState<WatchState>('connecting');
+  const [message, setMessage] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const supported = decoderSupported();
+  const expired = !!claims && Date.now() >= claims.exp;
+
+  useEffect(() => {
+    if (!claims || !supported || expired) return;
+    const ws = new WebSocket(screenSocketUrl(claims.udid, { token }));
+    const screen = decodeScreen(ws, canvasRef.current!, (msg) => {
+      if (msg.type === 'status') setState(msg.state === 'streaming' ? 'streaming' : 'starting');
+      else if (msg.type === 'meta') setState('streaming');
+      else if (msg.type === 'error') setMessage(msg.message ?? null);
+      else if (msg.type === 'ended') {
+        setState('ended');
+        setMessage(msg.reason ?? null);
+      }
+    });
+    let closed = false;
+    setState('connecting');
+    setMessage(null);
+    ws.onerror = () => !closed && setState('error');
+    ws.onclose = (e) => {
+      if (closed) return;
+      setState((s) => (s === 'ended' ? s : 'error'));
+      // 4401: the link expired or was revoked. 1006: the upgrade was refused (the same, or the
+      // device is offline right now).
+      if (e.code === 4401) {
+        setMessage('This link has expired or is no longer valid. Ask for a new one.');
+      } else if (e.code === 1006) {
+        setMessage(
+          'Could not open the screen: the link may have expired, or the device is offline. Try again or ask for a new link.',
+        );
+      } else if (e.code !== 1000) setMessage((m) => m ?? `Connection closed (${e.code})`);
+    };
+    return () => {
+      closed = true;
+      ws.close();
+      screen.close();
+    };
+    // `claims` is derived from `token`.
+  }, [token, supported, expired, attempt]);
+
+  const until = claims
+    ? new Date(claims.exp).toLocaleString(undefined, {
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
+
+  return (
+    <div
+      style={{
+        minHeight: '100vh',
+        background: 'var(--surface-canvas)',
+        color: 'var(--text-primary)',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: 16,
+        padding: '24px 16px',
+        boxSizing: 'border-box',
+      }}
+    >
+      <header
+        style={{
+          width: '100%',
+          maxWidth: 520,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+          <span style={{ fontSize: 16, fontWeight: 600, letterSpacing: '-0.32px' }}>Xenon</span>
+          {claims && (
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              <span className="mono">{claims.udid}</span> · view only · until {until}
+            </span>
+          )}
+        </div>
+        {state === 'streaming' ? (
+          <Status tone="busy" size="sm">
+            Live
+          </Status>
+        ) : state === 'ended' || state === 'error' || expired || !claims ? (
+          <Status tone="off" size="sm">
+            Not connected
+          </Status>
+        ) : (
+          <Status tone="warn" size="sm">
+            Connecting…
+          </Status>
+        )}
+      </header>
+
+      {!claims ? (
+        <FieldError>This link is not a valid view link.</FieldError>
+      ) : expired ? (
+        <FieldError>This link has expired. Ask for a new one.</FieldError>
+      ) : !supported ? (
+        <FieldError>
+          This browser cannot decode the stream (WebCodecs is missing). Use a current Chrome, Edge
+          or Safari.
+        </FieldError>
+      ) : (
+        <>
+          {message && (
+            <div
+              role="status"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 14,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <IconAlert size={16} style={{ color: 'var(--state-warn)' }} />
+              <span>{message}</span>
+              {(state === 'ended' || state === 'error') && (
+                <Btn
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  onClick={() => setAttempt((n) => n + 1)}
+                >
+                  Reconnect
+                </Btn>
+              )}
+            </div>
+          )}
+          <div
+            style={{
+              padding: 12,
+              background: 'var(--surface-inset)',
+              border: '1px solid var(--line)',
+              borderRadius: 12,
+              lineHeight: 0,
+              maxWidth: '100%',
+            }}
+          >
+            <canvas
+              ref={canvasRef}
+              width={360}
+              height={780}
+              aria-label={`Live screen of ${claims.udid}, view only`}
+              style={{
+                display: 'block',
+                maxHeight: 'calc(100vh - 160px)',
+                maxWidth: '100%',
+                borderRadius: 8,
+                background: 'var(--surface-raised)',
+              }}
+            />
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
   DeviceEvent as E,
   DeviceState,
@@ -27,12 +28,14 @@ const ATTACHED_STATES = Object.values(DeviceState).filter((s) => canTransition(s
 
 /**
  * Where a device should be after the Node reported it, given where it was.
- * A device that is busy (leased, executing, in cleanup) is left alone.
+ * A device that is busy (leased, executing, in cleanup) is left alone. One that still holds an
+ * earlier session's data (`cleanupPending`) goes to CLEANUP rather than back to the pool.
  */
 export function settleReportedState(
   current: DeviceState,
   ready: boolean,
   heldBy: 'OWNERSHIP' | 'RESERVATION' | null,
+  cleanupPending = false,
 ): DeviceState {
   let state = current;
   const step = (event: E) => {
@@ -41,6 +44,10 @@ export function settleReportedState(
   if (state === DeviceState.DISCONNECTED) step(E.RECONNECT);
   if (state === DeviceState.DISCOVERED) step(E.REGISTER);
   if (ready) {
+    // A session still holding the device keeps it; otherwise wipe what the last one left.
+    if (state === DeviceState.RECOVERING && cleanupPending && heldBy !== 'OWNERSHIP') {
+      step(E.CLEANUP_REQUIRED);
+    }
     step(E.READY);
     // Whoever held the device while it was away still holds it.
     if (state === DeviceState.AVAILABLE && heldBy === 'OWNERSHIP') step(E.LEASE);
@@ -132,15 +139,28 @@ export class DeviceRegistry {
           if (live.some((l) => l.kind === 'OWNERSHIP')) heldBy = 'OWNERSHIP';
           else if (live.some((l) => l.kind === 'RESERVATION')) heldBy = 'RESERVATION';
         }
-        const after = settleReportedState(before, reported.ready, heldBy);
+        const after = settleReportedState(
+          before,
+          reported.ready,
+          heldBy,
+          current.cleanupId != null,
+        );
 
         await tx.device.update({ where: { id: current.id }, data: facts });
         if (after !== before) {
+          // A new cleanup round: a fresh id, so the Node does not replay an earlier answer.
+          const round =
+            after === DeviceState.CLEANUP
+              ? { cleanupId: randomUUID(), cleanupAttempts: 0, cleanupNotBefore: null }
+              : {};
           // Compare-and-set: a lease granted since we read the row must not be overwritten.
           await tx.device.updateMany({
             where: { id: current.id, lifecycleState: before },
-            data: { lifecycleState: after },
+            data: { lifecycleState: after, ...round },
           });
+          if (after === DeviceState.CLEANUP) {
+            log.info(`Device ${reported.udid} is back; cleaning it before it is used`);
+          }
         }
       }
 

@@ -198,18 +198,25 @@ model Device {
   // Standalone device farm (docs/adr/0004). `id` is the stable handle leases point at;
   // `lifecycleState` holds a DeviceState from @xenon/core and replaces the busy/offline flags
   // once the allocator is moved onto leases.
-  id             String        @unique @default(uuid())
-  lifecycleState String        @default("DISCOVERED") @map("lifecycle_state")
-  lastLeasedAt   DateTime?     @map("last_leased_at")
+  id               String        @unique @default(uuid())
+  lifecycleState   String        @default("DISCOVERED") @map("lifecycle_state")
+  lastLeasedAt     DateTime?     @map("last_leased_at")
   /// Why the device is in MAINTENANCE or QUARANTINED; cleared when it leaves that state.
-  stateReason    String?       @map("state_reason")
+  stateReason      String?       @map("state_reason")
   /// Whether the owning Node last reported the device attached and usable.
-  reportedReady  Boolean       @default(false) @map("reported_ready")
+  reportedReady    Boolean       @default(false) @map("reported_ready")
   /// Grants in a row that failed on the device itself; reset by a successful grant.
-  grantFailures  Int           @default(0) @map("grant_failures")
-  organizationId String        @default("org_default") @map("organization_id")
-  organization   Organization  @relation(fields: [organizationId], references: [id])
-  leases         DeviceLease[]
+  grantFailures    Int           @default(0) @map("grant_failures")
+  /// Set while the device holds data from a session that has not been wiped yet (ADR-0013),
+  /// whatever its state; a new id per cleanup round, also the command's idempotency key.
+  cleanupId        String?       @map("cleanup_id")
+  /// No Hub may send the round's command before this: a claim in flight, or a retry delay.
+  cleanupNotBefore DateTime?     @map("cleanup_not_before")
+  /// Inconclusive answers (refused, unacknowledged) in a row in this round.
+  cleanupAttempts  Int           @default(0) @map("cleanup_attempts")
+  organizationId   String        @default("org_default") @map("organization_id")
+  organization     Organization  @relation(fields: [organizationId], references: [id])
+  leases           DeviceLease[]
 
   @@id([udid, host])
   @@index([lifecycleState, platform])
@@ -218,20 +225,22 @@ model Device {
 
 /// A Node agent host. One row per enrolled Node; the credential is stored hashed.
 model Node {
-  id              String       @id @default(uuid())
-  name            String       @unique
-  host            String?
-  port            Int?
-  hostPlatform    String?      @map("host_platform")
-  agentVersion    String?      @map("agent_version")
-  protocolVersion Int?         @map("protocol_version")
-  credentialHash  String?      @map("credential_hash")
-  status          String       @default("OFFLINE")
-  lastHeartbeatAt DateTime?    @map("last_heartbeat_at")
-  organizationId  String       @default("org_default") @map("organization_id")
-  createdAt       DateTime     @default(now()) @map("created_at")
-  updatedAt       DateTime     @updatedAt @map("updated_at")
-  organization    Organization @relation(fields: [organizationId], references: [id])
+  id                String       @id @default(uuid())
+  name              String       @unique
+  host              String?
+  port              Int?
+  hostPlatform      String?      @map("host_platform")
+  agentVersion      String?      @map("agent_version")
+  protocolVersion   Int?         @map("protocol_version")
+  credentialHash    String?      @map("credential_hash")
+  status            String       @default("OFFLINE")
+  lastHeartbeatAt   DateTime?    @map("last_heartbeat_at")
+  /// Command types the Node listed in node.hello; empty for Nodes that list none.
+  supportedCommands String[]     @default([]) @map("supported_commands")
+  organizationId    String       @default("org_default") @map("organization_id")
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+  organization      Organization @relation(fields: [organizationId], references: [id])
 
   @@index([organizationId])
   @@map("nodes")
@@ -548,4 +557,32 @@ model Artifact {
   @@index([organizationId, createdAt])
   @@index([organizationId, sessionId])
   @@map("artifacts")
+}
+
+/// Append-only audit trail of security-relevant actions, one row per action (ADR-0014). No foreign
+/// keys: rows outlive what they name. A trigger refuses UPDATE and TRUNCATE, and DELETE outside the
+/// retention sweep. Never holds secrets.
+model AuditEvent {
+  /// Monotonic; also the pagination cursor.
+  id             BigInt   @id @default(autoincrement())
+  organizationId String   @map("organization_id")
+  occurredAt     DateTime @default(now()) @map("occurred_at")
+  /// user, service_account, bootstrap, system or anonymous.
+  actorType      String   @map("actor_type")
+  actorId        String   @map("actor_id")
+  /// The API key that acted, by id (never the key).
+  keyId          String?  @map("key_id")
+  action         String
+  targetType     String?  @map("target_type")
+  targetId       String?  @map("target_id")
+  /// success or failure.
+  outcome        String
+  reason         String?
+  ip             String?
+  detail         Json?
+
+  @@index([organizationId, id])
+  @@index([organizationId, action, id])
+  @@index([occurredAt])
+  @@map("audit_events")
 }

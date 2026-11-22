@@ -15,7 +15,12 @@
  * MinIO needs a KMS key (MINIO_KMS_SECRET_KEY) for SSE-S3, which every artifact is written with.
  */
 import { expect } from 'chai';
+import { spawn } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import readline from 'readline';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
@@ -35,6 +40,12 @@ const ORG_B = 'org_art_b';
 const V1 = '/xenon/api/v1';
 const DOWNLOAD_TTL_S = 2;
 const MAX_BYTES = 1024 * 1024;
+/**
+ * The real Rust Node, as the `upload_artifact` example (crates/xenon-node/examples): build it with
+ * `cargo build -p xenon-node --example upload_artifact` and point this at
+ * target/debug/examples/upload_artifact. Its case is skipped when unset.
+ */
+const NODE_UPLOAD_BIN = process.env.XENON_TEST_NODE_UPLOAD_BIN;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
@@ -51,9 +62,11 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
     let asA: Record<string, string>;
     let asB: Record<string, string>;
     let sessionA: string;
+    let port: number;
     let s3: S3Client;
     const bucket = `xenon-test-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
     let n = 0;
+    const bootstrapKey = `bootstrap-${randomUUID()}`;
 
     const storage: ArtifactStorageConfig = {
       bucket,
@@ -136,14 +149,14 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
         dbProvider: 'postgresql',
         databaseUrl: process.env.DATABASE_URL!,
         nodeToken: 'enroll-me',
-        apiKey: `bootstrap-${randomUUID()}`,
+        apiKey: bootstrapKey,
         allowedOrigins: [],
         isMultiNode: true,
         devMode: false,
         artifacts: storage,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-      const port = (server.address() as AddressInfo).port;
+      port = (server.address() as AddressInfo).port;
       nodeA = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
       nodeB = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
       await nodeA.connect({ name: 'art-mac-a', enrollmentToken: 'enroll-me' });
@@ -381,5 +394,81 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
         (await db.artifact.findUnique({ where: { id: granted.artifact_id } })).status,
       ).to.equal('PENDING');
     });
+    (NODE_UPLOAD_BIN ? it : it.skip)(
+      'the Rust Node uploads a file through the Hub to the store, for its session',
+      async function () {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xenon-rust-upload-'));
+        const file = path.join(dir, 'shot.png');
+        const body = Buffer.from(`rust node bytes ${randomUUID()}`);
+        fs.writeFileSync(file, body);
+        const udid = `rust-ios-${randomUUID().slice(0, 8)}`;
+        const child = spawn(
+          NODE_UPLOAD_BIN!,
+          ['--udid', udid, '--file', file, '--kind', 'screenshot', '--name', 'shot.png'],
+          {
+            env: {
+              ...process.env,
+              XENON_HUB_URL: `http://127.0.0.1:${port}`,
+              XENON_ENROLLMENT_TOKEN: 'enroll-me',
+              XENON_NODE_NAME: `rust-uploader-${udid}`,
+              XENON_NODE_STATE: path.join(dir, 'state.json'),
+              RUST_LOG: process.env.RUST_LOG ?? 'warn',
+            },
+            stdio: ['pipe', 'pipe', 'inherit'],
+          },
+        );
+        const lines = readline.createInterface({ input: child.stdout! })[Symbol.asyncIterator]();
+        const next = async () => JSON.parse(((await lines.next()).value as string) ?? '{}');
+        const asBootstrap = { 'X-Xenon-API-Key': bootstrapKey };
+        let session: string | undefined;
+        try {
+          expect(await next()).to.deep.equal({ ready: true });
+          // The Rust Node enrolled into the default organisation; lease its device as that one.
+          await until(
+            'the Rust Node reported its device',
+            async () =>
+              (await db.device.count({ where: { udid, lifecycleState: 'AVAILABLE' } })) === 1,
+          );
+          const created = await request(server)
+            .post(`${V1}/sessions`)
+            .set(asBootstrap)
+            .send({ capabilities: { platformName: 'iOS', 'appium:udid': udid }, waitMs: 10_000 });
+          expect(created.status, JSON.stringify(created.body)).to.equal(201);
+          session = created.body.sessionId as string;
+          child.stdin!.write(`${session}\n`);
+          const done = await next();
+          expect(done, JSON.stringify(done)).to.have.property('artifact_id');
+          const id: string = done.artifact_id;
+
+          const row = await db.artifact.findUnique({ where: { id } });
+          expect(row).to.include({
+            status: 'AVAILABLE',
+            sessionId: session,
+            organizationId: 'org_default',
+          });
+          const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: row.objectKey }));
+          expect(head.ServerSideEncryption).to.equal('AES256');
+          const listed = await request(server)
+            .get(`${V1}/artifacts?sessionId=${session}`)
+            .set(asBootstrap)
+            .expect(200);
+          expect(listed.body.items.map((a: any) => a.id)).to.deep.equal([id]);
+          const dl = await request(server)
+            .get(`${V1}/artifacts/${id}/download`)
+            .set(asBootstrap)
+            .expect(200);
+          const fetched = await fetch(dl.body.url);
+          expect(Buffer.from(await fetched.arrayBuffer()).equals(body)).to.equal(true);
+          await request(server).get(`${V1}/artifacts/${id}`).set(asB).expect(404);
+        } finally {
+          if (session) await request(server).delete(`${V1}/sessions/${session}`).set(asBootstrap);
+          // It exits by itself after printing the artifact id; stop it if a check failed first.
+          const exited = new Promise((resolve) => child.once('exit', resolve));
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+          if (child.exitCode === null && child.signalCode === null) await exited;
+          fs.rmSync(dir, { recursive: true, force: true });
+        }
+      },
+    );
   },
 );

@@ -1,3 +1,4 @@
+import type { AuditSink } from '../audit/AuditService';
 import { createLogger } from '@xenon/core';
 import type { KeyVerifier } from './PrincipalResolver';
 import type { Permission, Principal, Role } from './principal';
@@ -83,6 +84,7 @@ export class ApiKeyService implements KeyVerifier {
     private readonly options: {
       /** Called after a key is revoked here (the Hub closes its open sockets); never throws. */
       onRevoke?: (keyId: string) => Promise<void> | void;
+      audit?: AuditSink;
     } = {},
   ) {}
 
@@ -104,6 +106,18 @@ export class ApiKeyService implements KeyVerifier {
             expiresAt: input.expiresAt ?? null,
           },
         });
+        await this.options.audit?.record({
+          orgId: input.orgId,
+          action: 'api_key.create',
+          target: { type: 'api_key', id: row.id },
+          detail: {
+            name: input.name,
+            ownerType: input.owner.type,
+            ownerId: input.owner.id,
+            scopes: input.scopes === 'all' ? 'all' : input.scopes.join(' '),
+            expiresAt: input.expiresAt ? input.expiresAt.toISOString() : null,
+          },
+        });
         return { key, record: toRecord(row) };
       } catch (err: any) {
         if (err?.code === 'P2002' && attempt < PREFIX_RETRIES) continue; // prefix collision
@@ -117,10 +131,26 @@ export class ApiKeyService implements KeyVerifier {
     if (!prefix) return null;
     const row = await this.db.apiKey.findUnique({ where: { prefix } });
     if (!row || !safeEqual(sha256Hex(key), row.hash)) return null;
+    const principal = await this.principalOf(row);
+    if (principal) this.touch(row);
+    return principal;
+  }
+
+  /**
+   * The principal of key `keyId` while it is live, by id, for a credential minted from the key (a
+   * stream token) that must stop when the key does. Not a use of the key: `last_used_at` stays.
+   */
+  async verifyById(keyId: string): Promise<Principal | null> {
+    if (typeof keyId !== 'string' || keyId.length === 0) return null;
+    const row = await this.db.apiKey.findUnique({ where: { id: keyId } });
+    return row ? this.principalOf(row) : null;
+  }
+
+  /** Null when the key is revoked or expired, or its owner is missing, disabled or foreign. */
+  private async principalOf(row: any): Promise<Principal | null> {
     if (row.revokedAt || (row.expiresAt && row.expiresAt.getTime() <= Date.now())) return null;
     const owner = await this.resolveOwner(row);
     if (!owner) return null;
-    this.touch(row);
     return {
       orgId: row.organizationId,
       actor: { type: row.ownerType, id: row.ownerId },
@@ -128,6 +158,7 @@ export class ApiKeyService implements KeyVerifier {
       platformAdmin: owner.platformAdmin,
       scopes: toScopes(row.scopes),
       keyId: row.id,
+      ...(row.expiresAt ? { credentialExpiresAt: row.expiresAt.getTime() } : {}),
       via: 'key',
     };
   }
@@ -150,6 +181,12 @@ export class ApiKeyService implements KeyVerifier {
       data: { revokedAt: new Date() },
     });
     this.lastTouched.delete(id);
+    await this.options.audit?.record({
+      orgId,
+      action: 'api_key.revoke',
+      target: { type: 'api_key', id },
+      ...(count > 0 ? {} : { outcome: 'failure', reason: 'no live key with this id' }),
+    });
     if (count > 0 && this.options.onRevoke) {
       try {
         await this.options.onRevoke(id);

@@ -122,3 +122,35 @@ fn tunnel_messages_match_the_schema_shape() {
         serde_json::json!({"type": "http.response", "id": 3, "status": 200, "body": "{\"value\":null}"})
     );
 }
+
+#[test]
+fn every_command_type_is_the_schema_enum_and_its_wire_name() {
+    use xenon_proto::CommandType;
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto/node-v1/protocol.schema.json");
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let names: Vec<String> = schema["definitions"]["Command"]["properties"]["payload"]
+        ["properties"]["command_type"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let ours: Vec<String> = CommandType::ALL
+        .iter()
+        .map(|c| c.wire_name().to_string())
+        .collect();
+    assert_eq!(ours, names);
+    for kind in CommandType::ALL {
+        assert_eq!(serde_json::to_value(kind).unwrap(), kind.wire_name());
+    }
+}
+
+#[test]
+fn a_hello_without_supported_commands_still_parses() {
+    let text = r#"{"protocol_version":1,"seq":0,"type":"node.hello","payload":{"name":"n","agent_version":"0.1.0","host_platform":"linux"}}"#;
+    match parse(text).unwrap().body {
+        Body::NodeHello(hello) => assert_eq!(hello.supported_commands, None),
+        other => panic!("expected a hello, got {other:?}"),
+    }
+}

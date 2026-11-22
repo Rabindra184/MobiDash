@@ -72,6 +72,10 @@ pub struct NodeHello {
     pub enrollment_token: Option<String>,
     pub agent_version: String,
     pub host_platform: HostPlatform,
+    /// Every `command_type` this Node runs. Absent means the original six; the Hub sends nothing
+    /// else. Plain strings so an older Hub accepts names it does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_commands: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,13 +175,44 @@ pub enum CommandType {
     AutomationStart,
     #[serde(rename = "automation.stop")]
     AutomationStop,
+    /// Wipe what an ended lease left on the device (docs/adr/0013).
+    #[serde(rename = "device.cleanup")]
+    DeviceCleanup,
 }
 
 impl CommandType {
-    /// Lease commands move the device's fencing token. Stream commands carry token 0 and are not
-    /// fenced; automation.start must carry the current lease's token but does not change it.
+    /// Every command type, in protocol order.
+    pub const ALL: [CommandType; 7] = [
+        CommandType::LeaseGrant,
+        CommandType::LeaseEnd,
+        CommandType::StreamOpen,
+        CommandType::StreamClose,
+        CommandType::AutomationStart,
+        CommandType::AutomationStop,
+        CommandType::DeviceCleanup,
+    ];
+
+    /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
+    /// and are not fenced; automation.start must carry the current lease's token but does not
+    /// change it.
     pub fn is_fenced(self) -> bool {
-        matches!(self, CommandType::LeaseGrant | CommandType::LeaseEnd)
+        matches!(
+            self,
+            CommandType::LeaseGrant | CommandType::LeaseEnd | CommandType::DeviceCleanup
+        )
+    }
+
+    /// The name on the wire, as listed in `node.hello` `supported_commands`.
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            CommandType::LeaseGrant => "lease.grant",
+            CommandType::LeaseEnd => "lease.end",
+            CommandType::StreamOpen => "stream.open",
+            CommandType::StreamClose => "stream.close",
+            CommandType::AutomationStart => "automation.start",
+            CommandType::AutomationStop => "automation.stop",
+            CommandType::DeviceCleanup => "device.cleanup",
+        }
     }
 }
 

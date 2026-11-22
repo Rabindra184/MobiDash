@@ -42,26 +42,26 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 ## 2. Distributed Node infrastructure
 
-| Id      | Feature                           | Pri | Status | Notes                                            |
-| ------- | --------------------------------- | --- | ------ | ------------------------------------------------ |
-| NOD-001 | Installable Node agent            | P0  | 🟡     | Rust binary; installer, launchd/systemd units ⬜ |
-| NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential           |
-| NOD-003 | mTLS authentication               | P0  | ⬜     | credential over TLS today                        |
-| NOD-004 | Discovery on each Node            | P0  | ✅     |                                                  |
-| NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health ⬜                        |
-| NOD-006 | Online / offline / degraded       | P0  | 🟡     | degraded ⬜                                      |
-| NOD-007 | Resource monitoring               | P1  | ⬜     |                                                  |
-| NOD-008 | Reconnection                      | P0  | ✅     | jittered backoff                                 |
-| NOD-009 | Restart and device reconciliation | P0  | ✅     | leases survive Node restarts                     |
-| NOD-010 | Draining before maintenance       | P1  | ⬜     |                                                  |
-| NOD-011 | Remote configuration              | P1  | ⬜     |                                                  |
-| NOD-012 | Upgrades and version management   | P1  | ⬜     |                                                  |
-| NOD-013 | Capability registration           | P0  | 🟡     | host platform; command/feature capabilities ⬜   |
-| NOD-014 | Many Nodes under one Hub          | P0  | ✅     |                                                  |
-| NOD-015 | Geographically distributed Nodes  | P1  | 🟡     | outbound-only design; untested over WAN          |
-| NOD-016 | Node workload limits              | P1  | ⬜     |                                                  |
-| NOD-017 | Offline recovery and local policy | P1  | 🟡     | leases kept; local-operation policy ⬜           |
-| NOD-018 | Clustering and HA                 | P2  | ⬜     |                                                  |
+| Id      | Feature                           | Pri | Status | Notes                                          |
+| ------- | --------------------------------- | --- | ------ | ---------------------------------------------- |
+| NOD-001 | Installable Node agent            | P0  | 🟡     | `scripts/install-node.sh`; reboot untested ⬜  |
+| NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential         |
+| NOD-003 | mTLS authentication               | P0  | ⬜     | credential over TLS today                      |
+| NOD-004 | Discovery on each Node            | P0  | ✅     |                                                |
+| NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health ⬜                      |
+| NOD-006 | Online / offline / degraded       | P0  | 🟡     | degraded ⬜                                    |
+| NOD-007 | Resource monitoring               | P1  | ⬜     |                                                |
+| NOD-008 | Reconnection                      | P0  | ✅     | jittered backoff                               |
+| NOD-009 | Restart and device reconciliation | P0  | ✅     | leases survive Node restarts                   |
+| NOD-010 | Draining before maintenance       | P1  | ⬜     |                                                |
+| NOD-011 | Remote configuration              | P1  | ⬜     |                                                |
+| NOD-012 | Upgrades and version management   | P1  | ⬜     |                                                |
+| NOD-013 | Capability registration           | P0  | 🟡     | host platform; command/feature capabilities ⬜ |
+| NOD-014 | Many Nodes under one Hub          | P0  | ✅     |                                                |
+| NOD-015 | Geographically distributed Nodes  | P1  | 🟡     | outbound-only design; untested over WAN        |
+| NOD-016 | Node workload limits              | P1  | ⬜     |                                                |
+| NOD-017 | Offline recovery and local policy | P1  | 🟡     | leases kept; local-operation policy ⬜         |
+| NOD-018 | Clustering and HA                 | P2  | ⬜     |                                                |
 
 ## 3. Allocation and scheduling
 
@@ -73,7 +73,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-004 | Allocate by tags and capabilities  | P0  | 🟡     | tags; capabilities ⬜                 |
 | SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
 | SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
-| SCH-007 | Automatic release and cleanup      | P0  | 🟡     | release ✅; device cleanup ⬜         |
+| SCH-007 | Automatic release and cleanup      | P0  | 🟡     | built (ADR-0013); real device ⬜      |
 | SCH-008 | Atomic multi-device allocation     | P1  | ⬜     |                                       |
 | SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                             |
 | SCH-010 | Priority scheduling                | P1  | ✅     |                                       |
@@ -81,57 +81,57 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-012 | Team and project quotas            | P1  | ⬜     |                                       |
 | SCH-013 | Fair scheduling across teams       | P1  | ⬜     |                                       |
 | SCH-014 | Cross-Node allocation              | P1  | ✅     |                                       |
-| SCH-015 | Quarantine after failed cleanup    | P0  | 🟡     | after failed grants; after cleanup ⬜ |
+| SCH-015 | Quarantine after failed cleanup    | P0  | ✅     | failed grants and failed cleanup      |
 | SCH-016 | Fencing tokens                     | P0  | ✅     |                                       |
 | SCH-017 | Health-aware allocation            | P2  | ⬜     |                                       |
 | SCH-018 | Cost/utilisation-aware scheduling  | P2  | ⬜     |                                       |
 
 ## 4. Remote access and live streaming
 
-| Id      | Feature                           | Pri | Status | Notes                                                                                                 |
-| ------- | --------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------- |
-| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                     |
-| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                |
-| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                       |
-| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                             |
-| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                       |
-| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                       |
-| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation                                                                      |
-| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                        |
-| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                       |
-| STR-010 | Session recording                 | P0  | ⬜     |                                                                                                       |
-| STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                    |
-| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                      |
-| STR-013 | Audio                             | P2  | ⬜     | spike S4 (ADR-0016): Android 11+ call and media capture works via scrcpy 3.x; iOS media only          |
-| STR-014 | Stream access permissions         | P0  | 🟡     | per role (`streams:view`, `devices:control`); key-mode viewers still put the key in the URL (XEN-065) |
-| STR-015 | Shareable time-limited viewing    | P1  | ⬜     |                                                                                                       |
-| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                       |
-| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                       |
-| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                       |
-| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                 |
+| Id      | Feature                           | Pri | Status | Notes                                                                                                            |
+| ------- | --------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------- |
+| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                                |
+| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                           |
+| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                                  |
+| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                                        |
+| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                  |
+| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                  |
+| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation                                                                                 |
+| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                   |
+| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                  |
+| STR-010 | Session recording                 | P0  | ⬜     |                                                                                                                  |
+| STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                               |
+| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                 |
+| STR-013 | Audio                             | P2  | ⬜     | spike S4 (ADR-0016): Android 11+ call and media capture via scrcpy 3.x; iOS media only                           |
+| STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015) |
+| STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                  |
+| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                  |
+| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                                  |
+| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                  |
+| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                            |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.
 
 ## 5. Remote interaction and control
 
-| Id       | Feature                          | Pri | Status | Notes                                                   |
-| -------- | -------------------------------- | --- | ------ | ------------------------------------------------------- |
-| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                         |
-| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                     |
-| CTRL-003 | Long press                       | P1  | ✅     |                                                         |
-| CTRL-004 | Text input                       | P1  | ✅     |                                                         |
-| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace                            |
-| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                         |
-| CTRL-007 | Rotation                         | P1  | ⬜     |                                                         |
-| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                         |
-| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease                            |
-| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device |
-| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                    |
-| CTRL-012 | Audit manual interactions        | P1  | ⬜     |                                                         |
-| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                    |
-| CTRL-014 | Remote clipboard                 | P2  | ⬜     |                                                         |
-| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                         |
+| Id       | Feature                          | Pri | Status | Notes                                                                                        |
+| -------- | -------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------- |
+| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                                                              |
+| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                                                          |
+| CTRL-003 | Long press                       | P1  | ✅     |                                                                                              |
+| CTRL-004 | Text input                       | P1  | ✅     |                                                                                              |
+| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace                                                                 |
+| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                                                              |
+| CTRL-007 | Rotation                         | P1  | ⬜     |                                                                                              |
+| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                                                              |
+| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease                                                                 |
+| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device                                      |
+| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                         |
+| CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014); individual inputs are not recorded |
+| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                         |
+| CTRL-014 | Remote clipboard                 | P2  | ⬜     |                                                                                              |
+| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                              |
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 
@@ -217,12 +217,16 @@ engine or WDA screenshots.
 | CFG-017 | Date / time manipulation              | P1  | ⬜     |
 | CFG-018 | Dark / light appearance               | P1  | ⬜     |
 | CFG-019 | Font size and display scaling         | P1  | ⬜     |
-| CFG-020 | Reset device configuration            | P0  | ⬜     |
+| CFG-020 | Reset device configuration            | P0  | 🟡     |
 | CFG-021 | Media and file injection              | P1  | ⬜     |
 
 Many of these need OS-specific mechanisms (and some are impossible on some OS versions); each lands
 with a row in the capability matrix. CFG-021 pushes photos, videos and documents into the gallery or
 files before a test (CFG-011 covers the camera feed only).
+
+CFG-020 so far: after every lease the Node removes session-installed apps, clears app data
+(Android), returns to the home screen and drops port forwards (ADR-0013). Settings a session changed
+(animation scales, locale, Wi-Fi, appearance) are not reset yet.
 
 CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0016) found
 an app-side debug audio source the only reliable route; acoustic playback is placement-dependent
@@ -241,7 +245,7 @@ and wired headset-jack loopback is untested.
 | EXE-007 | Multi-device execution      | P1  | ⬜     |                                                   |
 | EXE-008 | Cancellation                | P0  | 🟡     | per session                                       |
 | EXE-009 | Timeout                     | P0  | 🟡     | queue deadline, lease expiry                      |
-| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data ⬜               |
+| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data 🟡 (ADR-0013)    |
 | EXE-011 | Retry policies              | P1  | ⬜     |                                                   |
 | EXE-012 | Grouping and tagging        | P1  | 🟡     | `xenon:build`                                     |
 | EXE-013 | Environment configuration   | P1  | ⬜     |                                                   |
@@ -372,47 +376,47 @@ text; needs STR-013 capture and a CFG-013 injection route (ADR-0016).
 
 ## 15. Identity and access management
 
-| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                 |
-| ------- | -------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| IAM-001 | Organisations                    | P0  | 🟡     | platform admins create organisations (API); all v1 data scoped; Nodes join `org_default` and move only by database update (XEN-066); no rename/delete |
-| IAM-002 | Users                            | P0  | ✅     | local email/password accounts, invites and reset links (no email sent), CLI `create-user`; no disable-user route yet                                  |
-| IAM-003 | RBAC                             | P0  | ✅     | viewer / engineer / org admin / platform admin, enforced in the Hub (routes, leases, streams, automation); fixed roles (custom: IAM-015)              |
-| IAM-004 | Project permissions              | P1  | ⬜     |                                                                                                                                                       |
-| IAM-005 | Device-group permissions         | P1  | ⬜     |                                                                                                                                                       |
-| IAM-006 | OIDC                             | P1  | ⬜     |                                                                                                                                                       |
-| IAM-007 | SAML SSO                         | P1  | ⬜     |                                                                                                                                                       |
-| IAM-008 | SCIM provisioning                | P2  | ⬜     |                                                                                                                                                       |
-| IAM-009 | MFA enforcement                  | P1  | ⬜     |                                                                                                                                                       |
-| IAM-010 | API keys and service accounts    | P0  | ✅     | per-organisation keys owned by a user or service account; hashed, shown once, scoped, CLI `create-key`                                                |
-| IAM-011 | Token expiry and revocation      | P0  | ✅     | key expiry and revocation; sessions idle 12 h / absolute 7 days; revocation closes live sockets (not for CLI changes)                                 |
-| IAM-012 | Session management               | P1  | 🟡     | cookie sessions with timeouts and revocation on password/role change; no session list or sign-out-everywhere                                          |
-| IAM-013 | Audit logs                       | P1  | ⬜     |                                                                                                                                                       |
-| IAM-014 | IP allowlisting                  | P1  | ⬜     |                                                                                                                                                       |
-| IAM-015 | Fine-grained policies            | P1  | ⬜     |                                                                                                                                                       |
-| IAM-016 | Multiple organisations / tenants | P1  | 🟡     | many organisations per Hub, users in several, organisation switch; shared Node pools ⬜                                                               |
+| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                                                                 |
+| ------- | -------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| IAM-001 | Organisations                    | P0  | 🟡     | platform admins create organisations (API); all v1 data scoped; Nodes join `org_default` and move only by database update (XEN-066); no rename/delete                                                 |
+| IAM-002 | Users                            | P0  | ✅     | local email/password accounts, invites and reset links (no email sent), CLI `create-user`; no disable-user route yet                                                                                  |
+| IAM-003 | RBAC                             | P0  | ✅     | viewer / engineer / org admin / platform admin, enforced in the Hub (routes, leases, streams, automation); fixed roles (custom: IAM-015)                                                              |
+| IAM-004 | Project permissions              | P1  | ⬜     |                                                                                                                                                                                                       |
+| IAM-005 | Device-group permissions         | P1  | ⬜     |                                                                                                                                                                                                       |
+| IAM-006 | OIDC                             | P1  | ⬜     |                                                                                                                                                                                                       |
+| IAM-007 | SAML SSO                         | P1  | ⬜     |                                                                                                                                                                                                       |
+| IAM-008 | SCIM provisioning                | P2  | ⬜     |                                                                                                                                                                                                       |
+| IAM-009 | MFA enforcement                  | P1  | ⬜     |                                                                                                                                                                                                       |
+| IAM-010 | API keys and service accounts    | P0  | ✅     | per-organisation keys owned by a user or service account; hashed, shown once, scoped, CLI `create-key`                                                                                                |
+| IAM-011 | Token expiry and revocation      | P0  | ✅     | key expiry and revocation; sessions idle 12 h / absolute 7 days; revocation closes live sockets (not for CLI changes)                                                                                 |
+| IAM-012 | Session management               | P1  | 🟡     | cookie sessions with timeouts and revocation on password/role change; no session list or sign-out-everywhere                                                                                          |
+| IAM-013 | Audit logs                       | P1  | ✅     | `audit_events`, append-only, per organisation: sign-in, keys, members, sessions, devices, reservations, control, legacy use, denials (ADR-0014); dashboard Config → Audit log with filters and export |
+| IAM-014 | IP allowlisting                  | P1  | ⬜     |                                                                                                                                                                                                       |
+| IAM-015 | Fine-grained policies            | P1  | ⬜     |                                                                                                                                                                                                       |
+| IAM-016 | Multiple organisations / tenants | P1  | 🟡     | many organisations per Hub, users in several, organisation switch; shared Node pools ⬜                                                                                                               |
 
 ## 16. Security, compliance and data governance
 
-| Id      | Feature                              | Pri | Status | Notes                                                                                                              |
-| ------- | ------------------------------------ | --- | ------ | ------------------------------------------------------------------------------------------------------------------ |
-| SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                                                                   |
-| SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                                                                    |
-| SEC-003 | Encrypted artifact storage           | P0  | ✅     | SSE-S3 (or SSE-KMS) signed into every upload and verified before an artifact is available (ADR-0012)               |
-| SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                           |
-| SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only |
-| SEC-006 | Device access audit                  | P1  | ⬜     |                                                                                                                    |
-| SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                    |
-| SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                            |
-| SEC-009 | Secure device reset between sessions | P0  | ⬜     |                                                                                                                    |
-| SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                    |
-| SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                    |
-| SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                    |
-| SEC-013 | Vulnerability / dependency scanning  | P1  | ⬜     |                                                                                                                    |
-| SEC-014 | SBOM                                 | P1  | ⬜     |                                                                                                                    |
-| SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                                                                    |
-| SEC-016 | Audit export                         | P1  | ⬜     |                                                                                                                    |
-| SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors                                               |
-| SEC-018 | Backup and disaster recovery         | P1  | ⬜     |                                                                                                                    |
+| Id      | Feature                              | Pri | Status | Notes                                                                                                                  |
+| ------- | ------------------------------------ | --- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                                                                       |
+| SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                                                                        |
+| SEC-003 | Encrypted artifact storage           | P0  | ✅     | SSE-S3 (or SSE-KMS) signed into every upload and verified before an artifact is available (ADR-0012)                   |
+| SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                               |
+| SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only     |
+| SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
+| SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
+| SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
+| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps removed or wiped; system apps, accounts, shared storage, iOS kept-app data, settings ⬜            |
+| SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
+| SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                        |
+| SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                        |
+| SEC-013 | Vulnerability / dependency scanning  | P1  | ⬜     |                                                                                                                        |
+| SEC-014 | SBOM                                 | P1  | ⬜     |                                                                                                                        |
+| SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                                                                        |
+| SEC-016 | Audit export                         | P1  | ✅     | `GET /xenon/api/v1/audit/export` (NDJSON, `audit:read`, own organisation only); retention `XENON_AUDIT_RETENTION_DAYS` |
+| SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors                                                   |
+| SEC-018 | Backup and disaster recovery         | P1  | ⬜     |                                                                                                                        |
 
 ## 17. Analytics and administration
 

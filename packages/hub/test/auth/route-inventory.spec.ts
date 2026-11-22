@@ -199,6 +199,9 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/v1/sessions' },
         { method: 'get', path: '/xenon/api/v1/artifacts' },
         { method: 'get', path: '/xenon/api/v1/artifacts/some-id/download' },
+        { method: 'get', path: '/xenon/api/v1/audit' },
+        { method: 'get', path: '/xenon/api/v1/audit/export' },
+        { method: 'post', path: '/xenon/api/v1/stream-tokens' },
         { method: 'get', path: '/xenon/api/no-such-route' },
       ]);
     });
@@ -212,27 +215,61 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       await request(base).get('/xenon/api/nodes').set('Authorization', `Bearer ${KEY}`).expect(200);
     });
 
-    it('ignores ?apiKey= everywhere except the media paths <img>/<video> load', async () => {
-      // Identity, legacy and mutating routes: the query key is not a credential there.
-      await request(base).get(`/xenon/api/nodes?apiKey=${KEY}`).expect(401);
-      await request(base).get(`/xenon/api/v1/me?apiKey=${KEY}`).expect(401);
-      await request(base).get(`/xenon/api/v1/artifacts/some-id/download?apiKey=${KEY}`).expect(401);
+    it('never takes an API key from a URL, media paths included', async () => {
+      for (const p of [
+        '/xenon/api/nodes',
+        '/xenon/api/v1/me',
+        '/xenon/api/v1/artifacts/some-id/download',
+        '/xenon/api/control/u1/stream',
+        '/xenon/api/dashboard/session/s1/video',
+      ]) {
+        await request(base).get(`${p}?apiKey=${KEY}`).expect(401);
+      }
       await request(base)
         .post(`/xenon/api/v1/api-keys?apiKey=${KEY}`)
         .send({ name: 'x', scopes: 'all' })
         .expect(401);
-      await request(base).get(`/xenon/api/control/u1/stream/status?apiKey=${KEY}`).expect(401);
-      await request(base).post(`/xenon/api/control/u1/stream?apiKey=${KEY}`).send({}).expect(401);
-      await request(base).get(`/xenon/api/control/u1/stream/?apiKey=${KEY}`).expect(401);
-      // Media: authenticated (whatever the route then answers, it is not 401).
-      for (const media of [
-        '/xenon/api/control/u1/stream',
-        '/xenon/api/dashboard/session/s1/video',
+    });
+
+    it('takes a stream token only on the one media path it was minted for', async () => {
+      const mint = async (body: object) =>
+        (
+          await request(base)
+            .post('/xenon/api/v1/stream-tokens')
+            .set('X-Xenon-API-Key', KEY)
+            .send(body)
+            .expect(201)
+        ).body.token as string;
+      const control = await mint({ target: 'control', udid: 'u1' });
+      const video = await mint({ target: 'video', sessionId: 's1' });
+      // Authenticated on its own path (whatever the route then answers, it is not 401).
+      const onControl = await request(base).get(`/xenon/api/control/u1/stream?token=${control}`);
+      expect(onControl.status).to.not.equal(401);
+      const onVideo = await request(base).get(
+        `/xenon/api/dashboard/session/s1/video?token=${video}`,
+      );
+      expect(onVideo.status).to.not.equal(401);
+      // Nowhere else: another device, another target, another method, another route.
+      for (const url of [
+        `/xenon/api/control/u2/stream?token=${control}`,
+        `/xenon/api/dashboard/session/s1/video?token=${control}`,
+        `/xenon/api/control/u1/stream?token=${video}`,
+        `/xenon/api/control/u1/stream/status?token=${control}`,
+        `/xenon/api/nodes?token=${control}`,
+        `/xenon/api/v1/me?token=${control}`,
+        `/xenon/api/dashboard/session/s2/video?token=${video}`,
       ]) {
-        const res = await request(base).get(`${media}?apiKey=${KEY}`);
-        expect(res.status, media).to.not.equal(401);
-        await request(base).get(media).expect(401);
+        await request(base).get(url).expect(401);
       }
+      await request(base)
+        .post(`/xenon/api/control/u1/stream?token=${control}`)
+        .send({})
+        .expect(401);
+      // A token cannot mint another.
+      await request(base)
+        .post(`/xenon/api/v1/stream-tokens?token=${control}`)
+        .send({ target: 'control', udid: 'u1' })
+        .expect(401);
     });
 
     it('leaves /xenon/health open', async () => {

@@ -31,7 +31,7 @@ The Hub accepts a media or tunnel connection only for an id it issued, to the No
 
 | Type                       | Direction       | Payload                                                                                                             |
 | -------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `node.hello`               | N→H, first      | `name`, `agent_version`, `host_platform`, and `enrollment_token` or `node_id` + `credential`                        |
+| `node.hello`               | N→H, first      | `name`, `agent_version`, `host_platform`, `supported_commands?`, and `enrollment_token` or `node_id` + `credential` |
 | `hub.welcome`              | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                              |
 | `hub.error`                | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                                  |
 | `node.inventory`           | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `name?`, `device_type?`, `ready` — a **full snapshot**     |
@@ -45,20 +45,21 @@ The Hub accepts a media or tunnel connection only for an id it issued, to the No
 
 ## Commands
 
-| `command_type`     | Params                                                             | Fencing                                            |
-| ------------------ | ------------------------------------------------------------------ | -------------------------------------------------- |
-| `lease.grant`      | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities` | token must be ≥ newest; becomes newest and current |
-| `lease.end`        | `lease_id`, `reason`                                               | token must be ≥ newest; clears current if equal    |
-| `stream.open`      | `stream_id`, `max_size`                                            | not fenced (token `"0"`); viewing is not ownership |
-| `stream.close`     | `stream_id`                                                        | not fenced                                         |
-| `automation.start` | `tunnel_id`, `platform`                                            | token must equal the device's **current** lease    |
-| `automation.stop`  | `tunnel_id`                                                        | not fenced                                         |
+| `command_type`     | Params                                                             | Fencing                                                |
+| ------------------ | ------------------------------------------------------------------ | ------------------------------------------------------ |
+| `lease.grant`      | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities` | token must be ≥ newest; becomes newest and current     |
+| `lease.end`        | `lease_id`, `reason`                                               | token must be ≥ newest; clears current if equal        |
+| `stream.open`      | `stream_id`, `max_size`                                            | not fenced (token `"0"`); viewing is not ownership     |
+| `stream.close`     | `stream_id`                                                        | not fenced                                             |
+| `automation.start` | `tunnel_id`, `platform`                                            | token must equal the device's **current** lease        |
+| `automation.stop`  | `tunnel_id`                                                        | not fenced                                             |
+| `device.cleanup`   | `lease_id`, `reason` (ADR-0013)                                    | token must be ≥ newest; becomes newest; clears current |
 
 ## Node rules (every Node implementation must)
 
 1. **Ack fast.** Decide and send `command.ack` immediately; send `command.result` when done.
 2. **Refuse** with a reason: `stale_fencing_token`, `deadline_passed`, `invalid_deadline`,
-   `unknown_device` (grant / stream / automation on a device that is not attached and ready),
+   `unknown_device` (grant / stream / automation / cleanup on a device that is not attached and ready),
    `lease_not_current` (automation), `node_storage_error`.
 3. **Persist the newest token** per device before acknowledging a lease command, so a restart cannot
    accept a superseded lease.
@@ -70,6 +71,11 @@ The Hub accepts a media or tunnel connection only for an id it issued, to the No
    Appium sessions when the control connection drops: the Hub has forgotten them.
 8. **Input fencing.** Apply a media `input` only when its `fencing_token` is the device's current
    lease token.
+9. **Cleanup** (`device.cleanup`) stops the device's Appium sessions, uninstalls apps installed
+   since the device's baseline, clears the data of the rest (Android), returns to the home screen and
+   removes port forwards, except a live viewer stream's. Result `ok` with
+   `{ steps[], uninstalled[], cleared[] }`, or `error` `device_unreachable`, `cleanup_failed`,
+   `cleanup_timeout`, `cleanup_tool_missing`. Finish before the deadline so the Hub gets an answer.
 
 ## Hub rules
 
@@ -107,8 +113,9 @@ different content is `invalid_request`. Completion is idempotent. Errors (`error
 `verification_failed` (the object was deleted; start over with a new `request_id`), `busy` (more
 than 16 requests in flight on the connection), `internal`.
 
-Built: the Hub side and the test Node (`FakeNode`). Not built: the Rust Node's uploader (it needs an
-HTTPS client; it comes with the first producer, XEN-053).
+Built: the Hub side, the test Node (`FakeNode`) and the Rust Node's uploader
+(`crates/xenon-node/src/artifacts.rs`: at most 8 uploads at once, the same `request_id` retried
+after a reconnect). Nothing on the Rust Node produces an artifact yet (first: XEN-053, XEN-113).
 
 ## Media channel
 
@@ -133,9 +140,10 @@ answers anything else with `403`; `502` when Appium does not answer.
 - A Hub that does not know a Node-sent message type closes the connection with `invalid_message`,
   so a Node sends `artifact.*` messages only to a Hub that stores artifacts (they ship together).
 - A Node that does not know a `command_type` cannot parse the command and ignores it; the Hub sees
-  `not_acknowledged`. So the Hub must only send command types a Node supports. Today that holds
-  because Hub and Node ship together; Planned: Nodes advertise supported command types in
-  `node.hello` (capability negotiation).
+  `not_acknowledged`. So the Hub only sends command types a Node supports: a Node lists them in
+  `node.hello` `supported_commands` (plain strings), stored as `nodes.supported_commands`; a Node
+  that lists none runs the original six. `NodeGateway.sendCommand` refuses any other type up front
+  (`rejected`).
 - A breaking change is v2: the Hub serves both during migration and negotiates by
   `protocol_version` in `node.hello`.
 - Every change: schema → `proto:gen` → Rust types → a fixture → both test suites.

@@ -109,7 +109,7 @@ import type { TestDb } from '../support/testDb';
   it('authenticates the v1 routes, /wd/hub and stream viewers with the bootstrap key', async () => {
     await request(server).get('/xenon/api/v1/devices').expect(401);
     await request(server).get('/xenon/api/v1/devices').set('X-Xenon-API-Key', API_KEY).expect(200);
-    // ?apiKey= is only for media paths; a JSON route ignores it.
+    // No key is ever read from a URL.
     await request(server).get(`/xenon/api/v1/devices?apiKey=${API_KEY}`).expect(401);
 
     const refused = await request(server).get('/wd/hub/status').expect(401);
@@ -120,10 +120,11 @@ import type { TestDb } from '../support/testDb';
     await request(server).get('/wd/hub/status').set('Authorization', basic).expect(200);
 
     const port = (server.address() as AddressInfo).port;
-    const screen = (query: string) =>
+    const screen = (query: string, headers: Record<string, string> = {}) =>
       new Promise<string>((resolve) => {
         const ws = new WebSocket(
           `ws://127.0.0.1:${port}/xenon/api/v1/devices/nope/screen?${query}`,
+          { headers },
         );
         ws.on('unexpected-response', (_req, res) => resolve(String(res.statusCode)));
         ws.on('open', () => {
@@ -134,7 +135,8 @@ import type { TestDb } from '../support/testDb';
       });
     expect(await screen('')).to.equal('401');
     expect(await screen('apiKey=wrong')).to.equal('401');
-    expect(await screen(`apiKey=${API_KEY}`)).to.equal('404'); // authenticated; no such device
+    expect(await screen(`apiKey=${API_KEY}`)).to.equal('401'); // never from the URL
+    expect(await screen('', { 'X-Xenon-API-Key': API_KEY })).to.equal('404'); // no such device
   });
 
   it('survives upgrade requests whose URL cannot be parsed or decoded', async () => {

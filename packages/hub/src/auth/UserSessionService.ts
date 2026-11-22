@@ -1,3 +1,4 @@
+import type { AuditSink } from '../audit/AuditService';
 import { createLogger } from '@xenon/core';
 import type { CsrfTokenSource } from './middleware';
 import type { ResolveOptions, SessionVerifier } from './PrincipalResolver';
@@ -14,6 +15,8 @@ const TOUCH_INTERVAL_MS = 60_000;
 export interface UserSessionServiceOptions {
   /** The clock every expiry decision uses; injectable so tests need not sleep. */
   now?: () => Date;
+  /** Where sign-ins and sign-outs are audited. */
+  audit?: AuditSink;
 }
 
 /**
@@ -29,12 +32,15 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
     options: UserSessionServiceOptions = {},
   ) {
     this.now = options.now ?? (() => new Date());
+    this.audit = options.audit;
   }
+
+  private readonly audit?: AuditSink;
 
   async create(
     userId: string,
     orgId: string,
-    meta: { userAgent?: string; ip?: string },
+    meta: { userAgent?: string; ip?: string; method?: 'password' | 'invite' },
   ): Promise<{ token: string; csrfToken: string; expiresAt: Date }> {
     const token = randomToken();
     const csrfToken = randomToken();
@@ -53,6 +59,14 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
         ipHash: meta.ip ? sha256Hex(meta.ip) : null,
       },
     });
+    await this.audit?.record({
+      orgId,
+      action: 'auth.sign_in',
+      actor: { type: 'user', id: userId },
+      target: { type: 'user', id: userId },
+      ...(meta.ip ? { ip: meta.ip } : {}),
+      detail: { method: meta.method ?? 'password' },
+    });
     return { token, csrfToken, expiresAt };
   }
 
@@ -69,6 +83,55 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
       where: { tokenHash: sha256Hex(token) },
       include: { user: true },
     });
+    return this.principalOf(row, opts);
+  }
+
+  /**
+   * `verify` by session id, for a credential minted from the session (a stream token) that must
+   * stop when the session does. Never slides the idle window: watching is not the user's own use.
+   */
+  async verifyById(sessionId: string): Promise<Principal | null> {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+    const row = await this.db.userSession.findUnique({
+      where: { id: sessionId },
+      include: { user: true },
+    });
+    return this.principalOf(row, { touch: false });
+  }
+
+  /**
+   * The user's principal in `orgId` for a credential minted by the user and meant to outlive the
+   * browser session (a share link): null when the user is missing or not active, no longer belongs
+   * to the organisation (platform admins keep it, as org admin), or changed their password after
+   * `issuedAt`.
+   */
+  async principalForUser(userId: string, orgId: string, issuedAt: Date): Promise<Principal | null> {
+    if (typeof userId !== 'string' || userId.length === 0) return null;
+    const user = await this.db.user.findUnique({ where: { id: userId } });
+    if (!user || user.status !== 'active') return null;
+    if (user.passwordChangedAt && issuedAt.getTime() < user.passwordChangedAt.getTime())
+      return null;
+    const role = await this.roleIn(user, orgId);
+    if (!role) return null;
+    return {
+      orgId,
+      actor: { type: 'user', id: user.id },
+      role,
+      platformAdmin: !!user.platformAdmin,
+      scopes: 'all',
+      via: 'cookie',
+    };
+  }
+
+  private async roleIn(user: any, orgId: string): Promise<Role | null> {
+    const membership = await this.db.membership.findUnique({
+      where: { userId_organizationId: { userId: user.id, organizationId: orgId } },
+    });
+    if (membership) return membership.role as Role;
+    return user.platformAdmin ? 'org_admin' : null;
+  }
+
+  private async principalOf(row: any, opts: ResolveOptions): Promise<Principal | null> {
     if (!row || row.revokedAt) return null;
     const now = this.now().getTime();
     if (now >= row.expiresAt.getTime()) return null;
@@ -80,13 +143,8 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
       return null;
     }
 
-    const membership = await this.db.membership.findUnique({
-      where: { userId_organizationId: { userId: user.id, organizationId: row.organizationId } },
-    });
-    let role: Role;
-    if (membership) role = membership.role as Role;
-    else if (user.platformAdmin) role = 'org_admin';
-    else return null;
+    const role = await this.roleIn(user, row.organizationId);
+    if (!role) return null;
 
     if (opts.touch !== false) await this.touch(row, now);
     return {
@@ -96,6 +154,7 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
       platformAdmin: !!user.platformAdmin,
       scopes: 'all',
       sessionId: row.id,
+      credentialExpiresAt: row.expiresAt.getTime(),
       via: 'cookie',
     };
   }
@@ -110,11 +169,22 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
     return row.csrfToken;
   }
 
+  /** Ends one session: the user signing out. */
   async revoke(sessionId: string): Promise<void> {
-    await this.db.userSession.updateMany({
+    const { count } = await this.db.userSession.updateMany({
       where: { id: sessionId, revokedAt: null },
       data: { revokedAt: this.now() },
     });
+    if (count > 0 && this.audit) {
+      const row = await this.db.userSession.findUnique({ where: { id: sessionId } });
+      if (row) {
+        await this.audit.record({
+          orgId: row.organizationId,
+          action: 'auth.sign_out',
+          target: { type: 'user', id: row.userId },
+        });
+      }
+    }
   }
 
   /** Ends every live session of the user, except `exceptSessionId` when given. */

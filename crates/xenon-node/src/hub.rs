@@ -2,7 +2,9 @@
 //! commands. Reconnects forever with jittered backoff.
 
 use crate::adb;
+use crate::artifacts::Uploads;
 use crate::automation::Automation;
+use crate::cleanup::Cleaner;
 use crate::config::Config;
 use crate::leases::{LeaseBook, Verdict};
 use crate::state::State;
@@ -19,8 +21,8 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tracing::{error, info, warn};
 use xenon_proto::{
-    encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandType, HostPlatform,
-    HubErrorCode, NodeHello, NodeInventory, Platform, ReportedDevice,
+    encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandStatus,
+    CommandType, HostPlatform, HubErrorCode, NodeHello, NodeInventory, Platform, ReportedDevice,
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -36,6 +38,8 @@ pub struct Agent {
     book: Arc<Mutex<LeaseBook>>,
     streams: Arc<Streams>,
     automation: Arc<Automation>,
+    cleaner: Arc<Cleaner>,
+    uploads: Arc<Uploads>,
 }
 
 /// Why a connection ended, and whether retrying can help.
@@ -50,7 +54,7 @@ impl Agent {
         config: Config,
         state: State,
         inventory: watch::Receiver<Vec<ReportedDevice>>,
-    ) -> Self {
+    ) -> Result<Self> {
         let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
         let streams = Arc::new(Streams::new(&config, book.clone(), inventory.clone()));
         let automation = Arc::new(Automation::new(
@@ -58,14 +62,23 @@ impl Agent {
             config.appium_args.clone(),
             &config.hub_url,
         ));
-        Agent {
+        let cleaner = Arc::new(Cleaner::new(
+            config.adb.clone(),
+            config.ideviceinstaller.clone(),
+            config.cleanup_keep.clone(),
+            Cleaner::baseline_path(&config.state_path),
+        ));
+        let uploads = Arc::new(Uploads::new()?);
+        Ok(Agent {
             config,
             state,
             inventory,
             book,
             streams,
             automation,
-        }
+            cleaner,
+            uploads,
+        })
     }
 
     /// Handles for stopping streams and Appium sessions from outside the connection loop.
@@ -77,6 +90,11 @@ impl Agent {
         self.automation.clone()
     }
 
+    /// Artifact uploads through this agent's Hub connection (docs/adr/0012).
+    pub fn uploads(&self) -> Arc<Uploads> {
+        self.uploads.clone()
+    }
+
     pub async fn run(mut self) -> Result<()> {
         let mut backoff = MIN_BACKOFF;
         loop {
@@ -85,6 +103,8 @@ impl Agent {
             // The Hub forgets streams with the connection; do not leave scrcpy running.
             self.streams.close_all();
             self.automation.close_all();
+            // Uploads waiting on the Hub fail over to the next connection.
+            self.uploads.detach();
             match ended {
                 Ended::Fatal(e) => return Err(e),
                 Ended::Retry(e) => warn!(error = %e, "disconnected from Hub"),
@@ -120,6 +140,12 @@ impl Agent {
             },
             agent_version: env!("CARGO_PKG_VERSION").to_string(),
             host_platform: HostPlatform::current(),
+            supported_commands: Some(
+                CommandType::ALL
+                    .iter()
+                    .map(|c| c.wire_name().to_string())
+                    .collect(),
+            ),
         };
         if hello.credential.is_none() && hello.enrollment_token.is_none() {
             return Ended::Fatal(anyhow!(
@@ -216,6 +242,9 @@ impl Agent {
         send(sink, seq, Body::NodeInventory(NodeInventory { devices })).await?;
 
         let (results_tx, mut results_rx) = mpsc::channel::<CommandResult>(64);
+        // Artifact upload requests and completions, from Uploads, to send in order with the rest.
+        let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<Body>(32);
+        self.uploads.attach(outgoing_tx);
         let mut heartbeat = interval(Duration::from_millis(heartbeat_ms.max(100)));
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         heartbeat.tick().await; // the first tick is immediate
@@ -232,6 +261,7 @@ impl Agent {
                 Some(result) = results_rx.recv() => {
                     send(sink, seq, Body::CommandResult(result)).await?;
                 }
+                Some(body) = outgoing_rx.recv() => send(sink, seq, body).await?,
                 frame = stream.next() => match frame {
                     None => return Ok(()),
                     Some(Err(e)) => return Err(e.into()),
@@ -240,6 +270,7 @@ impl Agent {
                         Ok(message) => match message.body {
                             Body::Command(command) => self.on_command(sink, seq, command, &results_tx).await?,
                             Body::HubError(refusal) => bail!("Hub closed the session: {}", refusal.message),
+                            Body::HubArtifact(answer) => self.uploads.deliver(answer),
                             _ => {}
                         },
                         Err(e) => warn!(error = %e, "ignoring a message the Node does not understand"),
@@ -310,15 +341,31 @@ impl Agent {
                 let results = results.clone();
                 let streams = self.streams.clone();
                 let automation = self.automation.clone();
+                let cleaner = self.cleaner.clone();
                 tokio::spawn(async move {
                     let result = match command.command_type {
                         CommandType::StreamOpen => streams.open(&command).await,
                         CommandType::StreamClose => streams.close(&command),
                         CommandType::AutomationStart => automation.start(&command).await,
                         CommandType::AutomationStop => automation.stop(&command),
-                        CommandType::LeaseGrant | CommandType::LeaseEnd => {
-                            execute(&adb_path, platform, &command).await
+                        CommandType::DeviceCleanup => {
+                            let stopped = automation.stop_device(&command.device_udid);
+                            let runner = streams.ios_runner(&command.device_udid);
+                            cleaner.run(&command, platform, stopped, runner).await
                         }
+                        CommandType::LeaseGrant => {
+                            let result = execute(&adb_path, platform, &command).await;
+                            if result.status == CommandStatus::Ok {
+                                // Off the reply path: listing apps can be slow (an iPhone with a
+                                // live capture), and the Hub is waiting for this grant.
+                                let udid = command.device_udid.clone();
+                                tokio::spawn(async move {
+                                    cleaner.remember_baseline(platform, &udid).await
+                                });
+                            }
+                            result
+                        }
+                        CommandType::LeaseEnd => execute(&adb_path, platform, &command).await,
                     };
                     book.lock().unwrap().remember(result.clone());
                     let _ = results.send(result).await;
@@ -367,10 +414,11 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         CommandType::StreamOpen
         | CommandType::StreamClose
         | CommandType::AutomationStart
-        | CommandType::AutomationStop => CommandResult::error(
+        | CommandType::AutomationStop
+        | CommandType::DeviceCleanup => CommandResult::error(
             id,
             "internal_error",
-            "stream and automation commands have their own handlers",
+            "stream, automation and cleanup commands have their own handlers",
         ),
     }
 }

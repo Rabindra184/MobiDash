@@ -1,6 +1,7 @@
 # ADR-0011: Identity, organisations and roles in the Hub
 
-Status: accepted, 2026-11-21
+Status: accepted, 2026-11-21; `?apiKey=` on media paths replaced by signed stream tokens in
+ADR-0015
 
 ## Context
 

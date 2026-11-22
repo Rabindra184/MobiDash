@@ -13,6 +13,9 @@ jobs:
   release:
     name: Publish to NPM & Create GitHub Release
     runs-on: ubuntu-latest
+    # Without an NPM_TOKEN secret the publish steps are skipped; the GitHub release is still made.
+    env:
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
 
     steps:
       - name: Checkout
@@ -57,9 +60,9 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          pnpm --filter @xenon/core exec npm version "$VERSION" --no-git-tag-version
-          pnpm --filter @xenon/hub  exec npm version "$VERSION" --no-git-tag-version
-          pnpm --filter @xenon/node exec npm version "$VERSION" --no-git-tag-version
+          pnpm --filter @xenon/core exec npm version "$VERSION" --no-git-tag-version --allow-same-version
+          pnpm --filter @xenon/hub  exec npm version "$VERSION" --no-git-tag-version --allow-same-version
+          pnpm --filter @xenon/node exec npm version "$VERSION" --no-git-tag-version --allow-same-version
 
       - name: Build all packages
         run: pnpm turbo run build
@@ -68,16 +71,19 @@ jobs:
         run: pnpm turbo run test
 
       - name: Publish @xenon/core to NPM
+        if: env.HAS_NPM_TOKEN == 'true'
         run: pnpm --filter @xenon/core publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish @xenon/hub to NPM
+        if: env.HAS_NPM_TOKEN == 'true'
         run: pnpm --filter @xenon/hub publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish @xenon/node to NPM
+        if: env.HAS_NPM_TOKEN == 'true'
         run: pnpm --filter @xenon/node publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -100,3 +106,95 @@ jobs:
           body_path: /tmp/changelog.txt
           draft: false
           prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
+
+  # Node archives for scripts/install-node.sh (docs/node-install.md). The asset names are the
+  # installer's contract: xenon-node-<platform>.tar.gz plus SHA256SUMS. They go straight onto the
+  # release (no workflow artifacts, which count against the account's Actions storage quota), so
+  # they ship whether or not the npm side succeeds.
+  node-release:
+    name: Create the GitHub release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the release unless it exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG exists"
+            exit 0
+          fi
+          flags=()
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Release $TAG" --generate-notes "${flags[@]}"
+
+  node-archives:
+    name: Node archive (${{ matrix.platform }})
+    needs: node-release
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
+          - platform: linux-aarch64
+            runner: ubuntu-latest
+            targets: aarch64-unknown-linux-musl
+          - platform: macos-universal
+            runner: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
+
+      - name: Linux linkers
+        if: startsWith(matrix.platform, 'linux-')
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools gcc-aarch64-linux-gnu
+
+      - name: Package
+        env:
+          XENON_VERSION: ${{ github.ref_name }}
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+        run: scripts/package-node.sh "${{ matrix.platform }}" dist
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: gh release upload "$TAG" "dist/xenon-node-$PLATFORM.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
+
+  # Only once every archive is attached, so the installer never sees a partial SHA256SUMS.
+  node-checksums:
+    name: Attach SHA256SUMS
+    needs: node-archives
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checksum the attached archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'xenon-node-*.tar.gz' --dir dist
+          cd dist
+          sha256sum xenon-node-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 3
+          gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber

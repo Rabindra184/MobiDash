@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
   DeviceEvent as E,
   DeviceState,
@@ -6,10 +7,14 @@ import {
   transition,
 } from '@xenon/core';
 
+import { audited, type AuditAction, type AuditSink } from '../audit/AuditService';
+import { SYSTEM_ACTOR } from '../audit/context';
+
 const log = createLogger('DeviceAdminService');
 const NOW = `(now() AT TIME ZONE 'utc')`;
 const COLUMNS = `id, udid, lifecycle_state AS state, reported_ready AS "reportedReady",
-                 grant_failures AS "grantFailures"`;
+                 grant_failures AS "grantFailures", organization_id AS "orgId",
+                 cleanup_id AS "cleanupId"`;
 
 interface AdminTx {
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
@@ -25,6 +30,9 @@ interface DeviceRow {
   state: DeviceState;
   reportedReady: boolean;
   grantFailures: number;
+  orgId: string;
+  /** Set while an earlier session's data has not been wiped (ADR-0013). */
+  cleanupId: string | null;
 }
 
 export class DeviceNotFoundError extends Error {
@@ -49,6 +57,8 @@ export class DeviceStateConflictError extends Error {
 export interface DeviceAdminOptions {
   /** Failed grants in a row, on the device itself, before it is quarantined. */
   quarantineAfterFailures?: number;
+  /** Where maintenance and quarantine changes, operator and automatic, are audited. */
+  audit?: AuditSink;
 }
 
 /**
@@ -58,12 +68,30 @@ export interface DeviceAdminOptions {
  */
 export class DeviceAdminService {
   private readonly quarantineAfterFailures: number;
+  private readonly audit?: AuditSink;
 
   constructor(
     private readonly db: AdminDb,
     options: DeviceAdminOptions = {},
   ) {
     this.quarantineAfterFailures = options.quarantineAfterFailures ?? 3;
+    this.audit = options.audit;
+  }
+
+  /** Runs an operator change and audits it, refused or not. */
+  private audited(
+    orgId: string,
+    udid: string,
+    action: AuditAction,
+    reason: string | null,
+    run: () => Promise<DeviceState>,
+  ): Promise<DeviceState> {
+    return audited(
+      this.audit,
+      { orgId, action, target: { type: 'device', id: udid }, detail: { note: reason } },
+      run,
+      (state) => ({ detail: { note: reason, state } }),
+    );
   }
 
   /**
@@ -75,37 +103,45 @@ export class DeviceAdminService {
     udid: string,
     reason = 'blocked by operator',
   ): Promise<DeviceState> {
-    return this.change(orgId, udid, 'enter maintenance', (device) => ({
-      state: transition(device.state, E.ENTER_MAINTENANCE),
-      reason,
-      userBlocked: true,
-    }));
+    return this.audited(orgId, udid, 'device.maintenance_enter', reason, () =>
+      this.change(orgId, udid, 'enter maintenance', (device) => ({
+        state: transition(device.state, E.ENTER_MAINTENANCE),
+        reason,
+        userBlocked: true,
+      })),
+    );
   }
 
   /** Put a device back in service. It becomes AVAILABLE only if its Node reports it ready. */
   exitMaintenance(orgId: string, udid: string): Promise<DeviceState> {
-    return this.change(orgId, udid, 'exit maintenance', (device) => ({
-      state: recover(transition(device.state, E.EXIT_MAINTENANCE), device.reportedReady),
-      reason: null,
-      userBlocked: false,
-    }));
+    return this.audited(orgId, udid, 'device.maintenance_exit', null, () =>
+      this.change(orgId, udid, 'exit maintenance', (device) => ({
+        state: recover(transition(device.state, E.EXIT_MAINTENANCE), device),
+        reason: null,
+        userBlocked: false,
+      })),
+    );
   }
 
   /** Mark a device as faulty. Refused while it is leased, executing or reserved. */
   quarantine(orgId: string, udid: string, reason: string): Promise<DeviceState> {
-    return this.change(orgId, udid, 'quarantine', (device) => ({
-      state: transition(device.state, E.QUARANTINE),
-      reason,
-    }));
+    return this.audited(orgId, udid, 'device.quarantine', reason, () =>
+      this.change(orgId, udid, 'quarantine', (device) => ({
+        state: transition(device.state, E.QUARANTINE),
+        reason,
+      })),
+    );
   }
 
   /** Clear a quarantine and its failure count. */
   unquarantine(orgId: string, udid: string): Promise<DeviceState> {
-    return this.change(orgId, udid, 'leave quarantine', (device) => ({
-      state: recover(transition(device.state, E.UNQUARANTINE), device.reportedReady),
-      reason: null,
-      grantFailures: 0,
-    }));
+    return this.audited(orgId, udid, 'device.unquarantine', null, () =>
+      this.change(orgId, udid, 'leave quarantine', (device) => ({
+        state: recover(transition(device.state, E.UNQUARANTINE), device),
+        reason: null,
+        grantFailures: 0,
+      })),
+    );
   }
 
   /**
@@ -114,9 +150,9 @@ export class DeviceAdminService {
    * Returns true when this call quarantined it.
    */
   async recordGrantFailure(deviceId: string, detail: string): Promise<boolean> {
-    return this.db.$transaction(async (tx) => {
+    const done = await this.db.$transaction(async (tx) => {
       const device = await this.lockById(tx, deviceId);
-      if (!device) return false;
+      if (!device) return null;
       const failures = device.grantFailures + 1;
       const quarantine =
         failures >= this.quarantineAfterFailures && canTransition(device.state, E.QUARANTINE);
@@ -134,8 +170,18 @@ export class DeviceAdminService {
         quarantine ? reason : null,
       );
       if (quarantine) log.warn(`Device ${device.udid} ${reason}`);
-      return quarantine;
+      return quarantine ? { device, reason } : null;
     });
+    if (!done) return false;
+    // Nobody asked for this one: the Hub decided after repeated failures.
+    await this.audit?.record({
+      orgId: done.device.orgId,
+      action: 'device.quarantine',
+      actor: SYSTEM_ACTOR,
+      target: { type: 'device', id: done.device.udid },
+      detail: { note: done.reason, automatic: true },
+    });
+    return true;
   }
 
   /** A grant succeeded: the device is healthy again as far as allocation is concerned. */
@@ -166,6 +212,11 @@ export class DeviceAdminService {
       } catch {
         throw new DeviceStateConflictError(udid, device.state, action);
       }
+      // Into CLEANUP from here is always a new round, with a fresh id.
+      const round =
+        update.state === DeviceState.CLEANUP && device.state !== DeviceState.CLEANUP
+          ? randomUUID()
+          : null;
       await tx.$queryRawUnsafe(
         // userBlocked is mirrored for the legacy device queries that still read it.
         `UPDATE "Device"
@@ -173,6 +224,9 @@ export class DeviceAdminService {
                 state_reason = $3,
                 "userBlocked" = COALESCE($4::boolean, "userBlocked"),
                 grant_failures = COALESCE($5::int, grant_failures),
+                cleanup_id = COALESCE($6::text, cleanup_id),
+                cleanup_attempts = CASE WHEN $6::text IS NULL THEN cleanup_attempts ELSE 0 END,
+                cleanup_not_before = CASE WHEN $6::text IS NULL THEN cleanup_not_before ELSE NULL END,
                 "updatedAt" = ${NOW}
           WHERE id = $1`,
         device.id,
@@ -180,6 +234,7 @@ export class DeviceAdminService {
         update.reason,
         update.userBlocked ?? null,
         update.grantFailures ?? null,
+        round,
       );
       log.info(`Device ${udid}: ${device.state} -> ${update.state} (${action})`);
       return update.state;
@@ -211,7 +266,12 @@ export class DeviceAdminService {
   }
 }
 
-/** A device coming back into service is usable at once only if its Node sees it ready. */
-function recover(state: DeviceState, reportedReady: boolean): DeviceState {
-  return reportedReady && canTransition(state, E.READY) ? transition(state, E.READY) : state;
+/**
+ * A device coming back into service is usable at once only if its Node sees it ready, and only
+ * once an earlier session's data is wiped: with a cleanup pending it goes to CLEANUP instead.
+ */
+function recover(state: DeviceState, device: Pick<DeviceRow, 'reportedReady' | 'cleanupId'>) {
+  if (!device.reportedReady) return state;
+  const event = device.cleanupId ? E.CLEANUP_REQUIRED : E.READY;
+  return canTransition(state, event) ? transition(state, event) : state;
 }

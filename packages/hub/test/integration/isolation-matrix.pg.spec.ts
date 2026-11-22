@@ -10,7 +10,8 @@
  *
  * The table must name every route mounted under /xenon/api/v1: a guard walks the Express stack and
  * fails on a route the table does not list (or a listed route that no longer exists), so a new
- * route cannot ship without an isolation row. The /wd/hub endpoint, the stream WebSocket, the
+ * route cannot ship without an isolation row. The /wd/hub endpoint, the stream WebSocket (by key
+ * header; by stream token in the stream-tokens row), the
  * /dashboard Socket.io namespace and webhook delivery have their own rows.
  *
  * Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
@@ -244,6 +245,44 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(await nodes(asB)).to.deep.equal(['mac-b:2']);
         },
       },
+      // ── audit trail ───
+      {
+        method: 'get',
+        path: `${V1}/audit`,
+        kind: 'collection',
+        check: async () => {
+          // Something A did, that B's admin must never see.
+          await invite(ORG_A, `audit-a-${++n}@example.com`);
+          const orgs = async (h: Headers) =>
+            new Set(
+              (await call('get', `${V1}/audit?limit=500`, h).expect(200)).body.events.map(
+                (e: any) => e.orgId,
+              ),
+            );
+          expect([...(await orgs(asA))]).to.deep.equal([ORG_A]);
+          expect([...(await orgs(asB))]).to.not.include(ORG_A);
+          const invites = await call('get', `${V1}/audit?action=member.invite`, asB).expect(200);
+          expect(invites.body.events.every((e: any) => e.orgId === ORG_B)).to.equal(true);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/audit/export`,
+        kind: 'collection',
+        check: async () => {
+          await invite(ORG_A, `audit-x-${++n}@example.com`);
+          const lines = async (h: Headers) =>
+            String((await call('get', `${V1}/audit/export`, h).expect(200)).text)
+              .split('\n')
+              .filter(Boolean)
+              .map((l) => JSON.parse(l));
+          const ofA = await lines(asA);
+          expect(ofA.some((e) => e.action === 'member.invite')).to.equal(true);
+          expect(new Set(ofA.map((e) => e.orgId))).to.deep.equal(new Set([ORG_A]));
+          const ofB = await lines(asB);
+          expect(ofB.some((e) => e.orgId === ORG_A)).to.equal(false);
+        },
+      },
       {
         method: 'post',
         path: `${V1}/sessions`,
@@ -358,6 +397,44 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           ).body.url;
           expect(url).to.include(`/orgs/${ORG_A}/artifacts/${a.id}?`);
           expect(url).to.not.match(/xk_/);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/stream-tokens`,
+        kind: 'by-id',
+        check: async () => {
+          // The device is named by udid in the body: A's udid is unknown to B, like a made-up one.
+          const mint = (h: Headers, udid: string) =>
+            call('post', `${V1}/stream-tokens`, h, { target: 'screen', udid });
+          const onA = await mint(asB, 'pixel-a');
+          const onNothing = await mint(asB, `missing-${randomUUID()}`);
+          expect(onA.status).to.equal(404);
+          expect(onA.body).to.deep.equal(onNothing.body);
+          // The shared udid is B's own device; the token names B's device by id.
+          const claimsOf = (token: string) =>
+            JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+          const shared = (await mint(asB, 'shared').expect(201)).body.token;
+          const deviceB = await db.device.findFirst({
+            where: { udid: 'shared', organizationId: ORG_B },
+          });
+          expect(claimsOf(shared)).to.include({ org: ORG_B, dev: deviceB.id });
+          // A's token opens A's device; on B's udid it is no credential.
+          const tokenA = (await mint(asA, 'pixel-a').expect(201)).body.token;
+          const open = (udid: string, token: string) =>
+            new Promise<string>((resolve) => {
+              const ws = new WebSocket(
+                `ws://127.0.0.1:${port}${V1}/devices/${udid}/screen?token=${token}`,
+              );
+              ws.on('unexpected-response', (_req, res) => resolve(String(res.statusCode)));
+              ws.on('open', () => {
+                ws.close();
+                resolve('open');
+              });
+              ws.on('error', () => resolve('error'));
+            });
+          expect(await open('pixel-a', tokenA)).to.equal('open');
+          expect(await open('pixel-b', tokenA)).to.equal('401');
         },
       },
 

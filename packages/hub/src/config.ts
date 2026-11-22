@@ -1,5 +1,6 @@
 import type { LoginRateLimiter } from './auth/LoginRateLimiter';
 import { parseArtifactStorageConfig, type ArtifactStorageConfig } from './artifacts/config';
+import { parseStreamTokenSecrets } from './auth/StreamTokens';
 
 export interface HubConfig {
   port: number;
@@ -33,6 +34,23 @@ export interface HubConfig {
   socketRecheckMs?: number;
   /** Object storage for artifacts (XENON_S3_*); absent when XENON_S3_BUCKET is not set. */
   artifacts?: ArtifactStorageConfig;
+  /** XENON_AUDIT_RETENTION_DAYS: how long audit records are kept; 0 keeps them forever. 365. */
+  auditRetentionDays?: number;
+  /**
+   * XENON_STREAM_TOKEN_SECRET, split on commas: the first signs stream tokens, all verify
+   * (ADR-0015). Unset: a random secret per process, so share links end when the Hub restarts.
+   */
+  streamTokenSecrets?: string[] | null;
+}
+
+/** A whole number of days, or the default when unset; a bad value refuses to start. */
+function retentionDays(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 365;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error('XENON_AUDIT_RETENTION_DAYS must be a whole number of days (0 keeps forever)');
+  }
+  return n;
 }
 
 export function parseConfig(env: Record<string, string | undefined> = process.env): HubConfig {
@@ -60,5 +78,8 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     isMultiNode: nodeToken !== null,
     devMode: env.NODE_ENV !== 'production',
     artifacts: parseArtifactStorageConfig(env),
+    auditRetentionDays: retentionDays(env.XENON_AUDIT_RETENTION_DAYS),
+    // Throws on a secret shorter than 32 characters: the Hub refuses to start.
+    streamTokenSecrets: parseStreamTokenSecrets(env.XENON_STREAM_TOKEN_SECRET),
   };
 }
