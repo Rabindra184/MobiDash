@@ -106,7 +106,7 @@ is used only once its Node also reports it `CONNECTED`.
 | Node refuses or ignores a grant                | lease released; request retried up to 3 times                                                 | `session-queue.pg.spec.ts`                       |
 | Reservation expires during the owner's session | session continues; device returns to pool afterwards                                          | `reservations.pg.spec.ts`                        |
 | Automation client vanishes                     | lease expires; Appium stopped; history `failed`                                               | `automation.pg.spec.ts`                          |
-| Session ends / lease expires                   | `CLEANUP`, Node wipes the device, then `AVAILABLE`                                            | `device-cleanup.pg.spec.ts`; real device Planned |
+| Session ends / lease expires                   | `CLEANUP`, Node wipes the device, then `AVAILABLE`                                            | `device-cleanup.pg.spec.ts`; real devices (0013) |
 | Cleanup fails or times out                     | `QUARANTINED` with the reason; cleaned again on unquarantine                                  | `device-cleanup.pg.spec.ts`                      |
 | Unplug or Node crash during cleanup            | stays `CLEANUP`, not sent while away, new round on return; a late failure does not quarantine | `device-cleanup.pg.spec.ts`                      |
 | Hub dies mid-cleanup                           | claim runs out; another pass re-sends the same command id                                     | `device-cleanup.pg.spec.ts`                      |
