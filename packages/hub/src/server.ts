@@ -607,7 +607,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
       app.use('/xenon/api/v1/nodes', makeV1NodeRouter(db, gateway));
-      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
+      const { ScreenshotService } = await import('./session/ScreenshotService');
+      // Without artifact storage the route answers 503; with it, the Node stores the image.
+      const screenshots = artifactService
+        ? new ScreenshotService({
+            sessions,
+            leases,
+            gateway,
+            artifacts: artifactService,
+            audit,
+          })
+        : undefined;
+      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions, screenshots));
       appLibrary?.attachDevices({
         leases,
         gateway,
