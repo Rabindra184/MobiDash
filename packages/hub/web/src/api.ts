@@ -744,6 +744,40 @@ export const fetchNodes = (): Promise<DashboardNode[]> =>
   apiFetch<RawV1Node[]>('/v1/nodes').then((r) => r.map(adaptV1Node));
 export const fetchDevices = (): Promise<DashboardDevice[]> =>
   apiFetch<RawV1Device[]>('/v1/devices').then((r) => r.map(adaptV1Device));
+
+/** One change of a device's lifecycle or connection state (GET /v1/devices/:id/history). */
+export interface DeviceHistoryEvent {
+  id: string;
+  at: string;
+  kind: 'lifecycle' | 'connection';
+  from: string | null;
+  to: string;
+  event: string | null;
+  cause: string | null;
+  actor: { type: string; id: string } | null;
+  ref: string | null;
+  reason: string | null;
+}
+
+export interface DeviceHistoryPage {
+  events: DeviceHistoryEvent[];
+  next: string | null;
+}
+
+/** A device's state history, newest first; pass `cursor` (a page's `next`) for older events. */
+export const fetchDeviceHistory = (
+  deviceId: string,
+  options: { kind?: 'lifecycle' | 'connection'; cursor?: string; limit?: number } = {},
+): Promise<DeviceHistoryPage> => {
+  const q = new URLSearchParams();
+  if (options.kind) q.set('kind', options.kind);
+  if (options.cursor) q.set('cursor', options.cursor);
+  if (options.limit) q.set('limit', String(options.limit));
+  const qs = q.toString();
+  return apiFetch<DeviceHistoryPage>(
+    `/v1/devices/${encodeURIComponent(deviceId)}/history${qs ? `?${qs}` : ''}`,
+  );
+};
 export const fetchSessions = (): Promise<Session[]> =>
   apiFetch<RawSession[]>('/dashboard/session').then((r) => r.map(adaptSession));
 export const fetchBuilds = (): Promise<DashboardBuild[]> =>

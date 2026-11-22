@@ -59,6 +59,7 @@ import type { FilterPillOption } from './Sessions';
 import { Page, sectionStyle } from './Account';
 import { BuildRow } from './Overview';
 import { ReserveDialog, runBulk } from './Reservations';
+import { DeviceHistoryDialog } from './DeviceHistory';
 import type { BulkResult } from './Reservations';
 
 // =============== DEVICES SCREEN ===============
@@ -70,7 +71,7 @@ export const DevicesScreen = () => {
   const [tagFilter, setTagFilter] = useState<string>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [view, setView] = useState<'grid' | 'list'>('grid');
-  const [dialog, setDialog] = useState<'reserve' | 'tag' | null>(null);
+  const [dialog, setDialog] = useState<'reserve' | 'tag' | 'history' | null>(null);
   const [bulk, setBulk] = useState<{ action: string; results: BulkResult[] } | null>(null);
   const [running, setRunning] = useState<string | null>(null);
 
@@ -268,6 +269,19 @@ export const DevicesScreen = () => {
           <span className="tabnum" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
             {selected.size} selected
           </span>
+          <Btn
+            variant="outline"
+            size="sm"
+            disabled={selected.size !== 1}
+            title={
+              selected.size === 1
+                ? 'Every change of this device’s state and connection'
+                : 'Select one device to see its history'
+            }
+            onClick={() => setDialog('history')}
+          >
+            History
+          </Btn>
           {can('reservations:own') && (
             <Btn
               variant="outline"
@@ -324,6 +338,16 @@ export const DevicesScreen = () => {
       )}
 
       {bulk && <BulkResults {...bulk} onDismiss={() => setBulk(null)} />}
+      {dialog === 'history' &&
+        (() => {
+          const one = devices.find((d) => selected.has(d.id));
+          return one ? (
+            <DeviceHistoryDialog
+              device={{ id: one.id, name: one.name, udid: one.udid }}
+              onClose={() => setDialog(null)}
+            />
+          ) : null;
+        })()}
       {dialog === 'reserve' && (
         <ReserveDialog
           devices={targets}

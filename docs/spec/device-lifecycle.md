@@ -160,6 +160,8 @@ Read it at `GET /xenon/api/v1/devices/:id/history` (`devices:read`), by the devi
 `{ events: [{ id, at, kind, from, to, event, cause, actor: { type, id }, ref, reason }], next }`;
 `limit` (1–500, default 100), `cursor` (pass `next` back for older events) and `kind`
 (`lifecycle` or `connection`). Another organisation's device is `404`, and only rows written while
-the device belonged to the caller's organisation are returned. Migration `20261122310000_device_connection_state`
+the device belonged to the caller's organisation are returned. On the dashboard, select one device on the Devices
+screen and choose **History**: newest first, filterable by state or connection, with older pages on
+demand. Migration `20261122310000_device_connection_state`
 backfills: active ownership lease → `LEASED`, else `cleanup_id` → `CLEANUP`, else active
 reservation → `RESERVED`, else `AVAILABLE`.
