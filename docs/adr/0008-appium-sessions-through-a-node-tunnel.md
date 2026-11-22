@@ -31,5 +31,12 @@ sit behind NAT or a firewall and only connect outbound.
 - One Appium process per session keeps sessions isolated; Appium start-up costs about 2 s.
 - The Node can run Appium with plugins (`XENON_APPIUM_ARGS`, e.g. the xenon-orchestrator plugin).
 - Verified on a Pixel 9 Pro XL: session in 8 s, page source, screenshot, quit freeing the device.
+- Appium leads its own process group, guarded by a watchdog shell that reads a pipe only the Node
+  holds (`crates/xenon-node/src/process_tree.rs`, XEN-056). When the session ends, the Node stops,
+  or the Node is killed outright, the watchdog sends the group SIGTERM (Appium deletes its
+  sessions, removing its forwards and on-device server), then SIGKILL after 10 s. Helpers that
+  leave the group on purpose, like the shared adb server, are untouched. Verified on the Pixel for
+  quit, Node SIGTERM and `kill -9`; not yet on iOS (WebDriverAgent, `xcodebuild`), and Windows
+  Nodes only kill Appium itself.
 - Not yet: per-run video and failure screenshots stored as artifacts; iOS sessions need Appium's
   WebDriverAgent to start, which on iOS 27 requires an `xcodebuild`-launched runner (ADR-0006).
