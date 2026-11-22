@@ -23,7 +23,7 @@ capability matrix, never faked.
 | DEV-004 | Model, manufacturer, OS, build             | P0  | 🟡     | model + OS; manufacturer (Android) in name; build number ⬜ |
 | DEV-005 | Connection status and health               | P0  | 🟡     | `connection_state` (XEN-101); health checks ⬜              |
 | DEV-006 | Battery, storage, memory, temperature      | P1  | ⬜     |                                                             |
-| DEV-007 | Capability detection                       | P0  | ⬜     | capability matrix per device                                |
+| DEV-007 | Capability detection                       | P0  | ✅     | per-device list from the Node (ADR-0019)                    |
 | DEV-008 | Tags, labels, custom metadata              | P0  | 🟡     | tags; metadata ⬜                                           |
 | DEV-009 | Groups and pools                           | P0  | ⬜     |                                                             |
 | DEV-010 | History and state transitions              | P1  | ✅     | `device_events`; `GET /v1/devices/:id/history` (XEN-101)    |
@@ -56,7 +56,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | NOD-010 | Draining before maintenance       | P1  | ⬜     |                                                |
 | NOD-011 | Remote configuration              | P1  | ⬜     |                                                |
 | NOD-012 | Upgrades and version management   | P1  | ⬜     |                                                |
-| NOD-013 | Capability registration           | P0  | 🟡     | host platform; command/feature capabilities ⬜ |
+| NOD-013 | Capability registration           | P0  | ✅     | commands per Node, capabilities per device     |
 | NOD-014 | Many Nodes under one Hub          | P0  | ✅     |                                                |
 | NOD-015 | Geographically distributed Nodes  | P1  | 🟡     | outbound-only design; untested over WAN        |
 | NOD-016 | Node workload limits              | P1  | ⬜     |                                                |

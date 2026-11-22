@@ -36,19 +36,19 @@ pin on any listener. Nothing changes on the wire: `enrollment_token` is an organ
 
 ## Messages
 
-| Type                       | Direction       | Payload                                                                                                             |
-| -------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `node.hello`               | N→H, first      | `name`, `agent_version`, `host_platform`, `supported_commands?`, and `enrollment_token` or `node_id` + `credential` |
-| `hub.welcome`              | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                              |
-| `hub.error`                | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                                  |
-| `node.inventory`           | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `name?`, `device_type?`, `ready` — a **full snapshot**     |
-| `node.heartbeat`           | N→H             | `{}`                                                                                                                |
-| `command`                  | H→N             | `command_id`, `command_type`, `device_udid`, `fencing_token` (decimal string), `deadline` (RFC 3339), `params`      |
-| `command.ack`              | N→H             | `command_id`, `accepted`, `reason?`                                                                                 |
-| `command.result`           | N→H             | `command_id`, `status` `ok`/`error`, `result?`, `error?{code,message}`                                              |
-| `artifact.upload_request`  | N→H             | `request_id`, `device_udid`, `session_id?`, `kind`, `content_type`, `size_bytes`, `sha256` (hex), `name?`           |
-| `artifact.upload_complete` | N→H             | `request_id`, `artifact_id`                                                                                         |
-| `hub.artifact`             | H→N             | `request_id`, `status` `ok`/`error`, `artifact_id?`, `state?` (`pending`/`available`/`failed`), `upload?`, `error?` |
+| Type                       | Direction       | Payload                                                                                                                                     |
+| -------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node.hello`               | N→H, first      | `name`, `agent_version`, `host_platform`, `supported_commands?`, and `enrollment_token` or `node_id` + `credential`                         |
+| `hub.welcome`              | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                                                      |
+| `hub.error`                | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                                                          |
+| `node.inventory`           | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `name?`, `device_type?`, `ready`, `capabilities?` (ADR-0019) — a **full snapshot** |
+| `node.heartbeat`           | N→H             | `{}`                                                                                                                                        |
+| `command`                  | H→N             | `command_id`, `command_type`, `device_udid`, `fencing_token` (decimal string), `deadline` (RFC 3339), `params`                              |
+| `command.ack`              | N→H             | `command_id`, `accepted`, `reason?`                                                                                                         |
+| `command.result`           | N→H             | `command_id`, `status` `ok`/`error`, `result?`, `error?{code,message}`                                                                      |
+| `artifact.upload_request`  | N→H             | `request_id`, `device_udid`, `session_id?`, `kind`, `content_type`, `size_bytes`, `sha256` (hex), `name?`                                   |
+| `artifact.upload_complete` | N→H             | `request_id`, `artifact_id`                                                                                                                 |
+| `hub.artifact`             | H→N             | `request_id`, `status` `ok`/`error`, `artifact_id?`, `state?` (`pending`/`available`/`failed`), `upload?`, `error?`                         |
 
 ## Commands
 

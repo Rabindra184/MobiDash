@@ -173,7 +173,7 @@ example `"xenon:reservedBy": "ci-bot"`), and is allocated that owner's reservati
 
 `"xenon:record": true` (a boolean) asks for the session to be recorded (ADR-0018). The answer of
 an allocated session then carries `recording`: `{ "state": "on" }`, or
-`{ "state": "unavailable", "reason": "storage_not_configured" | "node_unsupported" }`; the session
+`{ "state": "unavailable", "reason": "storage_not_configured" | "node_unsupported" | "device_unsupported" }`; the session
 starts either way. The recording arrives after the session ends as one or more artifacts of kind
 `video` (`GET /xenon/api/v1/artifacts?sessionId=…&kind=video`).
 
@@ -233,10 +233,16 @@ session unless org admin or platform admin with `devices:maintain` in scope). `G
     "nodeId": "…",
     "nodeName": "mac-lab-01",
     "nodeOnline": true,
-    "viewers": 0
+    "viewers": 0,
+    "capabilities": ["stream.open", "screen.input", "device.screenshot", "app.launch", "…"]
   }
 ]
 ```
+
+`capabilities` is what the device's Node will attempt on it (ADR-0019): command names, plus
+`session.recording` and `screen.input`. `null` when the Node is too old to report them, which means
+unknown, not none. App actions, screenshots and recordings the device does not list are refused
+(`501 unsupported`, or a recording `unavailable: device_unsupported`) before anything is sent.
 
 ### Stream tokens — `POST /xenon/api/v1/stream-tokens` (Built, ADR-0015)
 

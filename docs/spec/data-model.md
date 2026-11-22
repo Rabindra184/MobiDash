@@ -26,21 +26,22 @@ Postgres (`now() AT TIME ZONE 'utc'`), never by a Hub process clock.
 
 Primary key `(udid, host)` (legacy). v1 code addresses devices by the unique `id`.
 
-| Column                                                                                       | Notes                                                                             |
-| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `id`                                                                                         | uuid, unique; what leases reference                                               |
-| `udid`, `host`, `node_id`                                                                    | `host` is the Node name                                                           |
-| `platform`, `sdk` (OS version), `name`, `deviceType`, `realDevice`, `tags` (JSON array text) | from inventory                                                                    |
-| `lifecycle_state`                                                                            | a `DeviceState` (`docs/spec/device-lifecycle.md`)                                 |
-| `connection_state`, `connection_changed_at`                                                  | a `ConnectionState`; when it last changed (set by a trigger)                      |
-| `state_reason`                                                                               | why it is in `MAINTENANCE` / `QUARANTINED`                                        |
-| `reported_ready`                                                                             | the Node's last report: attached and usable                                       |
-| `grant_failures`                                                                             | consecutive grants that failed on the device; reset on success                    |
-| `cleanup_id`                                                                                 | set while a session's data has not been wiped; id of the cleanup round (ADR-0013) |
-| `cleanup_not_before`, `cleanup_attempts`                                                     | claim / retry time of the round's command; inconclusive answers in a row          |
-| `last_leased_at`                                                                             | for least-recently-used allocation                                                |
-| `organization_id`                                                                            | FK → `organizations`, default `org_default`                                       |
-| `busy`, `offline`, `userBlocked`, `sessionId`, `reservedBy`, `reservedUntil`, …              | legacy; `userBlocked` is mirrored for old queries, the rest are not written by v1 |
+| Column                                                                                       | Notes                                                                                      |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `id`                                                                                         | uuid, unique; what leases reference                                                        |
+| `udid`, `host`, `node_id`                                                                    | `host` is the Node name                                                                    |
+| `platform`, `sdk` (OS version), `name`, `deviceType`, `realDevice`, `tags` (JSON array text) | from inventory                                                                             |
+| `lifecycle_state`                                                                            | a `DeviceState` (`docs/spec/device-lifecycle.md`)                                          |
+| `connection_state`, `connection_changed_at`                                                  | a `ConnectionState`; when it last changed (set by a trigger)                               |
+| `state_reason`                                                                               | why it is in `MAINTENANCE` / `QUARANTINED`                                                 |
+| `reported_ready`                                                                             | the Node's last report: attached and usable                                                |
+| `reported_capabilities`                                                                      | JSON array of what the Node will attempt on the device (ADR-0019); null from an older Node |
+| `grant_failures`                                                                             | consecutive grants that failed on the device; reset on success                             |
+| `cleanup_id`                                                                                 | set while a session's data has not been wiped; id of the cleanup round (ADR-0013)          |
+| `cleanup_not_before`, `cleanup_attempts`                                                     | claim / retry time of the round's command; inconclusive answers in a row                   |
+| `last_leased_at`                                                                             | for least-recently-used allocation                                                         |
+| `organization_id`                                                                            | FK → `organizations`, default `org_default`                                                |
+| `busy`, `offline`, `userBlocked`, `sessionId`, `reservedBy`, `reservedUntil`, …              | legacy; `userBlocked` is mirrored for old queries, the rest are not written by v1          |
 
 Index: `(lifecycle_state, platform)`.
 
@@ -241,6 +242,8 @@ Every new table carries `organization_id` from the start.
 | `20261122300000_app_library`             | `library_apps`                                                                  |
 | `20261122310000_device_connection_state` | Device `connection_state` + backfill, `device_events` and its triggers          |
 | `20261122400000_app_signing`             | `library_apps.signing`                                                          |
+| `20261122500000_session_recording`       | `session_requests.recording`                                                    |
+| `20261122600000_device_capabilities`     | Device `reported_capabilities`                                                  |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.
