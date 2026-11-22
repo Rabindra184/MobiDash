@@ -21,6 +21,8 @@ import {
 } from './auth';
 import type {
   AppRecord,
+  RecordingFile,
+  V1Session,
   DashboardBuild,
   DashboardDevice,
   DashboardNode,
@@ -795,6 +797,46 @@ export const fetchReservations = (): Promise<Reservation[]> =>
 
 export const fetchApps = (): Promise<AppRecord[]> =>
   apiFetch<{ items: RawAppRecord[] }>('/v1/apps?limit=200').then((r) => r.items.map(adaptApp));
+
+// ───────── Sessions and recordings on v1 (ADR-0018) ─────────
+interface RawV1Session {
+  id: string;
+  name: string | null;
+  status: string;
+  startedAt: string;
+  endedAt: string | null;
+  device: { udid: string; name: string | null; platform: string };
+  recording: boolean;
+}
+
+export const fetchV1Sessions = (): Promise<V1Session[]> =>
+  apiFetch<{ sessions: RawV1Session[] }>('/v1/sessions?limit=100').then((r) =>
+    r.sessions.map((s) => ({
+      id: s.id,
+      name: s.name,
+      status: s.status,
+      startedAt: Date.parse(s.startedAt),
+      endedAt: s.endedAt ? Date.parse(s.endedAt) : null,
+      udid: s.device.udid,
+      deviceName: s.device.name,
+      platform: s.device.platform.toLowerCase() === 'ios' ? 'ios' : 'android',
+      recording: s.recording,
+    })),
+  );
+
+/** A session's recording files, oldest first: one per part. */
+export const fetchSessionRecordings = (sessionId: string): Promise<RecordingFile[]> =>
+  apiFetch<{ items: { id: string; name: string | null; sizeBytes: number | string }[] }>(
+    `/v1/artifacts?kind=video&sessionId=${encodeURIComponent(sessionId)}`,
+  ).then((r) =>
+    r.items
+      .map((a) => ({ id: a.id, name: a.name ?? 'recording.mp4', size: Number(a.sizeBytes) }))
+      .sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true })),
+  );
+
+/** A short-lived signed link to an artifact's bytes in storage. */
+export const artifactDownloadUrl = (id: string): Promise<string> =>
+  apiFetch<{ url: string }>(`/v1/artifacts/${encodeURIComponent(id)}/download`).then((r) => r.url);
 
 interface RawSessionLog {
   id: string;
