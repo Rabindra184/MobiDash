@@ -78,7 +78,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   global JSON parser skips it.
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
-  wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub.
+  wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub. Tests may
+  have several roles (one lane each, `--device role=udid`, `barrier`, `teardown` after all lanes).
+- **Call audio** (ADR-0016, Android 11+): the Node probes capture sources on attach
+  (`ReportedDevice.audio`); the runtime's `listen` / `expectHeard` / `play` record a role through an
+  audio-only scrcpy-server 5.0.1 session (`voice-call-downlink` in a call, `playback` otherwise),
+  match marker, DTMF and whisper.cpp words (`crates/xenon-node/src/audio`), and inject only through
+  a test-declared app-side `audioHook`. Example: `examples/xenon-tests/call-audio/run.sh`.
 - **Auth and tenancy** (ADR-0011, `packages/hub/src/auth/`): every surface resolves a `Principal`
   (organisation, actor, role, scopes) through one `PrincipalResolver`; no principal → 401. People
   sign in at `POST /xenon/api/v1/auth/login` and get the `xenon_session` cookie (`Path=/`, `Secure`
@@ -195,6 +201,10 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
 `XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
+
+Node-side extras: `XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_WHISPER_MODEL` /
+`XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
+with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 
 Running things locally:
 

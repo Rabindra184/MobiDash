@@ -227,6 +227,21 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
    debug-build audio source fed by Xenon. Wired loopback is a lab-hardware option to be proven
    next; acoustic injection is best effort and reported as such.
 
+## Implementation (XEN-167, Android, 2026-11-22)
+
+Built from decisions 1, 2, 4, 5 and part of 6: scrcpy-server 5.0.1 in the Node, the capture probe
+reported as `ReportedDevice.audio`, and the runtime steps `listen`, `expectHeard` and `play` with
+role lanes and barriers (`docs/spec/automation-runtime.md`). `say`, audio on the media channel
+(decision 3), artifact upload of the WAV, iOS and `audio.inject` reporting are not built.
+
+`examples/xenon-tests/call-audio` (Galaxy S9+ caller playing through the stand-in app's hook,
+Pixel 9 Pro XL callee listened to with `voice-call-downlink`): 5/5 consecutive runs passed,
+about 16.5 s each. Chirp correlation 0.66–0.84, DTMF `159#` every time, whisper WER 0.09 in four
+runs and 0.18 in one ("courier" heard as "Korean"), 3–4 of 5 keywords. With `play` removed the
+same test fails as `not_heard`. The Galaxy reports `capture: []` (`android_below_11`) and `listen`
+there is `unsupported`. Outside a call, the Node's `playback` capture of Chrome media was bit-exact
+(correlation 1.0).
+
 ## Not measured
 
 - FaceTime itself, and real VoIP apps on iOS. The test app's voice-chat and CallKit modes were

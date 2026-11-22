@@ -76,6 +76,21 @@ export interface ReportedDevice {
    * False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).
    */
   ready: boolean;
+  audio?: AudioCapability;
+  [k: string]: unknown;
+}
+/**
+ * What the Node can do with the device's audio (ADR-0016), probed when the device attaches. Absent: not probed (yet), or a Node that does not probe.
+ */
+export interface AudioCapability {
+  /**
+   * Capture sources that opened on this device, in the Node's terms (Android: scrcpy audio source names such as voice-call-downlink and playback). Empty: the device cannot be listened to.
+   */
+  capture: string[];
+  /**
+   * Why capture is empty or partial, e.g. android_below_11.
+   */
+  reason?: string;
   [k: string]: unknown;
 }
 export interface NodeHeartbeat {
@@ -468,6 +483,31 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
         "ready": {
           "description": "False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).",
           "type": "boolean"
+        },
+        "audio": {
+          "$ref": "#/definitions/AudioCapability"
+        }
+      }
+    },
+    "AudioCapability": {
+      "title": "AudioCapability",
+      "description": "What the Node can do with the device's audio (ADR-0016), probed when the device attaches. Absent: not probed (yet), or a Node that does not probe.",
+      "type": "object",
+      "required": [
+        "capture"
+      ],
+      "properties": {
+        "capture": {
+          "description": "Capture sources that opened on this device, in the Node's terms (Android: scrcpy audio source names such as voice-call-downlink and playback). Empty: the device cannot be listened to.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reason": {
+          "description": "Why capture is empty or partial, e.g. android_below_11.",
+          "type": "string"
         }
       }
     },

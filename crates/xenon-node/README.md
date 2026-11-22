@@ -91,8 +91,12 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
   Without it iOS streams are view-only. Ports from `XENON_IOS_INPUT_PORT_BASE` (default 8200), two
   per device.
 
-Not yet: screen rotation (scrcpy 2.7
-sends the frame size once, so touch positions are wrong after the device rotates).
+- Audio (ADR-0016): when an Android device attaches, the Node probes which capture sources open
+  (`voice-call-downlink`, `playback`; Android 11+, `playback` 13+) and reports them as the
+  device's `audio` in the inventory. `XENON_AUDIO_PROBE=0` turns the probe off. Probing briefly
+  starts scrcpy audio captures (`playback` with `audio_dup`, so the phone stays audible).
+  `cargo run --release -p xenon-node --example audio_check -- <serial> [seconds] [out.wav] [marker.wav]`
+  probes, records and scores one device by hand.
 
 ## Test
 
@@ -115,4 +119,11 @@ export XENON_IOS_AGENT_XCTESTRUN=$(XENON_DEVELOPMENT_TEAM=<team> native/ios-agen
 ```
 
 `XENON_ANDROID_AGENT` points at a different APK directory. Results go to
-`xenon-results/<test>-<time>/` by default (`timeline.json` and step screenshots).
+`xenon-results/<test>-<time>/` by default (`timeline.json`, step screenshots, WAV recordings).
+
+Tests with several roles take one `--device <role>=<serial>` per role; their lanes run at once and
+meet at `barrier` steps. The call-audio example (one phone plays a phrase into a WebRTC call, the
+other must hear it) runs with its fixtures through
+`examples/xenon-tests/call-audio/run.sh <caller-serial> <callee-serial>`. Speech checks need
+whisper.cpp: `XENON_WHISPER_MODEL` (a ggml model) and `XENON_WHISPER_CLI` (default `whisper-cli`).
+Exit codes: 0 passed, 1 failed, 2 unsupported.

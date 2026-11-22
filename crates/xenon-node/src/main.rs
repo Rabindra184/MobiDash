@@ -9,6 +9,7 @@
 //!   XENON_ADB                adb binary, default "adb"
 //!   XENON_IDEVICEINSTALLER   ideviceinstaller binary for iOS cleanup, default "ideviceinstaller"
 //!   XENON_CLEANUP_KEEP       comma-separated package/bundle ids cleanup never touches (`id*` = prefix)
+//!   XENON_AUDIO_PROBE        0 skips probing Android audio capture when a device attaches
 //!   RUST_LOG                 log filter, default "info"
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the
@@ -45,7 +46,9 @@ async fn main() -> Result<()> {
 
     // Android devices from adb and, on macOS, iOS devices from devicectl, merged into one list.
     let (android_tx, android_rx) = watch::channel(Vec::new());
-    tokio::spawn(adb::discover(config.adb.clone(), android_tx));
+    // XENON_AUDIO_PROBE=0 turns off the audio capture probe on attach (ADR-0016).
+    let probe_audio = std::env::var("XENON_AUDIO_PROBE").map_or(true, |v| v != "0");
+    tokio::spawn(adb::discover(config.adb.clone(), android_tx, probe_audio));
     let (ios_tx, ios_rx) = watch::channel(Vec::new());
     if cfg!(target_os = "macos") {
         tokio::spawn(ios::discover(ios_tx));

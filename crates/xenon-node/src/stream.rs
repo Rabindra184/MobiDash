@@ -252,9 +252,23 @@ impl Streams {
         // below can wake for input at any time.
         let mut video = video;
         let (frames_tx, mut frames) = mpsc::channel(120);
+        // The frame size input is mapped to; scrcpy 3.x+ announces a new one after a rotation.
+        let size = Arc::new(Mutex::new((width, height)));
+        let reader_size = size.clone();
+        let platform = device.platform;
         let reader = tokio::spawn(async move {
             loop {
-                let frame = scrcpy::read_frame(&mut video).await;
+                let frame = match platform {
+                    Platform::Android => match scrcpy::read_packet(&mut video).await {
+                        Ok(scrcpy::Packet::Session { width, height }) => {
+                            *reader_size.lock().unwrap() = (width, height);
+                            continue;
+                        }
+                        Ok(scrcpy::Packet::Frame(frame)) => Ok(frame),
+                        Err(e) => Err(e),
+                    },
+                    Platform::Ios => scrcpy::read_frame(&mut video).await,
+                };
                 let failed = frame.is_err();
                 if frames_tx.send(frame).await.is_err() || failed {
                     return;
@@ -283,6 +297,7 @@ impl Streams {
                                 let Some(event) = streams.authorized_event(&udid, &text) else { continue };
                                 match &mut control {
                                     Control::Android { socket } => {
+                                        let (width, height) = *size.lock().unwrap();
                                         socket.write_all(&android_bytes(event, width, height)).await?;
                                     }
                                     Control::Ios { events } => {

@@ -10,6 +10,7 @@
 use super::test::Platform;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use sha2::Digest;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -22,6 +23,9 @@ const ANDROID_DEVICE_PORT: u16 = 6790;
 const IOS_DEVICE_PORT: u16 = 8300;
 const ANDROID_PACKAGE: &str = "dev.xenon.agent";
 const START_TIMEOUT: Duration = Duration::from_secs(120);
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// SHA-256 of the agent APKs last installed on the device.
+const AGENT_DIGEST_FILE: &str = "/data/local/tmp/xenon-agent.sha256";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Agent {
@@ -71,37 +75,48 @@ pub async fn start(platform: Platform, udid: &str) -> Result<Agent> {
         children: Vec::new(),
         adb,
     };
-    match platform {
-        Platform::Android => agent.start_android().await?,
-        Platform::Ios => agent.start_ios().await?,
-    }
-    // The forward accepts connections before the agent listens; wait for a real reply.
-    loop {
-        if agent.connect().await.is_ok() {
-            if let Ok(reply) = agent.call(json!({ "command": "info" })).await {
-                if reply.ok() {
-                    break;
-                }
-            }
-        }
-        agent.connection = None;
-        if let Some(status) = agent
-            .children
-            .first_mut()
-            .and_then(|c| c.try_wait().ok().flatten())
-        {
-            bail!("the {platform:?} agent exited before it was ready ({status})");
-        }
-        if started.elapsed() > START_TIMEOUT {
-            bail!("the {platform:?} agent did not answer within {START_TIMEOUT:?}");
-        }
-        sleep(Duration::from_millis(300)).await;
+    // A failed start must not leave the port forward or the instrumentation behind.
+    if let Err(e) = agent.wait_ready(started).await {
+        agent.shutdown().await;
+        return Err(e);
     }
     agent.started_ms = started.elapsed().as_millis() as u64;
     Ok(agent)
 }
 
 impl Agent {
+    async fn wait_ready(&mut self, started: Instant) -> Result<()> {
+        let platform = self.platform;
+        match platform {
+            Platform::Android => self.start_android().await?,
+            Platform::Ios => self.start_ios().await?,
+        }
+        let agent = self;
+        // The forward accepts connections before the agent listens; wait for a real reply.
+        loop {
+            if agent.connect().await.is_ok() {
+                if let Ok(reply) = agent.call(json!({ "command": "info" })).await {
+                    if reply.ok() {
+                        break;
+                    }
+                }
+            }
+            agent.connection = None;
+            if let Some(status) = agent
+                .children
+                .first_mut()
+                .and_then(|c| c.try_wait().ok().flatten())
+            {
+                bail!("the {platform:?} agent exited before it was ready ({status})");
+            }
+            if started.elapsed() > START_TIMEOUT {
+                bail!("the {platform:?} agent did not answer within {START_TIMEOUT:?}");
+            }
+            sleep(Duration::from_millis(300)).await;
+        }
+        Ok(())
+    }
+
     async fn adb(&self, args: &[&str]) -> Result<String> {
         let out = Command::new(&self.adb)
             .args(["-s", &self.udid])
@@ -122,10 +137,39 @@ impl Agent {
 
     async fn start_android(&mut self) -> Result<()> {
         let (app, test) = android_apks()?;
+        // Reinstall only when the APKs changed: each install can raise a Play Protect dialog
+        // that blocks `adb install` until someone answers it on the device.
+        let mut digest = sha2::Sha256::new();
         for apk in [&app, &test] {
-            self.adb(&["install", "-r", "-t", &apk.to_string_lossy()])
+            digest
+                .update(std::fs::read(apk).with_context(|| format!("reading {}", apk.display()))?);
+        }
+        let digest = format!("{:x}", digest.finalize());
+        let installed = self
+            .adb(&["shell", "cat", AGENT_DIGEST_FILE])
+            .await
+            .unwrap_or_default();
+        let present = self
+            .adb(&["shell", "pm", "path", &format!("{ANDROID_PACKAGE}.test")])
+            .await
+            .is_ok_and(|out| out.contains("package:"));
+        if installed.trim() != digest || !present {
+            for apk in [&app, &test] {
+                timeout(
+                    INSTALL_TIMEOUT,
+                    self.adb(&["install", "-r", "-t", &apk.to_string_lossy()]),
+                )
                 .await
+                .map_err(|_| {
+                    anyhow!(
+                        "installing {} took over {INSTALL_TIMEOUT:?} (a dialog on the device may be waiting)",
+                        apk.display()
+                    )
+                })?
                 .with_context(|| format!("installing {}", apk.display()))?;
+            }
+            self.adb(&["shell", &format!("echo {digest} > {AGENT_DIGEST_FILE}")])
+                .await?;
         }
         // A previous run may still hold the device port.
         let _ = self

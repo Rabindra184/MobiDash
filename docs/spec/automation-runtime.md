@@ -28,16 +28,51 @@ format. WebDriver (`/wd/hub`) is a separate compatibility adapter (ADR-0008).
 ## Built today (ADR-0010)
 
 - `native/android-agent` and `native/ios-agent`: the agent command set below over JSON lines.
-- `xenon-node run-test <test.yaml> --udid <udid> [--out dir]`: installs and starts the agent,
-  runs a single-device test, writes `timeline.json` (per step: status, duration, attempts, agent
-  and round-trip time, matched element, error) and PNG screenshots. Exit code 0 passed, 1 failed.
+- `xenon-node run-test <test.yaml> (--udid <udid> | --device <role>=<udid> …) [--out dir]`: starts
+  each role's agent when a step first needs it (installing it only when the APKs changed), runs the
+  test, and writes `timeline.json` (per step: role, status, duration, attempts, agent and
+  round-trip time, matched element, error code and message, evidence) with PNG screenshots and
+  WAV recordings beside it. Exit code 0 passed, 1 failed, 2 unsupported.
 - Test format v0 actions: `launchApp`, `terminateApp`, `tap`, `type`, `pressKey`, `waitFor`,
-  `wait`, `assertVisible`, `assertNotVisible`, `assertText`, `assertApp`, `screenshot`; locators
-  `accessibilityId`, `id`, `text` (exact or `{contains}`); per-step `timeoutMs`.
-- Examples: `examples/xenon-tests/`.
+  `wait`, `assertVisible`, `assertNotVisible`, `assertText`, `assertApp`, `screenshot`, `openUrl`
+  (Android: `am start -a VIEW`, optional `appId`), `barrier`, and the call-audio steps below;
+  locators `accessibilityId`, `id`, `text` (exact or `{contains}`); per-step `timeoutMs`;
+  `${runId}` in the test is replaced by a per-run id; a `teardown:` list.
+- **Multi-device roles (minimum, local):** `devices:` names one or more roles. Each role runs as
+  its own lane, all lanes at once; a step names its lane with `device:` (optional with one role).
+  `barrier: <name>` (default timeout 60 s) holds every lane until all arrive; a barrier is its step,
+  so a name may repeat. When a step fails, its lane stops, every other lane's waiting barrier fails
+  and their remaining steps are skipped. `teardown` steps run on every lane, pass or fail, but only
+  after all lanes finished their steps, so one lane's teardown cannot cut into another's step (a
+  caller closing the call app while the callee still listens). Teardown cannot hold a barrier.
+- **Step status:** `passed`, `failed`, `skipped` or `unsupported`. `unsupported` means this device
+  or host cannot do the step (constitution: never faked, never a pass); the lane continues. A run
+  is `failed` if any step failed, else `unsupported` if any step was, else `passed`.
+- Examples: `examples/xenon-tests/` (`call-audio/` is the two-phone call-audio test).
 
-Not yet: running through the Hub on a leased device, multi-device roles, `scroll`/`swipe`,
-predicates and XPath, control flow, variables, soft assertions, the tree/inspector.
+### Call-audio steps (ADR-0016; Android only)
+
+| Step          | Fields                                                                                                                               | What it does                                                                                                                                                                                                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `listen`      | `device`, `name`, `seconds` (≤ 300)                                                                                                  | Starts an audio-only scrcpy capture of the device for the window and returns once the source is open (its codec header arrived; a hung start is retried once). Source: `voice-call-downlink` when `dumpsys audio` says `MODE_IN_COMMUNICATION`/`MODE_IN_CALL`, else `playback`. |
+| `expectHeard` | `device`, `recording`, any of `marker` (WAV path, 48 kHz), `dtmf`, `keywords` + `minKeywords`, `phrase` + `maxWer`; `timeoutMs` (120 s) | Re-scores the growing recording every 500 ms until the marker and DTMF are found, the window ends or the timeout passes; then stops the capture, saves the WAV and, when words are asked for, transcribes with whisper.cpp.                                            |
+| `play`        | `device`, `file`                                                                                                                     | POSTs `{"type":"play","file":…}` to the role's `audioHook`: the app-side audio source the app under test exposes (the one injection route proven reliable). No hook: `unsupported`.                                                                                  |
+
+- Matching: marker by FFT normalised cross-correlation (found above 0.3), DTMF by Goertzel
+  (both tones dominant), energy VAD for onsets, whisper keywords and WER (`XENON_WHISPER_MODEL`,
+  `XENON_WHISPER_CLI`). Without a model, a step that asks for words is `unsupported` once the
+  signal checks passed.
+- Codes: `not_heard` (with the reasons), `blocked_by_app` (silent while a playing app sets
+  `FLAG_NO_SYSTEM_CAPTURE`/`FLAG_NO_MEDIA_PROJECTION`), `unsupported` (Android below 11, iOS, no
+  hook, no model).
+- Evidence on the step: WAV file, source, audio mode, players, start attempts, scores (level, VAD
+  segments, marker peak and time, DTMF, transcript, keywords, WER), gap-filled time.
+- The WAV stays in the output directory: `run-test` has no Hub connection, so nothing is uploaded
+  as an artifact yet (ADR-0012 upload exists on the Node, unused here).
+
+Not yet: running through the Hub on leased devices (roles are assigned by hand), shared variables
+between roles, `say` (TTS), iOS listening (app-side tap), `scroll`/`swipe`, predicates and XPath,
+control flow, soft assertions, the tree/inspector.
 
 Agent commands and replies:
 
@@ -152,7 +187,8 @@ that logic exists once.
    timeline. Measure command latency.
 2. **Element inspector** in the dashboard (tree + screenshot, click to get a locator).
 3. **Execution manager + timeline UI**; step screenshots; video per execution.
-4. **Multi-device roles and barriers.**
+4. 🟡 **Multi-device roles and barriers:** local lanes, barriers and teardown in `run-test`;
+   Hub-allocated device groups not yet.
 5. **WebDriver on the native runtime**, so `/wd/hub` no longer needs Appium.
 
 ## Open questions

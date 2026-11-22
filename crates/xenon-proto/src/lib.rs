@@ -59,6 +59,19 @@ pub struct ReportedDevice {
     pub device_type: Option<DeviceType>,
     /// False while the Node can see the device but cannot use it (unauthorized, offline).
     pub ready: bool,
+    /// Audio capture the Node probed on attach (ADR-0016); absent until probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioCapability>,
+}
+
+/// What the Node can do with a device's audio (ADR-0016).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioCapability {
+    /// Capture sources that opened on the device (Android: scrcpy audio source names).
+    pub capture: Vec<String>,
+    /// Why `capture` is empty or partial, e.g. `android_below_11`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
