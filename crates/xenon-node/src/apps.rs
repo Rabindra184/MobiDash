@@ -941,4 +941,52 @@ esac
         );
         assert!(!s.calls.exists(), "no tool ran");
     }
+
+    /// On a real Android device: `XENON_TEST_ADB_SERIAL=<serial> XENON_TEST_APK=<apk>
+    /// XENON_TEST_APK_PACKAGE=<package> cargo test -p xenon-node real_device -- --ignored`.
+    /// Installs, launches, terminates and uninstalls the APK; use one that is not on the device.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore]
+    async fn real_device_install_launch_terminate_uninstall() {
+        let serial = std::env::var("XENON_TEST_ADB_SERIAL").expect("XENON_TEST_ADB_SERIAL");
+        let apk = std::fs::read(std::env::var("XENON_TEST_APK").expect("XENON_TEST_APK")).unwrap();
+        let package = std::env::var("XENON_TEST_APK_PACKAGE").expect("XENON_TEST_APK_PACKAGE");
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = LeaseBook::default();
+        let mut grant = command(CommandType::LeaseGrant, 7, json!({"lease_id": "l7"}));
+        grant.device_udid = serial.clone();
+        book.apply(&grant);
+        let apps = Apps::new(
+            std::env::var("XENON_ADB").unwrap_or_else(|_| "adb".into()),
+            "ideviceinstaller".into(),
+            Vec::new(),
+            dir.path().join("apps"),
+            Arc::new(Mutex::new(book)),
+            Arc::default(),
+        )
+        .unwrap();
+        let url = serve_once(apk.clone(), 200).await;
+        let mut params = install_params(&url, &apk, &sha(&apk));
+        params["package_id"] = json!(package);
+        let p = json!({ "package_id": package });
+        let steps = [
+            (CommandType::AppInstall, params),
+            (CommandType::AppLaunch, p.clone()),
+            (CommandType::AppTerminate, p.clone()),
+            (CommandType::AppUninstall, p.clone()),
+        ];
+        for (kind, params) in steps {
+            let mut c = command(kind, 7, params);
+            c.device_udid = serial.clone();
+            let result = apps.run(&c, Some(Platform::Android)).await;
+            assert_eq!(
+                result.status,
+                xenon_proto::CommandStatus::Ok,
+                "{kind:?}: {result:?}"
+            );
+            println!("{kind:?}: {:?}", result.result);
+        }
+        assert_eq!(leftovers(&dir.path().join("apps")), 0);
+    }
 }
