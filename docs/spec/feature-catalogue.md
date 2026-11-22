@@ -46,7 +46,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | ------- | --------------------------------- | --- | ------ | ---------------------------------------------- |
 | NOD-001 | Installable Node agent            | P0  | 🟡     | `scripts/install-node.sh`; reboot untested ⬜  |
 | NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential         |
-| NOD-003 | mTLS authentication               | P0  | ⬜     | credential over TLS today                      |
+| NOD-003 | mTLS authentication               | P0  | ✅     | pinned self-signed Node certificates, ADR-0016 |
 | NOD-004 | Discovery on each Node            | P0  | ✅     |                                                |
 | NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health ⬜                      |
 | NOD-006 | Online / offline / degraded       | P0  | 🟡     | degraded ⬜                                    |
@@ -391,7 +391,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | Id      | Feature                              | Pri | Status | Notes                                                                                                                  |
 | ------- | ------------------------------------ | --- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                                                                       |
-| SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                                                                        |
+| SEC-002 | mTLS Hub ↔ Node                      | P0  | ✅     |                                                                                                                        |
 | SEC-003 | Encrypted artifact storage           | P0  | ✅     | SSE-S3 (or SSE-KMS) signed into every upload and verified before an artifact is available (ADR-0012)                   |
 | SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                               |
 | SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only     |

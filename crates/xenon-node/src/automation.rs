@@ -15,7 +15,6 @@ use tokio::process::{Child, Command as Process};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tokio::time::sleep;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -30,6 +29,7 @@ pub struct Automation {
     appium_args: Vec<String>,
     /// e.g. ws://hub:4723/ws/nodes/tunnel/
     tunnel_base: String,
+    tls: crate::tls::HubTls,
     identity: Mutex<Option<(String, String)>>,
     /// Running sessions by tunnel id, with the device each one drives.
     running: Mutex<HashMap<String, (String, AbortHandle)>>,
@@ -50,11 +50,17 @@ pub fn allowed_path(path: &str) -> bool {
 }
 
 impl Automation {
-    pub fn new(appium: String, appium_args: Vec<String>, hub_url: &str) -> Self {
+    pub fn new(
+        appium: String,
+        appium_args: Vec<String>,
+        hub_url: &str,
+        tls: crate::tls::HubTls,
+    ) -> Self {
         Automation {
             appium,
             appium_args,
             tunnel_base: tunnel_base(hub_url),
+            tls,
             identity: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
         }
@@ -180,7 +186,9 @@ impl Automation {
             "x-xenon-node-credential",
             HeaderValue::from_str(&credential)?,
         );
-        let (socket, _) = connect_async(request)
+        let (socket, _) = self
+            .tls
+            .connect(request)
             .await
             .context("opening the Appium tunnel")?;
         let (mut sink, mut inbound) = socket.split();

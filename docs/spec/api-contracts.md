@@ -99,15 +99,17 @@ another organisation's records never appear. There is no route that changes or d
 
 A record: `{ id, orgId, occurredAt, actor: { type, id, keyId }, action, target: { type, id } | null,
 outcome: "success" | "failure", reason, ip, detail }`. `actor.type` is `user`, `service_account`,
-`bootstrap`, `system` (`hub`, or `cli` for the admin CLI) or `anonymous` (a failed sign-in).
+`bootstrap`, `system` (`hub`, or `cli` for the admin CLI), `anonymous` (a failed sign-in or Node
+enrollment) or `node` (a Node acting on its own channel, by id).
 Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password_reset`,
 `auth.reset_link`,
 `api_key.create`, `api_key.revoke`, `service_account.create`, `service_account.update`,
 `member.invite`, `member.join`, `member.role_change`, `member.remove`, `session.create`,
 `session.end`, `device.maintenance_enter`, `device.maintenance_exit`, `device.quarantine`,
 `device.unquarantine`, `reservation.create`, `reservation.extend`, `reservation.release`,
-`control.take`, `control.release`, `stream.share`, `legacy.access`, `permission.denied`,
-`audit.export`.
+`control.take`, `control.release`, `stream.share`, `node_enrollment_token.create`,
+`node_enrollment_token.revoke`, `node.enroll`, `node.certificate_pin`, `node.certificate_mismatch`,
+`legacy.access`, `permission.denied`, `audit.export`.
 
 ## v1 sessions — `/xenon/api/v1/sessions` (Built)
 
@@ -313,6 +315,19 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   bootstrap key included); a refused command does not renew the lease. `DELETE /session/:id` ends
   the session and frees the device.
 - Request bodies up to 64 MB.
+
+## Node enrollment tokens — `/xenon/api/v1/node-enrollment-tokens` (Built, ADR-0016)
+
+All need `nodes:enroll` (org admins; platform admins) and act on the caller's organisation only.
+
+| Request                                 | Result                                                                                                                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /` `{ name?, expiresInMinutes? }` | `201 { token, id, name, state, createdBy, expiresAt, usedAt, usedByNodeId, revokedAt, createdAt }`; `token` (`xne_…`) is shown only here. Lifetime 1–10080 minutes (60); `400` |
+| `GET /`                                 | `{ tokens: [record without token] }`, newest first; `state` is `active`, `used`, `expired` or `revoked`                                                                        |
+| `DELETE /:tokenId`                      | `204`; `404` unknown or another organisation's; `409` already used or revoked                                                                                                  |
+
+A Node presents the token once as `enrollment_token` in `node.hello` and joins the token's
+organisation; the token is then spent.
 
 ## Planned
 
