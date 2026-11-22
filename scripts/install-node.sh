@@ -54,6 +54,9 @@ Install or upgrade:
   --no-deps                     do not install adb / libimobiledevice / ideviceinstaller
   --no-start                    write the service but do not start it
   --upgrade                     non-interactive upgrade of an existing install
+  --dry-run                     check the options and print what would be installed or removed,
+                                with the files it would write (token redacted); changes nothing,
+                                downloads nothing, never prompts
 
 Remove:
   --uninstall                   remove the service, binary, helpers and config (which holds the
@@ -78,6 +81,11 @@ shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# A precondition of a real install; a dry run only reports it.
+must() {
+  if [ "$DRY_RUN" = 1 ]; then warn "$* (a real run stops here)"; else die "$*"; fi
+}
 
 has_tty() { { : </dev/tty; } 2>/dev/null; }
 
@@ -132,6 +140,7 @@ RUN_USER=""
 NO_DEPS=0
 NO_START=0
 UPGRADE=0
+DRY_RUN=0
 UNINSTALL=0
 PURGE=0
 PREFIX=""
@@ -157,6 +166,7 @@ parse_args() {
       --no-deps) NO_DEPS=1; shift ;;
       --no-start) NO_START=1; shift ;;
       --upgrade) UPGRADE=1; shift ;;
+      --dry-run) DRY_RUN=1; shift ;;
       --uninstall) UNINSTALL=1; shift ;;
       --purge) PURGE=1; shift ;;
       --prefix) PREFIX="${2:?--prefix needs a directory}"; shift 2 ;;
@@ -192,6 +202,15 @@ detect_platform() {
   local kernel arch
   kernel="$(uname -s)"
   arch="$(uname -m)"
+  # Lets a test render the other platform's files; never used for a real install.
+  if [ -n "${XENON_INSTALL_OS:-}" ]; then
+    [ "$DRY_RUN" = 1 ] || die "XENON_INSTALL_OS only works with --dry-run"
+    case "$XENON_INSTALL_OS" in
+      macos) kernel=Darwin ;;
+      linux) kernel=Linux arch=x86_64 ;;
+      *) die "XENON_INSTALL_OS must be macos or linux" ;;
+    esac
+  fi
   case "$kernel" in
     Darwin)
       OS=macos
@@ -211,7 +230,7 @@ detect_platform() {
 
 set_layout() {
   if [ "$OS" = macos ]; then
-    [ "$(id -u)" != 0 ] || die "on macOS run this as the user the Node should run as, not with sudo: the service is that user's launchd agent"
+    [ "$(id -u)" != 0 ] || must "on macOS run this as the user the Node should run as, not with sudo: the service is that user's launchd agent"
     : "${HOME:?HOME is not set}"
     LABEL="${LABEL:-dev.xenon.node}"
     PREFIX="${PREFIX:-$HOME/.xenon}"
@@ -227,7 +246,7 @@ set_layout() {
     CAPTURE_DEST="$PREFIX/XenonCapture.app"
     SERVICE_FILE="$HOME/Library/LaunchAgents/$LABEL.plist"
   else
-    [ "$(id -u)" = 0 ] || die "on Linux run this as root (sudo): it installs a system service"
+    [ "$(id -u)" = 0 ] || must "on Linux run this as root (sudo): it installs a system service"
     LABEL="${LABEL:-xenon-node}"
     PREFIX="${PREFIX:-/usr/local}"
     BIN_DIR="$PREFIX/bin"
@@ -363,6 +382,7 @@ install_deps() {
 # ── configuration ────────────────────────────────────────────
 
 TOKEN=""
+TOKEN_PROMPTED=0
 read_token() {
   local file="$1"
   if [ "$file" = "-" ]; then
@@ -403,6 +423,15 @@ choose_name() {
   NAME="${NAME%%.*}"
 }
 
+# The macOS release archive carries XenonCapture.app; a bare --binary only with --capture-app.
+payload_has_capture() {
+  if [ -n "$PAYLOAD" ]; then
+    [ -d "$PAYLOAD/XenonCapture.app" ]
+  else
+    [ -n "$CAPTURE_APP" ] || [ -z "$BINARY" ]
+  fi
+}
+
 # Works out every setting and checks it before anything on the host changes.
 STATE_PATH=""
 CAPTURE_SETTING=""
@@ -411,14 +440,15 @@ resolve_config() {
   local old_token="" existing_state
 
   if [ -z "$HUB_URL" ]; then HUB_URL="$(config_get XENON_HUB_URL "$CONFIG" || true)"; fi
-  if [ -z "$HUB_URL" ] && [ "$UPGRADE" = 0 ] && has_tty; then
+  if [ -z "$HUB_URL" ] && [ "$UPGRADE" = 0 ] && [ "$DRY_RUN" = 0 ] && has_tty; then
     printf 'Hub URL (e.g. http://hub.lab:4723): ' >/dev/tty
     IFS= read -r HUB_URL </dev/tty || true
   fi
   [ -n "$HUB_URL" ] || die "--hub-url is required"
   case "$HUB_URL" in
     http://* | ws://*) ;;
-    https://* | wss://*) warn "this Node build connects without TLS support; an https/wss Hub URL will not connect until it gains it (put the Node on the Hub's private network, or use http)" ;;
+    # Mutual TLS: the Node makes its own client certificate on first start (docs/adr/0016).
+    https://* | wss://*) ;;
     *) die "--hub-url must start with http://, https://, ws:// or wss://" ;;
   esac
   check_value XENON_HUB_URL "$HUB_URL"
@@ -440,13 +470,16 @@ resolve_config() {
     log "the Node already has a credential ($STATE_PATH); no enrollment token needed"
   elif [ "$UPGRADE" = 1 ]; then
     : # an upgrade never prompts; the Node keeps whatever it had
+  elif [ "$DRY_RUN" = 1 ]; then
+    TOKEN_PROMPTED=1
+    has_tty || warn "no enrollment token and no terminal to ask on (a real run stops here)"
   else
     prompt_token
   fi
   [ -z "$TOKEN" ] || check_value XENON_ENROLLMENT_TOKEN "$TOKEN"
 
   if [ "$OS" = macos ]; then
-    if [ -d "$CAPTURE_DEST" ] || [ -d "$PAYLOAD/XenonCapture.app" ]; then CAPTURE_SETTING="$CAPTURE_DEST"; fi
+    if [ -d "$CAPTURE_DEST" ] || payload_has_capture; then CAPTURE_SETTING="$CAPTURE_DEST"; fi
     XCTESTRUN_SETTING="${INPUT_XCTESTRUN:-$(config_get XENON_IOS_INPUT_XCTESTRUN "$CONFIG" || true)}"
     if [ -n "$XCTESTRUN_SETTING" ] && [ ! -f "$XCTESTRUN_SETTING" ]; then warn "no xctestrun at $XCTESTRUN_SETTING"; fi
   else
@@ -468,28 +501,27 @@ resolve_config() {
   done
 }
 
-write_config() {
-  local kv
-  mkdir -p "$CONFIG_DIR"
-  chmod 700 "$CONFIG_DIR"
-  local tmp="$CONFIG.tmp.$$"
-  : >"$tmp"
-  chmod 600 "$tmp"
+# Prints the config file. With "redact" the token is replaced, for --dry-run.
+render_config() {
+  local redact="${1:-}" kv line lkey
+  printf '# Xenon Node settings, written by install-node.sh (docs/node-install.md).\n'
+  printf '# Mode 0600: it holds the enrollment token. Re-run the installer to change it.\n'
+  printf "XENON_HUB_URL='%s'\n" "$HUB_URL"
+  printf "XENON_NODE_NAME='%s'\n" "$NAME"
+  printf "XENON_NODE_STATE='%s'\n" "$STATE_PATH"
   # printf is a builtin: the token never appears in a process's arguments.
-  {
-    printf '# Xenon Node settings, written by install-node.sh (docs/node-install.md).\n'
-    printf '# Mode 0600: it holds the enrollment token. Re-run the installer to change it.\n'
-    printf "XENON_HUB_URL='%s'\n" "$HUB_URL"
-    printf "XENON_NODE_NAME='%s'\n" "$NAME"
-    printf "XENON_NODE_STATE='%s'\n" "$STATE_PATH"
-    if [ -n "$TOKEN" ]; then printf "XENON_ENROLLMENT_TOKEN='%s'\n" "$TOKEN"; fi
-    if [ -n "$CAPTURE_SETTING" ]; then printf "XENON_IOS_CAPTURE_APP='%s'\n" "$CAPTURE_SETTING"; fi
-    if [ -n "$XCTESTRUN_SETTING" ]; then printf "XENON_IOS_INPUT_XCTESTRUN='%s'\n" "$XCTESTRUN_SETTING"; fi
-    # The installer's own bookkeeping for upgrades; the Node ignores it.
-    if [ -n "$SVC_USER" ]; then printf "XENON_SERVICE_USER='%s'\n" "$SVC_USER"; fi
-  } >>"$tmp"
+  if [ -n "$TOKEN" ] && [ -n "$redact" ]; then
+    printf "XENON_ENROLLMENT_TOKEN=<redacted>\n"
+  elif [ -n "$TOKEN" ]; then
+    printf "XENON_ENROLLMENT_TOKEN='%s'\n" "$TOKEN"
+  elif [ "$TOKEN_PROMPTED" = 1 ]; then
+    printf "XENON_ENROLLMENT_TOKEN=<asked for at install>\n"
+  fi
+  if [ -n "$CAPTURE_SETTING" ]; then printf "XENON_IOS_CAPTURE_APP='%s'\n" "$CAPTURE_SETTING"; fi
+  if [ -n "$XCTESTRUN_SETTING" ]; then printf "XENON_IOS_INPUT_XCTESTRUN='%s'\n" "$XCTESTRUN_SETTING"; fi
+  # The installer's own bookkeeping for upgrades; the Node ignores it.
+  if [ -n "$SVC_USER" ]; then printf "XENON_SERVICE_USER='%s'\n" "$SVC_USER"; fi
   # Keep settings added earlier with --env (or by hand) unless this run sets them again.
-  local line lkey
   if [ -f "$CONFIG" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
       case "$line" in
@@ -500,12 +532,21 @@ write_config() {
         XENON_HUB_URL | XENON_NODE_NAME | XENON_NODE_STATE | XENON_ENROLLMENT_TOKEN | XENON_IOS_CAPTURE_APP | XENON_IOS_INPUT_XCTESTRUN | XENON_SERVICE_USER) continue ;;
       esac
       if extra_sets "$lkey"; then continue; fi
-      printf '%s\n' "$line" >>"$tmp"
+      printf '%s\n' "$line"
     done <"$CONFIG"
   fi
   for kv in ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"}; do
-    printf "%s='%s'\n" "${kv%%=*}" "${kv#*=}" >>"$tmp"
+    printf "%s='%s'\n" "${kv%%=*}" "${kv#*=}"
   done
+}
+
+write_config() {
+  mkdir -p "$CONFIG_DIR"
+  chmod 700 "$CONFIG_DIR"
+  local tmp="$CONFIG.tmp.$$"
+  : >"$tmp"
+  chmod 600 "$tmp"
+  render_config >>"$tmp"
   mv -f "$tmp" "$CONFIG"
   TOKEN=""
   log "config written to $CONFIG (mode 0600)"
@@ -554,11 +595,10 @@ macos_install_files() {
   fi
 }
 
-macos_write_service() {
+render_wrapper() {
   # launchd starts agents with PATH=/usr/bin:/bin:/usr/sbin:/sbin; adb, idevice_id and appium live
   # in Homebrew or npm prefixes, so the wrapper carries the installer's PATH.
   local svc_path="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:${PATH}"
-  local tmp="$WRAPPER.new.$$"
   # shellcheck disable=SC2016 # single-quoted lines are the wrapper's own shell code
   {
     printf '#!/bin/sh\n'
@@ -578,12 +618,11 @@ macos_write_service() {
     printf '. %s\n' "$(shq "$CONFIG")"
     printf 'set +a\n'
     printf 'exec %s\n' "$(shq "$BIN")"
-  } >"$tmp"
-  chmod 700 "$tmp"
-  mv -f "$tmp" "$WRAPPER"
+  }
+}
 
-  tmp="$SERVICE_FILE.new.$$"
-  cat >"$tmp" <<PLIST
+render_plist() {
+  cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -603,6 +642,16 @@ macos_write_service() {
 </dict>
 </plist>
 PLIST
+}
+
+macos_write_service() {
+  local tmp="$WRAPPER.new.$$"
+  render_wrapper >"$tmp"
+  chmod 700 "$tmp"
+  mv -f "$tmp" "$WRAPPER"
+
+  tmp="$SERVICE_FILE.new.$$"
+  render_plist >"$tmp"
   chmod 644 "$tmp"
   mv -f "$tmp" "$SERVICE_FILE"
   plutil -lint "$SERVICE_FILE" >/dev/null || die "launchd rejected $SERVICE_FILE"
@@ -700,14 +749,20 @@ linux_install_files() {
   fi
 }
 
-linux_write_udev() {
-  local rules=/etc/udev/rules.d/51-xenon-adb.rules
-  (umask 022 && mkdir -p /etc/udev/rules.d)
-  cat >"$rules.new.$$" <<RULES
+UDEV_RULES=/etc/udev/rules.d/51-xenon-adb.rules
+
+render_udev() {
+  cat <<RULES
 # Written by install-node.sh: lets the Xenon Node's user reach Android debug (adb) interfaces.
 # Matches the adb interface class (ff/42/01) on any vendor.
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:ff4201:*", MODE="0660", GROUP="$SVC_GROUP"
 RULES
+}
+
+linux_write_udev() {
+  local rules="$UDEV_RULES"
+  (umask 022 && mkdir -p /etc/udev/rules.d)
+  render_udev >"$rules.new.$$"
   chmod 644 "$rules.new.$$"
   mv -f "$rules.new.$$" "$rules"
   if have udevadm && [ -d /run/udev ]; then
@@ -716,10 +771,10 @@ RULES
   fi
 }
 
-linux_write_service() {
+render_unit() {
   local extra_groups=""
   if getent group plugdev >/dev/null 2>&1; then extra_groups="SupplementaryGroups=plugdev"; fi
-  cat >"$SERVICE_FILE.new.$$" <<UNIT
+  cat <<UNIT
 # Xenon Node agent; written by install-node.sh (docs/node-install.md).
 [Unit]
 Description=Xenon Node agent
@@ -751,6 +806,10 @@ ReadWritePaths=$STATE_DIR
 [Install]
 WantedBy=multi-user.target
 UNIT
+}
+
+linux_write_service() {
+  render_unit >"$SERVICE_FILE.new.$$"
   chmod 644 "$SERVICE_FILE.new.$$"
   mv -f "$SERVICE_FILE.new.$$" "$SERVICE_FILE"
 }
@@ -795,7 +854,7 @@ linux_uninstall() {
   if has_systemd; then
     systemctl disable --now "$LABEL.service" >/dev/null 2>&1 || true
   fi
-  rm -f "$SERVICE_FILE" "$BIN" "$CONFIG" /etc/udev/rules.d/51-xenon-adb.rules
+  rm -f "$SERVICE_FILE" "$BIN" "$CONFIG" "$UDEV_RULES"
   rmdir "$CONFIG_DIR" 2>/dev/null || true
   if has_systemd; then systemctl daemon-reload || true; fi
   purge_or_keep "$state"
@@ -815,12 +874,100 @@ purge_or_keep() {
   fi
 }
 
+# ── dry run ──────────────────────────────────────────────────
+# Everything here only reads the host and prints to stdout; logs and warnings go to stderr.
+
+dry_file() {
+  printf '\n--- %s (mode %s) ---\n' "$1" "$2"
+}
+
+dry_run_install() {
+  local source
+  if [ -n "$BINARY" ]; then
+    [ -f "$BINARY" ] || die "no binary at $BINARY"
+    source="the binary $BINARY"
+  elif [ -n "$ARCHIVE" ]; then
+    [ -f "$ARCHIVE" ] || die "no archive at $ARCHIVE"
+    source="the archive $ARCHIVE"
+  else
+    source="xenon-node-$PLATFORM.tar.gz (${VERSION:-latest}) from $RELEASE_BASE, checked against SHA256SUMS"
+  fi
+  if [ -n "$CAPTURE_APP" ] && [ ! -d "$CAPTURE_APP" ]; then die "no app at $CAPTURE_APP"; fi
+  resolve_config
+  if [ "$OS" = linux ]; then
+    SVC_GROUP="$(id -gn "$SVC_USER" 2>/dev/null || printf '%s' "$SVC_USER")"
+  fi
+  printf 'Dry run: nothing is changed.\n'
+  printf 'Would install Xenon Node %s -> %s on %s\n' "'$NAME'" "$HUB_URL" "$PLATFORM"
+  printf '  from      %s\n' "$source"
+  printf '  binary    %s\n' "$BIN"
+  printf '  config    %s\n' "$CONFIG"
+  printf '  service   %s (%s)\n' "$SERVICE_FILE" "$LABEL"
+  printf '  credential %s%s\n' "$STATE_PATH" "$([ -f "$STATE_PATH" ] && printf ' (exists, kept)')"
+  if [ "$TOKEN_PROMPTED" = 1 ]; then printf '  token     asked for on the terminal, input hidden\n'; fi
+  if [ "$OS" = macos ]; then
+    printf '  runs as   %s, in their login session (launchd agent)\n' "$(id -un)"
+    printf '  wrapper   %s\n' "$WRAPPER"
+    printf '  logs      %s/node.log\n' "$LOG_DIR"
+    if [ -n "$CAPTURE_SETTING" ]; then printf '  helper    %s\n' "$CAPTURE_DEST"; fi
+    if [ "$NO_DEPS" = 0 ]; then
+      have idevice_id || printf '  brew      libimobiledevice\n'
+      have ideviceinstaller || printf '  brew      ideviceinstaller\n'
+      have adb || printf '  brew      android-platform-tools (cask)\n'
+    fi
+    printf '  start     %s\n' "$([ "$NO_START" = 1 ] && printf 'no (--no-start)' || printf 'launchctl bootstrap gui/%s' "$(id -u)")"
+    dry_file "$CONFIG" 0600
+    render_config redact
+    dry_file "$WRAPPER" 0700
+    render_wrapper
+    dry_file "$SERVICE_FILE" 0644
+    render_plist
+  else
+    printf '  runs as   %s%s\n' "$SVC_USER" "$(id "$SVC_USER" >/dev/null 2>&1 || printf ' (system user, created)')"
+    printf '  state dir %s (0700 %s)\n' "$STATE_DIR" "$SVC_USER"
+    printf '  udev      %s\n' "$UDEV_RULES"
+    if [ "$NO_DEPS" = 0 ] && ! have adb; then printf '  package   adb\n'; fi
+    printf '  start     %s\n' "$([ "$NO_START" = 1 ] && printf 'enable only (--no-start)' || printf 'systemctl enable + restart %s.service' "$LABEL")"
+    dry_file "$CONFIG" "0600 root"
+    render_config redact
+    dry_file "$SERVICE_FILE" 0644
+    render_unit
+    dry_file "$UDEV_RULES" 0644
+    render_udev
+  fi
+  TOKEN=""
+}
+
+dry_run_uninstall() {
+  local state="" f
+  state="$(config_get XENON_NODE_STATE "$CONFIG" || true)"
+  printf 'Dry run: nothing is changed.\n'
+  printf 'Would stop and remove %s, and delete:\n' "$LABEL"
+  if [ "$OS" = macos ]; then
+    for f in "$SERVICE_FILE" "$WRAPPER" "$BIN" "$CONFIG" "$CAPTURE_DEST"; do printf '  %s\n' "$f"; done
+  else
+    for f in "$SERVICE_FILE" "$BIN" "$CONFIG" "$UDEV_RULES"; do printf '  %s\n' "$f"; done
+  fi
+  if [ "$PURGE" = 1 ]; then
+    if [ -n "$state" ]; then
+      for f in "$state" "${state%.json}.cert.pem" "${state%.json}.key.pem"; do printf '  %s\n' "$f"; done
+    fi
+    if [ "$OS" = macos ]; then printf '  %s\n' "$LOG_DIR"; else printf '  %s\n' "$STATE_DIR"; fi
+  elif [ -n "$state" ]; then
+    printf 'Would keep the credential %s and its certificate and key.\n' "$state"
+  fi
+}
+
 # ── main ─────────────────────────────────────────────────────
 
 main() {
   parse_args "$@"
   detect_platform
   set_layout
+  if [ "$DRY_RUN" = 1 ]; then
+    if [ "$UNINSTALL" = 1 ]; then dry_run_uninstall; else dry_run_install; fi
+    return
+  fi
   if [ "$UNINSTALL" = 1 ]; then
     if [ "$OS" = macos ]; then macos_uninstall; else linux_uninstall; fi
     return

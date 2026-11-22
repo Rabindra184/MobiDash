@@ -233,8 +233,11 @@ Running things locally:
 - Rust Node: `XENON_HUB_URL=http://localhost:4723 XENON_ENROLLMENT_TOKEN=... ./target/release/xenon-node`
   (environment documented in `crates/xenon-node/src/main.rs` and its README). As a service:
   `scripts/install-node.sh --binary target/release/xenon-node --hub-url ...`. The release asset
-  names `xenon-node-<platform>.tar.gz` are the installer's contract with `release.yml`. Test the
-  installer with `scripts/test-install-node.sh <linux archive>`, which needs Docker.
+  names `xenon-node-<platform>.tar.gz` are the installer's contract with `release.yml` (layout:
+  ADR-0021). `--dry-run` prints the plan and files without changing anything. Test the installer
+  with `scripts/test-install-node-dry-run.sh` (anywhere), `scripts/test-install-node-macos.sh`
+  (sandboxed `HOME`, registers nothing) and `scripts/test-install-node.sh <linux archive>`, which
+  needs Docker.
 - Dashboard dev loop: `pnpm --filter @xenon/hub dev:web` (Vite on 5173, proxying `/xenon/api` and
   `/socket.io` to 4723).
 - Docker: `docker/docker-compose.yml` (single machine), `docker/docker-compose.multi.yml` (Hub plus
