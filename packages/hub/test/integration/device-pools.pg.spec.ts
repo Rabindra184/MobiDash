@@ -7,6 +7,7 @@ import { expect } from 'chai';
 import { DeviceState } from '@xenon/core';
 import type { Principal } from '../../src/auth/principal';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+import { UserService } from '../../src/auth/UserService';
 import { DeviceSetError, DeviceSetService } from '../../src/device/DeviceSetService';
 import { PoolAccessError, SelectorError } from '../../src/device/selection';
 import { LeaseService } from '../../src/lease/LeaseService';
@@ -268,6 +269,50 @@ function principal(id: string, type: Principal['actor']['type'] = 'user'): Princ
         'user',
       );
       expect(held.reservedBy).to.equal(alice.actor.id);
+    });
+
+    it('does not extend a reservation once the device is pooled without its holder', async () => {
+      await reservations.reserve(ORG, 'galaxy', bob.actor.id, '1h', undefined, 'user');
+      await sets.create(ORG, 'pool', {
+        name: 'qa',
+        devices: ['galaxy'],
+        members: [{ type: 'user', id: alice.actor.id }],
+      });
+      const err = await refusal(
+        reservations.reserve(ORG, 'galaxy', bob.actor.id, '2h', undefined, 'user'),
+        ReservationOwnerError,
+      );
+      expect(err.message).to.match(/pool qa/);
+      // Held until it runs out, but never usable by bob meanwhile.
+      expect(await udidOf(bob, { 'appium:udid': 'galaxy' })).to.equal(null);
+    });
+
+    it('takes someone off every pool of an organisation they are removed from', async () => {
+      const carol = await db.user.create({ data: { email: 'carol@example.com', name: 'carol' } });
+      await db.membership.create({
+        data: { userId: carol.id, organizationId: ORG, role: 'engineer' },
+      });
+      const [pool] = await sets.list(ORG, 'pool');
+      await sets.update(ORG, 'pool', pool.id, {
+        members: [
+          { type: 'user', id: alice.actor.id },
+          { type: 'user', id: carol.id },
+        ],
+      });
+      await new UserService(db).removeMembership(ORG, carol.id);
+      expect((await sets.get(ORG, 'pool', pool.id))!.members).to.deep.equal([
+        { type: 'user', id: alice.actor.id },
+      ]);
+    });
+
+    it('refuses malformed selectors at create even without a selection check', async () => {
+      const bare = new LeasedSessionService({
+        leases,
+        queue: new SessionQueue(db),
+        gateway: { sendCommand: async () => ({}) },
+      });
+      await refusal(bare.create(bob, { 'xenon:tags': 'lab' }), SelectorError);
+      expect(await db.sessionRequest.count()).to.equal(0);
     });
 
     it('refuses malformed selectors before anything is queued', async () => {

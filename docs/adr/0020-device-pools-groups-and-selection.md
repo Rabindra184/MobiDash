@@ -71,6 +71,13 @@ yet. An inventory never writes it.
 
 ## Consequences
 
+- Pools gate grants only. Anyone of the organisation with `streams:view` can still watch a pooled
+  device's screen, and a session already running is not ended when its creator leaves the pool or
+  the device joins one.
+- A reservation made before its device was pooled, or by someone since taken off the pool, is not
+  extended; it runs out, and its holder cannot use the device meanwhile.
+- Removing someone from an organisation removes them from its pools, so joining again grants no
+  pool. A disabled service account stays listed but cannot authenticate.
 - Allocation still happens in one SQL statement in `LeaseService.acquire`; the new filters are more
   conditions on it, and `reserve` applies the same pool rule.
 - An unknown selector name is still ignored (Appium clients send many capabilities we do not read).
@@ -89,10 +96,10 @@ yet. An inventory never writes it.
 - Postgres suites (`device-pools.pg.spec.ts`, the isolation matrix): a pooled device is never
   granted or reserved off the pool (by udid included), stays pooled under another host, is served
   to a queued request once its creator joins, not after they leave, and goes to one of two members
-  asking at once; another organisation's pools, groups, udids and members are unknown.
+  asking at once; another organisation's pools, groups, udids and members are unknown. A malformed
+  selector on `/wd/hub` is a WebDriver `invalid argument` (`automation.pg.spec.ts`).
 
 ## Not verified
 
 - An iPhone on a real Node reporting `manufacturer` (`Apple` is set without asking the device; unit
   tested only).
-- A `/wd/hub` session refused for a selector (mapped like `ReservationOwnerError`; not exercised).

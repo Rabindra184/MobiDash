@@ -205,7 +205,8 @@ export class LeasedSessionService {
       throw new ReservationOwnerError('reservation belongs to another user');
     }
     // Malformed, unknown or forbidden selectors are refused here, never queued (ADR-0020).
-    await this.selection?.check(orgId, principal.actor, parseSelectors(capabilities));
+    const selectors = parseSelectors(capabilities);
+    await this.selection?.check(orgId, principal.actor, selectors);
     await this.queue.enqueue({
       id: sessionId,
       organizationId: orgId,

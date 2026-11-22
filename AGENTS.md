@@ -64,6 +64,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   requests survive a Hub restart. Clients poll `GET /xenon/api/v1/sessions/:id` or pass `waitMs`.
   `SessionHistory` records runs in the dashboard's `Session` table; end one as failed with
   `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`.
+- **Pools** (ADR-0020): a device in a pool is granted, by session or reservation, only to a user or
+  service account listed on it; the rule is a condition in `LeaseService.acquire` and `reserve`, so
+  every caller must pass the request's creator (`creator`, `reservedByType`), or no pooled device is
+  ever granted. Pool and group membership is keyed by `(organization_id, udid)`, not `Device.id`.
+  Selectors (`xenon:model`, `xenon:manufacturer`, `xenon:group`, `xenon:pool`,
+  `xenon:capabilities`, `xenon:tags`) are read once by `device/selection.ts`.
 - **Maintenance**: `POST /xenon/api/devices/:udid/block` → `MAINTENANCE` (`DeviceAdminService`), 409
   while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count
   against the device.

@@ -117,6 +117,9 @@ export class ReservationManager {
     const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
     if (existing) {
       if (existing.lease.ownerId !== owner) throw alreadyReserved(udid, existing);
+      // Reserved before the device was pooled, or by someone since taken off the pool: it runs
+      // out, it is not extended (ADR-0020).
+      await this.assertOnPool(orgId, udid, owner, ownerType);
       const lease = await this.leases.renew(existing.lease.id, existing.lease.fencingToken, ttlMs);
       if (reason !== undefined) {
         await this.leases.annotate(lease.id, lease.fencingToken, reason);
@@ -138,18 +141,7 @@ export class ReservationManager {
     // Not reservable: say why.
     const device = await this.findInOrg(orgId, udid);
     if (!device) throw new Error(`Device not found: ${udid}`);
-    // A pooled device is reserved only for a member of its pool (ADR-0020).
-    const pooled = await this.prisma.devicePoolDevice?.findUnique({
-      where: { organizationId_udid: { organizationId: orgId, udid } },
-      include: {
-        pool: { include: { members: { where: { actorType: ownerType ?? '', actorId: owner } } } },
-      },
-    });
-    if (pooled && pooled.pool.members.length === 0) {
-      throw new ReservationOwnerError(
-        `device ${udid} is in pool ${pooled.pool.name}, which you are not a member of`,
-      );
-    }
+    await this.assertOnPool(orgId, udid, owner, ownerType);
     const [winner] = await this.leases.listActive(orgId, 'RESERVATION', udid);
     if (winner) throw alreadyReserved(udid, winner);
     if (device.connectionState && device.connectionState !== 'CONNECTED') {
@@ -216,6 +208,26 @@ export class ReservationManager {
   /** End every lease past its TTL. Returns how many ended. */
   async sweepExpired(): Promise<number> {
     return this.leases.expireDue();
+  }
+
+  /** A pooled device is reserved only for a member of its pool (ADR-0020). */
+  private async assertOnPool(
+    orgId: string,
+    udid: string,
+    owner: string,
+    ownerType: string | undefined,
+  ): Promise<void> {
+    const pooled = await this.prisma.devicePoolDevice?.findUnique({
+      where: { organizationId_udid: { organizationId: orgId, udid } },
+      include: {
+        pool: { include: { members: { where: { actorType: ownerType ?? '', actorId: owner } } } },
+      },
+    });
+    if (pooled && pooled.pool.members.length === 0) {
+      throw new ReservationOwnerError(
+        `device ${udid} is in pool ${pooled.pool.name}, which you are not a member of`,
+      );
+    }
   }
 
   /** Another organisation's udid is "not found", like one that does not exist. */
