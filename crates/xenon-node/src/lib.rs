@@ -2,6 +2,7 @@
 //! built on it. See the binary's docs for the environment it reads.
 
 pub mod adb;
+pub mod apps;
 pub mod artifacts;
 pub mod automation;
 pub mod cleanup;

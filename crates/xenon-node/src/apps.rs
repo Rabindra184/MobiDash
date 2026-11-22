@@ -1,0 +1,944 @@
+//! App commands from the Hub's app library (XEN-111): `app.install`, `app.uninstall`,
+//! `app.launch`, `app.terminate`, all for the lease a device is currently under.
+//!
+//! Install fetches the binary from a short-lived signed URL (a bearer secret: never logged, and
+//! stripped from every error), checks its size and SHA-256 while it streams to a private temporary
+//! file, installs it with adb or ideviceinstaller and always deletes the file.
+//!
+//! Every app command and every cleanup takes the device's [`DeviceLocks`] lock, and app commands
+//! check the lease again once they hold it. So an install still running when its lease ends
+//! finishes before cleanup lists the device's apps (and is removed by it), and one that was waiting
+//! never starts after cleanup.
+
+use crate::cleanup::is_kept;
+use crate::leases::LeaseBook;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command as Process;
+use tokio::sync::OwnedMutexGuard;
+use tokio::time::timeout;
+use tracing::{info, warn};
+use xenon_proto::{Command, CommandResult, CommandType, Platform};
+
+/// Largest app the Node downloads; the Hub's own limit is lower by default (2 GiB).
+const MAX_APP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// `adb install` waits for the phone's package manager; a large app takes minutes.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
+const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+const UNINSTALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// One async lock per device, shared by app commands, the grant's baseline listing and cleanup.
+#[derive(Default)]
+pub struct DeviceLocks {
+    locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl DeviceLocks {
+    pub async fn lock(&self, udid: &str) -> OwnedMutexGuard<()> {
+        let lock = self
+            .locks
+            .lock()
+            .unwrap()
+            .entry(udid.to_string())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+}
+
+/// An Android package name (`com.example.app`) or an iOS bundle id (`com.example.App-1`). The
+/// id reaches `adb shell`, so only these characters ever pass.
+pub fn valid_package_id(platform: Platform, id: &str) -> bool {
+    if id.is_empty() || id.len() > 255 {
+        return false;
+    }
+    match platform {
+        Platform::Android => {
+            let parts: Vec<&str> = id.split('.').collect();
+            parts.len() >= 2
+                && parts.iter().all(|p| {
+                    p.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                        && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+        }
+        Platform::Ios => {
+            !id.starts_with(['.', '-'])
+                && !id.contains("..")
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        }
+    }
+}
+
+fn is_sha256(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[derive(Debug)]
+struct Failure {
+    code: &'static str,
+    message: String,
+}
+
+fn fail(code: &'static str, message: impl Into<String>) -> Failure {
+    Failure {
+        code,
+        message: message.into(),
+    }
+}
+
+/// Run a tool; stdout and stderr together, since adb reports some failures on stdout.
+async fn tool(program: &str, args: &[&str], limit: Duration) -> Result<(bool, String), Failure> {
+    let output = timeout(
+        limit,
+        Process::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| {
+        fail(
+            "tool_timeout",
+            format!("{program} did not finish in {} s", limit.as_secs()),
+        )
+    })?
+    .map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => fail("tool_missing", format!("{program} is not installed")),
+        _ => fail("tool_failed", format!("running {program}: {e}")),
+    })?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Ok((output.status.success(), text.trim().to_string()))
+}
+
+/// Deletes the downloaded app however the command ends.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// What `app.install` needs from its params.
+#[derive(Debug)]
+struct InstallSpec {
+    package_id: String,
+    platform: Platform,
+    size: u64,
+    sha256: String,
+    url: String,
+}
+
+fn install_spec(params: &Map<String, Value>) -> Result<InstallSpec, Failure> {
+    let text = |key: &str| params.get(key).and_then(|v| v.as_str()).map(String::from);
+    let platform = match text("platform").as_deref() {
+        Some("android") => Platform::Android,
+        Some("ios") => Platform::Ios,
+        _ => return Err(fail("invalid_params", "platform must be android or ios")),
+    };
+    let package_id = text("package_id").unwrap_or_default();
+    if !valid_package_id(platform, &package_id) {
+        return Err(fail(
+            "invalid_params",
+            "package_id is not a package or bundle id",
+        ));
+    }
+    let size = params
+        .get("size_bytes")
+        .and_then(|v| v.as_u64())
+        .filter(|s| *s > 0 && *s <= MAX_APP_BYTES)
+        .ok_or_else(|| fail("invalid_params", "size_bytes is missing or too large"))?;
+    let sha256 = text("sha256")
+        .filter(|s| is_sha256(s))
+        .ok_or_else(|| fail("invalid_params", "sha256 must be 64 hex characters"))?
+        .to_ascii_lowercase();
+    let url = params
+        .get("download")
+        .and_then(|d| d.get("url"))
+        .and_then(|u| u.as_str())
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .ok_or_else(|| fail("invalid_params", "download.url is missing"))?
+        .to_string();
+    Ok(InstallSpec {
+        package_id,
+        platform,
+        size,
+        sha256,
+        url,
+    })
+}
+
+/// Stream `url` into `dest`, refusing more than `size` bytes, and check size and SHA-256.
+async fn download(
+    client: &reqwest::Client,
+    url: &str,
+    size: u64,
+    sha256: &str,
+    dest: &Path,
+) -> Result<(), Failure> {
+    // Never the URL in a message: it is a bearer secret until it expires.
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| fail("download_failed", e.without_url().to_string()))?;
+    if !response.status().is_success() {
+        return Err(fail(
+            "download_failed",
+            format!("object store answered {}", response.status().as_u16()),
+        ));
+    }
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(dest).await.map_err(|e| {
+        fail(
+            "download_failed",
+            format!("cannot create {}: {e}", dest.display()),
+        )
+    })?;
+    let mut hasher = Sha256::new();
+    let mut received = 0u64;
+    // Room for a slow downlink: two minutes plus 256 KiB/s.
+    let limit = Duration::from_secs(120 + size / (256 * 1024));
+    let copied = timeout(limit, async {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| fail("download_failed", e.without_url().to_string()))?
+        {
+            received += chunk.len() as u64;
+            if received > size {
+                return Err(fail(
+                    "checksum_mismatch",
+                    "the download is larger than declared",
+                ));
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| fail("download_failed", format!("writing the app: {e}")))?;
+        }
+        file.flush()
+            .await
+            .map_err(|e| fail("download_failed", format!("writing the app: {e}")))
+    })
+    .await
+    .map_err(|_| fail("download_failed", "the download did not finish in time"))?;
+    copied?;
+    if received != size {
+        return Err(fail(
+            "checksum_mismatch",
+            format!("downloaded {received} bytes, expected {size}"),
+        ));
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if digest != sha256 {
+        return Err(fail(
+            "checksum_mismatch",
+            "the download's SHA-256 differs from the app's",
+        ));
+    }
+    Ok(())
+}
+
+pub struct Apps {
+    adb: String,
+    ideviceinstaller: String,
+    keep: Vec<String>,
+    dir: PathBuf,
+    client: reqwest::Client,
+    book: Arc<Mutex<LeaseBook>>,
+    locks: Arc<DeviceLocks>,
+}
+
+impl Apps {
+    pub fn new(
+        adb: String,
+        ideviceinstaller: String,
+        keep: Vec<String>,
+        dir: PathBuf,
+        book: Arc<Mutex<LeaseBook>>,
+        locks: Arc<DeviceLocks>,
+    ) -> anyhow::Result<Self> {
+        let client = reqwest::Client::builder()
+            // A redirect would leave the signed request for somewhere else.
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| anyhow::anyhow!(e.without_url().to_string()))?;
+        Ok(Apps {
+            adb,
+            ideviceinstaller,
+            keep,
+            dir,
+            client,
+            book,
+            locks,
+        })
+    }
+
+    /// Carry out an app command for a device on `platform` (None: not attached).
+    pub async fn run(&self, command: &Command, platform: Option<Platform>) -> CommandResult {
+        let id = &command.command_id;
+        let udid = &command.device_udid;
+        let Some(platform) = platform else {
+            return CommandResult::error(id, "device_unreachable", "the device is not attached");
+        };
+        let _device = self.locks.lock(udid).await;
+        // Checked again under the lock: a cleanup may have ended the lease while this waited.
+        if !self
+            .book
+            .lock()
+            .unwrap()
+            .allows_input(udid, command.fencing_token())
+        {
+            return CommandResult::error(id, "lease_not_current", "the lease has ended");
+        }
+        let outcome = match command.command_type {
+            CommandType::AppInstall => self.install(command, platform).await,
+            CommandType::AppUninstall => self.uninstall(command, platform).await,
+            CommandType::AppLaunch => self.launch(command, platform).await,
+            CommandType::AppTerminate => self.terminate(command, platform).await,
+            other => Err(fail(
+                "internal_error",
+                format!("{} is not an app command", other.wire_name()),
+            )),
+        };
+        match outcome {
+            Ok(result) => {
+                info!(
+                    device = udid,
+                    command = command.command_type.wire_name(),
+                    "app command done"
+                );
+                CommandResult::ok(id, result)
+            }
+            Err(f) => {
+                warn!(
+                    device = udid,
+                    command = command.command_type.wire_name(),
+                    code = f.code,
+                    error = f.message,
+                    "app command failed"
+                );
+                CommandResult::error(id, f.code, f.message)
+            }
+        }
+    }
+
+    fn package_id(&self, command: &Command, platform: Platform) -> Result<String, Failure> {
+        let id = command
+            .params
+            .get("package_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if valid_package_id(platform, id) {
+            Ok(id.to_string())
+        } else {
+            Err(fail(
+                "invalid_params",
+                "package_id is not a package or bundle id",
+            ))
+        }
+    }
+
+    async fn install(
+        &self,
+        command: &Command,
+        platform: Platform,
+    ) -> Result<Map<String, Value>, Failure> {
+        let spec = install_spec(&command.params)?;
+        if spec.platform != platform {
+            return Err(fail("platform_mismatch", "the app is for another platform"));
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| {
+            fail(
+                "download_failed",
+                format!("cannot create {}: {e}", self.dir.display()),
+            )
+        })?;
+        let extension = match platform {
+            Platform::Android => "apk",
+            Platform::Ios => "ipa",
+        };
+        // Named from the command id's hash: never a name the Hub or a user chose.
+        let name: String = Sha256::digest(command.command_id.as_bytes())
+            .iter()
+            .take(12)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let path = self.dir.join(format!("{name}.{extension}"));
+        let _ = std::fs::remove_file(&path);
+        let file = TempFile(path);
+        download(&self.client, &spec.url, spec.size, &spec.sha256, &file.0).await?;
+        let path = file.0.display().to_string();
+        let udid = command.device_udid.as_str();
+        match platform {
+            Platform::Android => {
+                let (_, out) = tool(
+                    &self.adb,
+                    &["-s", udid, "install", "-r", &path],
+                    INSTALL_TIMEOUT,
+                )
+                .await?;
+                if !out.lines().any(|l| l.trim() == "Success") {
+                    return Err(fail("install_failed", last_line(&out)));
+                }
+            }
+            Platform::Ios => {
+                let (ok, out) = tool(
+                    &self.ideviceinstaller,
+                    &["-u", udid, "install", &path],
+                    INSTALL_TIMEOUT,
+                )
+                .await?;
+                let (ok, out) = if !ok && looks_like_usage(&out) {
+                    // ideviceinstaller before 1.1.2 knows only the flag form.
+                    tool(
+                        &self.ideviceinstaller,
+                        &["-u", udid, "-i", &path],
+                        INSTALL_TIMEOUT,
+                    )
+                    .await?
+                } else {
+                    (ok, out)
+                };
+                if !ok || out.contains("ERROR") {
+                    return Err(fail("install_failed", last_line(&out)));
+                }
+            }
+        }
+        Ok(object(json!({ "package_id": spec.package_id })))
+    }
+
+    async fn uninstall(
+        &self,
+        command: &Command,
+        platform: Platform,
+    ) -> Result<Map<String, Value>, Failure> {
+        let package = self.package_id(command, platform)?;
+        if is_kept(&package, &self.keep) {
+            return Err(fail(
+                "protected_app",
+                format!("{package} belongs to the farm"),
+            ));
+        }
+        let udid = command.device_udid.as_str();
+        let removed = match platform {
+            Platform::Android => {
+                if !self.android_installed(udid, &package).await? {
+                    false
+                } else {
+                    let (_, out) = tool(
+                        &self.adb,
+                        &["-s", udid, "uninstall", &package],
+                        UNINSTALL_TIMEOUT,
+                    )
+                    .await?;
+                    if !out.lines().any(|l| l.trim() == "Success") {
+                        return Err(fail("uninstall_failed", last_line(&out)));
+                    }
+                    true
+                }
+            }
+            Platform::Ios => {
+                let (ok, out) = tool(
+                    &self.ideviceinstaller,
+                    &["-u", udid, "uninstall", &package],
+                    UNINSTALL_TIMEOUT,
+                )
+                .await?;
+                let (ok, out) = if !ok && looks_like_usage(&out) {
+                    tool(
+                        &self.ideviceinstaller,
+                        &["-u", udid, "-U", &package],
+                        UNINSTALL_TIMEOUT,
+                    )
+                    .await?
+                } else {
+                    (ok, out)
+                };
+                if !ok || out.contains("ERROR") {
+                    return Err(fail("uninstall_failed", last_line(&out)));
+                }
+                true
+            }
+        };
+        Ok(object(
+            json!({ "package_id": package, "uninstalled": removed }),
+        ))
+    }
+
+    async fn launch(
+        &self,
+        command: &Command,
+        platform: Platform,
+    ) -> Result<Map<String, Value>, Failure> {
+        let package = self.package_id(command, platform)?;
+        let udid = command.device_udid.as_str();
+        match platform {
+            Platform::Android => {
+                if !self.android_installed(udid, &package).await? {
+                    return Err(fail("not_installed", format!("{package} is not installed")));
+                }
+                let (_, out) = tool(
+                    &self.adb,
+                    &[
+                        "-s",
+                        udid,
+                        "shell",
+                        "monkey",
+                        "-p",
+                        &package,
+                        "-c",
+                        "android.intent.category.LAUNCHER",
+                        "1",
+                    ],
+                    STEP_TIMEOUT,
+                )
+                .await?;
+                if !out.contains("Events injected: 1") {
+                    return Err(fail(
+                        "not_launchable",
+                        format!("{package} has no launcher activity"),
+                    ));
+                }
+                Ok(object(json!({ "package_id": package })))
+            }
+            // idevicedebug needs a developer disk image and does not work from iOS 17 on, and
+            // devicectl drops the capture device (ADR-0006); the iOS agent will do it instead.
+            Platform::Ios => Err(fail(
+                "unsupported",
+                "launching iOS apps is not supported by this Node yet",
+            )),
+        }
+    }
+
+    async fn terminate(
+        &self,
+        command: &Command,
+        platform: Platform,
+    ) -> Result<Map<String, Value>, Failure> {
+        let package = self.package_id(command, platform)?;
+        let udid = command.device_udid.as_str();
+        match platform {
+            Platform::Android => {
+                let (ok, out) = tool(
+                    &self.adb,
+                    &["-s", udid, "shell", "am", "force-stop", &package],
+                    STEP_TIMEOUT,
+                )
+                .await?;
+                if !ok {
+                    return Err(fail("terminate_failed", last_line(&out)));
+                }
+                Ok(object(json!({ "package_id": package })))
+            }
+            Platform::Ios => Err(fail(
+                "unsupported",
+                "terminating iOS apps is not supported by this Node yet",
+            )),
+        }
+    }
+
+    async fn android_installed(&self, udid: &str, package: &str) -> Result<bool, Failure> {
+        let (_, out) = tool(
+            &self.adb,
+            &["-s", udid, "shell", "pm", "path", package],
+            STEP_TIMEOUT,
+        )
+        .await?;
+        Ok(out.lines().any(|l| l.starts_with("package:")))
+    }
+}
+
+fn looks_like_usage(out: &str) -> bool {
+    out.contains("Usage") || out.contains("unrecognized") || out.contains("ERROR: Unknown")
+}
+
+fn last_line(out: &str) -> String {
+    let line = out
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no output");
+    line.chars().take(300).collect()
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn accepts_only_package_and_bundle_ids() {
+        assert!(valid_package_id(Platform::Android, "com.example.shop"));
+        assert!(valid_package_id(Platform::Android, "com.example.shop_2"));
+        assert!(!valid_package_id(Platform::Android, "shop"));
+        assert!(!valid_package_id(Platform::Android, "com.example;reboot"));
+        assert!(!valid_package_id(Platform::Android, "com.1example.shop"));
+        assert!(!valid_package_id(Platform::Android, "com..shop"));
+        assert!(!valid_package_id(Platform::Android, "com.ex ample"));
+        assert!(valid_package_id(Platform::Ios, "com.example.Shop-Beta"));
+        assert!(!valid_package_id(Platform::Ios, "-rf"));
+        assert!(!valid_package_id(Platform::Ios, "com.example/../x"));
+        assert!(!valid_package_id(Platform::Ios, "com.example.$(id)"));
+        assert!(!valid_package_id(Platform::Ios, ""));
+    }
+
+    /// Serves `body` once over plain HTTP; returns the URL.
+    async fn serve_once(body: Vec<u8>, status: u16) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            }
+        });
+        format!("http://127.0.0.1:{port}/orgs/o/artifacts/a?X-Amz-Signature=secret-signature")
+    }
+
+    /// A fake adb that logs its calls and answers like a phone.
+    #[cfg(unix)]
+    fn fake_adb(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join("calls.log");
+        let script = format!(
+            r#"#!/bin/sh
+echo "$@" >> "{log}"
+case "$*" in
+  *" install -r "*) [ -f "${{5}}" ] && echo Success || echo "Failure [no file]" ;;
+  *"pm path com.example.shop"*) echo package:/data/app/base.apk ;;
+  *"pm path"*) ;;
+  *"uninstall com.example.shop"*) echo Success ;;
+  *"monkey -p com.example.shop"*) echo "Events injected: 1" ;;
+  *"force-stop"*) ;;
+esac
+"#,
+            log = log.display()
+        );
+        let path = dir.join("adb");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn sha(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    fn command(kind: CommandType, token: u64, params: Value) -> Command {
+        Command {
+            command_id: format!("{}:1", kind.wire_name()),
+            command_type: kind,
+            device_udid: "SER".into(),
+            fencing_token: token.to_string(),
+            deadline: "2999-01-01T00:00:00Z".into(),
+            params: object(params),
+        }
+    }
+
+    /// A book where SER is under the lease with token 7.
+    fn granted() -> Arc<Mutex<LeaseBook>> {
+        let mut book = LeaseBook::default();
+        book.apply(&command(
+            CommandType::LeaseGrant,
+            7,
+            json!({"lease_id": "l7"}),
+        ));
+        Arc::new(Mutex::new(book))
+    }
+
+    struct Setup {
+        _dir: tempfile::TempDir,
+        apps: Apps,
+        calls: PathBuf,
+        downloads: PathBuf,
+    }
+
+    #[cfg(unix)]
+    fn setup(book: Arc<Mutex<LeaseBook>>, locks: Arc<DeviceLocks>) -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        let adb = fake_adb(dir.path());
+        let downloads = dir.path().join("apps");
+        let apps = Apps::new(
+            adb.display().to_string(),
+            "/nonexistent/ideviceinstaller".into(),
+            Vec::new(),
+            downloads.clone(),
+            book,
+            locks,
+        )
+        .unwrap();
+        Setup {
+            calls: dir.path().join("calls.log"),
+            _dir: dir,
+            apps,
+            downloads,
+        }
+    }
+
+    fn install_params(url: &str, body: &[u8], sha256: &str) -> Value {
+        json!({
+            "app_id": "app-1",
+            "platform": "android",
+            "package_id": "com.example.shop",
+            "size_bytes": body.len(),
+            "sha256": sha256,
+            "download": { "url": url, "expires_at": "2999-01-01T00:00:00Z" },
+        })
+    }
+
+    fn leftovers(dir: &Path) -> usize {
+        std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn installs_a_verified_download_and_deletes_it() {
+        let s = setup(granted(), Arc::default());
+        let body = b"PK\x03\x04 pretend apk".to_vec();
+        let url = serve_once(body.clone(), 200).await;
+        let install = command(
+            CommandType::AppInstall,
+            7,
+            install_params(&url, &body, &sha(&body)),
+        );
+        let result = s.apps.run(&install, Some(Platform::Android)).await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        assert_eq!(result.result.unwrap()["package_id"], "com.example.shop");
+        let calls = std::fs::read_to_string(&s.calls).unwrap();
+        assert!(calls.contains("-s SER install -r "), "{calls}");
+        assert_eq!(leftovers(&s.downloads), 0, "the download is deleted");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_a_download_whose_checksum_differs_without_installing() {
+        let s = setup(granted(), Arc::default());
+        let body = b"tampered".to_vec();
+        let url = serve_once(body.clone(), 200).await;
+        let install = command(
+            CommandType::AppInstall,
+            7,
+            install_params(&url, &body, &sha(b"original")),
+        );
+        let result = s.apps.run(&install, Some(Platform::Android)).await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "checksum_mismatch");
+        assert!(!std::fs::read_to_string(&s.calls)
+            .unwrap_or_default()
+            .contains("install"));
+        assert_eq!(leftovers(&s.downloads), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn never_puts_the_signed_url_in_an_error() {
+        let s = setup(granted(), Arc::default());
+        let url = serve_once(b"denied".to_vec(), 403).await;
+        let install = command(
+            CommandType::AppInstall,
+            7,
+            install_params(&url, b"x", &sha(b"x")),
+        );
+        let error = s
+            .apps
+            .run(&install, Some(Platform::Android))
+            .await
+            .error
+            .unwrap();
+        assert_eq!(error.code, "download_failed");
+        assert!(
+            !error.message.contains("secret-signature"),
+            "{}",
+            error.message
+        );
+        // And a connection error, where reqwest would name the URL.
+        let gone = "http://127.0.0.1:9/x?X-Amz-Signature=secret-signature";
+        let install = command(
+            CommandType::AppInstall,
+            7,
+            install_params(gone, b"x", &sha(b"x")),
+        );
+        let error = s
+            .apps
+            .run(&install, Some(Platform::Android))
+            .await
+            .error
+            .unwrap();
+        assert!(
+            !error.message.contains("secret-signature"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_a_command_once_the_lease_has_ended() {
+        let book = granted();
+        let s = setup(book.clone(), Arc::default());
+        // Cleanup after the lease clears it; an app command that was waiting must not run.
+        book.lock()
+            .unwrap()
+            .apply(&command(CommandType::DeviceCleanup, 7, json!({})));
+        let launch = command(
+            CommandType::AppLaunch,
+            7,
+            json!({"package_id": "com.example.shop"}),
+        );
+        let error = s
+            .apps
+            .run(&launch, Some(Platform::Android))
+            .await
+            .error
+            .unwrap();
+        assert_eq!(error.code, "lease_not_current");
+        assert!(!s.calls.exists(), "adb was not called");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn waits_for_the_device_lock_held_by_cleanup_and_then_sees_the_lease_gone() {
+        let book = granted();
+        let locks: Arc<DeviceLocks> = Arc::default();
+        let s = setup(book.clone(), locks.clone());
+        let cleanup = locks.lock("SER").await;
+        let launch = command(
+            CommandType::AppLaunch,
+            7,
+            json!({"package_id": "com.example.shop"}),
+        );
+        let pending = s.apps.run(&launch, Some(Platform::Android));
+        tokio::pin!(pending);
+        // Still waiting while cleanup holds the device.
+        assert!(timeout(Duration::from_millis(100), &mut pending)
+            .await
+            .is_err());
+        book.lock()
+            .unwrap()
+            .apply(&command(CommandType::DeviceCleanup, 8, json!({})));
+        drop(cleanup);
+        let error = pending.await.error.unwrap();
+        assert_eq!(error.code, "lease_not_current");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn uninstalls_launches_and_terminates_on_android() {
+        let s = setup(granted(), Arc::default());
+        let p = json!({"package_id": "com.example.shop"});
+        for kind in [
+            CommandType::AppLaunch,
+            CommandType::AppTerminate,
+            CommandType::AppUninstall,
+        ] {
+            let result = s
+                .apps
+                .run(&command(kind, 7, p.clone()), Some(Platform::Android))
+                .await;
+            assert_eq!(
+                result.status,
+                xenon_proto::CommandStatus::Ok,
+                "{kind:?}: {result:?}"
+            );
+        }
+        let calls = std::fs::read_to_string(&s.calls).unwrap();
+        assert!(calls
+            .contains("shell monkey -p com.example.shop -c android.intent.category.LAUNCHER 1"));
+        assert!(calls.contains("shell am force-stop com.example.shop"));
+        assert!(calls.contains("-s SER uninstall com.example.shop"));
+        // Uninstalling an app that is not there is not an error, and says so.
+        let other = json!({"package_id": "com.example.gone"});
+        let result = s
+            .apps
+            .run(
+                &command(CommandType::AppUninstall, 7, other.clone()),
+                Some(Platform::Android),
+            )
+            .await;
+        assert_eq!(result.result.unwrap()["uninstalled"], false);
+        let error = s
+            .apps
+            .run(
+                &command(CommandType::AppLaunch, 7, other),
+                Some(Platform::Android),
+            )
+            .await
+            .error
+            .unwrap();
+        assert_eq!(error.code, "not_installed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_bad_ids_protected_apps_wrong_platforms_and_ios_launch() {
+        let s = setup(granted(), Arc::default());
+        let run = |kind, params: Value, platform| {
+            let c = command(kind, 7, params);
+            let apps = &s.apps;
+            async move { apps.run(&c, Some(platform)).await.error.unwrap().code }
+        };
+        let evil = json!({"package_id": "com.example.shop; reboot"});
+        assert_eq!(
+            run(CommandType::AppLaunch, evil, Platform::Android).await,
+            "invalid_params"
+        );
+        let helper = json!({"package_id": "io.appium.settings"});
+        assert_eq!(
+            run(CommandType::AppUninstall, helper, Platform::Android).await,
+            "protected_app"
+        );
+        let ios = json!({"package_id": "com.example.Shop"});
+        assert_eq!(
+            run(CommandType::AppLaunch, ios.clone(), Platform::Ios).await,
+            "unsupported"
+        );
+        assert_eq!(
+            run(CommandType::AppTerminate, ios, Platform::Ios).await,
+            "unsupported"
+        );
+        let android_app = install_params("http://127.0.0.1:9/x", b"x", &sha(b"x"));
+        assert_eq!(
+            run(CommandType::AppInstall, android_app, Platform::Ios).await,
+            "platform_mismatch"
+        );
+        assert!(!s.calls.exists(), "no tool ran");
+    }
+}

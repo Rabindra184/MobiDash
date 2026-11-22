@@ -63,13 +63,10 @@ impl LeaseBook {
         }
         let needs_device = matches!(
             command.command_type,
-            CommandType::LeaseGrant
-                | CommandType::StreamOpen
-                | CommandType::AutomationStart
-                | CommandType::DeviceCleanup
-        );
-        // Appium may only be started for the lease the device is currently under.
-        if command.command_type == CommandType::AutomationStart
+            CommandType::LeaseGrant | CommandType::StreamOpen | CommandType::DeviceCleanup
+        ) || command.command_type.needs_current_lease();
+        // Appium and app commands act only for the lease the device is currently under.
+        if command.command_type.needs_current_lease()
             && !self.allows_input(&command.device_udid, token)
         {
             return Verdict::Refuse("lease_not_current");
@@ -129,7 +126,11 @@ impl LeaseBook {
             CommandType::StreamOpen
             | CommandType::StreamClose
             | CommandType::AutomationStart
-            | CommandType::AutomationStop => {}
+            | CommandType::AutomationStop
+            | CommandType::AppInstall
+            | CommandType::AppUninstall
+            | CommandType::AppLaunch
+            | CommandType::AppTerminate => {}
         }
         changed
     }
@@ -286,6 +287,43 @@ mod tests {
         book.apply(&command("g2", CommandType::LeaseGrant, 6, LATER));
         assert_eq!(
             book.check(&start(5), Utc::now(), true),
+            Verdict::Refuse("lease_not_current")
+        );
+    }
+
+    #[test]
+    fn app_commands_run_only_under_the_current_lease_and_never_move_the_token() {
+        let mut book = LeaseBook::default();
+        book.apply(&command("g1", CommandType::LeaseGrant, 5, LATER));
+        for kind in [
+            CommandType::AppInstall,
+            CommandType::AppUninstall,
+            CommandType::AppLaunch,
+            CommandType::AppTerminate,
+        ] {
+            let app = |id: &str, token| command(id, kind, token, LATER);
+            assert_eq!(book.check(&app("x5", 5), Utc::now(), true), Verdict::Run);
+            assert!(
+                !book.apply(&app("x5", 5)),
+                "{kind:?} does not move the token"
+            );
+            // A newer token than the lease's is no lease at all.
+            assert_eq!(
+                book.check(&app("x9", 9), Utc::now(), true),
+                Verdict::Refuse("lease_not_current")
+            );
+            assert_eq!(
+                book.check(&app("x5", 5), Utc::now(), false),
+                Verdict::Refuse("unknown_device")
+            );
+        }
+        book.apply(&command("c1", CommandType::DeviceCleanup, 5, LATER));
+        assert_eq!(
+            book.check(
+                &command("i1", CommandType::AppInstall, 5, LATER),
+                Utc::now(),
+                true
+            ),
             Verdict::Refuse("lease_not_current")
         );
     }
