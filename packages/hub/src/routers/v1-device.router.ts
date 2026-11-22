@@ -27,6 +27,25 @@ export function makeV1DeviceRouter(
         select: { id: true, name: true },
       });
       const nodeNames = new Map(nodes.map((n: any) => [n.id, n.name]));
+      // Who holds each device: read from its active leases (only LeaseService changes them).
+      const leases = await db.deviceLease.findMany({
+        where: {
+          organizationId,
+          state: 'ACTIVE',
+          expiresAt: { gt: new Date() },
+          kind: { in: ['OWNERSHIP', 'RESERVATION'] },
+          deviceId: { in: devices.map((d: any) => d.id) },
+        },
+        select: { deviceId: true, kind: true, ownerType: true, ownerId: true, expiresAt: true },
+      });
+      const sessionOf = new Map<string, string>();
+      const reservationOf = new Map<string, { by: string; until: Date }>();
+      for (const l of leases) {
+        if (l.kind === 'OWNERSHIP' && l.ownerType === 'session')
+          sessionOf.set(l.deviceId, l.ownerId);
+        if (l.kind === 'RESERVATION')
+          reservationOf.set(l.deviceId, { by: l.ownerId, until: l.expiresAt });
+      }
       // By device id: the same udid may be another organisation's device on another host.
       const streaming = new Map((relay?.openStreams() ?? []).map((s) => [s.deviceId, s.viewers]));
       res.json(
@@ -42,6 +61,12 @@ export function makeV1DeviceRouter(
           nodeName: nodeNames.get(d.nodeId) ?? null,
           nodeOnline: gateway.isConnected(d.nodeId),
           viewers: streaming.get(d.id) ?? 0,
+          tags: parseTags(d.tags),
+          batteryLevel: d.batteryLevel ?? null,
+          thermalStatus: d.thermalStatus ?? null,
+          sessionId: sessionOf.get(d.id) ?? null,
+          reservedBy: reservationOf.get(d.id)?.by ?? null,
+          reservedUntil: reservationOf.get(d.id)?.until.toISOString() ?? null,
         })),
       );
     } catch (err: any) {
@@ -50,4 +75,19 @@ export function makeV1DeviceRouter(
   });
 
   return router;
+}
+
+/** Tags are stored as a JSON array (the tags route) or, from older writers, comma-separated. */
+function parseTags(raw: unknown): string[] {
+  if (typeof raw !== 'string' || raw.trim() === '') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.filter((t): t is string => typeof t === 'string');
+  } catch {
+    // not JSON: fall through to the comma-separated form
+  }
+  return raw
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
 }

@@ -52,6 +52,7 @@ import {
 } from '../api';
 import { signOut, useMe } from '../LoginGate';
 import type { DashboardBuild, DashboardDevice, Webhook } from '../types';
+import { deviceState } from './RemoteControl';
 import { FilterPill, PageTitle, stickyTh } from './Sessions';
 import type { FilterPillOption } from './Sessions';
 import { Page, sectionStyle } from './Account';
@@ -573,7 +574,13 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
         >
           {d.name}
         </span>
-        <StatusBadge status={d.status} size="sm" />
+        {d.state ? (
+          <Status tone={deviceState(d.state).tone} size="sm">
+            {deviceState(d.state).label}
+          </Status>
+        ) : (
+          <StatusBadge status={d.status} size="sm" />
+        )}
       </div>
       <div style={{ ...caption, display: 'flex', alignItems: 'center', gap: 6 }}>
         <Platform os={d.platform} size={12} />
@@ -618,15 +625,30 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
       {d.current_session && (
         <div style={{ ...caption, display: 'flex', gap: 6, alignItems: 'center' }}>
           <span>Session</span>
-          <span className="mono" style={{ color: 'var(--text-secondary)' }}>
-            sess_{d.current_session.slice(5, 15)}
+          <span
+            className="mono"
+            title={d.current_session}
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {d.current_session.slice(0, 8)}
           </span>
-          <IconExternal size={12} style={{ marginLeft: 'auto' }} />
         </div>
       )}
       {d.reserved_by && (
         <div style={caption}>
           Reserved by <span style={{ color: 'var(--text-secondary)' }}>{d.reserved_by}</span>
+          {d.reserved_until && (
+            <>
+              {' '}
+              until{' '}
+              <span className="tabnum" style={{ color: 'var(--text-secondary)' }}>
+                {new Date(d.reserved_until).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            </>
+          )}
         </div>
       )}
       {(d.tags ?? []).length > 0 && (

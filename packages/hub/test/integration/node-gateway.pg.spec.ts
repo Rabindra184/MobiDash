@@ -220,6 +220,10 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
 
     /** GET /xenon/api/v1/devices as a caller in `orgId`. */
     async function listedFor(orgId: string): Promise<string[]> {
+      return (await listBodyFor(orgId)).map((d: any) => d.udid).sort();
+    }
+
+    async function listBodyFor(orgId: string): Promise<any[]> {
       const app = express();
       app.use((req, _res, next) => {
         req.principal = {
@@ -233,9 +237,52 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
         next();
       });
       app.use('/devices', makeV1DeviceRouter(db, gateway));
-      const res = await request(await listenLocal(app)).get('/devices').expect(200);
-      return res.body.map((d: any) => d.udid).sort();
+      const res = await request(await listenLocal(app))
+        .get('/devices')
+        .expect(200);
+      return res.body;
     }
+
+    it('lists tags, battery, the session holding a device and its reservation', async () => {
+      await enrolled('mac-1', ['pixel-1', 'pixel-2', 'pixel-3']);
+      await db.device.updateMany({
+        where: { udid: 'pixel-1' },
+        data: {
+          tags: JSON.stringify(['smoke', 'payments']),
+          batteryLevel: 81,
+          thermalStatus: 'fair',
+        },
+      });
+      // Older writers stored tags comma-separated.
+      await db.device.updateMany({ where: { udid: 'pixel-3' }, data: { tags: 'nightly, beta' } });
+      const reservation = await leases.reserve({
+        organizationId: ORG,
+        udid: 'pixel-1',
+        reservedBy: 'alice',
+        ttlMs: 60_000,
+      });
+      await leases.acquire({
+        organizationId: ORG,
+        owner: { type: 'session', id: 's-1' },
+        ttlMs: 60_000,
+        udid: 'pixel-2',
+      });
+
+      const byUdid = new Map((await listBodyFor(ORG)).map((d: any) => [d.udid, d]));
+      expect(byUdid.get('pixel-1')).to.include({
+        batteryLevel: 81,
+        thermalStatus: 'fair',
+        reservedBy: 'alice',
+        sessionId: null,
+      });
+      expect(byUdid.get('pixel-1').tags).to.deep.equal(['smoke', 'payments']);
+      expect(byUdid.get('pixel-1').reservedUntil).to.equal(
+        new Date((reservation as any).lease.expiresAt).toISOString(),
+      );
+      expect(byUdid.get('pixel-2')).to.include({ sessionId: 's-1', reservedBy: null });
+      expect(byUdid.get('pixel-3').tags).to.deep.equal(['nightly', 'beta']);
+      expect(byUdid.get('pixel-3')).to.include({ batteryLevel: null, sessionId: null });
+    });
 
     it('moves an unplugged device with its Node too', async () => {
       const node = await enrolled('mac-1', ['pixel-1', 'pixel-2']);

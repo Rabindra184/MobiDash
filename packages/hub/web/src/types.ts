@@ -38,6 +38,10 @@ export interface DashboardDevice {
   tags: string[];
   current_session: string | null;
   reserved_by: string | null;
+  /** When the reservation ends (ISO), if reserved. */
+  reserved_until?: string | null;
+  /** Lifecycle state from the v1 path (AVAILABLE, LEASED, MAINTENANCE, …); `status` buckets it. */
+  state?: string | null;
 }
 
 export interface Session {

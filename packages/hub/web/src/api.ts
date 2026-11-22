@@ -358,49 +358,64 @@ function adaptNode(raw: RawNode): DashboardNode {
   };
 }
 
-interface RawDevice {
+/** One device from GET /v1/devices (the v1 path; legacy Socket.io nodes are not listed). */
+interface RawV1Device {
+  id: string;
   udid: string;
-  nodeId?: string | null;
   name?: string | null;
   platform?: string | null;
-  version?: string | null;
-  status?: string | null;
-  nodeHost?: string | null;
-  host?: string | null;
+  osVersion?: string | null;
+  state: string;
+  nodeId?: string | null;
+  nodeName?: string | null;
+  nodeOnline?: boolean;
+  tags?: string[] | null;
   batteryLevel?: number | null;
   thermalStatus?: string | null;
-  tags?: string | string[] | null;
   sessionId?: string | null;
   reservedBy?: string | null;
+  reservedUntil?: string | null;
 }
 
-function adaptDevice(raw: RawDevice): DashboardDevice {
+/** Buckets a lifecycle state into the five statuses the filters and counts use. */
+function statusOfState(state: string, nodeOnline: boolean): DashboardDevice['status'] {
+  if (!nodeOnline) return 'offline';
+  switch (state) {
+    case 'AVAILABLE':
+      return 'free';
+    case 'LEASED':
+    case 'EXECUTING':
+    case 'CLEANUP':
+      return 'busy';
+    case 'RESERVED':
+      return 'reserved';
+    case 'MAINTENANCE':
+    case 'QUARANTINED':
+      return 'blocked';
+    default:
+      return 'offline';
+  }
+}
+
+function adaptV1Device(raw: RawV1Device): DashboardDevice {
   const platform = String(raw.platform ?? '').toLowerCase();
-  const statusStr = String(raw.status ?? 'free').toLowerCase();
-  const status = statusStr as DashboardDevice['status'];
-  const tags: string[] =
-    typeof raw.tags === 'string'
-      ? raw.tags
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean)
-      : Array.isArray(raw.tags)
-        ? raw.tags
-        : [];
+  const nodeOnline = raw.nodeOnline !== false;
   return {
-    id: `${raw.udid}_${raw.nodeId ?? ''}`,
+    id: raw.id,
     udid: raw.udid,
-    name: raw.name ?? raw.udid,
+    name: raw.name || raw.udid,
     platform: (platform === 'ios' ? 'ios' : 'android') as Platform,
-    version: raw.version ?? '',
-    status,
+    version: raw.osVersion && raw.osVersion !== 'unknown' ? raw.osVersion : '',
+    status: statusOfState(raw.state, nodeOnline),
+    state: nodeOnline ? raw.state : 'DISCONNECTED',
     node_id: raw.nodeId ?? null,
-    node_host: raw.nodeHost ?? raw.host ?? null,
+    node_host: raw.nodeName ?? null,
     battery: raw.batteryLevel ?? null,
     thermal: raw.thermalStatus ?? null,
-    tags,
+    tags: raw.tags ?? [],
     current_session: raw.sessionId ?? null,
     reserved_by: raw.reservedBy ?? null,
+    reserved_until: raw.reservedUntil ?? null,
   };
 }
 
@@ -591,7 +606,7 @@ function adaptApp(raw: RawAppRecord): AppRecord {
 export const fetchNodes = (): Promise<DashboardNode[]> =>
   apiFetch<RawNode[]>('/nodes').then((r) => r.map(adaptNode));
 export const fetchDevices = (): Promise<DashboardDevice[]> =>
-  apiFetch<RawDevice[]>('/devices').then((r) => r.map(adaptDevice));
+  apiFetch<RawV1Device[]>('/v1/devices').then((r) => r.map(adaptV1Device));
 export const fetchSessions = (): Promise<Session[]> =>
   apiFetch<RawSession[]>('/dashboard/session').then((r) => r.map(adaptSession));
 export const fetchBuilds = (): Promise<DashboardBuild[]> =>
