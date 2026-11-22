@@ -7,7 +7,14 @@ import {
   IconReserve,
   IconPlus,
   LoadError,
+  EmptyState,
+  Field,
+  FieldError,
+  Skeleton,
+  Status,
+  controlStyle,
 } from '../primitives';
+import { Page, sectionStyle } from './Account';
 import { useMe } from '../LoginGate';
 import { fetchReservations, reserveDevice, releaseReservation, useResource } from '../api';
 import type { Reservation } from '../types';
@@ -44,16 +51,18 @@ export const ReservationsScreen = () => {
   };
 
   return (
-    <div style={{ flex: 1, overflow: 'auto', padding: 16 }}>
+    <Page title="Reservations">
       <Panel
-        title="Reservations"
+        title="Active reservations"
         subtitle={loading ? 'Loading…' : `${reservations.length} active`}
+        style={sectionStyle}
+        noPad
         right={
           canReserve ? (
             <Btn
               variant="primary"
               size="sm"
-              icon={<IconPlus size={12} />}
+              icon={<IconPlus size={16} />}
               onClick={() => setDialogOpen(true)}
             >
               Reserve device
@@ -63,23 +72,31 @@ export const ReservationsScreen = () => {
       >
         {error && <LoadError error={error} />}
         {actionErr && (
-          <div style={{ padding: '6px 16px', color: 'var(--fail)', fontSize: 12 }}>{actionErr}</div>
+          <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--line)' }}>
+            <FieldError>{actionErr}</FieldError>
+          </div>
+        )}
+        {loading && reservations.length === 0 && (
+          <div
+            aria-busy="true"
+            aria-label="Loading reservations"
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
+          >
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} height={20} />
+            ))}
+          </div>
         )}
         {!loading && reservations.length === 0 && (
-          <div
-            style={{
-              padding: 24,
-              color: 'var(--fg-3)',
-              fontSize: 12,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 10,
-            }}
-          >
-            <IconReserve size={24} />
-            <div>No active reservations.</div>
-          </div>
+          <EmptyState
+            icon={IconReserve}
+            title="No active reservations"
+            note={
+              canReserve
+                ? 'Reserve a device to keep it for your own sessions.'
+                : 'Reserved devices appear here.'
+            }
+          />
         )}
         {reservations.length > 0 && (
           <ReservationTable
@@ -98,7 +115,7 @@ export const ReservationsScreen = () => {
           }}
         />
       )}
-    </div>
+    </Page>
   );
 };
 
@@ -111,49 +128,43 @@ function ReservationTable({
   onRelease: ((udid: string) => void) | null;
   busyUdid: string | null;
 }) {
-  const cell: React.CSSProperties = {
-    padding: '8px 12px',
-    borderBottom: '1px solid var(--line-1)',
-    fontSize: 12,
-    color: 'var(--fg-1)',
-  };
-  const header: React.CSSProperties = {
-    ...cell,
-    color: 'var(--fg-3)',
-    fontWeight: 500,
-    background: 'var(--bg-1)',
-    position: 'sticky',
-    top: 0,
-  };
   return (
-    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+    <table className="ds-table">
       <thead>
         <tr>
-          <th style={{ ...header, textAlign: 'left' }}>Device</th>
-          <th style={{ ...header, textAlign: 'left' }}>Reserved by</th>
-          <th style={{ ...header, textAlign: 'left' }}>Remaining</th>
-          <th style={{ ...header, textAlign: 'left' }}>Reason</th>
-          <th style={{ ...header, textAlign: 'right', width: 120 }}></th>
+          <th scope="col">Device</th>
+          <th scope="col">Reserved by</th>
+          <th scope="col">Remaining</th>
+          <th scope="col">Reason</th>
+          <th scope="col" style={{ width: 120 }}>
+            <span className="sr-only">Actions</span>
+          </th>
         </tr>
       </thead>
       <tbody>
         {rows.map((r) => (
           <tr key={r.udid}>
-            <td style={cell}>
+            <td>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {r.platform && <PlatformBadge os={r.platform} />}
-                <span style={{ color: 'var(--fg-0)', fontFamily: 'var(--font-mono)' }}>
+                {r.platform && <PlatformBadge os={r.platform} size={14} />}
+                <span className="primary" style={{ color: 'var(--text-primary)' }}>
                   {r.name}
                 </span>
-                {r.version && <Tag tone="muted">{r.version}</Tag>}
+                {r.version && <Tag>{r.version}</Tag>}
               </div>
             </td>
-            <td style={cell}>{r.reservedBy}</td>
-            <td style={{ ...cell, color: r.remainingMs < 300000 ? 'var(--warn)' : 'var(--fg-1)' }}>
-              {formatRemaining(r.remainingMs)}
+            <td>{r.reservedBy}</td>
+            <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
+              {r.remainingMs < 300000 ? (
+                <Status tone="warn" size="sm">
+                  {formatRemaining(r.remainingMs)}
+                </Status>
+              ) : (
+                formatRemaining(r.remainingMs)
+              )}
             </td>
-            <td style={{ ...cell, color: 'var(--fg-2)' }}>{r.reservationReason ?? '—'}</td>
-            <td style={{ ...cell, textAlign: 'right' }}>
+            <td>{r.reservationReason ?? '—'}</td>
+            <td className="actions">
               {onRelease && (
                 <Btn
                   variant="outline"
@@ -207,105 +218,101 @@ function ReserveDialog({ onClose, onReserved }: { onClose: () => void; onReserve
     }
   };
 
+  const input = { ...controlStyle, width: '100%' };
+
   return (
     <div
       onClick={onClose}
       style={{
         position: 'fixed',
         inset: 0,
-        background: 'rgba(0,0,0,0.5)',
+        background: 'color-mix(in srgb, var(--surface-canvas) 70%, transparent)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         zIndex: 100,
       }}
     >
-      <form
-        onSubmit={submit}
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reserve-dialog-title"
         onClick={(e) => e.stopPropagation()}
         style={{
-          background: 'var(--bg-1)',
-          border: '1px solid var(--line-1)',
-          borderRadius: 8,
-          padding: 20,
           width: 400,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 12,
+          maxWidth: 'calc(100vw - 32px)',
+          background: 'var(--surface-raised)',
+          border: '1px solid var(--line-menu)',
+          borderRadius: 12,
+          boxShadow: 'var(--shadow-menu)',
         }}
       >
-        <div style={{ fontSize: 14, color: 'var(--fg-0)', fontWeight: 600 }}>Reserve device</div>
-        <Field label="UDID">
-          <BoxInput value={udid} onChange={setUdid} placeholder="device udid" />
-        </Field>
-        <Field label="Reserved by">
-          <BoxInput value={who} onChange={setWho} placeholder="email or username" />
-        </Field>
-        <Field label="Hours">
-          <BoxInput
-            value={String(hours)}
-            onChange={(v) => setHours(Number(v) || 1)}
-            placeholder="1"
-          />
-        </Field>
-        <Field label="Reason (optional)">
-          <BoxInput value={reason} onChange={setReason} placeholder="e.g. manual bug repro" />
-        </Field>
-        {err && <div style={{ color: 'var(--fail)', fontSize: 12 }}>{err}</div>}
-        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4 }}>
-          <Btn variant="outline" size="sm" onClick={onClose}>
-            Cancel
-          </Btn>
-          <Btn variant="primary" size="sm" disabled={busy || !udid.trim() || !who.trim()}>
-            {busy ? 'Reserving…' : 'Reserve'}
-          </Btn>
-        </div>
-      </form>
+        <form
+          onSubmit={submit}
+          style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 16 }}
+        >
+          <h2
+            id="reserve-dialog-title"
+            style={{
+              margin: 0,
+              fontSize: 16,
+              lineHeight: '24px',
+              fontWeight: 600,
+              letterSpacing: '-0.32px',
+              color: 'var(--text-primary)',
+            }}
+          >
+            Reserve device
+          </h2>
+          <Field label="UDID">
+            <input
+              className="mono"
+              value={udid}
+              placeholder="device udid"
+              onChange={(e) => setUdid(e.target.value)}
+              style={input}
+            />
+          </Field>
+          <Field label="Reserved by">
+            <input
+              value={who}
+              placeholder="email or username"
+              onChange={(e) => setWho(e.target.value)}
+              style={input}
+            />
+          </Field>
+          <Field label="Hours">
+            <input
+              value={String(hours)}
+              placeholder="1"
+              onChange={(e) => setHours(Number(e.target.value) || 1)}
+              style={input}
+            />
+          </Field>
+          <Field label="Reason (optional)">
+            <input
+              value={reason}
+              placeholder="e.g. manual bug repro"
+              onChange={(e) => setReason(e.target.value)}
+              style={input}
+            />
+          </Field>
+          {err && <FieldError>{err}</FieldError>}
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 8 }}>
+            <Btn type="button" variant="outline" size="lg" onClick={onClose}>
+              Cancel
+            </Btn>
+            <Btn
+              type="submit"
+              variant="primary"
+              size="lg"
+              disabled={busy || !udid.trim() || !who.trim()}
+            >
+              {busy ? 'Reserving…' : 'Reserve'}
+            </Btn>
+          </div>
+        </form>
+      </div>
     </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 4,
-        fontSize: 11,
-        color: 'var(--fg-2)',
-      }}
-    >
-      {label}
-      {children}
-    </label>
-  );
-}
-
-function BoxInput({
-  value,
-  onChange,
-  placeholder,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-}) {
-  return (
-    <input
-      value={value}
-      placeholder={placeholder}
-      onChange={(e) => onChange(e.target.value)}
-      style={{
-        background: 'var(--bg-2-solid)',
-        border: '1px solid var(--line-1)',
-        borderRadius: 5,
-        color: 'var(--fg-0)',
-        padding: '7px 10px',
-        fontSize: 12,
-        fontFamily: 'var(--font-mono)',
-        outline: 'none',
-      }}
-    />
   );
 }

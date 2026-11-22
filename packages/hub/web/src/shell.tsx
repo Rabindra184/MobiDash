@@ -279,7 +279,7 @@ export const Topbar = ({
           className="relative w-full h-8 flex items-center pl-9 pr-14 bg-raised border border-line rounded-control text-left text-sm text-text-muted hover:border-line-strong transition-colors"
         >
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
-          <span>Jump to anywhere…</span>
+          <span className="truncate whitespace-nowrap">Jump to anywhere…</span>
           <span className="absolute right-2 top-1/2 -translate-y-1/2">
             <Kbd>⌘K</Kbd>
           </span>

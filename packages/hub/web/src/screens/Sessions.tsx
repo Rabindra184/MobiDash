@@ -1,21 +1,21 @@
 // Sessions list screen with filters, sortable columns, and search.
 
 import { useState, useMemo } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 import {
+  Status,
   StatusBadge,
-  Tag,
   Btn,
   Input,
   Platform,
   EmptyState,
   ErrorBanner,
-  LoadingBar,
+  Skeleton,
   IconSearch,
   IconChevDown,
   IconChevRight,
   IconDownload,
-  IconHeal,
   IconBolt,
 } from '../primitives';
 import { fetchSessions, useResource } from '../api';
@@ -23,11 +23,51 @@ import { FEATURED_SESSION } from '../mockdata';
 import type { Session } from '../types';
 import { formatDur, relTime } from '../format';
 
-void Tag;
+/**
+ * The page title (24/32, 600) for screens whose body is a bounded, inner-scrolling list, where
+ * Account's scrolling `Page` wrapper does not fit.
+ */
+export const PageTitle = ({ children }: { children: ReactNode }) => (
+  <h1
+    style={{
+      margin: 0,
+      flex: 'none',
+      fontSize: 24,
+      lineHeight: '32px',
+      fontWeight: 600,
+      letterSpacing: '-0.96px',
+      color: 'var(--text-primary)',
+    }}
+  >
+    {children}
+  </h1>
+);
+
+/** A sticky header cell needs its own surface, or rows scroll visibly beneath it. */
+export const stickyTh: CSSProperties = {
+  position: 'sticky',
+  top: 0,
+  zIndex: 1,
+  background: 'var(--surface-raised)',
+  // Collapsed borders scroll away with a sticky cell, so the header rule is drawn inside it.
+  borderBottom: 0,
+  boxShadow: 'inset 0 -1px 0 var(--line)',
+};
 
 interface SessionsScreenProps {
   onOpenSession: (session: Session) => void;
 }
+
+const COLUMNS: { label: string; num?: boolean }[] = [
+  { label: 'Status' },
+  { label: 'Session' },
+  { label: 'Build' },
+  { label: 'Device' },
+  { label: 'Duration', num: true },
+  { label: 'Heals', num: true },
+  { label: 'Failure' },
+  { label: 'Started' },
+];
 
 export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -65,11 +105,12 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
   );
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
-      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
+    <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
+      <PageTitle>Sessions</PageTitle>
+      <div className="flex items-center gap-2 flex-wrap flex-none">
         <Input
           placeholder="Filter sessions…"
-          icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
+          icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           style={{ width: 260 }}
@@ -109,20 +150,29 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
         />
 
         <div className="ml-auto flex gap-2 items-center">
-          <span className="text-xs text-text-muted tabnum">
+          <span className="text-sm text-text-muted tabnum">
             {filtered.length} of {sessions.length}
           </span>
-          <Btn variant="outline" size="sm" icon={<IconDownload size={11} />}>
+          <Btn variant="outline" size="sm" icon={<IconDownload size={16} />}>
             Export
           </Btn>
         </div>
       </div>
 
-      <LoadingBar active={loading} />
       {error && <ErrorBanner error={error} onRetry={refetch} />}
 
-      <div className="bg-card border border-border-subtle rounded-xl flex-1 min-h-0 overflow-auto">
-        {!loading && filtered.length === 0 ? (
+      <div className="bg-raised border border-line rounded-card flex-1 min-h-0 overflow-auto">
+        {loading && sessions.length === 0 ? (
+          <div
+            aria-busy="true"
+            aria-label="Loading sessions"
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
+          >
+            {[0, 1, 2, 3, 4].map((i) => (
+              <Skeleton key={i} height={20} />
+            ))}
+          </div>
+        ) : !loading && filtered.length === 0 ? (
           <EmptyState
             icon={IconBolt}
             title={sessions.length === 0 ? 'No sessions yet' : 'No sessions match this filter'}
@@ -148,59 +198,25 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
             }
           />
         ) : (
-          <table
-            style={{
-              width: '100%',
-              borderCollapse: 'collapse',
-              fontSize: 11.5,
-            }}
-          >
+          <table className="ds-table">
             <thead>
-              <tr
-                style={{
-                  position: 'sticky',
-                  top: 0,
-                  zIndex: 1,
-                  background: 'var(--bg-0)',
-                  borderBottom: '1px solid var(--line-2)',
-                }}
-              >
-                {[
-                  'Status',
-                  'Session',
-                  'Build',
-                  'Device',
-                  'Duration',
-                  'Heals',
-                  'Failure',
-                  'Started',
-                ].map((h, i) => (
+              <tr>
+                {COLUMNS.map((c, i) => (
                   <th
-                    key={h}
-                    style={{
-                      textAlign: 'left',
-                      padding: '8px 12px',
-                      fontSize: 10,
-                      color: 'var(--fg-3)',
-                      textTransform: 'uppercase',
-                      letterSpacing: '.08em',
-                      fontWeight: 500,
-                    }}
+                    key={c.label}
+                    scope="col"
+                    className={c.num ? 'num' : undefined}
+                    style={stickyTh}
                   >
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {h}
-                      {i === 7 && <IconChevDown size={10} />}
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {c.label}
+                      {i === 7 && <IconChevDown size={14} />}
                     </span>
                   </th>
                 ))}
-                <th style={{ width: 36 }} />
+                <th scope="col" style={{ ...stickyTh, width: 36 }}>
+                  <span className="sr-only">Open</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -219,86 +235,48 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
                         onOpenSession(s);
                       }
                     }}
-                    style={{
-                      borderBottom: '1px solid var(--line-1)',
-                      cursor: 'pointer',
-                      background: featured ? 'var(--acc-900)22' : 'transparent',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-3)')}
-                    onMouseLeave={(e) =>
-                      (e.currentTarget.style.background = featured
-                        ? 'var(--acc-900)22'
-                        : 'transparent')
-                    }
+                    className={featured ? 'bg-inset cursor-pointer' : 'cursor-pointer'}
                   >
-                    <td style={{ padding: '6px 12px' }}>
+                    <td>
                       <StatusBadge status={s.status} size="sm" />
                     </td>
-                    <td style={{ padding: '6px 12px', maxWidth: 320 }}>
-                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <span style={{ color: 'var(--fg-0)', fontFamily: 'var(--font-mono)' }}>
+                    <td style={{ maxWidth: 320 }}>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
+                        <span className="primary" style={{ color: 'var(--text-primary)' }}>
                           {s.title}
                         </span>
                         {s.healing_count > 0 && (
-                          <span
-                            title={`${s.healing_count} healing events`}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 3,
-                              fontSize: 10,
-                              padding: '1px 4px',
-                              borderRadius: 2,
-                              background: 'var(--heal-bg)',
-                              color: 'var(--heal)',
-                              border: '1px solid var(--heal)33',
-                            }}
-                          >
-                            <IconHeal size={9} /> {s.healing_count}
+                          <span title={`${s.healing_count} healing events`}>
+                            <Status tone="held" size="sm">
+                              {s.healing_count} healed
+                            </Status>
                           </span>
                         )}
                       </div>
                       <div
-                        style={{
-                          fontSize: 10,
-                          color: 'var(--fg-3)',
-                          fontFamily: 'var(--font-mono)',
-                        }}
+                        className="mono"
+                        style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}
                       >
                         sess_{s.id.slice(5, 17)}
                       </div>
                     </td>
-                    <td style={{ padding: '6px 12px', color: 'var(--fg-1)' }}>
-                      {s.build_name ?? '—'}
-                    </td>
-                    <td style={{ padding: '6px 12px' }}>
+                    <td>{s.build_name ?? '—'}</td>
+                    <td>
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                        <Platform os={s.device_platform} size={11} />
-                        <span style={{ color: 'var(--fg-0)' }}>{s.device_name}</span>
-                        <span style={{ color: 'var(--fg-3)' }}>·</span>
-                        <span style={{ color: 'var(--fg-2)' }}>{s.device_version}</span>
+                        <Platform os={s.device_platform} size={14} />
+                        <span style={{ color: 'var(--text-primary)' }}>{s.device_name}</span>
+                        <span style={{ color: 'var(--text-faint)' }}>·</span>
+                        <span>{s.device_version}</span>
                       </div>
                     </td>
-                    <td className="tabnum" style={{ padding: '6px 12px', color: 'var(--fg-1)' }}>
-                      {formatDur(s.duration_ms)}
-                    </td>
-                    <td
-                      className="tabnum"
-                      style={{
-                        padding: '6px 12px',
-                        color: s.healing_count > 0 ? 'var(--heal)' : 'var(--fg-3)',
-                      }}
-                    >
-                      {s.healing_count || '—'}
-                    </td>
-                    <td style={{ padding: '6px 12px', color: 'var(--fail)', fontSize: 10.5 }}>
-                      {s.failure_category || <span style={{ color: 'var(--fg-3)' }}>—</span>}
-                    </td>
-                    <td className="tabnum" style={{ padding: '6px 12px', color: 'var(--fg-2)' }}>
+                    <td className="num">{formatDur(s.duration_ms)}</td>
+                    <td className="num">{s.healing_count || '—'}</td>
+                    <td>{s.failure_category || '—'}</td>
+                    <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
                       {relTime(s.started_at)}
                     </td>
-                    <td style={{ padding: '6px 8px', color: 'var(--fg-3)' }}>
-                      <IconChevRight size={13} />
+                    <td style={{ color: 'var(--text-muted)', paddingLeft: 8, paddingRight: 8 }}>
+                      <IconChevRight size={16} />
                     </td>
                   </tr>
                 );
