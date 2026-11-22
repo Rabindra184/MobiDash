@@ -44,7 +44,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 | Id      | Feature                           | Pri | Status | Notes                                          |
 | ------- | --------------------------------- | --- | ------ | ---------------------------------------------- |
-| NOD-001 | Installable Node agent            | P0  | 🟡     | `scripts/install-node.sh`; reboot untested ⬜  |
+| NOD-001 | Installable Node agent            | P0  | 🟡     | `install-node.sh` (ADR-0021); real reboot ⬜   |
 | NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential         |
 | NOD-003 | mTLS authentication               | P0  | ✅     | pinned self-signed Node certificates, ADR-0016 |
 | NOD-004 | Discovery on each Node            | P0  | ✅     |                                                |

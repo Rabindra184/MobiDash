@@ -2,7 +2,8 @@
 
 `scripts/install-node.sh` installs the Rust Node agent (`crates/xenon-node`) on the Mac or Linux
 machine the phones are plugged into, as a service that starts by itself (XEN-035, catalogue
-NOD-001). Run it again to upgrade; `--uninstall` removes it.
+NOD-001). Run it again to upgrade; `--uninstall` removes it. Where files go and why the service
+runs per user on macOS but system-wide on Linux: ADR-0021.
 
 ## Before you start
 
@@ -79,6 +80,12 @@ The installer:
 3. Writes the settings to a file that is mode 0600: `/etc/xenon/xenon-node.env` (owned by root) on
    Linux, `~/.xenon/node.env` on macOS.
 4. Registers the service and starts it.
+
+To see what an install would do first, add `--dry-run`. It checks the options, then prints the
+paths, the packages it would install and every file it would write (the settings file with the
+token shown as `<redacted>`, the unit or plist, the wrapper). It downloads nothing, changes
+nothing, never prompts, and needs neither root nor sudo. `--dry-run --uninstall` lists what would
+be removed.
 
 Other settings go in with `--env KEY=VALUE`, which takes `XENON_*` or `RUST_LOG` and can be
 repeated, for example `--env XENON_APPIUM_ARGS="--use-plugins xenon-orchestrator"`. Do not use it
@@ -191,17 +198,32 @@ Linux archive needs the musl target: `rustup target add x86_64-unknown-linux-mus
 
 ## Testing the installer
 
-`scripts/test-install-node.sh <linux archive>` boots systemd in a privileged container. It checks
-install, the unit (`systemd-analyze verify`), the file modes, a restart after SIGKILL, that the
-token does not appear in the journal, upgrade, uninstall (the credential is kept), reinstall
-without a token, and purge. CI runs it on every pull request (the `node-installer` job). No Hub
-is involved: the Node points at a closed port and keeps retrying.
+Three tests, all in CI:
+
+- `scripts/test-install-node-dry-run.sh` runs anywhere, with no root and no build. It renders both
+  platforms' files through `--dry-run` (with `XENON_INSTALL_OS=linux|macos`, which only works with
+  `--dry-run`), and checks the unit and plist restart on failure, the plist holds no settings, the
+  wrapper is valid `sh`, the token is redacted, and nothing is created.
+- `scripts/test-install-node-macos.sh` (macOS) runs the real installer with `HOME` set to a
+  temporary directory, a launchd label unique to the run, `--no-start` and `--no-deps`, so it is
+  safe on a developer's Mac. It checks file modes, `plutil -lint`, that the wrapper starts the Node
+  with the settings exported and without logging the token, that a second run changes nothing,
+  upgrade, uninstall (identity kept), reinstall without a token, and purge. It cannot check launchd
+  itself starting the agent.
+- `scripts/test-install-node.sh <linux archive>` boots systemd in a privileged container. It checks
+  install, the unit (`systemd-analyze verify`), the file modes, a restart after SIGKILL, that the
+  token does not appear in the journal, upgrade, uninstall (the credential is kept), reinstall
+  without a token, and purge. CI runs it on every pull request (the `node-installer` job). No Hub
+  is involved: the Node points at a closed port and keeps retrying.
 
 Not yet verified:
 
 - that the Node comes back after a real reboot (on Linux the container test restarts systemd, which
   is the closest stand-in; on macOS it also depends on automatic login);
+- launchd loading and restarting the agent (`launchctl bootstrap`, `KeepAlive`); the macOS test
+  deliberately registers nothing;
 - a clean Mac, and the Homebrew dependency step;
+- a clean Linux virtual machine or bare-metal host (only the Ubuntu 24.04 container);
 - the tag-triggered release jobs, including the cross-linked `linux-aarch64` build;
 - downloading through `gh` under `sudo` from the private repository;
 - Android devices over USB as the `xenon` user through the udev rule;

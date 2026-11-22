@@ -184,6 +184,9 @@ jobs:
       - name: Shellcheck
         run: shellcheck -s bash scripts/*.sh native/ios-capture/build-app.sh
 
+      - name: Installer dry run (both platforms' files, no root)
+        run: scripts/test-install-node-dry-run.sh
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -214,6 +217,9 @@ jobs:
 
       - name: Build and test the Node on macOS
         run: cargo test --locked -p xenon-node
+
+      - name: Installer on macOS (sandboxed HOME, nothing registered with launchd)
+        run: scripts/test-install-node-macos.sh && scripts/test-install-node-dry-run.sh
 
       - name: Build the iOS capture helper
         run: swift build -c release --package-path native/ios-capture
