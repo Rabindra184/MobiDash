@@ -50,7 +50,7 @@ Install or upgrade:
                                 without it iOS streams are view-only
   --env KEY=VALUE               extra Node setting (XENON_* or RUST_LOG), repeatable; not for secrets
   --user NAME                   Linux: run the service as NAME instead of the "xenon" user
-  --no-deps                     do not install adb / libimobiledevice
+  --no-deps                     do not install adb / libimobiledevice / ideviceinstaller
   --no-start                    write the service but do not start it
   --upgrade                     non-interactive upgrade of an existing install
 
@@ -329,12 +329,15 @@ install_deps() {
     local missing=()
     have adb || missing+=(adb)
     have idevice_id || missing+=(idevice_id)
+    # iOS cleanup after each lease (ADR-0013); without it every iPhone is quarantined.
+    have ideviceinstaller || missing+=(ideviceinstaller)
     [ ${#missing[@]} -gt 0 ] || return 0
     if ! have brew; then
-      warn "missing ${missing[*]}; install Homebrew, then: brew install libimobiledevice && brew install --cask android-platform-tools"
+      warn "missing ${missing[*]}; install Homebrew, then: brew install libimobiledevice ideviceinstaller && brew install --cask android-platform-tools"
       return 0
     fi
     have idevice_id || { log "installing libimobiledevice"; brew install libimobiledevice >&2 || warn "brew install libimobiledevice failed"; }
+    have ideviceinstaller || { log "installing ideviceinstaller"; brew install ideviceinstaller >&2 || warn "brew install ideviceinstaller failed"; }
     have adb || { log "installing android-platform-tools"; brew install --cask android-platform-tools >&2 || warn "brew install android-platform-tools failed"; }
   else
     have adb && return 0
