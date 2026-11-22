@@ -15,6 +15,7 @@ import { AppsScreen } from './screens/Apps';
 import { RemoteControlScreen } from './screens/RemoteControl';
 import { AccountScreen } from './screens/Account';
 import { OrganizationScreen } from './screens/Organization';
+import { AuditScreen } from './screens/Audit';
 import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
@@ -33,7 +34,8 @@ type RouteKey =
   | 'webhooks'
   | 'settings'
   | 'account'
-  | 'organization';
+  | 'organization'
+  | 'audit';
 
 interface Tweaks {
   density: Density;
@@ -62,6 +64,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   settings: ['Xenon', 'Settings'],
   account: ['Xenon', 'Account'],
   organization: ['Xenon', 'Organisation'],
+  audit: ['Xenon', 'Audit log'],
 };
 
 /** Screens that read instance-wide (legacy) Hub routes: only a platform administrator sees them. */
@@ -186,6 +189,7 @@ export function App() {
           settings: <SettingsScreen />,
           account: <AccountScreen />,
           organization: <OrganizationScreen />,
+          audit: <AuditScreen />,
         } as Record<RouteKey, JSX.Element>
       )[route]
     );

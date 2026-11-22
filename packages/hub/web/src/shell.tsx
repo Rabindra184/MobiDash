@@ -26,6 +26,7 @@ import {
   LogOut,
   UserRound,
   Building2,
+  ScrollText,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, Toggle } from './primitives';
@@ -58,6 +59,7 @@ export const ROUTES: readonly Route[] = [
   { key: 'reservations', label: 'Reservations', icon: CalendarClock, group: 'fleet' },
   { key: 'apps', label: 'Apps', icon: Box, group: 'assets' },
   { key: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'assets' },
+  { key: 'audit', label: 'Audit log', icon: ScrollText, group: 'assets' },
   { key: 'settings', label: 'Settings', icon: SettingsIcon, group: 'assets' },
 ];
 
@@ -105,8 +107,16 @@ const navItem = (active: boolean) =>
     active ? 'bg-inset text-ink font-medium' : 'text-text-secondary hover:text-ink hover:bg-inset'
   }`;
 
+/** Routes that need a permission to be worth showing; the Hub refuses them anyway. */
+const ROUTE_PERMISSION: Partial<Record<string, string>> = { audit: 'audit:read' };
+
 export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: SidebarProps) => {
   const groups = ['monitor', 'fleet', 'assets'];
+  const { can } = useMe();
+  const visible = ROUTES.filter((r) => {
+    const perm = ROUTE_PERMISSION[r.key];
+    return !perm || can(perm);
+  });
   if (collapsed) {
     return (
       <aside className="w-14 flex-none bg-canvas border-r border-line flex flex-col z-20">
@@ -118,7 +128,7 @@ export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: Si
           <XenonMark size={18} />
         </button>
         <nav aria-label="Main" className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
-          {ROUTES.map((r) => {
+          {visible.map((r) => {
             const Ic = r.icon as LucideIcon;
             const active = r.key === route;
             return (
@@ -162,28 +172,30 @@ export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: Si
               {GROUP_LABEL[g]}
             </div>
             <div className="space-y-0.5">
-              {ROUTES.filter((r) => r.group === g).map((r) => {
-                const Ic = r.icon as LucideIcon;
-                const active = r.key === route;
-                const n = counts[r.key];
-                const showCount = typeof n === 'number' && n > 0;
-                return (
-                  <button
-                    key={r.key}
-                    onClick={() => setRoute(r.key)}
-                    aria-current={active ? 'page' : undefined}
-                    className={navItem(active)}
-                  >
-                    <Ic size={16} className={active ? 'text-ink' : 'text-text-muted'} />
-                    <span>{r.label}</span>
-                    {showCount && (
-                      <span className="ml-auto text-xs text-text-muted font-normal tabnum">
-                        {n}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+              {visible
+                .filter((r) => r.group === g)
+                .map((r) => {
+                  const Ic = r.icon as LucideIcon;
+                  const active = r.key === route;
+                  const n = counts[r.key];
+                  const showCount = typeof n === 'number' && n > 0;
+                  return (
+                    <button
+                      key={r.key}
+                      onClick={() => setRoute(r.key)}
+                      aria-current={active ? 'page' : undefined}
+                      className={navItem(active)}
+                    >
+                      <Ic size={16} className={active ? 'text-ink' : 'text-text-muted'} />
+                      <span>{r.label}</span>
+                      {showCount && (
+                        <span className="ml-auto text-xs text-text-muted font-normal tabnum">
+                          {n}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
             </div>
           </div>
         ))}

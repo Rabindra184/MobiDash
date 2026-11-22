@@ -361,6 +361,59 @@ export const memberResetLink = (userId: string): Promise<OneTimeLink> =>
     method: 'POST',
   });
 
+// ───────── Audit log (ADR-0014) ─────────
+export interface AuditRecord {
+  id: string;
+  orgId: string;
+  occurredAt: string;
+  actor: { type: string; id: string; keyId: string | null };
+  action: string;
+  target: { type: string; id: string } | null;
+  outcome: 'success' | 'failure';
+  reason: string | null;
+  ip: string | null;
+  detail: Record<string, string | number | boolean | null> | null;
+}
+
+export interface AuditFilter {
+  action?: string;
+  outcome?: '' | 'success' | 'failure';
+  actorId?: string;
+  /** ISO times; `to` is exclusive. */
+  from?: string;
+  to?: string;
+}
+
+const auditQuery = (f: AuditFilter, extra: Record<string, string> = {}): string => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries({ ...f, ...extra })) if (v) q.set(k, String(v));
+  const s = q.toString();
+  return s ? `?${s}` : '';
+};
+
+/** One page of the organisation's audit records, newest first. Needs `audit:read`. */
+export const fetchAuditPage = (
+  filter: AuditFilter,
+  cursor?: string | null,
+): Promise<{ events: AuditRecord[]; next: string | null }> =>
+  apiFetch(`/v1/audit${auditQuery(filter, { limit: '100', ...(cursor ? { cursor } : {}) })}`);
+
+/** Downloads the filtered records as NDJSON through the current credential (no key in a URL). */
+export async function downloadAuditExport(filter: AuditFilter): Promise<void> {
+  const res = await hubFetch(`/v1/audit/export${auditQuery(filter)}`, {
+    headers: { Accept: 'application/x-ndjson' },
+  });
+  if (!res.ok) throw await failureOf(res);
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `xenon-audit-${new Date().toISOString().slice(0, 10)}.ndjson`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
 export interface ServiceAccount {
   id: string;
   name: string;
