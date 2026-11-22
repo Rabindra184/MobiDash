@@ -12,21 +12,10 @@
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the
 //! native agents instead (src/native, ADR-0009).
 
-mod adb;
-mod automation;
-mod config;
-mod http;
-mod hub;
-mod ios;
-mod leases;
-mod native;
-mod scrcpy;
-mod state;
-mod stream;
-
 use anyhow::Result;
 use tokio::sync::watch;
 use tracing::info;
+use xenon_node::{adb, config, hub, ios, native, state};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -62,7 +51,7 @@ async fn main() -> Result<()> {
     let (inventory_tx, inventory_rx) = watch::channel(Vec::new());
     tokio::spawn(merge_inventories(android_rx, ios_rx, inventory_tx));
 
-    let agent = hub::Agent::new(config, state, inventory_rx);
+    let agent = hub::Agent::new(config, state, inventory_rx)?;
     let streams = agent.streams();
     let automation = agent.automation();
     tokio::select! {

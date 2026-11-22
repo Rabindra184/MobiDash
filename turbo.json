@@ -12,7 +12,8 @@
         "XENON_TEST_DATABASE_URL",
         "XENON_TEST_S3_ENDPOINT",
         "XENON_TEST_S3_ACCESS_KEY_ID",
-        "XENON_TEST_S3_SECRET_ACCESS_KEY"
+        "XENON_TEST_S3_SECRET_ACCESS_KEY",
+        "XENON_TEST_NODE_UPLOAD_BIN"
       ]
     },
     "test:integration": {
@@ -24,7 +25,8 @@
         "XENON_TEST_DATABASE_URL",
         "XENON_TEST_S3_ENDPOINT",
         "XENON_TEST_S3_ACCESS_KEY_ID",
-        "XENON_TEST_S3_SECRET_ACCESS_KEY"
+        "XENON_TEST_S3_SECRET_ACCESS_KEY",
+        "XENON_TEST_NODE_UPLOAD_BIN"
       ]
     },
     "lint": {

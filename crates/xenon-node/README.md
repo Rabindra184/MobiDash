@@ -43,6 +43,17 @@ set, the Node enrolls again.
   `stream.close`, when the Hub connection drops, and on Ctrl-C or SIGTERM, which also removes their
   adb port forwards.
 
+## Artifact uploads (ADR-0012)
+
+`artifacts::Uploads` (from `Agent::uploads()`) stores a file in the Hub's object storage: it sends
+`artifact.upload_request` over the control connection, PUTs the file straight to the presigned URL
+(streamed, with the exact signed headers and length), then sends `artifact.upload_complete` and
+returns the artifact id once the Hub has verified the object. At most 8 run at once; a dropped
+connection retries with the same `request_id`. TLS uses the OS trust store (rustls, no OpenSSL).
+The signed URL is never logged. Nothing calls it yet: screenshots and recordings will (XEN-113,
+XEN-053). `cargo run --example upload_artifact` uploads one file through a running Hub; the Hub's
+`artifacts.pg.spec.ts` runs it end to end.
+
 ## Appium sessions (ADR-0008)
 
 On `automation.start` the Node starts Appium (`XENON_APPIUM`, default `appium`, plus
