@@ -234,7 +234,7 @@ type Headers = Record<string, string>;
         where: { organizationId: ORG_A, action: 'app.upload', targetId: appId },
       });
       expect(event).to.include({ outcome: 'success', targetType: 'app' });
-      expect(JSON.stringify(event)).to.not.match(/X-Amz|https?:/);
+      expect(JSON.stringify(event, (_k, v) => (typeof v === "bigint" ? String(v) : v))).to.not.match(/X-Amz|https?:/);
     });
 
     it('reads an IPA too, and hides the library from another organisation', async () => {
@@ -336,7 +336,7 @@ type Headers = Record<string, string>;
         'app.terminate',
         'app.uninstall',
       ]);
-      expect(JSON.stringify(events)).to.not.include(download.url.split('?')[1]);
+      expect(JSON.stringify(events, (_k, v) => (typeof v === "bigint" ? String(v) : v))).to.not.include(download.url.split('?')[1]);
 
       // Once the session is over there is no lease to act under.
       await end(sessionId);
