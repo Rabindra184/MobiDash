@@ -106,7 +106,7 @@ export const RemoteControlScreen = () => {
                       flexDirection: 'column',
                       width: '100%',
                       gap: 2,
-                      padding: '12px 16px',
+                      padding: 'calc(var(--row-py) + 2px) 16px',
                       textAlign: 'left',
                       background: isSelected ? 'var(--surface-inset)' : undefined,
                       opacity: viewable(d) ? 1 : 0.55,

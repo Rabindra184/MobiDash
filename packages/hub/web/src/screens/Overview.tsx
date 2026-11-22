@@ -382,7 +382,7 @@ export const BuildRow = ({ build, last }: BuildRowProps) => {
   const rate = build.pass_rate;
   return (
     <div
-      className={`grid items-center gap-3 px-4 py-2.5 text-sm hover:bg-inset ${
+      className={`grid items-center gap-3 px-4 py-[var(--row-py)] text-sm hover:bg-inset ${
         last ? '' : 'border-b border-line'
       }`}
       style={{ gridTemplateColumns: '120px 1fr 90px 140px 90px auto' }}
