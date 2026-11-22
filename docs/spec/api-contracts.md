@@ -88,7 +88,7 @@ organisation id in a request body is ignored: the caller's organisation is used.
 
 ## Audit log — `/xenon/api/v1/audit` (Built)
 
-Both need `audit:read` (org admins; platform admins) and read the caller's organisation only, so
+The dashboard's Config → Audit log page reads both. Both need `audit:read` (org admins; platform admins) and read the caller's organisation only, so
 another organisation's records never appear. There is no route that changes or deletes a record
 (ADR-0014).
 
