@@ -72,6 +72,8 @@ export class CommandError extends Error {
   constructor(
     readonly code: CommandErrorCode,
     message: string,
+    /** The Node's own error code from command.result (`failed` only), e.g. `install_failed`. */
+    readonly nodeCode?: string,
   ) {
     super(message);
     this.name = 'CommandError';
@@ -367,7 +369,11 @@ export class NodeGateway extends EventEmitter {
         else {
           const error = message.payload.error;
           pending.reject(
-            new CommandError('failed', error ? `${error.code}: ${error.message}` : 'failed'),
+            new CommandError(
+              'failed',
+              error ? `${error.code}: ${error.message}` : 'failed',
+              error?.code,
+            ),
           );
         }
         break;

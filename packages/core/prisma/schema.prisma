@@ -402,6 +402,7 @@ model Organization {
   builds          Build[]
   webhookConfigs  WebhookConfig[]
   artifacts       Artifact[]
+  libraryApps     LibraryApp[]
 
   @@map("organizations")
 }
@@ -524,7 +525,7 @@ model UserToken {
 model Artifact {
   id             String       @id
   organizationId String       @map("organization_id")
-  /// screenshot, video, device_log or other.
+  /// screenshot, video, device_log or other from Nodes; app for an app library upload.
   kind           String
   /// PENDING (upload URL issued), AVAILABLE (verified in the bucket) or FAILED.
   status         String       @default("PENDING")
@@ -552,11 +553,43 @@ model Artifact {
   /// When the artifact may be deleted; set by retention policies (XEN-067), unused until then.
   expiresAt      DateTime?    @map("expires_at")
   organization   Organization @relation(fields: [organizationId], references: [id])
+  libraryApp     LibraryApp?
 
   @@unique([nodeId, nodeRequestId])
   @@index([organizationId, createdAt])
   @@index([organizationId, sessionId])
   @@map("artifacts")
+}
+
+/// One uploaded APK or IPA in an organisation's app library (XEN-111). Its bytes are the artifact
+/// (kind `app`); identity is parsed by the Hub from the stored file, never taken from the client.
+model LibraryApp {
+  id             String       @id
+  organizationId String       @map("organization_id")
+  artifactId     String       @unique @map("artifact_id")
+  /// android or ios.
+  platform       String
+  /// Android package name or iOS bundle id, checked against a strict character set.
+  packageId      String       @map("package_id")
+  /// versionName / CFBundleShortVersionString.
+  version        String?
+  /// versionCode / CFBundleVersion.
+  buildNumber    String?      @map("build_number")
+  /// Display file name.
+  name           String
+  sizeBytes      BigInt       @map("size_bytes")
+  sha256         String
+  createdByType  String       @map("created_by_type")
+  createdById    String       @map("created_by_id")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  artifact       Artifact     @relation(fields: [artifactId], references: [id])
+
+  /// The same bytes are uploaded once per organisation.
+  @@unique([organizationId, sha256])
+  @@index([organizationId, createdAt])
+  @@index([organizationId, packageId])
+  @@map("library_apps")
 }
 
 /// Append-only audit trail of security-relevant actions, one row per action (ADR-0014). No foreign

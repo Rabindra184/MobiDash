@@ -463,6 +463,25 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     log.warn('Artifact routes not mounted: ' + err.message);
   }
 
+  // ── App library on artifacts (XEN-111); device actions join once the v1 path is up ───
+  let appLibrary: import('./apps/AppLibraryService').AppLibraryService | undefined;
+  if (artifactService) {
+    try {
+      const { AppLibraryService } = await import('./apps/AppLibraryService');
+      const { makeV1AppRouter } = await import('./routers/v1-app.router');
+      const { MAX_BYTES_DEFAULT } = await import('./artifacts/config');
+      appLibrary = new AppLibraryService({
+        db: lazyDb,
+        artifacts: artifactService,
+        maxBytes: config.artifacts?.maxBytes ?? MAX_BYTES_DEFAULT,
+        audit,
+      });
+      app.use('/xenon/api/v1/apps', makeV1AppRouter(appLibrary));
+    } catch (err: any) {
+      log.warn('App library routes not mounted: ' + err.message);
+    }
+  }
+
   // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
   // Runs beside the Socket.io /nodes namespace until the Rust Node replaces the TypeScript one.
   if (config.isMultiNode) {
@@ -528,6 +547,11 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
       app.use('/xenon/api/v1/nodes', makeV1NodeRouter(db, gateway));
       app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
+      appLibrary?.attachDevices({
+        leases,
+        gateway,
+        creatorOf: (sessionId, orgId) => sessions.creatorOf(sessionId, orgId),
+      });
       closers.push(() => {
         leases.stopSweep();
         cleanup.stop();

@@ -30,6 +30,12 @@ export type AuditAction =
   | 'control.take'
   | 'control.release'
   | 'stream.share'
+  | 'app.upload'
+  | 'app.delete'
+  | 'app.install'
+  | 'app.uninstall'
+  | 'app.launch'
+  | 'app.terminate'
   | 'legacy.access'
   | 'permission.denied'
   | 'audit.export';
@@ -60,6 +66,12 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'control.take',
   'control.release',
   'stream.share',
+  'app.upload',
+  'app.delete',
+  'app.install',
+  'app.uninstall',
+  'app.launch',
+  'app.terminate',
   'legacy.access',
   'permission.denied',
   'audit.export',
