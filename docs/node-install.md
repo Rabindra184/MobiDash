@@ -15,6 +15,19 @@ NOD-001). Run it again to upgrade; `--uninstall` removes it.
 
 ## Install
 
+No release carries the Node archives until the first `v*` tag after this change runs the release
+workflow. Until then, build the Node yourself and pass it in with `--binary`:
+
+```bash
+cargo build --release -p xenon-node
+sudo bash scripts/install-node.sh --binary target/release/xenon-node --hub-url http://hub.lab:4723   # Linux
+native/ios-capture/build-app.sh   # macOS, then:
+bash scripts/install-node.sh --binary target/release/xenon-node \
+  --capture-app native/ios-capture/build/XenonCapture.app --hub-url http://hub.lab:4723
+```
+
+You can also copy a release archive across and pass `--archive`.
+
 The repository is private, so the one-liner needs GitHub access. Sign in with `gh auth login`
 first; the installer then fetches the release with `gh`. Or copy the script and archive across
 yourself and pass `--archive`.
@@ -31,8 +44,10 @@ gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/MobiDash/conten
 gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/MobiDash/contents/scripts/install-node.sh | bash -s -- --hub-url http://hub.lab:4723
 ```
 
-Both prompt for the token with input hidden. To install without a terminal, pass
-`--enrollment-token-file FILE`, or `--enrollment-token-file -` to read the token from stdin.
+Both commands prompt for the token, with input hidden. To install without a terminal, run the
+script from a file and pass `--enrollment-token-file FILE`. `--enrollment-token-file -` reads the
+token from stdin, which also only works when the script runs from a file: when the script is piped
+into `bash`, stdin is the script.
 
 The installer:
 
@@ -110,11 +125,13 @@ starts `xenon-node-service`, which loads `node.env`.
 
 ## Upgrade
 
-Running the installer again upgrades the Node. For an upgrade with no prompts:
+Running the installer again upgrades the Node. For an upgrade with no prompts, run the same
+one-liner with `--upgrade`, or use the copy of `install-node.sh` that comes in every release
+archive:
 
 ```bash
-sudo bash install-node.sh --upgrade                 # Linux; drop sudo on macOS
-sudo bash install-node.sh --upgrade --version v0.3.0
+gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/MobiDash/contents/scripts/install-node.sh | sudo bash -s -- --upgrade
+sudo bash install-node.sh --upgrade --version v0.3.0   # from a copy; drop sudo on macOS
 ```
 
 An upgrade replaces the binary and helpers and restarts the service. It keeps the settings
@@ -123,8 +140,10 @@ An upgrade replaces the binary and helpers and restarts the service. It keeps th
 ## Uninstall
 
 ```bash
-sudo bash install-node.sh --uninstall               # Linux; drop sudo on macOS
+gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/MobiDash/contents/scripts/install-node.sh | sudo bash -s -- --uninstall
 ```
+
+On macOS, drop `sudo`.
 
 This removes the service, the binary, the helpers and the settings file, which holds the token.
 It keeps the credential, so installing again later reconnects as the same Node without a token.
@@ -156,5 +175,13 @@ token does not appear in the journal, upgrade, uninstall (the credential is kept
 without a token, and purge. CI runs it on every pull request (the `node-installer` job). No Hub
 is involved: the Node points at a closed port and keeps retrying.
 
-Not yet verified: survival across a real reboot, a truly clean Mac, the tag-triggered release
-job, and enrollment against a real Hub through an installed service.
+Not yet verified:
+
+- that the Node comes back after a real reboot (on Linux the container test restarts systemd, which
+  is the closest stand-in; on macOS it also depends on automatic login);
+- a clean Mac, and the Homebrew dependency step;
+- the tag-triggered release jobs, including the cross-linked `linux-aarch64` build;
+- downloading through `gh` under `sudo` from the private repository;
+- Android devices over USB as the `xenon` user through the udev rule;
+- an iOS stream and its camera prompt from the Node when launchd starts it;
+- enrollment against a real Hub through an installed service.

@@ -16,7 +16,7 @@ name="xenon-node-install-test-$$"
 
 docker build -q -t "$image" - >/dev/null <<DOCKERFILE
 FROM $base
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd ca-certificates >/dev/null \
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd ca-certificates curl >/dev/null \
   && rm -rf /var/lib/apt/lists/*
 STOPSIGNAL SIGRTMIN+3
 CMD ["/lib/systemd/systemd"]
@@ -127,5 +127,48 @@ pass "purge deletes the credential; a fresh install then requires a token"
 
 if ctr 'bash /opt/xenon/install-node.sh --enrollment-token abc >/dev/null 2>&1'; then fail "accepted a token on the command line"; fi
 pass "refuses a token on the command line"
+
+# The default path: download from a release tree (served from file:// here) and check SHA256SUMS.
+ctr 'set -e
+  for d in /opt/rel/latest/download /opt/rel/download/v9.9.9 /opt/bad/latest/download; do mkdir -p $d; done
+  arch=$(uname -m); case $arch in x86_64) p=linux-x86_64;; *) p=linux-aarch64;; esac
+  for d in /opt/rel/latest/download /opt/rel/download/v9.9.9 /opt/bad/latest/download; do cp /opt/xenon/archive.tar.gz $d/xenon-node-$p.tar.gz; done
+  (cd /opt/rel/latest/download && sha256sum xenon-node-$p.tar.gz > SHA256SUMS && cp SHA256SUMS ../../download/v9.9.9/)
+  echo "0000000000000000000000000000000000000000000000000000000000000000  xenon-node-$p.tar.gz" > /opt/bad/latest/download/SHA256SUMS'
+if ctr 'bash /opt/xenon/install-node.sh --release-base-url file:///opt/bad --hub-url http://127.0.0.1:9 --enrollment-token-file /root/token --no-deps >/dev/null 2>&1'; then
+  fail "installed an archive whose checksum does not match"
+fi
+ctr 'test ! -e /usr/local/bin/xenon-node' || fail "checksum failure still installed the binary"
+pass "refuses an archive with a wrong checksum, before changing anything"
+out="$(ctr 'bash /opt/xenon/install-node.sh --release-base-url file:///opt/rel --version v9.9.9 --hub-url http://127.0.0.1:9 --enrollment-token-file /root/token --no-deps 2>&1')" ||
+  { printf '%s\n' "$out"; fail "install from a release by version"; }
+out="$(ctr 'bash /opt/xenon/install-node.sh --upgrade --release-base-url file:///opt/rel --no-deps 2>&1')" ||
+  { printf '%s\n' "$out"; fail "upgrade from the latest release"; }
+sleep 2
+ctr 'systemctl is-active --quiet xenon-node' || fail "not running after a downloaded install"
+pass "installs a pinned release and upgrades to the latest, checksums checked"
+
+# Init restart as a stand-in for a reboot: the enabled unit must come back by itself.
+docker restart "$name" >/dev/null
+for _ in $(seq 1 30); do
+  state="$(ctr 'systemctl is-system-running 2>/dev/null' || true)"
+  case "$state" in running | degraded) break ;; esac
+  sleep 1
+done
+sleep 2
+ctr 'systemctl is-active --quiet xenon-node' || fail "not running after the container restarted"
+[ "$(ctr 'ps -o user= -p "$(systemctl show -p MainPID --value xenon-node)"')" = xenon ] || fail "not xenon after restart"
+pass "back by itself after systemd restarts (container restart, not a real reboot)"
+ctr 'bash /opt/xenon/install-node.sh --uninstall >/dev/null 2>&1'
+
+# A non-default prefix: directories the service user walks through must not be root-only.
+out="$(ctr 'bash /opt/xenon/install-node.sh --archive /opt/xenon/archive.tar.gz --prefix /opt/xenon-node --hub-url http://127.0.0.1:9 --enrollment-token-file /root/token --no-deps 2>&1')" ||
+  { printf '%s\n' "$out"; fail "install with --prefix"; }
+sleep 3
+ctr 'systemctl is-active --quiet xenon-node' || fail "not running with --prefix /opt/xenon-node"
+[ "$(ctr 'stat -c "%a" /opt/xenon-node/bin')" = 755 ] || fail "prefix bin dir not 0755"
+ctr 'bash /opt/xenon/install-node.sh --uninstall --prefix /opt/xenon-node >/dev/null 2>&1'
+ctr 'test ! -e /opt/xenon-node/bin/xenon-node' || fail "uninstall with --prefix left the binary"
+pass "install with --prefix runs as xenon"
 
 echo "all install checks passed"

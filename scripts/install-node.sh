@@ -297,6 +297,7 @@ fetch_payload() {
     archive="$ARCHIVE"
   else
     archive="$WORK/$asset"
+    have curl || have gh || die "need curl (or gh) to download the release; or pass --archive or --binary"
     log "downloading $asset (${VERSION:-latest})"
     download "$asset" "$archive" ||
       die "could not download $asset from $RELEASE_BASE. For a private repository sign in with 'gh auth login' first, or pass --archive or --binary"
@@ -683,7 +684,9 @@ linux_ensure_user() {
 }
 
 linux_install_files() {
-  mkdir -p "$BIN_DIR" "$STATE_DIR"
+  # The service user must be able to reach the binary: not under the script's umask 077.
+  (umask 022 && mkdir -p "$BIN_DIR")
+  mkdir -p "$STATE_DIR"
   place "$PAYLOAD/xenon-node" "$BIN" 755
   chown "$SVC_USER:$SVC_GROUP" "$STATE_DIR"
   chmod 700 "$STATE_DIR"
@@ -695,7 +698,7 @@ linux_install_files() {
 
 linux_write_udev() {
   local rules=/etc/udev/rules.d/51-xenon-adb.rules
-  mkdir -p /etc/udev/rules.d
+  (umask 022 && mkdir -p /etc/udev/rules.d)
   cat >"$rules.new.$$" <<RULES
 # Written by install-node.sh: lets the Xenon Node's user reach Android debug (adb) interfaces.
 # Matches the adb interface class (ff/42/01) on any vendor.

@@ -165,7 +165,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Package the Linux archive
-        run: sudo apt-get install -y -qq musl-tools && scripts/package-node.sh linux-x86_64 dist
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools && scripts/package-node.sh linux-x86_64 dist
 
       - name: Install, upgrade and uninstall in a systemd container
         run: scripts/test-install-node.sh dist/xenon-node-linux-x86_64.tar.gz
