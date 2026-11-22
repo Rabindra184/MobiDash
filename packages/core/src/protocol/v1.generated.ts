@@ -76,6 +76,10 @@ export interface ReportedDevice {
    * False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).
    */
   ready: boolean;
+  /**
+   * What this Node will attempt on the device, from its platform and the Node's configuration (docs/adr/0019): command names such as device.screenshot or app.launch, session.recording, and screen.input for input on a stream. Absent from older Nodes, which the Hub treats as unknown.
+   */
+  capabilities?: string[];
   [k: string]: unknown;
 }
 export interface NodeHeartbeat {
@@ -473,6 +477,14 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
         "ready": {
           "description": "False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).",
           "type": "boolean"
+        },
+        "capabilities": {
+          "description": "What this Node will attempt on the device, from its platform and the Node's configuration (docs/adr/0019): command names such as device.screenshot or app.launch, session.recording, and screen.input for input on a stream. Absent from older Nodes, which the Hub treats as unknown.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       }
     },

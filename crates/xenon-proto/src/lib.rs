@@ -59,6 +59,10 @@ pub struct ReportedDevice {
     pub device_type: Option<DeviceType>,
     /// False while the Node can see the device but cannot use it (unauthorized, offline).
     pub ready: bool,
+    /// What this Node will attempt on the device (docs/adr/0019). Absent from older Nodes, which
+    /// the Hub treats as unknown, not as nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

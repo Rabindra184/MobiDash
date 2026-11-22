@@ -9,6 +9,7 @@
 //!   up a device.
 
 use crate::artifacts::{UploadError, UploadSpec, Uploads};
+use crate::capabilities::{self, Features};
 use crate::config::Config;
 use crate::ios;
 use crate::mp4::{sps_dimensions, Mp4Writer, ParameterSets};
@@ -94,6 +95,7 @@ pub struct Recorder {
     spool: PathBuf,
     uploads: Arc<Uploads>,
     inventory: watch::Receiver<Vec<ReportedDevice>>,
+    features: Features,
     active: Mutex<HashMap<String, Active>>,
     /// Held (shared) by a recording until its files are finished; `shutdown` waits for it.
     finishing: Arc<RwLock<()>>,
@@ -144,6 +146,7 @@ impl Recorder {
             spool,
             uploads,
             inventory,
+            features: Features::from_config(config),
             active: Mutex::new(HashMap::new()),
             finishing: Arc::default(),
             uploading: tokio::sync::Mutex::new(()),
@@ -182,6 +185,14 @@ impl Recorder {
         };
         // A recording still running for this device belongs to a lease that is over.
         self.stop(&udid, None, "a newer lease").await;
+        if !capabilities::supports(device.platform, self.features, capabilities::RECORDING) {
+            // The Hub does not ask for one when the inventory says so; an older Hub might.
+            warn!(
+                device = udid,
+                "recording asked for a device this Node cannot record"
+            );
+            return;
+        }
 
         let (stop_tx, stop_rx) = watch::channel(false);
         let (stopped_tx, stopped_rx) = oneshot::channel();
