@@ -32,7 +32,8 @@ device ◀──USB── Node input sink    ◀── media channel input ◀�
 | Measured  | 55–60 fps, input to next frame 90–125 ms (Pixel 9 Pro XL, Galaxy S9+)                             |
 
 scrcpy 5.0.1 (3.2+ is needed for the call-audio sources, ADR-0016). The video stream announces the
-frame size in session packets, again after a rotation; the Node maps input to the latest size.
+frame size in session packets, again after a rotation; the Node maps input to the latest size
+(unit-tested; rotation not yet checked on a phone).
 The same server runs audio-only sessions (`video=false audio=true audio_codec=raw`) for
 `listen` steps; see `automation-runtime.md`. The browser stream itself carries no audio yet
 (ADR-0016 decision 3).

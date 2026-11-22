@@ -89,6 +89,28 @@ pub fn score_speech(score: &mut Score, transcript: String, expect: &Expect) {
     score.transcript = Some(transcript);
 }
 
+/// Quiet after the last voice segment that ends a recording early when words are checked.
+pub const TRAILING_QUIET_S: f64 = 1.5;
+
+/// Whether a growing recording already holds everything `expect` needs. Without word checks,
+/// the passing marker and DTMF are enough. With them, the speech may come after the marker, so
+/// the recording must also end in `TRAILING_QUIET_S` of quiet after its last voice segment.
+/// Word checks alone never stop early: the window decides.
+pub fn can_stop_early(score: &Score, expect: &Expect) -> bool {
+    if !expect.has_signal_checks() || !signal_failures(score, expect).is_empty() {
+        return false;
+    }
+    if !expect.needs_speech() {
+        return true;
+    }
+    let last_end = score
+        .vad
+        .as_ref()
+        .and_then(|v| v.segments_s.last())
+        .map(|s| s[1]);
+    last_end.is_some_and(|end| score.duration_s - end >= TRAILING_QUIET_S)
+}
+
 /// Unmet signal checks (marker, DTMF), as readable reasons; empty when all pass.
 pub fn signal_failures(score: &Score, expect: &Expect) -> Vec<String> {
     let mut out = Vec::new();
@@ -195,6 +217,41 @@ mod tests {
         assert_eq!(why.len(), 2, "{why:?}");
         assert!(why[0].starts_with("1 of 5 keywords heard, needs 3"));
         assert!(why[1].starts_with("word error rate"));
+    }
+
+    #[test]
+    fn stops_early_only_once_the_speech_after_the_marker_is_over() {
+        let marker_only = Expect {
+            marker: Some(chirp()),
+            ..Default::default()
+        };
+        let with_words = Expect {
+            keywords: vec!["ingrid".into()],
+            ..marker_only.clone()
+        };
+        // The chirp has arrived; the phrase (a tone stands in for it) is still playing.
+        let mut x = silence(1.0);
+        x.extend(chirp());
+        x.extend(silence(0.5));
+        x.extend(super::super::analysis::tests::tone_pair(
+            300.0, 800.0, 1.0, 0.3,
+        ));
+        let s = score_signal(&x, &marker_only);
+        assert!(can_stop_early(&s, &marker_only));
+        assert!(!can_stop_early(&score_signal(&x, &with_words), &with_words));
+        // Once the phrase has ended in 1.5 s of quiet, words can be checked.
+        x.extend(silence(1.6));
+        assert!(can_stop_early(&score_signal(&x, &with_words), &with_words));
+        // Words alone wait for the window; a missing marker never stops early.
+        let words_only = Expect {
+            keywords: vec!["ingrid".into()],
+            ..Default::default()
+        };
+        assert!(!can_stop_early(&score_signal(&x, &words_only), &words_only));
+        assert!(!can_stop_early(
+            &score_signal(&silence(3.0), &marker_only),
+            &marker_only
+        ));
     }
 
     #[test]

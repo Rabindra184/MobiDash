@@ -91,6 +91,9 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
   Without it iOS streams are view-only. Ports from `XENON_IOS_INPUT_PORT_BASE` (default 8200), two
   per device.
 
+Rotation: scrcpy 5.0.1 announces the new frame size and the Node maps input to it; not yet
+checked on a phone.
+
 - Audio (ADR-0016): when an Android device attaches, the Node probes which capture sources open
   (`voice-call-downlink`, `playback`; Android 11+, `playback` 13+) and reports them as the
   device's `audio` in the inventory. `XENON_AUDIO_PROBE=0` turns the probe off. Probing briefly

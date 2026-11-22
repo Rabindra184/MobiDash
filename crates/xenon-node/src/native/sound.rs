@@ -120,7 +120,8 @@ pub async fn expect_heard(
         );
     };
 
-    // Signal checks are cheap; repeat them until they pass. Speech needs the whole window.
+    // Signal checks are cheap: repeat them on the growing recording until it holds everything
+    // asked for (see `can_stop_early`), or the window or the timeout ends.
     let deadline = Instant::now() + timeout;
     let mut early = false;
     loop {
@@ -128,7 +129,7 @@ pub async fn expect_heard(
             let snap = recording.snapshot();
             let score =
                 heard::score_signal(&analysis::to_mono(&snap.samples, AUDIO_CHANNELS), &expect);
-            if heard::signal_failures(&score, &expect).is_empty() {
+            if heard::can_stop_early(&score, &expect) {
                 early = true;
                 break;
             }
