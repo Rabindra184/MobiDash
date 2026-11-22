@@ -144,9 +144,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     release();
     await holder;
     const reserved = await reserving;
-    expect(reserved, 'a momentarily locked device must not be reported as busy').to.not.equal(
-      null,
-    );
+    expect(reserved, 'a momentarily locked device must not be reported as busy').to.not.equal(null);
     expect(await stateOf(id)).to.equal(DeviceState.RESERVED);
   });
 

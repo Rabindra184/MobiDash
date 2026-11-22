@@ -115,13 +115,22 @@ function copyMigrations(dir: string, upTo?: string): string {
     });
 
     it('gives each unreachable device the lifecycle its leases and cleanup imply', async () => {
-      expect(await device('leased-away')).to.include({ state: 'LEASED', connection: 'DISCONNECTED' });
+      expect(await device('leased-away')).to.include({
+        state: 'LEASED',
+        connection: 'DISCONNECTED',
+      });
       // Overdue but not swept: still leased, so the sweeper releases it and the cleanup starts.
       expect(await device('overdue-away')).to.include({ state: 'LEASED' });
-      expect(await device('dirty-away')).to.include({ state: 'CLEANUP', connection: 'DISCONNECTED' });
+      expect(await device('dirty-away')).to.include({
+        state: 'CLEANUP',
+        connection: 'DISCONNECTED',
+      });
       expect(await device('reserved-away')).to.include({ state: 'RESERVED' });
       expect(await device('free-away')).to.include({ state: 'AVAILABLE' });
-      expect(await device('recovering')).to.include({ state: 'AVAILABLE', connection: 'CONNECTED' });
+      expect(await device('recovering')).to.include({
+        state: 'AVAILABLE',
+        connection: 'CONNECTED',
+      });
       expect(await device('recovering-dirty')).to.include({ state: 'CLEANUP' });
     });
 
@@ -144,7 +153,9 @@ function copyMigrations(dir: string, upTo?: string): string {
     });
 
     it('records no history for the backfill, and records changes made afterwards', async () => {
-      expect(Number((await db.$queryRawUnsafe(`SELECT count(*) AS n FROM device_events`))[0].n)).to.equal(0);
+      expect(
+        Number((await db.$queryRawUnsafe(`SELECT count(*) AS n FROM device_events`))[0].n),
+      ).to.equal(0);
       await db.$executeRawUnsafe(
         `UPDATE "Device" SET connection_state = 'CONNECTED' WHERE id = 'free-away'`,
       );

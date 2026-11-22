@@ -68,6 +68,12 @@ changes nothing. A device only reaches `AVAILABLE` from a round on a definite `o
 
 ### No way back to the pool around cleanup
 
+> Amended by XEN-101 (`docs/spec/device-lifecycle.md`): `DISCONNECTED` and `RECOVERING` are now a
+> connection state, not lifecycle states. An unplugged device stays in `CLEANUP` (no command is sent
+> until it is `CONNECTED` again, and its return starts a new round); `CLEANUP_REQUIRED` is
+> `AVAILABLE → CLEANUP`, applied when leaving maintenance or quarantine. The text below describes the
+> original design.
+
 A device can leave `CLEANUP` before its round finishes: it is unplugged (`DISCONNECTED`), its Node
 dies, an operator quarantines it, or it was already disconnected when the lease ended. It then
 comes back through `RECOVERING`. New event **`CLEANUP_REQUIRED`: `RECOVERING → CLEANUP`**: where

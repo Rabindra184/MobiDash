@@ -47,6 +47,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   further Node-opened channels.
 - **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
   (`packages/core/src/device/`).
+  A device has a lifecycle state and, separately, a `connection_state` (`CONNECTED`, `NOT_READY`,
+  `DISCONNECTED`) driven by Node reports; it is leasable only when `CONNECTED` and `AVAILABLE` (or
+  `RESERVED` for its owner). Every change of either is a `device_events` row, written by a trigger;
+  name the cause with `deviceCauseTx` (`packages/hub/src/device/deviceHistory.ts`).
 - **Ownership** is a Postgres lease with a fencing token (`LeaseService`): kind `OWNERSHIP` for a
   running session, `RESERVATION` for a reservation (`/xenon/api/reservation`), separate from each
   other. A reserved device sits in `RESERVED`; only the reserving actor's sessions can take it

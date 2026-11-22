@@ -297,7 +297,10 @@ function recover(
 ): { state: DeviceState; event: string } {
   const state = transition(device.state, event);
   if (device.cleanupId && canTransition(state, E.CLEANUP_REQUIRED)) {
-    return { state: transition(state, E.CLEANUP_REQUIRED), event: `${event}+${E.CLEANUP_REQUIRED}` };
+    return {
+      state: transition(state, E.CLEANUP_REQUIRED),
+      event: `${event}+${E.CLEANUP_REQUIRED}`,
+    };
   }
   return { state, event };
 }

@@ -32,6 +32,7 @@ Primary key `(udid, host)` (legacy). v1 code addresses devices by the unique `id
 | `udid`, `host`, `node_id`                                                                    | `host` is the Node name                                                           |
 | `platform`, `sdk` (OS version), `name`, `deviceType`, `realDevice`, `tags` (JSON array text) | from inventory                                                                    |
 | `lifecycle_state`                                                                            | a `DeviceState` (`docs/spec/device-lifecycle.md`)                                 |
+| `connection_state`, `connection_changed_at`                                                  | a `ConnectionState`; when it last changed (set by a trigger)                      |
 | `state_reason`                                                                               | why it is in `MAINTENANCE` / `QUARANTINED`                                        |
 | `reported_ready`                                                                             | the Node's last report: attached and usable                                       |
 | `grant_failures`                                                                             | consecutive grants that failed on the device; reset on success                    |
@@ -42,6 +43,14 @@ Primary key `(udid, host)` (legacy). v1 code addresses devices by the unique `id
 | `busy`, `offline`, `userBlocked`, `sessionId`, `reservedBy`, `reservedUntil`, …              | legacy; `userBlocked` is mirrored for old queries, the rest are not written by v1 |
 
 Index: `(lifecycle_state, platform)`.
+
+### `device_events` (`DeviceStateEvent`)
+
+History of both device states (DEV-010), one row per change, written by the `device_state_history`
+trigger on `Device`. Columns: `id` (bigserial), `organization_id`, `device_id` (FK → `Device.id`,
+cascade), `occurred_at`, `kind` (`lifecycle` / `connection`), `from_state`, `to_state`, `event`,
+`cause`, `actor_type`, `actor_id`, `ref`, `reason`. Indexes `(device_id, id)`,
+`(organization_id, id)`. No retention yet.
 
 ### `device_leases` (`DeviceLease`)
 
@@ -215,6 +224,8 @@ Every new table carries `organization_id` from the start.
 | `20261122000000_identity_and_tenancy`    | identity tables, default organisation, required `organization_id` + backfill    |
 | `20261122010000_artifacts`               | `artifacts`                                                                     |
 | `20261122100000_device_cleanup`          | Device `cleanup_*` columns, `nodes.supported_commands`                          |
+| `20261122200000_audit_events`            | `audit_events`                                                                  |
+| `20261122310000_device_connection_state` | Device `connection_state` + backfill, `device_events` and its triggers          |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

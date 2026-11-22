@@ -323,6 +323,36 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
   });
 
+  it('a cleanup failure answered after an unplug does not quarantine the device', async () => {
+    node.cleanupBehaviour = 'error';
+    node.cleanupDelayMs = 300;
+    await report(['a']);
+    await endSession();
+    await cleanup.sweep();
+    // Unplugged while the Node is still working on it; the failure arrives afterwards.
+    await report([]);
+    await cleanup.idle();
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+    expect((await device('a')).connectionState).to.equal('DISCONNECTED');
+
+    node.cleanupBehaviour = 'ok';
+    node.cleanupDelayMs = 0;
+    await report(['a']);
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+    const history = await db.deviceStateEvent.findMany({
+      where: { kind: 'lifecycle' },
+      orderBy: { id: 'asc' },
+    });
+    expect(history.map((h: any) => h.cause)).to.not.include('cleanup.failed');
+    expect(history[history.length - 1]).to.include({
+      fromState: 'CLEANUP',
+      toState: 'AVAILABLE',
+      cause: 'cleanup.succeeded',
+      actorType: 'system',
+    });
+  });
+
   it('a lease that ends while the device is unplugged still gets its cleanup', async () => {
     await report(['a']);
     const session = (await sessions.create(ME, ANDROID)) as AllocatedSession;
