@@ -565,6 +565,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         timeoutMs: Number(process.env.XENON_CLEANUP_TIMEOUT_MS) || undefined,
       });
       cleanup.start();
+      const { parseRecordingLimits } = await import('./session/recordingConfig');
+      const { capabilitiesReader } = await import('./device/capabilities');
+      // A bad recording setting turns recording off, not the whole v1 path with it.
+      let recordingLimits: ReturnType<typeof parseRecordingLimits> | null = null;
+      try {
+        if (config.artifacts) {
+          recordingLimits = parseRecordingLimits(process.env, config.artifacts.maxBytes);
+        }
+      } catch (err) {
+        log.error(`Session recording is off: ${(err as Error).message}`);
+      }
       const sessions = new LeasedSessionService({
         leases,
         queue: new SessionQueue(db as any),
@@ -573,6 +584,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         audit,
         gateway,
         cleanup,
+        // Sessions are recorded only where the recording has somewhere to go (ADR-0018).
+        recording: () => recordingLimits,
+        capabilitiesOf: capabilitiesReader(db),
       });
       sessions.start(gateway);
       // A cleaned device is free again: serve whoever is waiting for one.
@@ -595,7 +609,19 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
       app.use('/xenon/api/v1/nodes', makeV1NodeRouter(db, gateway));
-      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
+      const { ScreenshotService } = await import('./session/ScreenshotService');
+      // Without artifact storage the route answers 503; with it, the Node stores the image.
+      const screenshots = artifactService
+        ? new ScreenshotService({
+            sessions,
+            leases,
+            gateway,
+            artifacts: artifactService,
+            capabilitiesOf: capabilitiesReader(db),
+            audit,
+          })
+        : undefined;
+      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions, screenshots));
       appLibrary?.attachDevices({
         leases,
         gateway,

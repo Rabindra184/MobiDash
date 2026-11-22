@@ -359,6 +359,21 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/sessions`,
+        kind: 'collection',
+        check: async () => {
+          const id = await sessionOfA();
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/sessions`, h).expect(200)).body.sessions.map(
+              (s: any) => s.id,
+            );
+          expect(await ids(asA)).to.include(id);
+          expect(await ids(asB)).to.not.include(id);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/sessions/:sessionId`,
         kind: 'by-id',
         check: async () => {
@@ -378,6 +393,19 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           const id = await sessionOfA();
           await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/renew`, id, {});
           await call('post', `${V1}/sessions/${id}/renew`, asA, {}).expect(200);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/screenshots`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/screenshots`, id, {});
+          // The fake Node does not run device.screenshot: A reaches the Node check, B never does.
+          const own = await call('post', `${V1}/sessions/${id}/screenshots`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
           await endSession(id);
         },
       },

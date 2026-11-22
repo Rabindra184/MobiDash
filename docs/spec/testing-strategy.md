@@ -73,7 +73,7 @@ Record results in the PR or ADR, including what was not tested.
 | 5   | Manual control requested while automation runs    | tested by exclusivity (second lease refused); explicit pause/resume Planned |
 | 6   | Stale Node controls a device after expiry         | tested (fencing)                                                            |
 | 7   | Postgres temporarily unavailable                  | Planned                                                                     |
-| 8   | Video upload fails                                | Planned (with recording)                                                    |
+| 8   | Video upload fails                                | Node keeps the file and retries (ADR-0018); real-failure run Planned        |
 | 9   | Media connection drops while automation continues | tested (stream ends, lease unaffected)                                      |
 | 10  | Node upgraded while devices are active            | Planned                                                                     |
 

@@ -36,19 +36,19 @@ pin on any listener. Nothing changes on the wire: `enrollment_token` is an organ
 
 ## Messages
 
-| Type                       | Direction       | Payload                                                                                                             |
-| -------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `node.hello`               | N→H, first      | `name`, `agent_version`, `host_platform`, `supported_commands?`, and `enrollment_token` or `node_id` + `credential` |
-| `hub.welcome`              | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                              |
-| `hub.error`                | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                                  |
-| `node.inventory`           | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `name?`, `device_type?`, `ready`, `audio?` — a **full snapshot** |
-| `node.heartbeat`           | N→H             | `{}`                                                                                                                |
-| `command`                  | H→N             | `command_id`, `command_type`, `device_udid`, `fencing_token` (decimal string), `deadline` (RFC 3339), `params`      |
-| `command.ack`              | N→H             | `command_id`, `accepted`, `reason?`                                                                                 |
-| `command.result`           | N→H             | `command_id`, `status` `ok`/`error`, `result?`, `error?{code,message}`                                              |
-| `artifact.upload_request`  | N→H             | `request_id`, `device_udid`, `session_id?`, `kind`, `content_type`, `size_bytes`, `sha256` (hex), `name?`           |
-| `artifact.upload_complete` | N→H             | `request_id`, `artifact_id`                                                                                         |
-| `hub.artifact`             | H→N             | `request_id`, `status` `ok`/`error`, `artifact_id?`, `state?` (`pending`/`available`/`failed`), `upload?`, `error?` |
+| Type                       | Direction       | Payload                                                                                                                                                          |
+| -------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node.hello`               | N→H, first      | `name`, `agent_version`, `host_platform`, `supported_commands?`, and `enrollment_token` or `node_id` + `credential`                                              |
+| `hub.welcome`              | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                                                                           |
+| `hub.error`                | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                                                                               |
+| `node.inventory`           | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `name?`, `device_type?`, `ready`, `capabilities?` (ADR-0019), `audio?` (ADR-0017) — a **full snapshot** |
+| `node.heartbeat`           | N→H             | `{}`                                                                                                                                                             |
+| `command`                  | H→N             | `command_id`, `command_type`, `device_udid`, `fencing_token` (decimal string), `deadline` (RFC 3339), `params`                                                   |
+| `command.ack`              | N→H             | `command_id`, `accepted`, `reason?`                                                                                                                              |
+| `command.result`           | N→H             | `command_id`, `status` `ok`/`error`, `result?`, `error?{code,message}`                                                                                           |
+| `artifact.upload_request`  | N→H             | `request_id`, `device_udid`, `session_id?`, `kind`, `content_type`, `size_bytes`, `sha256` (hex), `name?`                                                        |
+| `artifact.upload_complete` | N→H             | `request_id`, `artifact_id`                                                                                                                                      |
+| `hub.artifact`             | H→N             | `request_id`, `status` `ok`/`error`, `artifact_id?`, `state?` (`pending`/`available`/`failed`), `upload?`, `error?`                                              |
 
 `audio` (ADR-0017) is what the Node can capture from the device: `{ capture: [sources], reason? }`.
 The Android Node probes it once per attach, in the background, by briefly opening each of its two
@@ -61,15 +61,22 @@ shows nothing of it yet.
 
 ## Commands
 
-| `command_type`     | Params                                                             | Fencing                                                |
-| ------------------ | ------------------------------------------------------------------ | ------------------------------------------------------ |
-| `lease.grant`      | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities` | token must be ≥ newest; becomes newest and current     |
-| `lease.end`        | `lease_id`, `reason`                                               | token must be ≥ newest; clears current if equal        |
-| `stream.open`      | `stream_id`, `max_size`                                            | not fenced (token `"0"`); viewing is not ownership     |
-| `stream.close`     | `stream_id`                                                        | not fenced                                             |
-| `automation.start` | `tunnel_id`, `platform`                                            | token must equal the device's **current** lease        |
-| `automation.stop`  | `tunnel_id`                                                        | not fenced                                             |
-| `device.cleanup`   | `lease_id`, `reason` (ADR-0013)                                    | token must be ≥ newest; becomes newest; clears current |
+| `command_type`      | Params                                                                                           | Fencing                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| `lease.grant`       | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities`, optional `recording` (below) | token must be ≥ newest; becomes newest and current     |
+| `lease.end`         | `lease_id`, `reason`                                                                             | token must be ≥ newest; clears current if equal        |
+| `stream.open`       | `stream_id`, `max_size`                                                                          | not fenced (token `"0"`); viewing is not ownership     |
+| `stream.close`      | `stream_id`                                                                                      | not fenced                                             |
+| `automation.start`  | `tunnel_id`, `platform`                                                                          | token must equal the device's **current** lease        |
+| `automation.stop`   | `tunnel_id`                                                                                      | not fenced                                             |
+| `device.cleanup`    | `lease_id`, `reason` (ADR-0013)                                                                  | token must be ≥ newest; becomes newest; clears current |
+| `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                             | token must equal the device's **current** lease        |
+
+`recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
+"record this lease and upload the result as a `video` artifact of session `owner_id`". The Hub
+sends it only to a Node whose `supported_commands` lists `session.recording` (a capability name,
+not a command type); an older Node ignores the parameter. The Node stops recording at `lease.end`,
+before it acts on `device.cleanup`, before it answers a newer `lease.grant`, and at either limit.
 
 ## Node rules (every Node implementation must)
 

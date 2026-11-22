@@ -23,7 +23,7 @@ capability matrix, never faked.
 | DEV-004 | Model, manufacturer, OS, build             | P0  | 🟡     | model + OS; manufacturer (Android) in name; build number ⬜ |
 | DEV-005 | Connection status and health               | P0  | 🟡     | `connection_state` (XEN-101); health checks ⬜              |
 | DEV-006 | Battery, storage, memory, temperature      | P1  | ⬜     |                                                             |
-| DEV-007 | Capability detection                       | P0  | ⬜     | capability matrix per device                                |
+| DEV-007 | Capability detection                       | P0  | ✅     | per-device list from the Node (ADR-0019)                    |
 | DEV-008 | Tags, labels, custom metadata              | P0  | 🟡     | tags; metadata ⬜                                           |
 | DEV-009 | Groups and pools                           | P0  | ⬜     |                                                             |
 | DEV-010 | History and state transitions              | P1  | ✅     | `device_events`; `GET /v1/devices/:id/history` (XEN-101)    |
@@ -56,7 +56,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | NOD-010 | Draining before maintenance       | P1  | ⬜     |                                                |
 | NOD-011 | Remote configuration              | P1  | ⬜     |                                                |
 | NOD-012 | Upgrades and version management   | P1  | ⬜     |                                                |
-| NOD-013 | Capability registration           | P0  | 🟡     | host platform; command/feature capabilities ⬜ |
+| NOD-013 | Capability registration           | P0  | ✅     | commands per Node, capabilities per device     |
 | NOD-014 | Many Nodes under one Hub          | P0  | ✅     |                                                |
 | NOD-015 | Geographically distributed Nodes  | P1  | 🟡     | outbound-only design; untested over WAN        |
 | NOD-016 | Node workload limits              | P1  | ⬜     |                                                |
@@ -99,8 +99,8 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation                                                                                 |
 | STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                   |
 | STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                  |
-| STR-010 | Session recording                 | P0  | ⬜     |                                                                                                                  |
-| STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                               |
+| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                          |
+| STR-011 | Screenshot capture                | P0  | 🟡     | dashboard and `POST /sessions/:id/screenshots`; Android full resolution; iOS ⬜                                  |
 | STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                 |
 | STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built |
 | STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015) |
@@ -262,7 +262,7 @@ and wired headset-jack loopback is untested.
 | Id      | Feature                             | Pri | Status |
 | ------- | ----------------------------------- | --- | ------ |
 | DBG-001 | Automatic screenshots               | P0  | ⬜     |
-| DBG-002 | Full test video                     | P0  | ⬜     |
+| DBG-002 | Full test video                     | P0  | 🟡     |
 | DBG-003 | Step-level screenshots              | P0  | ⬜     |
 | DBG-004 | Device logs                         | P0  | ⬜     |
 | DBG-005 | logcat collection                   | P0  | ⬜     |
@@ -341,21 +341,21 @@ evidence uploaded as artifacts. See `automation-runtime.md`.
 
 ## 13. Artifacts and evidence
 
-| Id      | Feature                       | Pri | Status | Notes                                                                             |
-| ------- | ----------------------------- | --- | ------ | --------------------------------------------------------------------------------- |
-| ART-001 | Screenshot storage            | P0  | 🟡     | storage and Node upload path built (ADR-0012); no producer yet (XEN-113, XEN-123) |
-| ART-002 | Video storage                 | P0  | 🟡     | as ART-001; single PUT up to `XENON_ARTIFACT_MAX_BYTES`; recording is XEN-053     |
-| ART-003 | Device log storage            | P0  | 🟡     | as ART-001; log collection is XEN-123                                             |
-| ART-004 | Evidence linked to executions | P0  | 🟡     | artifacts link to a v1 session and device; executions ⬜ (XEN-121)                |
-| ART-005 | Secure downloads              | P0  | ✅     | organisation-checked, 60 s presigned GET, no Xenon credential in the URL          |
-| ART-006 | Retention policies            | P1  | ⬜     | `expires_at` column reserved (XEN-067)                                            |
-| ART-007 | Automatic cleanup             | P1  | ⬜     | abandoned `PENDING` uploads are not cleaned up yet                                |
-| ART-008 | Large / resumable uploads     | P1  | ⬜     |                                                                                   |
-| ART-009 | Search                        | P1  | 🟡     | list filtered by session, device, kind                                            |
-| ART-010 | Sharing                       | P1  | ⬜     |                                                                                   |
-| ART-011 | Evidence export               | P1  | ⬜     |                                                                                   |
-| ART-012 | Quotas and usage              | P1  | ⬜     |                                                                                   |
-| ART-013 | Customer-managed storage      | P2  | ⬜     |                                                                                   |
+| Id      | Feature                       | Pri | Status | Notes                                                                               |
+| ------- | ----------------------------- | --- | ------ | ----------------------------------------------------------------------------------- |
+| ART-001 | Screenshot storage            | P0  | 🟡     | built (ADR-0012); producer: session screenshots (XEN-113); step screenshots XEN-123 |
+| ART-002 | Video storage                 | P0  | 🟡     | as ART-001; single PUT up to `XENON_ARTIFACT_MAX_BYTES`; recorder: ADR-0018         |
+| ART-003 | Device log storage            | P0  | 🟡     | as ART-001; log collection is XEN-123                                               |
+| ART-004 | Evidence linked to executions | P0  | 🟡     | artifacts link to a v1 session and device; executions ⬜ (XEN-121)                  |
+| ART-005 | Secure downloads              | P0  | ✅     | organisation-checked, 60 s presigned GET, no Xenon credential in the URL            |
+| ART-006 | Retention policies            | P1  | ⬜     | `expires_at` column reserved (XEN-067)                                              |
+| ART-007 | Automatic cleanup             | P1  | ⬜     | abandoned `PENDING` uploads are not cleaned up yet                                  |
+| ART-008 | Large / resumable uploads     | P1  | ⬜     |                                                                                     |
+| ART-009 | Search                        | P1  | 🟡     | list filtered by session, device, kind                                              |
+| ART-010 | Sharing                       | P1  | ⬜     |                                                                                     |
+| ART-011 | Evidence export               | P1  | ⬜     |                                                                                     |
+| ART-012 | Quotas and usage              | P1  | ⬜     |                                                                                     |
+| ART-013 | Customer-managed storage      | P2  | ⬜     |                                                                                     |
 
 ## 14. CI/CD and developer integrations
 

@@ -13,7 +13,8 @@ import type { Principal } from '../auth/principal';
 import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { SessionQueue, SessionRequest } from './SessionQueue';
-import type { SessionHistory, SessionResult } from './SessionHistory';
+import { deviceSupports, type CapabilitiesOf } from '../device/capabilities';
+import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
 
 const log = createLogger('LeasedSessionService');
 
@@ -33,6 +34,25 @@ export interface AllocatedSession {
   fencingToken: string;
   expiresAt: string;
   device: { id: string; udid: string; nodeId: string; platform: string | null; sdk: string | null };
+  /** Present when the request asked to be recorded (`xenon:record`). */
+  recording?: SessionRecording;
+}
+
+/** What came of a request to record a session (ADR-0018). */
+export interface SessionRecording {
+  state: 'on' | 'unavailable';
+  /** Why not: `storage_not_configured`, `node_unsupported` or `device_unsupported`. */
+  reason?: string;
+}
+
+/** The capability a Node lists in `supported_commands` when it records leases. */
+export const RECORDING_CAPABILITY = 'session.recording';
+
+/** Limits sent to the Node with a recorded lease. */
+export interface RecordingLimits {
+  maxSize: number;
+  maxBytes: number;
+  maxSeconds: number;
 }
 
 export interface QueuedSession {
@@ -65,11 +85,18 @@ export interface CreateSessionOptions {
 export interface LeasedSessionOptions {
   leases: LeaseService;
   queue: SessionQueue;
-  gateway: Pick<NodeGateway, 'sendCommand'>;
+  gateway: Pick<NodeGateway, 'sendCommand'> & Partial<Pick<NodeGateway, 'supports'>>;
+  /**
+   * The limits for a recorded session, or null while artifact storage is not configured. Without
+   * it no session is recorded.
+   */
+  recording?: () => RecordingLimits | null;
+  /** The device's reported capabilities (ADR-0019); without it every device counts as unknown. */
+  capabilitiesOf?: CapabilitiesOf;
   /** When given, devices whose grants keep failing on the device itself are quarantined. */
   deviceAdmin?: Pick<DeviceAdminService, 'recordGrantFailure' | 'recordGrantSuccess'>;
   /** When given, allocated sessions are recorded as dashboard `Session` rows. */
-  history?: Pick<SessionHistory, 'started' | 'ended'>;
+  history?: Pick<SessionHistory, 'started' | 'ended'> & Partial<Pick<SessionHistory, 'list'>>;
   /** Told when a session's device needs cleaning, so it does not wait for the next sweep. */
   cleanup?: Pick<DeviceCleanupService, 'kick'>;
   /** Where session creation and ends are audited. */
@@ -86,7 +113,9 @@ export interface LeasedSessionOptions {
 export class LeasedSessionService {
   private readonly leases: LeaseService;
   private readonly queue: SessionQueue;
-  private readonly gateway: Pick<NodeGateway, 'sendCommand'>;
+  private readonly gateway: LeasedSessionOptions['gateway'];
+  private readonly recording: LeasedSessionOptions['recording'];
+  private readonly capabilitiesOf: LeasedSessionOptions['capabilitiesOf'];
   private readonly deviceAdmin: LeasedSessionOptions['deviceAdmin'];
   private readonly history: LeasedSessionOptions['history'];
   private readonly cleanup: LeasedSessionOptions['cleanup'];
@@ -105,6 +134,8 @@ export class LeasedSessionService {
     this.leases = options.leases;
     this.queue = options.queue;
     this.gateway = options.gateway;
+    this.recording = options.recording;
+    this.capabilitiesOf = options.capabilitiesOf;
     this.deviceAdmin = options.deviceAdmin;
     this.history = options.history;
     this.cleanup = options.cleanup;
@@ -192,7 +223,7 @@ export class LeasedSessionService {
 
     if (request.state === 'ALLOCATED') {
       const held = await this.leases.findActiveByOwner(orgId, { type: 'session', id: sessionId });
-      if (held) return toAllocated(sessionId, held);
+      if (held) return toAllocated(sessionId, held, request.recording);
       if (await this.queue.finish(sessionId, ['ALLOCATED'], 'EXPIRED', 'lease expired')) {
         await this.history?.ended(sessionId, 'failed', 'lease expired');
         await this.audit?.record({
@@ -214,6 +245,17 @@ export class LeasedSessionService {
       };
     }
     return { status: request.state, sessionId, reason: request.failureReason };
+  }
+
+  /**
+   * The organisation's sessions that got a device, newest first. Empty when the Hub keeps no
+   * session history.
+   */
+  async list(
+    orgId: string,
+    options: { limit?: number; before?: Date } = {},
+  ): Promise<{ sessions: SessionSummary[]; nextBefore: string | null }> {
+    return (await this.history?.list?.(orgId, options)) ?? { sessions: [], nextBefore: null };
   }
 
   /**
@@ -385,6 +427,24 @@ export class LeasedSessionService {
     }
 
     const { lease, device } = acquired;
+    // Recording is asked for, never assumed, and never a reason to fail the session.
+    let recording: string | null = null;
+    let limits: RecordingLimits | null = null;
+    if (capabilities['xenon:record'] === true) {
+      limits = this.recording?.() ?? null;
+      if (!limits) recording = 'unavailable:storage_not_configured';
+      else if (!device.nodeId || !this.gateway.supports?.(device.nodeId, RECORDING_CAPABILITY)) {
+        limits = null;
+        recording = 'unavailable:node_unsupported';
+      } else if (
+        this.capabilitiesOf &&
+        !deviceSupports(await this.capabilitiesOf(device.id), RECORDING_CAPABILITY)
+      ) {
+        // The Node records, but not this device (an iPhone on a Node without the capture helper).
+        limits = null;
+        recording = 'unavailable:device_unsupported';
+      } else recording = 'on';
+    }
     try {
       if (!device.nodeId) throw new CommandError('node_offline', 'device has no owning Node');
       await this.gateway.sendCommand(device.nodeId, {
@@ -398,6 +458,13 @@ export class LeasedSessionService {
           owner_id: lease.ownerId,
           expires_at: lease.expiresAt.toISOString(),
           capabilities,
+          ...(limits && {
+            recording: {
+              max_size: limits.maxSize,
+              max_bytes: limits.maxBytes,
+              max_seconds: limits.maxSeconds,
+            },
+          }),
         },
       });
     } catch (err) {
@@ -421,9 +488,11 @@ export class LeasedSessionService {
       return;
     }
 
-    await this.queue.markAllocated(request.id, lease.id);
+    await this.queue.markAllocated(request.id, lease.id, recording);
     await this.deviceAdmin?.recordGrantSuccess(device.id);
-    await this.history?.started(request.id, capabilities, acquired, request.organizationId);
+    await this.history?.started(request.id, capabilities, acquired, request.organizationId, {
+      recording: recording === 'on',
+    });
     log.info(`Session ${request.id} allocated device ${device.udid} (token ${lease.fencingToken})`);
     this.settled.emit(request.id);
   }
@@ -473,8 +542,18 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function toAllocated(sessionId: string, held: AcquireResult): AllocatedSession {
+function toRecording(stored: string): SessionRecording {
+  const [state, reason] = stored.split(':');
+  return state === 'on' ? { state: 'on' } : { state: 'unavailable', reason };
+}
+
+function toAllocated(
+  sessionId: string,
+  held: AcquireResult,
+  recording: string | null,
+): AllocatedSession {
   return {
+    ...(recording && { recording: toRecording(recording) }),
     status: 'ALLOCATED',
     sessionId,
     leaseId: held.lease.id,

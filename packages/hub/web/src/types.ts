@@ -169,6 +169,28 @@ export interface Reservation {
   reservationReason: string | null;
 }
 
+/** One session of the organisation, from `GET /v1/sessions`. */
+export interface V1Session {
+  id: string;
+  name: string | null;
+  /** `running`, `success` or `failed`. */
+  status: string;
+  startedAt: number;
+  endedAt: number | null;
+  udid: string;
+  deviceName: string | null;
+  platform: 'android' | 'ios';
+  /** The session asked to be recorded and its Node was told to. */
+  recording: boolean;
+}
+
+/** One stored recording file of a session (a `video` artifact). */
+export interface RecordingFile {
+  id: string;
+  name: string;
+  size: number;
+}
+
 export interface AppRecord {
   id: string;
   /** The uploaded file's name. */

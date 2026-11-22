@@ -62,6 +62,10 @@ pub struct ReportedDevice {
     /// Audio capture the Node probed on attach (ADR-0017); absent until probed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<AudioCapability>,
+    /// What this Node will attempt on the device (docs/adr/0019). Absent from older Nodes, which
+    /// the Hub treats as unknown, not as nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
 }
 
 /// What the Node can do with a device's audio (ADR-0017).
@@ -200,11 +204,14 @@ pub enum CommandType {
     AppLaunch,
     #[serde(rename = "app.terminate")]
     AppTerminate,
+    /// Capture the screen and store it as a screenshot artifact of the session.
+    #[serde(rename = "device.screenshot")]
+    DeviceScreenshot,
 }
 
 impl CommandType {
     /// Every command type, in protocol order.
-    pub const ALL: [CommandType; 11] = [
+    pub const ALL: [CommandType; 12] = [
         CommandType::LeaseGrant,
         CommandType::LeaseEnd,
         CommandType::StreamOpen,
@@ -216,6 +223,7 @@ impl CommandType {
         CommandType::AppUninstall,
         CommandType::AppLaunch,
         CommandType::AppTerminate,
+        CommandType::DeviceScreenshot,
     ];
 
     /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
@@ -239,6 +247,7 @@ impl CommandType {
                 | CommandType::AppUninstall
                 | CommandType::AppLaunch
                 | CommandType::AppTerminate
+                | CommandType::DeviceScreenshot
         )
     }
 
@@ -255,6 +264,7 @@ impl CommandType {
             CommandType::AppUninstall => "app.uninstall",
             CommandType::AppLaunch => "app.launch",
             CommandType::AppTerminate => "app.terminate",
+            CommandType::DeviceScreenshot => "device.screenshot",
         }
     }
 }

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { parseCapabilities } from '../device/capabilities';
 import { requirePermission } from '../auth/middleware';
 import { DeviceHistoryService, HISTORY_LIMIT_MAX } from '../device/deviceHistory';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
@@ -68,6 +69,8 @@ export function makeV1DeviceRouter(
           nodeOnline: gateway.isConnected(d.nodeId),
           viewers: streaming.get(d.id) ?? 0,
           tags: parseTags(d.tags),
+          // What the device's Node will attempt on it (ADR-0019); null from an older Node.
+          capabilities: parseCapabilities(d.reportedCapabilities),
           batteryLevel: d.batteryLevel ?? null,
           thermalStatus: d.thermalStatus ?? null,
           sessionId: sessionOf.get(d.id) ?? null,

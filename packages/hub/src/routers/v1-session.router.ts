@@ -4,6 +4,7 @@ import { requirePermission } from '../auth/middleware';
 import { SESSION_OWNED_BY_ANOTHER, mayActOnSession } from '../auth/sessionOwnership';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
 import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
+import { ScreenshotError, type ScreenshotService } from '../session/ScreenshotService';
 
 const MAX_WAIT_MS = 120_000;
 
@@ -23,9 +24,11 @@ const optionalNumber = (value: unknown): number | undefined =>
 /**
  * Lease-backed sessions on the Node protocol v1 path. Mounted at /xenon/api/v1/sessions.
  *
+ *   GET    /                 the organisation's sessions, newest first (?limit=&before=)
  *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
+ *   POST   /:sessionId/screenshots  capture the session's device; a screenshot artifact
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
  *                            (?result=failed&reason=... records a failed run)
  *
@@ -34,9 +37,13 @@ const optionalNumber = (value: unknown): number | undefined =>
  * session's creator: someone else's session of the organisation answers 403 unless the caller's
  * role may act on others' sessions (`auth/sessionOwnership.ts`); another organisation's 404.
  */
-export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
+export function makeV1SessionRouter(
+  sessions: LeasedSessionService,
+  screenshots?: ScreenshotService,
+): Router {
   const router = Router();
   const canCreate = requirePermission('sessions:create');
+  const canControl = requirePermission('devices:control');
 
   /** Answers 404 or 403 and returns false unless the caller may act on this session. */
   async function mayAct(req: Request, res: Response): Promise<boolean> {
@@ -52,6 +59,26 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
     }
     return true;
   }
+
+  // Any member may list: the listing shows what `GET /:sessionId` already shows them.
+  router.get('/', async (req, res) => {
+    try {
+      const limit = req.query.limit === undefined ? undefined : Number(req.query.limit);
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+        return res.status(400).json({ error: 'limit must be a positive whole number' });
+      }
+      let before: Date | undefined;
+      if (typeof req.query.before === 'string') {
+        before = new Date(req.query.before);
+        if (Number.isNaN(before.getTime())) {
+          return res.status(400).json({ error: 'before must be a timestamp' });
+        }
+      }
+      res.json(await sessions.list(req.principal!.orgId, { limit, before }));
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
 
   router.post('/', canCreate, async (req, res) => {
     try {
@@ -94,6 +121,22 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
       res.json({ sessionId: req.params.sessionId, expiresAt });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Bound to the session's creator like every other session action (auth/sessionOwnership.ts).
+  router.post('/:sessionId/screenshots', canControl, async (req, res) => {
+    if (!screenshots) {
+      return res.status(503).json({ error: 'screenshots_unavailable', message: 'not configured' });
+    }
+    try {
+      const shot = await screenshots.take(req.principal!, req.params.sessionId);
+      res.status(201).json(shot);
+    } catch (err: any) {
+      if (err instanceof ScreenshotError) {
+        return res.status(err.status).json({ error: err.code, message: err.message, ...err.extra });
+      }
+      res.status(500).json({ error: 'internal error' });
     }
   });
 

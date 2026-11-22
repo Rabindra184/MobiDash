@@ -12,6 +12,7 @@ import {
 } from './screens/Other';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
+import { RecordingsScreen } from './screens/Recordings';
 import { RemoteControlScreen } from './screens/RemoteControl';
 import { AccountScreen } from './screens/Account';
 import { OrganizationScreen } from './screens/Organization';
@@ -26,6 +27,7 @@ type RouteKey =
   | 'overview'
   | 'sessions'
   | 'builds'
+  | 'recordings'
   | 'devices'
   | 'remote'
   | 'nodes'
@@ -55,6 +57,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   overview: ['Xenon', 'Overview'],
   sessions: ['Xenon', 'Sessions'],
   builds: ['Xenon', 'Builds'],
+  recordings: ['Xenon', 'Recordings'],
   devices: ['Xenon', 'Devices'],
   remote: ['Xenon', 'Remote control'],
   nodes: ['Xenon', 'Nodes'],
@@ -180,6 +183,7 @@ export function App() {
             />
           ),
           builds: <BuildsScreen onOpenBuild={openBuild} />,
+          recordings: <RecordingsScreen />,
           devices: <DevicesScreen />,
           remote: <RemoteControlScreen />,
           nodes: <NodesScreen />,

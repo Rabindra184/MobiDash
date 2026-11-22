@@ -110,7 +110,7 @@ Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password
 `control.take`, `control.release`, `stream.share`, `node_enrollment_token.create`,
 `node_enrollment_token.revoke`, `node.enroll`, `node.certificate_pin`, `node.certificate_mismatch`,
 `app.upload`, `app.delete`, `app.install`, `app.uninstall`, `app.launch`, `app.terminate`,
-`legacy.access`, `permission.denied`, `audit.export`.
+`session.screenshot`, `legacy.access`, `permission.denied`, `audit.export`.
 
 ## v1 sessions — `/xenon/api/v1/sessions` (Built)
 
@@ -118,6 +118,30 @@ A session is a lease on one device for one owner.
 
 Creating, renewing and ending need `sessions:create`; reading needs any member of the session's
 organisation. Another organisation's session id answers `404`.
+
+### `GET /`
+
+The organisation's sessions that got a device, newest first; any member may list.
+`?limit=` (1–200, default 50), `?before=<nextBefore>` for the next page.
+
+```json
+{
+  "sessions": [
+    {
+      "id": "…",
+      "name": "login",
+      "status": "running | success | failed",
+      "build": "nightly-42",
+      "startedAt": "…",
+      "endedAt": null,
+      "failureReason": null,
+      "device": { "udid": "…", "name": "Pixel 9 Pro XL", "platform": "android", "version": "17" },
+      "recording": true
+    }
+  ],
+  "nextBefore": null
+}
+```
 
 ### `POST /`
 
@@ -147,6 +171,12 @@ are eligible and preferred, with or without `xenon:reservedBy`. For a user or se
 example `"xenon:reservedBy": "ci-bot"`), and is allocated that owner's reservation.
 `waitMs` (≤ 120 000) holds the request open until served.
 
+`"xenon:record": true` (a boolean) asks for the session to be recorded (ADR-0018). The answer of
+an allocated session then carries `recording`: `{ "state": "on" }`, or
+`{ "state": "unavailable", "reason": "storage_not_configured" | "node_unsupported" | "device_unsupported" }`; the session
+starts either way. The recording arrives after the session ends as one or more artifacts of kind
+`video` (`GET /xenon/api/v1/artifacts?sessionId=…&kind=video`).
+
 | Status | Body                                                                                                                             |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
 | `201`  | `{ status: "ALLOCATED", sessionId, leaseId, fencingToken: "<decimal>", expiresAt, device: { id, udid, nodeId, platform, sdk } }` |
@@ -167,6 +197,18 @@ organisation's; `403 { error: "session belongs to another user" }` when someone 
 organisation created it and the caller is not an org admin or platform admin (the bootstrap key
 included) holding `devices:maintain` in its scopes; a narrowed admin key acts on its own sessions
 only.
+
+### `POST /:sessionId/screenshots` (STR-011)
+
+Captures the screen of the device the session holds and stores it as a `screenshot` artifact of
+the session; needs `devices:control` and is bound to the creator like renew. The command carries
+the lease's fencing token, so nothing is captured for a lease that has moved on.
+
+`201` with the artifact (as `GET /artifacts/:id`) plus `width` and `height` in pixels. `404`
+unknown or another organisation's session, `403` someone else's, `409 lease_not_held` once the
+session holds no device, `501 unsupported` for iOS (no still capture yet) or
+`501 not_supported_by_node` for an older Node, `503` without artifact storage or with the Node
+offline, `502` when the capture or its upload failed.
 
 ### `DELETE /:sessionId[?result=failed&reason=...]`
 
@@ -191,10 +233,16 @@ session unless org admin or platform admin with `devices:maintain` in scope). `G
     "nodeId": "…",
     "nodeName": "mac-lab-01",
     "nodeOnline": true,
-    "viewers": 0
+    "viewers": 0,
+    "capabilities": ["stream.open", "screen.input", "device.screenshot", "app.launch", "…"]
   }
 ]
 ```
+
+`capabilities` is what the device's Node will attempt on it (ADR-0019): command names, plus
+`session.recording` and `screen.input`. `null` when the Node is too old to report them, which means
+unknown, not none. App actions, screenshots and recordings the device does not list are refused
+(`501 unsupported`, or a recording `unavailable: device_unsupported`) before anything is sent.
 
 ### Stream tokens — `POST /xenon/api/v1/stream-tokens` (Built, ADR-0015)
 

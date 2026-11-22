@@ -54,6 +54,7 @@ async fn main() -> anyhow::Result<()> {
         device_type: Some(DeviceType::Real),
         ready: true,
         audio: None,
+        capabilities: None,
     }]);
     let agent = hub::Agent::new(config, state, inventory)?;
     let uploads = agent.uploads();

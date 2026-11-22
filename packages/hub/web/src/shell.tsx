@@ -27,6 +27,7 @@ import {
   UserRound,
   Building2,
   ScrollText,
+  Video,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, Toggle } from './primitives';
@@ -53,6 +54,7 @@ export const ROUTES: readonly Route[] = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'monitor' },
   { key: 'sessions', label: 'Sessions', icon: Monitor, group: 'monitor' },
   { key: 'builds', label: 'Builds', icon: Hammer, group: 'monitor' },
+  { key: 'recordings', label: 'Recordings', icon: Video, group: 'monitor' },
   { key: 'devices', label: 'Devices', icon: Smartphone, group: 'fleet' },
   { key: 'remote', label: 'Remote control', icon: MonitorSmartphone, group: 'fleet' },
   { key: 'nodes', label: 'Nodes', icon: Server, group: 'fleet' },
@@ -108,7 +110,10 @@ const navItem = (active: boolean) =>
   }`;
 
 /** Routes that need a permission to be worth showing; the Hub refuses them anyway. */
-const ROUTE_PERMISSION: Partial<Record<string, string>> = { audit: 'audit:read' };
+const ROUTE_PERMISSION: Partial<Record<string, string>> = {
+  audit: 'audit:read',
+  recordings: 'artifacts:read',
+};
 
 export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: SidebarProps) => {
   const groups = ['monitor', 'fleet', 'assets'];

@@ -5,9 +5,12 @@ use crate::adb;
 use crate::apps::{Apps, DeviceLocks};
 use crate::artifacts::Uploads;
 use crate::automation::Automation;
+use crate::capabilities::{self, Features};
 use crate::cleanup::Cleaner;
 use crate::config::Config;
 use crate::leases::{LeaseBook, Verdict};
+use crate::recording::{self, Recorder};
+use crate::screenshot::Screenshots;
 use crate::state::State;
 use crate::stream::Streams;
 use anyhow::{anyhow, bail, Result};
@@ -41,8 +44,11 @@ pub struct Agent {
     automation: Arc<Automation>,
     cleaner: Arc<Cleaner>,
     uploads: Arc<Uploads>,
+    recorder: Arc<Recorder>,
+    screenshots: Arc<Screenshots>,
     apps: Arc<Apps>,
     locks: Arc<DeviceLocks>,
+    features: Features,
 }
 
 /// Why a connection ended, and whether retrying can help.
@@ -73,6 +79,9 @@ impl Agent {
             Cleaner::baseline_path(&config.state_path),
         ));
         let uploads = Arc::new(Uploads::new()?);
+        let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
+        let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
+        let features = Features::from_config(&config);
         let locks: Arc<DeviceLocks> = Arc::default();
         let apps = Arc::new(Apps::new(
             config.adb.clone(),
@@ -91,8 +100,11 @@ impl Agent {
             automation,
             cleaner,
             uploads,
+            recorder,
+            screenshots,
             apps,
             locks,
+            features,
         })
     }
 
@@ -108,6 +120,11 @@ impl Agent {
     /// Artifact uploads through this agent's Hub connection (docs/adr/0012).
     pub fn uploads(&self) -> Arc<Uploads> {
         self.uploads.clone()
+    }
+
+    /// Session recordings (docs/adr/0018), for stopping them when the Node stops.
+    pub fn recorder(&self) -> Arc<Recorder> {
+        self.recorder.clone()
     }
 
     pub async fn run(mut self) -> Result<()> {
@@ -159,6 +176,7 @@ impl Agent {
                 CommandType::ALL
                     .iter()
                     .map(|c| c.wire_name().to_string())
+                    .chain([recording::CAPABILITY.to_string()])
                     .collect(),
             ),
         };
@@ -261,13 +279,17 @@ impl Agent {
         seq: &mut u64,
         heartbeat_ms: u64,
     ) -> Result<()> {
-        let devices = self.inventory.borrow_and_update().clone();
+        let devices =
+            capabilities::stamp(self.inventory.borrow_and_update().clone(), self.features);
         send(sink, seq, Body::NodeInventory(NodeInventory { devices })).await?;
 
         let (results_tx, mut results_rx) = mpsc::channel::<CommandResult>(64);
         // Artifact upload requests and completions, from Uploads, to send in order with the rest.
         let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<Body>(32);
         self.uploads.attach(outgoing_tx);
+        // Recordings finished while the Hub was away, or before a restart.
+        let recorder = self.recorder.clone();
+        tokio::spawn(async move { recorder.upload_pending().await });
         let mut heartbeat = interval(Duration::from_millis(heartbeat_ms.max(100)));
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         heartbeat.tick().await; // the first tick is immediate
@@ -277,7 +299,7 @@ impl Agent {
                 _ = heartbeat.tick() => send(sink, seq, Body::NodeHeartbeat).await?,
                 changed = self.inventory.changed() => {
                     changed.map_err(|_| anyhow!("device discovery stopped"))?;
-                    let devices = self.inventory.borrow_and_update().clone();
+                    let devices = capabilities::stamp(self.inventory.borrow_and_update().clone(), self.features);
                     info!(devices = devices.len(), ready = devices.iter().filter(|d| d.ready).count(), "inventory changed");
                     send(sink, seq, Body::NodeInventory(NodeInventory { devices })).await?;
                 }
@@ -367,7 +389,27 @@ impl Agent {
                 let cleaner = self.cleaner.clone();
                 let apps = self.apps.clone();
                 let locks = self.locks.clone();
+                let recorder = self.recorder.clone();
+                let screenshots = self.screenshots.clone();
+                let features = self.features;
                 tokio::spawn(async move {
+                    // What the device cannot do is refused here, from the same table the Hub was
+                    // given (docs/adr/0019), before any handler touches the device.
+                    let name = command.command_type.wire_name();
+                    let refused = platform.filter(|p| {
+                        capabilities::is_capability(name)
+                            && !capabilities::supports(*p, features, name)
+                    });
+                    if refused.is_some() {
+                        let result = CommandResult::error(
+                            &command.command_id,
+                            "unsupported",
+                            format!("this Node does not support {name} on this device"),
+                        );
+                        book.lock().unwrap().remember(result.clone());
+                        let _ = results.send(result).await;
+                        return;
+                    }
                     let result = match command.command_type {
                         CommandType::StreamOpen => streams.open(&command).await,
                         CommandType::StreamClose => streams.close(&command),
@@ -377,9 +419,13 @@ impl Agent {
                         | CommandType::AppUninstall
                         | CommandType::AppLaunch
                         | CommandType::AppTerminate => apps.run(&command, platform).await,
+                        // No device lock: a screenshot changes nothing on the device.
+                        CommandType::DeviceScreenshot => screenshots.run(&command, platform).await,
                         CommandType::DeviceCleanup => {
                             // After any app command of the ended lease, so what it installed is
                             // listed and removed (see apps.rs).
+                            // The recording ends first: it must not show the device being wiped.
+                            recorder.stop(&command.device_udid, None, "cleanup").await;
                             let _device = locks.lock(&command.device_udid).await;
                             let stopped = automation.stop_device(&command.device_udid);
                             let runner = streams.ios_runner(&command.device_udid);
@@ -390,8 +436,13 @@ impl Agent {
                             // listed, so no app command of this lease can install first and have
                             // its app counted as the farm's.
                             let device = locks.lock(&command.device_udid).await;
+                            // A recording of an earlier lease must not run into this one.
+                            recorder
+                                .stop(&command.device_udid, None, "a newer lease")
+                                .await;
                             let result = execute(&adb_path, platform, &command).await;
                             if result.status == CommandStatus::Ok {
+                                recorder.start(&command).await;
                                 // Off the reply path: listing apps can be slow (an iPhone with a
                                 // live capture), and the Hub is waiting for this grant.
                                 let udid = command.device_udid.clone();
@@ -402,7 +453,13 @@ impl Agent {
                             }
                             result
                         }
-                        CommandType::LeaseEnd => execute(&adb_path, platform, &command).await,
+                        CommandType::LeaseEnd => {
+                            let lease_id = command.params.get("lease_id").and_then(|v| v.as_str());
+                            recorder
+                                .stop(&command.device_udid, lease_id, "the lease ended")
+                                .await;
+                            execute(&adb_path, platform, &command).await
+                        }
                     };
                     book.lock().unwrap().remember(result.clone());
                     let _ = results.send(result).await;
@@ -456,10 +513,11 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         | CommandType::AppInstall
         | CommandType::AppUninstall
         | CommandType::AppLaunch
-        | CommandType::AppTerminate => CommandResult::error(
+        | CommandType::AppTerminate
+        | CommandType::DeviceScreenshot => CommandResult::error(
             id,
             "internal_error",
-            "stream, automation, cleanup and app commands have their own handlers",
+            "stream, automation, cleanup, app and screenshot commands have their own handlers",
         ),
     }
 }

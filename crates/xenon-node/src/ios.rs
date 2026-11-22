@@ -83,6 +83,7 @@ fn to_reported(udid: &str, facts: Option<&Facts>) -> ReportedDevice {
         // A device that has not trusted this Mac is visible but cannot be used.
         ready: facts.is_some(),
         audio: None,
+        capabilities: None,
     }
 }
 

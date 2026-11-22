@@ -413,5 +413,118 @@
         "message": "launching iOS apps is not supported by this Node yet"
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 0,
+    "type": "node.hello",
+    "payload": {
+      "name": "mac-lab-03",
+      "enrollment_token": "xne_example",
+      "agent_version": "0.3.0",
+      "host_platform": "macos",
+      "supported_commands": [
+        "lease.grant",
+        "lease.end",
+        "stream.open",
+        "stream.close",
+        "automation.start",
+        "automation.stop",
+        "device.cleanup",
+        "session.recording"
+      ]
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 12,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-recorded-grant",
+      "command_type": "lease.grant",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-22T12:00:00.000Z",
+      "params": {
+        "lease_id": "l-2",
+        "owner_type": "session",
+        "owner_id": "s-2",
+        "expires_at": "2026-11-22T12:30:00.000Z",
+        "capabilities": {
+          "platformName": "Android",
+          "xenon:record": true
+        },
+        "recording": {
+          "max_size": 1280,
+          "max_bytes": 1073741824,
+          "max_seconds": 3600
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 13,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-screenshot",
+      "command_type": "device.screenshot",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-22T12:00:00.000Z",
+      "params": {
+        "session_id": "s-2"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 14,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-screenshot",
+      "status": "ok",
+      "result": {
+        "artifact_id": "5f0c2b8e-7a1d-4c3e-9b2f-0d1e2f3a4b5c",
+        "width": 1008,
+        "height": 2244,
+        "size_bytes": 1830412
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 15,
+    "type": "node.inventory",
+    "payload": {
+      "devices": [
+        {
+          "udid": "48241FDAS000BM",
+          "platform": "android",
+          "os_version": "17",
+          "model": "Pixel 9 Pro XL",
+          "ready": true,
+          "capabilities": [
+            "stream.open",
+            "screen.input",
+            "session.recording",
+            "device.screenshot",
+            "app.install",
+            "app.uninstall",
+            "app.launch",
+            "app.terminate",
+            "device.cleanup",
+            "automation.start"
+          ]
+        },
+        {
+          "udid": "00008150-000E78612168C01C",
+          "platform": "ios",
+          "os_version": "27.2.1",
+          "ready": true,
+          "capabilities": ["app.install", "app.uninstall", "device.cleanup", "automation.start"]
+        }
+      ]
+    }
   }
 ]

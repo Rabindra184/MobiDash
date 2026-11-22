@@ -133,6 +133,7 @@ async fn to_inventory(
             // Ready only once adb can use it and we know what it is.
             ready: usable && facts.is_some(),
             audio: probes.lock().unwrap().done.get(serial).cloned(),
+            capabilities: None,
         });
     }
     devices.sort_by(|a, b| a.udid.cmp(&b.udid));

@@ -219,6 +219,8 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
 `XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
+Session recording (ADR-0018), limits sent to the Node: `XENON_RECORDING_MAX_BYTES` (1 GiB, never
+above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDING_MAX_SIZE` (1280).
 
 Node-side extras: `XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node

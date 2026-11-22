@@ -4,18 +4,23 @@ import {
   EmptyState,
   FieldError,
   IconAlert,
+  IconCamera,
   IconDevices,
+  IconDownload,
   Panel,
   Platform as PlatformBadge,
   Status,
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import {
+  artifactDownloadUrl,
+  deviceCan,
   fetchFarmDevices,
   openScreen,
   releaseControl,
   renewControl,
   takeControl,
+  takeScreenshot,
   useResource,
 } from '../api';
 import {
@@ -71,6 +76,8 @@ const connectionOf = (d: FarmDevice) => (d.nodeOnline ? d.connectionState : 'DIS
 const viewable = (d: FarmDevice) =>
   connectionOf(d) === 'CONNECTED' &&
   (d.platform === 'android' || d.platform === 'ios') &&
+  // An iPhone on a Node without the capture helper cannot be streamed (ADR-0019).
+  deviceCan(d, 'stream.open', true) &&
   d.state !== 'DISCOVERED';
 
 export const RemoteControlScreen = () => {
@@ -192,9 +199,11 @@ export const RemoteControlScreen = () => {
             icon={IconDevices}
             title={device ? 'This device cannot be viewed right now' : 'No device selected'}
             note={
-              device
-                ? 'Its Node is offline or the device is not ready. Pick another device.'
-                : 'Pick a device from the list to see its screen.'
+              !device
+                ? 'Pick a device from the list to see its screen.'
+                : deviceCan(device, 'stream.open', true)
+                  ? 'Its Node is offline or the device is not ready. Pick another device.'
+                  : 'Its Node is not set up to stream this device. Pick another device.'
             }
           />
         </div>
@@ -213,6 +222,9 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   const [fps, setFps] = useState(0);
   const [control, setControl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The last screenshot taken under the current control session, to offer as a download. */
+  const [shot, setShot] = useState<{ id: string; name: string } | null>(null);
+  const [shooting, setShooting] = useState(false);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const supported = decoderSupported();
@@ -310,6 +322,32 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
     }
   };
 
+  // A screenshot belongs to the control session it was taken under.
+  useEffect(() => setShot(null), [control]);
+
+  const screenshot = async () => {
+    if (!control) return;
+    setShooting(true);
+    setMessage(null);
+    try {
+      const taken = await takeScreenshot(control);
+      setShot({ id: taken.id, name: taken.name ?? 'screenshot.png' });
+    } catch (err: any) {
+      setMessage(err?.message ?? 'The screenshot failed');
+    } finally {
+      setShooting(false);
+    }
+  };
+
+  const downloadShot = () => {
+    if (!shot) return;
+    artifactDownloadUrl(shot.id)
+      .then((url) => {
+        window.location.href = url;
+      })
+      .catch((err) => setMessage(err?.message ?? 'The download failed'));
+  };
+
   const send = useCallback((msg: object) => {
     const ws = socketRef.current;
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
@@ -376,8 +414,13 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
     error: 'Not connected',
   };
 
+  const canInput = deviceCan(device, 'screen.input', true);
+  // Before devices reported capabilities only Android Nodes took stills (STR-011).
+  const canScreenshot = deviceCan(device, 'device.screenshot', device.platform !== 'ios');
   const hint = control
-    ? 'You are in control. Click and drag on the screen; type to send text.'
+    ? canInput
+      ? 'You are in control. Click and drag on the screen; type to send text.'
+      : 'You hold this device. Its Node cannot send touches or keys to it.'
     : mayControl
       ? 'View only. Take control to interact.'
       : 'View only. Your role can watch but not control devices.';
@@ -523,17 +566,19 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
             />
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            {(device.platform === 'ios'
-              ? // iOS has no Back key; Recents opens the app switcher.
-                [
-                  ['Home', KEY_HOME],
-                  ['App switcher', KEY_RECENTS],
-                ]
-              : [
-                  ['Back', KEY_BACK],
-                  ['Home', KEY_HOME],
-                  ['Recents', KEY_RECENTS],
-                ]
+            {(!canInput
+              ? []
+              : device.platform === 'ios'
+                ? // iOS has no Back key; Recents opens the app switcher.
+                  [
+                    ['Home', KEY_HOME],
+                    ['App switcher', KEY_RECENTS],
+                  ]
+                : [
+                    ['Back', KEY_BACK],
+                    ['Home', KEY_HOME],
+                    ['Recents', KEY_RECENTS],
+                  ]
             ).map(([label, code]) => (
               <Btn
                 key={label}
@@ -545,7 +590,42 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
                 {label}
               </Btn>
             ))}
+            {canScreenshot && (
+              <Btn
+                variant="secondary"
+                size="md"
+                icon={<IconCamera size={16} />}
+                disabled={!control || shooting}
+                onClick={screenshot}
+              >
+                {shooting ? 'Taking…' : 'Screenshot'}
+              </Btn>
+            )}
           </div>
+          {shot && (
+            <div
+              role="status"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 14,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span>
+                Saved <span className="mono">{shot.name}</span> to this session
+              </span>
+              <Btn
+                variant="ghost"
+                size="sm"
+                icon={<IconDownload size={16} />}
+                onClick={downloadShot}
+              >
+                Download
+              </Btn>
+            </div>
+          )}
         </div>
       )}
     </Panel>
