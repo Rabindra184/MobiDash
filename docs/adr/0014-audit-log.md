@@ -98,6 +98,19 @@ missing record is visible in the Hub's logs.
 - Retention: `XENON_AUDIT_RETENTION_DAYS`, default 365, swept hourly; `0` keeps records forever.
   Per-organisation policies come with XEN-067.
 
+## Prior art
+
+The original plugin (`xenon`, read-only reference) had an `EventLogService` (an append log of
+dashboard events, with a `prune(retentionDays)`) and `POST /audit/events`, where a gateway
+authenticated with an `admin`-scoped key shipped batches of MCP tool-call records (`subject`,
+`tool`, `decision`, `latencyMs`, `correlationId`). Taken from it: a write never fails the action
+it records, and retention is a day count swept by the Hub. Not taken: its rows had an optional
+`teamId` and a free JSON payload, could be deleted by the prune like any other row, and could be
+written by any client holding the right key. Here the organisation is required, `detail` is a
+small flat object, only the Hub's own services write (there is no ingestion route), and the
+database refuses deletes outside the sweep. A per-request correlation id is worth adding with
+tracing (XEN-073).
+
 ## Alternatives rejected
 
 - **Emitting in routers or an Express "after response" hook.** Easy to bolt on, but every path to a
