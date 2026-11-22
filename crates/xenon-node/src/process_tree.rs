@@ -26,10 +26,10 @@ use tokio::process::ChildStdin;
 #[cfg(unix)]
 const WATCHDOG: &str = r#"trap '' INT TERM HUP
 read -r _ || :
-kill -TERM -- "-$1" 2>/dev/null || exit 0
+kill -TERM "-$1" 2>/dev/null || exit 0
 i=0
-while kill -0 -- "-$1" 2>/dev/null; do
-  [ "$i" -ge "$2" ] && { kill -KILL -- "-$1" 2>/dev/null; exit 0; }
+while kill -0 "-$1" 2>/dev/null; do
+  [ "$i" -ge "$2" ] && { kill -KILL "-$1" 2>/dev/null; exit 0; }
   sleep 0.1
   i=$((i + 1))
 done"#;
@@ -150,11 +150,13 @@ pub fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
+/// A fake Appium for tests here and in `automation`.
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
+pub(crate) mod test_support {
     use std::path::Path;
-    use std::time::Instant;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    use tokio::process::Command;
 
     /// A stand-in for Appium: starts a helper that sleeps (one that ignores SIGTERM when asked),
     /// writes both pids, records a SIGTERM it receives, and sleeps.
@@ -169,7 +171,7 @@ trap 'echo term > "$dir/appium.term"; kill $! 2>/dev/null; exit 0' TERM
 echo $$ > "$dir/appium.pid"
 while :; do sleep 1; done"#;
 
-    fn fake_appium(dir: &Path, mode: &str) -> Command {
+    pub fn fake_appium(dir: &Path, mode: &str) -> Command {
         let mut command = Command::new("/bin/sh");
         command
             .args(["-c", FAKE_APPIUM, "fake-appium"])
@@ -198,12 +200,20 @@ while :; do sleep 1; done"#;
         }
     }
 
-    async fn pids(dir: &Path) -> (u32, u32) {
+    pub async fn pids(dir: &Path) -> (u32, u32) {
         (
             read_pid(&dir.join("appium.pid")).await,
             read_pid(&dir.join("helper.pid")).await,
         )
     }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use std::path::Path;
+    use std::time::Instant;
 
     async fn gone_within(pid: u32, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;

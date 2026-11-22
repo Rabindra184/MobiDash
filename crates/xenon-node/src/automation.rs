@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::process::Command as Process;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio::time::sleep;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -37,10 +37,56 @@ struct Running {
     appium: ProcessTree,
 }
 
-impl Running {
-    async fn stop(self) {
-        self.task.abort();
-        self.appium.stop().await;
+/// Live sessions, and the Appium trees still being stopped (until their exit, a cleanup of that
+/// device must wait for them).
+#[derive(Default)]
+struct Sessions {
+    live: HashMap<String, Running>,
+    /// Tunnel id, device, and a receiver that closes once that tree has gone.
+    stopping: Vec<(String, String, watch::Receiver<()>)>,
+}
+
+impl Sessions {
+    /// Start stopping every live session `pick` (tunnel id, device) selects, and return how many
+    /// trees it selects, live or already stopping, with a future that waits for all of them.
+    fn stop_where(
+        &mut self,
+        pick: impl Fn(&str, &str) -> bool,
+    ) -> (usize, impl std::future::Future<Output = ()>) {
+        self.stopping
+            .retain(|(_, _, done)| done.has_changed().is_ok());
+        let tunnels: Vec<String> = self
+            .live
+            .iter()
+            .filter(|(tunnel, r)| pick(tunnel, &r.device))
+            .map(|(tunnel, _)| tunnel.clone())
+            .collect();
+        for tunnel in tunnels {
+            let Some(running) = self.live.remove(&tunnel) else {
+                continue;
+            };
+            let (finished, done) = watch::channel(());
+            // On its own task, so it completes even when whoever asked stops waiting.
+            tokio::spawn(async move {
+                running.task.abort();
+                running.appium.stop().await;
+                drop(finished);
+            });
+            self.stopping.push((tunnel, running.device, done));
+        }
+        let mut waiting: Vec<watch::Receiver<()>> = self
+            .stopping
+            .iter()
+            .filter(|(tunnel, device, _)| pick(tunnel, device))
+            .map(|(_, _, done)| done.clone())
+            .collect();
+        let count = waiting.len();
+        (count, async move {
+            for done in &mut waiting {
+                // Err once the sender is dropped, which is when the tree has gone.
+                while done.changed().await.is_ok() {}
+            }
+        })
     }
 }
 
@@ -51,8 +97,7 @@ pub struct Automation {
     tunnel_base: String,
     tls: crate::tls::HubTls,
     identity: Mutex<Option<(String, String)>>,
-    /// Running sessions by tunnel id.
-    running: Mutex<HashMap<String, Running>>,
+    running: Mutex<Sessions>,
 }
 
 /// The tunnel channel prefix on the same Hub as the Node endpoint.
@@ -82,7 +127,7 @@ impl Automation {
             tunnel_base: tunnel_base(hub_url),
             tls,
             identity: Mutex::new(None),
-            running: Mutex::new(HashMap::new()),
+            running: Mutex::new(Sessions::default()),
         }
     }
 
@@ -92,31 +137,21 @@ impl Automation {
 
     /// Stop every Appium session and wait until their process trees have gone.
     pub async fn close_all(&self) {
-        let all: Vec<Running> = self
-            .running
-            .lock()
-            .unwrap()
-            .drain()
-            .map(|(_, r)| r)
-            .collect();
-        futures_util::future::join_all(all.into_iter().map(Running::stop)).await;
+        let (_, gone) = self.running.lock().unwrap().stop_where(|_, _| true);
+        gone.await;
     }
 
     /// Stop every Appium session on one device and wait until Appium and every helper it started
     /// (chromedriver, the adb clients of the UiAutomator2 server, xcodebuild) have exited, so a
-    /// cleanup that follows never races them. Returns how many were running.
+    /// cleanup that follows does not race them, including a tree whose tunnel the Hub has just
+    /// closed. Returns how many Appium trees there were.
     pub async fn stop_device(&self, udid: &str) -> usize {
-        let stopping: Vec<Running> = {
-            let mut running = self.running.lock().unwrap();
-            let tunnels: Vec<String> = running
-                .iter()
-                .filter(|(_, r)| r.device == udid)
-                .map(|(tunnel, _)| tunnel.clone())
-                .collect();
-            tunnels.iter().filter_map(|t| running.remove(t)).collect()
-        };
-        let count = stopping.len();
-        futures_util::future::join_all(stopping.into_iter().map(Running::stop)).await;
+        let (count, gone) = self
+            .running
+            .lock()
+            .unwrap()
+            .stop_where(|_, device| device == udid);
+        gone.await;
         count
     }
 
@@ -148,9 +183,13 @@ impl Automation {
             .get("tunnel_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let running = self.running.lock().unwrap().remove(tunnel_id);
-        if let Some(running) = running {
-            running.stop().await;
+        let (count, gone) = self
+            .running
+            .lock()
+            .unwrap()
+            .stop_where(|tunnel, _| tunnel == tunnel_id);
+        gone.await;
+        if count > 0 {
             info!(
                 device = command.device_udid,
                 "Appium session stopped by Hub"
@@ -296,13 +335,15 @@ impl Automation {
                 Ok(()) => info!(device = udid, "Appium tunnel closed by Hub"),
                 Err(e) => warn!(device = udid, error = %e, "Appium tunnel stopped"),
             }
-            // Absent if stop(), stop_device() or close_all() took it first; they stop Appium.
-            let ended = me.running.lock().unwrap().remove(&key);
-            if let Some(ended) = ended {
-                ended.appium.stop().await;
-            }
+            // Nothing to stop if stop(), stop_device() or close_all() got here first.
+            let (_, gone) = me
+                .running
+                .lock()
+                .unwrap()
+                .stop_where(|tunnel, _| tunnel == key);
+            gone.await;
         });
-        running.insert(
+        running.live.insert(
             tunnel_id.to_string(),
             Running {
                 device,
@@ -374,6 +415,42 @@ mod tests {
         assert!(!allowed_path("/appium/sessions"));
         assert!(!allowed_path("/session/../appium"));
         assert!(!allowed_path("/"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_stop_waits_for_a_tree_its_tunnel_already_started_stopping() {
+        use crate::process_tree::{alive, test_support};
+        let dir = tempfile::tempdir().unwrap();
+        // Ignores SIGTERM, so stopping takes the whole (short) grace period.
+        let appium = ProcessTree::spawn(
+            test_support::fake_appium(dir.path(), "stubborn"),
+            Duration::from_millis(800),
+        )
+        .unwrap();
+        let (_, helper) = test_support::pids(dir.path()).await;
+        let mut sessions = Sessions::default();
+        sessions.live.insert(
+            "t1".into(),
+            Running {
+                device: "dev".into(),
+                task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+                appium,
+            },
+        );
+        // The Hub closed the tunnel: its task starts the stop (and may be aborted mid-wait).
+        let (_, gone) = sessions.stop_where(|tunnel, _| tunnel == "t1");
+        drop(gone);
+        assert!(alive(helper));
+        // A cleanup of the device arrives meanwhile and must not proceed before the helper exits.
+        let (count, gone) = sessions.stop_where(|_, device| device == "dev");
+        assert_eq!(count, 1);
+        gone.await;
+        assert!(
+            !alive(helper),
+            "the device stop returned before the helper exited"
+        );
+        assert_eq!(sessions.stop_where(|_, _| true).0, 0);
     }
 
     #[test]
