@@ -1,7 +1,7 @@
 // Devices grid, Nodes table, and stub screens for the rest.
 
 import { useState, useMemo } from 'react';
-import type { ComponentType } from 'react';
+import type { ComponentType, FormEvent } from 'react';
 
 import {
   Status,
@@ -26,6 +26,11 @@ import {
   IconExternal,
   IconPlus,
   IconMore,
+  Dialog,
+  Menu,
+  Field,
+  FieldError,
+  controlStyle,
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import {
@@ -34,31 +39,67 @@ import {
   fetchBuilds,
   fetchWebhooks,
   useResource,
+  blockDevice,
+  unblockDevice,
+  fetchDeviceTags,
+  setDeviceTags,
+  WEBHOOK_EVENTS,
+  createWebhook,
+  deleteWebhook,
+  testWebhook,
   getApiKey,
   setApiKey,
 } from '../api';
 import { signOut, useMe } from '../LoginGate';
-import type { DashboardDevice } from '../types';
+import type { DashboardBuild, DashboardDevice, Webhook } from '../types';
 import { FilterPill, PageTitle, stickyTh } from './Sessions';
+import type { FilterPillOption } from './Sessions';
 import { Page, sectionStyle } from './Account';
 import { BuildRow } from './Overview';
+import { ReserveDialog, runBulk } from './Reservations';
+import type { BulkResult } from './Reservations';
 
 // =============== DEVICES SCREEN ===============
 export const DevicesScreen = () => {
   const [platformFilter, setPlatform] = useState<string>('all');
   const [statusFilter, setStatus] = useState<string>('all');
   const [q, setQ] = useState<string>('');
+  const [nodeFilter, setNode] = useState<string>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [view, setView] = useState<'grid' | 'list'>('grid');
+  const [dialog, setDialog] = useState<'reserve' | 'tag' | null>(null);
+  const [bulk, setBulk] = useState<{ action: string; results: BulkResult[] } | null>(null);
+  const [running, setRunning] = useState<string | null>(null);
 
   const { data: devices, loading, error, refetch } = useResource(fetchDevices);
   const { can } = useMe();
+
+  const nodeOptions = useMemo(() => {
+    const hosts = new Map<string, string>();
+    let unassigned = false;
+    for (const d of devices) {
+      if (d.node_id) hosts.set(d.node_id, d.node_host ?? d.node_id);
+      else unassigned = true;
+    }
+    const opts: FilterPillOption[] = [...hosts.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    if (unassigned) opts.push([NO_NODE, 'No Node']);
+    return [['all', 'All Nodes'] as FilterPillOption, ...opts];
+  }, [devices]);
+
+  const tagOptions = useMemo(() => {
+    const tags = [...new Set(devices.flatMap((d) => d.tags ?? []))].sort();
+    return [['all', 'Any tag'] as FilterPillOption, ...tags.map((t): FilterPillOption => [t, t])];
+  }, [devices]);
 
   const filtered = useMemo(
     () =>
       devices.filter((d) => {
         if (platformFilter !== 'all' && d.platform !== platformFilter) return false;
         if (statusFilter !== 'all' && d.status !== statusFilter) return false;
+        if (nodeFilter === NO_NODE ? d.node_id : nodeFilter !== 'all' && d.node_id !== nodeFilter)
+          return false;
+        if (tagFilter !== 'all' && !(d.tags ?? []).includes(tagFilter)) return false;
         if (
           q &&
           !`${d.name} ${d.udid} ${d.node_host ?? ''}`.toLowerCase().includes(q.toLowerCase())
@@ -66,7 +107,7 @@ export const DevicesScreen = () => {
           return false;
         return true;
       }),
-    [devices, platformFilter, statusFilter, q],
+    [devices, platformFilter, statusFilter, nodeFilter, tagFilter, q],
   );
 
   const counts = {
@@ -83,6 +124,41 @@ export const DevicesScreen = () => {
     if (n.has(id)) n.delete(id);
     else n.add(id);
     setSelected(n);
+  };
+
+  // Selection holds tile ids; the Hub routes take a udid, and one udid can sit on two hosts.
+  const targets = useMemo(() => {
+    const byUdid = new Map<string, { udid: string; name: string }>();
+    for (const d of devices) {
+      if (selected.has(d.id) && !byUdid.has(d.udid))
+        byUdid.set(d.udid, { udid: d.udid, name: d.name });
+    }
+    return [...byUdid.values()];
+  }, [devices, selected]);
+
+  const finish = (action: string, results: BulkResult[]) => {
+    setBulk({ action, results });
+    refetch();
+  };
+
+  const runAction = async (action: 'Block' | 'Unblock') => {
+    setRunning(action);
+    setBulk(null);
+    const results = await runBulk(
+      targets,
+      (t) => t.name,
+      (t) => (action === 'Block' ? blockDevice(t.udid) : unblockDevice(t.udid)),
+    );
+    setRunning(null);
+    finish(action, results);
+  };
+
+  const clearFilters = () => {
+    setPlatform('all');
+    setStatus('all');
+    setNode('all');
+    setTagFilter('all');
+    setQ('');
   };
 
   return (
@@ -118,8 +194,15 @@ export const DevicesScreen = () => {
             ['blocked', `Blocked · ${counts.blocked}`],
           ]}
         />
-        <FilterPill label="Node" value="all" options={[['all', 'All Nodes']]} />
-        <FilterPill label="tags" value="all" options={[['all', 'Any tag']]} />
+        <FilterPill label="Node" value={nodeFilter} setValue={setNode} options={nodeOptions} />
+        <FilterPill
+          label="tags"
+          value={tagFilter}
+          setValue={setTagFilter}
+          options={tagOptions}
+          disabled={tagOptions.length === 1}
+          title={tagOptions.length === 1 ? 'No device has a tag yet' : undefined}
+        />
 
         <div className="ml-auto flex gap-2 items-center">
           <span className="text-sm text-text-muted tabnum">
@@ -184,20 +267,49 @@ export const DevicesScreen = () => {
             {selected.size} selected
           </span>
           {can('reservations:own') && (
-            <Btn variant="outline" size="sm" icon={<IconReserve size={14} />}>
+            <Btn
+              variant="outline"
+              size="sm"
+              icon={<IconReserve size={14} />}
+              disabled={!!running}
+              onClick={() => {
+                setBulk(null);
+                setDialog('reserve');
+              }}
+            >
               Reserve
             </Btn>
           )}
           {can('devices:maintain') && (
             <>
-              <Btn variant="outline" size="sm">
+              <Btn
+                variant="outline"
+                size="sm"
+                disabled={!!running}
+                onClick={() => {
+                  setBulk(null);
+                  setDialog('tag');
+                }}
+              >
                 Tag
               </Btn>
-              <Btn variant="outline" size="sm">
-                Block
+              <Btn
+                variant="outline"
+                size="sm"
+                disabled={!!running}
+                onClick={() => void runAction('Block')}
+                title="Put the selected devices into maintenance"
+              >
+                {running === 'Block' ? 'Blocking…' : 'Block'}
               </Btn>
-              <Btn variant="outline" size="sm">
-                Unblock
+              <Btn
+                variant="outline"
+                size="sm"
+                disabled={!!running}
+                onClick={() => void runAction('Unblock')}
+                title="Return the selected devices from maintenance"
+              >
+                {running === 'Unblock' ? 'Unblocking…' : 'Unblock'}
               </Btn>
             </>
           )}
@@ -207,6 +319,26 @@ export const DevicesScreen = () => {
             </Btn>
           </span>
         </div>
+      )}
+
+      {bulk && <BulkResults {...bulk} onDismiss={() => setBulk(null)} />}
+      {dialog === 'reserve' && (
+        <ReserveDialog
+          devices={targets}
+          onClose={() => setDialog(null)}
+          onResults={(r) => finish('Reserve', r)}
+          onReserved={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'tag' && (
+        <TagDialog
+          devices={targets}
+          onClose={() => setDialog(null)}
+          onDone={(r) => {
+            setDialog(null);
+            finish('Tag', r);
+          }}
+        />
       )}
 
       {error && <ErrorBanner error={error} onRetry={refetch} />}
@@ -236,15 +368,7 @@ export const DevicesScreen = () => {
             }
             action={
               devices.length > 0 && (
-                <Btn
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setPlatform('all');
-                    setStatus('all');
-                    setQ('');
-                  }}
-                >
+                <Btn variant="outline" size="sm" onClick={clearFilters}>
                   Clear filters
                 </Btn>
               )
@@ -270,6 +394,126 @@ export const DevicesScreen = () => {
         )}
       </div>
     </div>
+  );
+};
+
+const NO_NODE = '__none__';
+
+const PAST: Record<string, string> = {
+  Reserve: 'Reserved',
+  Tag: 'Tagged',
+  Block: 'Blocked',
+  Unblock: 'Unblocked',
+};
+
+/** What a bulk action did: one ok line for the successes, one error line per refused device. */
+const BulkResults = ({
+  action,
+  results,
+  onDismiss,
+}: {
+  action: string;
+  results: BulkResult[];
+  onDismiss: () => void;
+}) => {
+  const ok = results.filter((r) => r.ok);
+  const failed = results.filter((r) => !r.ok);
+  return (
+    <div
+      role="status"
+      style={{
+        padding: '8px 6px 8px 12px',
+        border: '1px solid var(--line)',
+        borderRadius: 6,
+        display: 'flex',
+        gap: 12,
+        alignItems: 'flex-start',
+        flex: 'none',
+      }}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 0 }}>
+        {ok.length > 0 && (
+          <Status tone="ok" size="sm">
+            {PAST[action] ?? action} {ok.length} of {results.length}{' '}
+            {results.length === 1 ? 'device' : 'devices'}
+            {ok.length <= 3 ? `: ${ok.map((r) => r.label).join(', ')}` : ''}
+          </Status>
+        )}
+        {failed.map((r, i) => (
+          <FieldError key={`${r.label}-${i}`}>
+            {r.label}: {r.message}
+          </FieldError>
+        ))}
+      </div>
+      <Btn variant="ghost" size="sm" onClick={onDismiss}>
+        Dismiss
+      </Btn>
+    </div>
+  );
+};
+
+/** Adds tags to each device, keeping the tags it already has (the Hub's route replaces them). */
+const TagDialog = ({
+  devices,
+  onClose,
+  onDone,
+}: {
+  devices: { udid: string; name: string }[];
+  onClose: () => void;
+  onDone: (results: BulkResult[]) => void;
+}) => {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const tags = [
+    ...new Set(
+      text
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+    ),
+  ];
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (tags.length === 0) return;
+    setBusy(true);
+    const results = await runBulk(
+      devices,
+      (d) => d.name,
+      async (d) => {
+        const current = await fetchDeviceTags(d.udid);
+        await setDeviceTags(d.udid, [...new Set([...current, ...tags])]);
+      },
+    );
+    onDone(results);
+  };
+
+  return (
+    <Dialog
+      title={`Tag ${devices.length === 1 ? devices[0].name : `${devices.length} devices`}`}
+      onClose={onClose}
+      busy={busy}
+      onSubmit={submit}
+      actions={
+        <>
+          <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
+            Cancel
+          </Btn>
+          <Btn type="submit" variant="primary" size="lg" disabled={busy || tags.length === 0}>
+            {busy ? 'Adding…' : 'Add tags'}
+          </Btn>
+        </>
+      }
+    >
+      <Field label="Tags" help="Comma-separated. Added to each device; its existing tags stay.">
+        <input
+          value={text}
+          placeholder="e.g. smoke, lab-2"
+          onChange={(e) => setText(e.target.value)}
+          style={{ ...controlStyle, width: '100%' }}
+        />
+      </Field>
+    </Dialog>
   );
 };
 
@@ -410,8 +654,54 @@ const NODE_COLUMNS: { label: string; num?: boolean }[] = [
 
 const dash = <span style={{ color: 'var(--text-faint)' }}>—</span>;
 
+const NO_REGION = '__none__';
+
 export const NodesScreen = () => {
   const { data: nodes, loading, error, refetch } = useResource(fetchNodes);
+  const [q, setQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [regionFilter, setRegionFilter] = useState('all');
+
+  const statusOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of nodes) counts.set(n.status, (counts.get(n.status) ?? 0) + 1);
+    return [
+      ['all', `All · ${nodes.length}`] as FilterPillOption,
+      ...[...counts.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([k, c]): FilterPillOption => [k, `${k.charAt(0).toUpperCase()}${k.slice(1)} · ${c}`]),
+    ];
+  }, [nodes]);
+
+  const regionOptions = useMemo(() => {
+    const regions = [...new Set(nodes.map((n) => n.region).filter((r): r is string => !!r))].sort();
+    const opts: FilterPillOption[] = regions.map((r) => [r, r]);
+    if (nodes.some((n) => !n.region)) opts.push([NO_REGION, 'No region']);
+    return [['all', 'All regions'] as FilterPillOption, ...opts];
+  }, [nodes]);
+
+  const shown = useMemo(
+    () =>
+      nodes.filter((n) => {
+        if (statusFilter !== 'all' && n.status !== statusFilter) return false;
+        if (
+          regionFilter === NO_REGION
+            ? n.region
+            : regionFilter !== 'all' && n.region !== regionFilter
+        )
+          return false;
+        if (
+          q &&
+          !`${n.host} ${n.region ?? ''} ${n.version ?? ''} ${n.id}`
+            .toLowerCase()
+            .includes(q.toLowerCase())
+        )
+          return false;
+        return true;
+      }),
+    [nodes, statusFilter, regionFilter, q],
+  );
+
   return (
     <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
       <PageTitle>Nodes</PageTitle>
@@ -419,11 +709,27 @@ export const NodesScreen = () => {
         <Input
           placeholder="Filter nodes…"
           icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
           style={{ width: 260 }}
         />
-        <FilterPill label="status" value="all" options={[['all', 'All']]} />
-        <FilterPill label="region" value="all" options={[['all', 'All regions']]} />
-        <span className="ml-auto text-sm text-text-muted tabnum">{nodes.length} nodes</span>
+        <FilterPill
+          label="status"
+          value={statusFilter}
+          setValue={setStatusFilter}
+          options={statusOptions}
+        />
+        <FilterPill
+          label="region"
+          value={regionFilter}
+          setValue={setRegionFilter}
+          options={regionOptions}
+        />
+        <span className="ml-auto text-sm text-text-muted tabnum">
+          {shown.length === nodes.length
+            ? `${nodes.length} nodes`
+            : `${shown.length} of ${nodes.length} nodes`}
+        </span>
       </div>
       {error && <ErrorBanner error={error} onRetry={refetch} />}
       <div className="bg-raised border border-line rounded-card flex-1 min-h-0 overflow-auto">
@@ -443,6 +749,25 @@ export const NodesScreen = () => {
             title="No nodes connected"
             note="Set XENON_HUB_URL and XENON_NODE_TOKEN on a @xenon/node process to register it here."
           />
+        ) : shown.length === 0 ? (
+          <EmptyState
+            icon={IconSearch}
+            title="No nodes match this filter"
+            note="Clear the filters or change the search."
+            action={
+              <Btn
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setQ('');
+                  setStatusFilter('all');
+                  setRegionFilter('all');
+                }}
+              >
+                Clear filters
+              </Btn>
+            }
+          />
         ) : (
           <table className="ds-table">
             <thead>
@@ -460,7 +785,7 @@ export const NodesScreen = () => {
               </tr>
             </thead>
             <tbody>
-              {nodes.map((n) => (
+              {shown.map((n) => (
                 <tr key={n.id}>
                   <td>
                     <StatusBadge status={n.status} size="sm" />
@@ -573,22 +898,27 @@ interface StubScreenProps {
   icon: ComponentType<{ size?: number }>;
   title: string;
   note: string;
+  /** Returns to the Overview; without it the button is not shown. */
+  onBack?: () => void;
 }
 
-export const StubScreen = ({ icon, title, note }: StubScreenProps) => (
+export const StubScreen = ({ icon, title, note, onBack }: StubScreenProps) => (
   <div style={{ flex: 1, display: 'grid', placeItems: 'center', padding: 40 }}>
     <EmptyState
       icon={icon}
       title={title}
       note={note}
       action={
-        <Btn
-          variant="outline"
-          size="sm"
-          icon={<IconChevRight size={16} style={{ transform: 'rotate(180deg)' }} />}
-        >
-          Back to Overview
-        </Btn>
+        onBack && (
+          <Btn
+            variant="outline"
+            size="sm"
+            onClick={onBack}
+            icon={<IconChevRight size={16} style={{ transform: 'rotate(180deg)' }} />}
+          >
+            Back to Overview
+          </Btn>
+        )
       }
     />
   </div>
@@ -697,8 +1027,37 @@ const StoredKeySettings = () => {
   );
 };
 
-export const BuildsScreen = () => {
+export interface BuildsScreenProps {
+  /** Opens the sessions of one build; without it, rows have no open control. */
+  onOpenBuild?: (build: DashboardBuild) => void;
+}
+
+export const BuildsScreen = ({ onOpenBuild }: BuildsScreenProps = {}) => {
   const { data: builds, loading, error, refetch } = useResource(fetchBuilds);
+  const [q, setQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+
+  const statusOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const b of builds) counts.set(b.status, (counts.get(b.status) ?? 0) + 1);
+    return [
+      ['all', `All · ${builds.length}`] as FilterPillOption,
+      ...[...counts.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([k, c]): FilterPillOption => [k, `${k.charAt(0).toUpperCase()}${k.slice(1)} · ${c}`]),
+    ];
+  }, [builds]);
+
+  const shown = useMemo(
+    () =>
+      builds.filter((b) => {
+        if (statusFilter !== 'all' && b.status !== statusFilter) return false;
+        if (q && !`${b.name} ${b.id}`.toLowerCase().includes(q.toLowerCase())) return false;
+        return true;
+      }),
+    [builds, statusFilter, q],
+  );
+
   return (
     <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
       <PageTitle>Builds</PageTitle>
@@ -706,11 +1065,28 @@ export const BuildsScreen = () => {
         <Input
           placeholder="Filter builds…"
           icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
           style={{ width: 260 }}
         />
-        <FilterPill label="status" value="all" options={[['all', 'All']]} />
-        <FilterPill label="app" value="all" options={[['all', 'All apps']]} />
-        <span className="ml-auto text-sm text-text-muted tabnum">{builds.length} builds</span>
+        <FilterPill
+          label="status"
+          value={statusFilter}
+          setValue={setStatusFilter}
+          options={statusOptions}
+        />
+        <FilterPill
+          label="app"
+          value="all"
+          options={[['all', 'All apps']]}
+          disabled
+          title="Not available: the Hub's build records carry no app, only a name"
+        />
+        <span className="ml-auto text-sm text-text-muted tabnum">
+          {shown.length === builds.length
+            ? `${builds.length} builds`
+            : `${shown.length} of ${builds.length} builds`}
+        </span>
       </div>
       {error && <ErrorBanner error={error} onRetry={refetch} />}
       <div className="bg-raised border border-line rounded-card flex-1 min-h-0 overflow-auto">
@@ -731,7 +1107,35 @@ export const BuildsScreen = () => {
             note="Builds are created by your CI pipeline. Call POST /xenon/api/builds to register one."
           />
         ) : (
-          builds.map((b, i) => <BuildRow key={b.id} build={b} last={i === builds.length - 1} />)
+          <>
+            {shown.length === 0 && (
+              <EmptyState
+                icon={IconSearch}
+                title="No builds match this filter"
+                note="Clear the filter or change the search."
+                action={
+                  <Btn
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setQ('');
+                      setStatusFilter('all');
+                    }}
+                  >
+                    Clear filters
+                  </Btn>
+                }
+              />
+            )}
+            {shown.map((b, i) => (
+              <BuildRow
+                key={b.id}
+                build={b}
+                last={i === shown.length - 1}
+                onOpen={onOpenBuild && (() => onOpenBuild(b))}
+              />
+            ))}
+          </>
         )}
       </div>
     </div>
@@ -767,8 +1171,25 @@ interface WebhookDelivery {
   code: number;
 }
 
+type Notice = { tone: 'ok' | 'error'; text: string } | null;
+
 export const WebhooksScreen = () => {
   const { data: webhooks, loading, error, refetch } = useResource(fetchWebhooks);
+  const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<Webhook | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+
+  const sendTest = async (w: Webhook) => {
+    setNotice(null);
+    try {
+      // The list does not return a webhook's type, so the test goes out as a generic payload.
+      await testWebhook(w.url, w.type);
+      setNotice({ tone: 'ok', text: `Test event delivered to ${w.url}` });
+    } catch (err: any) {
+      setNotice({ tone: 'error', text: `Test to ${w.url} failed: ${err?.message ?? 'error'}` });
+    }
+  };
+
   const totalDeliveries = webhooks.reduce((n, w) => n + (w.ok_24h ?? 0) + (w.fail_24h ?? 0), 0);
   const deliveries: WebhookDelivery[] = [
     { ok: true, ev: 'session_stopped', url: 'hooks.slack.com', ts: '2s', dur: 124, code: 200 },
@@ -789,11 +1210,30 @@ export const WebhooksScreen = () => {
         style={sectionStyle}
         noPad
         right={
-          <Btn variant="primary" size="sm" icon={<IconPlus size={16} />}>
+          <Btn
+            variant="primary"
+            size="sm"
+            icon={<IconPlus size={16} />}
+            onClick={() => {
+              setNotice(null);
+              setCreating(true);
+            }}
+          >
             New webhook
           </Btn>
         }
       >
+        {notice && (
+          <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--line)' }}>
+            {notice.tone === 'ok' ? (
+              <Status tone="ok" size="sm">
+                {notice.text}
+              </Status>
+            ) : (
+              <FieldError>{notice.text}</FieldError>
+            )}
+          </div>
+        )}
         {loading && webhooks.length === 0 ? (
           <div
             aria-busy="true"
@@ -808,7 +1248,12 @@ export const WebhooksScreen = () => {
           <EmptyState
             icon={IconPlus}
             title="No webhooks configured"
-            note="Register a webhook via POST /xenon/api/webhooks to receive session, node, and healing events."
+            note="Add a webhook to receive session, device and node events."
+            action={
+              <Btn variant="outline" size="sm" onClick={() => setCreating(true)}>
+                New webhook
+              </Btn>
+            }
           />
         ) : (
           webhooks.map((w, i) => (
@@ -857,16 +1302,57 @@ export const WebhooksScreen = () => {
                 <DeliveryCount n={w.ok_24h} tone="ok" word="ok" />
                 <DeliveryCount n={w.fail_24h} tone="error" word="failed" />
               </div>
-              <Toggle
-                checked={w.active}
-                onChange={() => {}}
-                label={<span className="sr-only">Active</span>}
+              {/* A disabled control shows no tooltip of its own, so the reason sits on the wrapper. */}
+              <span title={NO_PAUSE} style={{ display: 'inline-flex' }}>
+                <Toggle
+                  checked={w.active}
+                  onChange={() => {}}
+                  disabled
+                  title={NO_PAUSE}
+                  label={<span className="sr-only">Active</span>}
+                />
+              </span>
+              <Menu
+                label={`More actions for ${w.url}`}
+                icon={<IconMore size={16} />}
+                items={[
+                  { label: 'Send test', onSelect: () => void sendTest(w) },
+                  {
+                    label: 'Delete',
+                    danger: true,
+                    onSelect: () => {
+                      setNotice(null);
+                      setDeleting(w);
+                    },
+                  },
+                ]}
               />
-              <Btn variant="ghost" size="sm" title="More actions" icon={<IconMore size={16} />} />
             </div>
           ))
         )}
       </Panel>
+
+      {creating && (
+        <NewWebhookDialog
+          onClose={() => setCreating(false)}
+          onCreated={(url) => {
+            setCreating(false);
+            setNotice({ tone: 'ok', text: `Webhook added for ${url}` });
+            refetch();
+          }}
+        />
+      )}
+      {deleting && (
+        <DeleteWebhookDialog
+          webhook={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            setNotice({ tone: 'ok', text: `Webhook for ${deleting.url} deleted` });
+            setDeleting(null);
+            refetch();
+          }}
+        />
+      )}
 
       <Panel title="Recent deliveries" style={sectionStyle} noPad>
         <table className="ds-table">
@@ -901,5 +1387,182 @@ export const WebhooksScreen = () => {
         </table>
       </Panel>
     </Page>
+  );
+};
+
+const NO_PAUSE = 'Not available: the Hub has no route to pause or resume a webhook';
+
+const NewWebhookDialog = ({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (url: string) => void;
+}) => {
+  const [url, setUrl] = useState('');
+  const [type, setType] = useState<'generic' | 'slack'>('generic');
+  const [events, setEvents] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const validUrl = /^https?:\/\/\S+$/i.test(url.trim());
+  const ready = validUrl && events.size > 0;
+
+  const toggle = (ev: string) => {
+    const next = new Set(events);
+    if (next.has(ev)) next.delete(ev);
+    else next.add(ev);
+    setEvents(next);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await createWebhook({ url: url.trim(), type, events: [...events] });
+      onCreated(url.trim());
+    } catch (e2: any) {
+      setErr(e2?.message ?? 'Could not add the webhook');
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      title="New webhook"
+      width={440}
+      onClose={onClose}
+      busy={busy}
+      onSubmit={submit}
+      actions={
+        <>
+          <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
+            Cancel
+          </Btn>
+          <Btn type="submit" variant="primary" size="lg" disabled={busy || !ready}>
+            {busy ? 'Adding…' : 'Add webhook'}
+          </Btn>
+        </>
+      }
+    >
+      <Field
+        label="URL"
+        error={url.trim() && !validUrl ? 'Enter an http:// or https:// URL' : undefined}
+      >
+        <input
+          className="mono"
+          value={url}
+          placeholder="https://hooks.example.com/xenon"
+          onChange={(e) => setUrl(e.target.value)}
+          style={{ ...controlStyle, width: '100%' }}
+        />
+      </Field>
+      <Field label="Payload">
+        <select
+          value={type}
+          onChange={(e) => setType(e.target.value as 'generic' | 'slack')}
+          style={{ ...controlStyle, width: '100%' }}
+        >
+          <option value="generic">Generic JSON</option>
+          <option value="slack">Slack message</option>
+        </select>
+      </Field>
+      <fieldset
+        style={{
+          border: 0,
+          margin: 0,
+          padding: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}
+      >
+        <legend
+          style={{
+            fontSize: 14,
+            lineHeight: '20px',
+            fontWeight: 500,
+            color: 'var(--text-primary)',
+            marginBottom: 6,
+          }}
+        >
+          Events
+        </legend>
+        {WEBHOOK_EVENTS.map((ev) => (
+          <label
+            key={ev}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 14,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <input type="checkbox" checked={events.has(ev)} onChange={() => toggle(ev)} />
+            <span className="mono">{ev}</span>
+          </label>
+        ))}
+        {events.size === 0 && <span style={captionText}>Choose at least one event.</span>}
+      </fieldset>
+      {err && <FieldError>{err}</FieldError>}
+    </Dialog>
+  );
+};
+
+const DeleteWebhookDialog = ({
+  webhook,
+  onClose,
+  onDeleted,
+}: {
+  webhook: Webhook;
+  onClose: () => void;
+  onDeleted: () => void;
+}) => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const confirm = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await deleteWebhook(webhook.id);
+      onDeleted();
+    } catch (e: any) {
+      setErr(e?.message ?? 'Delete failed');
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title="Delete webhook?"
+      onClose={onClose}
+      busy={busy}
+      actions={
+        <>
+          <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
+            Cancel
+          </Btn>
+          <Btn
+            type="button"
+            variant="destructive"
+            size="lg"
+            onClick={() => void confirm()}
+            disabled={busy}
+          >
+            {busy ? 'Deleting…' : 'Delete webhook'}
+          </Btn>
+        </>
+      }
+    >
+      <div style={bodyText}>
+        Events stop going to{' '}
+        <span className="mono" style={{ color: 'var(--text-primary)', wordBreak: 'break-all' }}>
+          {webhook.url}
+        </span>
+        . This cannot be undone.
+      </div>
+      {err && <FieldError>{err}</FieldError>}
+    </Dialog>
   );
 };

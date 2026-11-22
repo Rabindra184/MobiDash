@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, Toggle } from './primitives';
-import { getApiKey, setApiKey } from './api';
+import { getApiKey, refreshAll, setApiKey } from './api';
 import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
 import type { Density, FleetState } from './types';
@@ -225,6 +225,8 @@ export interface TopbarProps {
   onOpenPalette?: () => void;
   active?: number;
   queue?: number;
+  /** Opens where API keys are made (Account); without it the API button is hidden. */
+  onOpenApi?: () => void;
 }
 
 export const Topbar = ({
@@ -237,6 +239,7 @@ export const Topbar = ({
   onOpenPalette,
   active,
   queue,
+  onOpenApi,
 }: TopbarProps) => {
   const { connected } = useRealtime();
   return (
@@ -296,7 +299,13 @@ export const Topbar = ({
         </div>
         <div className="w-px h-5 bg-line" />
         <div className="flex items-center gap-1">
-          <Btn variant="ghost" size="md" title="Refresh" icon={<RefreshCw size={16} />} />
+          <Btn
+            variant="ghost"
+            size="md"
+            title="Refresh"
+            onClick={refreshAll}
+            icon={<RefreshCw size={16} />}
+          />
           {tweaksAvailable && (
             <Btn
               variant="ghost"
@@ -307,9 +316,17 @@ export const Topbar = ({
               Tweaks
             </Btn>
           )}
-          <Btn variant="secondary" size="md" icon={<Code size={16} />}>
-            API
-          </Btn>
+          {onOpenApi && (
+            <Btn
+              variant="secondary"
+              size="md"
+              icon={<Code size={16} />}
+              onClick={onOpenApi}
+              title="API keys for scripts and CI"
+            >
+              API
+            </Btn>
+          )}
         </div>
         {right}
       </div>

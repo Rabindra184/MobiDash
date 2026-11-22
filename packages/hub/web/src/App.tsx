@@ -19,7 +19,7 @@ import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
-import type { Session, Density, FleetState } from './types';
+import type { DashboardBuild, Session, Density, FleetState } from './types';
 
 type RouteKey =
   | 'overview'
@@ -84,6 +84,10 @@ export function App() {
     return legacy ? 'overview' : 'remote';
   });
   const [selectedSession, setSelectedSession] = useState<Session | null>(null);
+  // Seeds the Sessions filters when another screen opens it; any other navigation clears it.
+  const [sessionsFilter, setSessionsFilter] = useState<{ q?: string; build?: string } | null>(null);
+  // Remounts the Sessions screen when a new seed arrives while it is already showing.
+  const [sessionsKey, setSessionsKey] = useState(0);
   const [tweaks, setTweaks] = useState<Tweaks>(() => {
     try {
       const saved = localStorage.getItem('xenon.tweaks');
@@ -130,8 +134,17 @@ export function App() {
 
   const goTo = (r: RouteKey) => {
     setSelectedSession(null);
+    setSessionsFilter(null);
     setRoute(r);
   };
+
+  const openSessions = (filter: { q?: string; build?: string }) => {
+    setSelectedSession(null);
+    setSessionsFilter(filter);
+    setSessionsKey((k) => k + 1);
+    setRoute('sessions');
+  };
+  const openBuild = (b: DashboardBuild) => openSessions({ build: b.id });
 
   const screen =
     !selectedSession && !legacy && LEGACY_ROUTES.has(route) ? (
@@ -143,15 +156,27 @@ export function App() {
         session={selectedSession}
         onBack={() => setSelectedSession(null)}
         live={tweaks.live}
+        onNav={(k) => goTo(k as RouteKey)}
+        onOpenSessions={openSessions}
       />
     ) : (
       (
         {
           overview: (
-            <OverviewScreen fleetState={tweaks.fleetState} onNav={(k) => goTo(k as RouteKey)} />
+            <OverviewScreen
+              fleetState={tweaks.fleetState}
+              onNav={(k) => goTo(k as RouteKey)}
+              onOpenBuild={openBuild}
+            />
           ),
-          sessions: <SessionsScreen onOpenSession={setSelectedSession} />,
-          builds: <BuildsScreen />,
+          sessions: (
+            <SessionsScreen
+              key={sessionsKey}
+              onOpenSession={setSelectedSession}
+              initialFilter={sessionsFilter ?? undefined}
+            />
+          ),
+          builds: <BuildsScreen onOpenBuild={openBuild} />,
           devices: <DevicesScreen />,
           remote: <RemoteControlScreen />,
           nodes: <NodesScreen />,
@@ -188,6 +213,7 @@ export function App() {
             // [0]=Xenon, [1]=Sessions/Overview/..., [2]=session title (detail view)
             if (i === 1) {
               if (selectedSession) {
+                // Back to the list as it was, with any seeded filter kept.
                 setSelectedSession(null);
                 setRoute('sessions');
               }
@@ -195,6 +221,7 @@ export function App() {
           }}
           active={activeCount}
           queue={queueCount}
+          onOpenApi={() => goTo('account')}
           right={<AccountMenu onNav={goTo} />}
         />
         {screen}

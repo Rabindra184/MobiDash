@@ -56,7 +56,38 @@ export const stickyTh: CSSProperties = {
 
 interface SessionsScreenProps {
   onOpenSession: (session: Session) => void;
+  /** Seeds the search box and the build filter (a build id or name), e.g. from a build row. */
+  initialFilter?: { q?: string; build?: string };
 }
+
+const RANGE_MS: Record<string, number> = {
+  '1h': 3600_000,
+  '24h': 24 * 3600_000,
+  '7d': 7 * 24 * 3600_000,
+};
+
+const matchesBuild = (s: Session, build: string) =>
+  build === 'all' || s.build_id === build || s.build_name === build;
+
+/** One CSV field: always quoted, inner quotes doubled, formula-leading values defused. */
+export const csvCell = (v: unknown): string => {
+  let t = v == null ? '' : String(v);
+  if (/^[=+\-@]/.test(t)) t = `'${t}`;
+  return `"${t.replace(/"/g, '""')}"`;
+};
+
+/** Saves rows as a CSV file through a Blob URL (nothing leaves the browser). */
+export const downloadCsv = (filename: string, header: string[], rows: unknown[][]) => {
+  const text = [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+};
 
 const COLUMNS: { label: string; num?: boolean }[] = [
   { label: 'Status' },
@@ -69,10 +100,13 @@ const COLUMNS: { label: string; num?: boolean }[] = [
   { label: 'Started' },
 ];
 
-export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
+export const SessionsScreen = ({ onOpenSession, initialFilter }: SessionsScreenProps) => {
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [platformFilter, setPlatformFilter] = useState<string>('all');
-  const [q, setQ] = useState<string>('');
+  const [buildFilter, setBuildFilter] = useState<string>(initialFilter?.build || 'all');
+  // "Any time" by default: a build opened from another screen may be older than any range.
+  const [rangeFilter, setRangeFilter] = useState<string>('all');
+  const [q, setQ] = useState<string>(initialFilter?.q ?? '');
 
   const { data: sessions, loading, error, refetch } = useResource(fetchSessions);
 
@@ -81,17 +115,74 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
       sessions.filter((s) => {
         if (statusFilter !== 'all' && s.status !== statusFilter) return false;
         if (platformFilter !== 'all' && s.device_platform !== platformFilter) return false;
+        if (!matchesBuild(s, buildFilter)) return false;
+        if (rangeFilter !== 'all' && s.started_at < Date.now() - RANGE_MS[rangeFilter])
+          return false;
         if (
           q &&
-          !`${s.title} ${s.build_name ?? ''} ${s.device_name}`
+          !`${s.title} ${s.build_name ?? ''} ${s.device_name} ${s.failure_category ?? ''}`
             .toLowerCase()
             .includes(q.toLowerCase())
         )
           return false;
         return true;
       }),
-    [sessions, statusFilter, platformFilter, q],
+    [sessions, statusFilter, platformFilter, buildFilter, rangeFilter, q],
   );
+
+  const buildOptions = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const s of sessions) {
+      if (s.build_id) byKey.set(s.build_id, s.build_name ?? s.build_id);
+      else if (s.build_name) byKey.set(s.build_name, s.build_name);
+    }
+    // A seeded build stays visible as the current value even before (or without) matching rows.
+    if (buildFilter !== 'all' && !byKey.has(buildFilter)) {
+      const named = sessions.find((s) => matchesBuild(s, buildFilter));
+      byKey.set(buildFilter, named?.build_name ?? buildFilter);
+    }
+    const opts: FilterPillOption[] = [...byKey.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    return [['all', 'All builds'] as FilterPillOption, ...opts];
+  }, [sessions, buildFilter]);
+
+  const clearFilters = () => {
+    setStatusFilter('all');
+    setPlatformFilter('all');
+    setBuildFilter('all');
+    setRangeFilter('all');
+    setQ('');
+  };
+
+  const exportCsv = () =>
+    downloadCsv(
+      `xenon-sessions-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`,
+      [
+        'Status',
+        'Session',
+        'Session ID',
+        'Build',
+        'Device',
+        'Platform',
+        'OS version',
+        'Duration (s)',
+        'Heals',
+        'Failure',
+        'Started',
+      ],
+      filtered.map((s) => [
+        s.status,
+        s.title,
+        s.id,
+        s.build_name ?? '',
+        s.device_name,
+        s.device_platform,
+        s.device_version,
+        Math.floor(s.duration_ms / 1000),
+        s.healing_count,
+        s.failure_category ?? '',
+        new Date(s.started_at).toISOString(),
+      ]),
+    );
 
   const counts = useMemo(
     () => ({
@@ -138,13 +229,20 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
             ['ios', 'iOS'],
           ]}
         />
-        <FilterPill label="build" value="all" options={[['all', 'All builds']]} />
+        <FilterPill
+          label="build"
+          value={buildFilter}
+          setValue={setBuildFilter}
+          options={buildOptions}
+        />
         <FilterPill
           label="range"
-          value="24h"
+          value={rangeFilter}
+          setValue={setRangeFilter}
           options={[
-            ['24h', 'Last 24h'],
+            ['all', 'Any time'],
             ['1h', 'Last 1h'],
+            ['24h', 'Last 24h'],
             ['7d', 'Last 7d'],
           ]}
         />
@@ -153,9 +251,19 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
           <span className="text-sm text-text-muted tabnum">
             {filtered.length} of {sessions.length}
           </span>
-          <Btn variant="outline" size="sm" icon={<IconDownload size={16} />}>
-            Export
-          </Btn>
+          {/* A disabled Btn takes no pointer events, so the reason sits on the wrapper. */}
+          <span title={filtered.length === 0 ? 'Nothing to export: no sessions match' : undefined}>
+            <Btn
+              variant="outline"
+              size="sm"
+              icon={<IconDownload size={16} />}
+              onClick={exportCsv}
+              disabled={filtered.length === 0}
+              title={`Download the ${filtered.length} sessions shown as CSV`}
+            >
+              Export
+            </Btn>
+          </span>
         </div>
       </div>
 
@@ -183,15 +291,7 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
             }
             action={
               sessions.length > 0 && (
-                <Btn
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setStatusFilter('all');
-                    setPlatformFilter('all');
-                    setQ('');
-                  }}
-                >
+                <Btn variant="outline" size="sm" onClick={clearFilters}>
                   Clear filters
                 </Btn>
               )
@@ -296,25 +396,40 @@ export interface FilterPillProps {
   value: string;
   setValue?: (v: string) => void;
   options: FilterPillOption[];
+  disabled?: boolean;
+  /** Tooltip; with `disabled`, say why the filter is unavailable. */
+  title?: string;
 }
 
-export const FilterPill = ({ label, value, setValue, options }: FilterPillProps) => {
+export const FilterPill = ({
+  label,
+  value,
+  setValue,
+  options,
+  disabled,
+  title,
+}: FilterPillProps) => {
   const [open, setOpen] = useState(false);
   const current = options.find((o) => o[0] === value) || options[0];
+  // The first option is the unfiltered one; anything else is drawn as an active filter.
+  const neutral = value === options[0]?.[0];
   return (
-    <div style={{ position: 'relative' }}>
+    <div style={{ position: 'relative' }} title={title}>
       <button
+        type="button"
         onClick={() => setOpen(!open)}
+        disabled={disabled}
         style={{
+          opacity: disabled ? 0.4 : undefined,
+          cursor: disabled ? 'not-allowed' : undefined,
           display: 'inline-flex',
           alignItems: 'center',
           gap: 6,
           height: 32,
           padding: '0 10px',
           borderRadius: 6,
-          background:
-            value === 'all' || value === '24h' ? 'var(--surface-raised)' : 'var(--surface-inset)',
-          border: `1px solid ${value !== 'all' && value !== '24h' ? 'var(--line-strong)' : 'var(--line)'}`,
+          background: neutral ? 'var(--surface-raised)' : 'var(--surface-inset)',
+          border: `1px solid ${neutral ? 'var(--line)' : 'var(--line-strong)'}`,
           color: 'var(--text-secondary)',
           fontSize: 14,
         }}
@@ -327,7 +442,7 @@ export const FilterPill = ({ label, value, setValue, options }: FilterPillProps)
         <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{current?.[1]}</span>
         <IconChevDown size={14} style={{ color: 'var(--text-muted)' }} />
       </button>
-      {open && setValue && (
+      {open && setValue && !disabled && (
         <div
           role="listbox"
           onMouseLeave={() => setOpen(false)}

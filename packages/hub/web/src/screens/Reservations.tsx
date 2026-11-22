@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import type { FormEvent } from 'react';
 import {
   Btn,
   Panel,
@@ -13,10 +14,12 @@ import {
   Skeleton,
   Status,
   controlStyle,
+  Dialog,
 } from '../primitives';
 import { Page, sectionStyle } from './Account';
 import { useMe } from '../LoginGate';
 import { fetchReservations, reserveDevice, releaseReservation, useResource } from '../api';
+import type { ApiError } from '../api';
 import type { Reservation } from '../types';
 
 function formatRemaining(ms: number): string {
@@ -183,7 +186,52 @@ function ReservationTable({
   );
 }
 
-function ReserveDialog({ onClose, onReserved }: { onClose: () => void; onReserved: () => void }) {
+/** One device's outcome in a bulk action. */
+export interface BulkResult {
+  label: string;
+  ok: boolean;
+  message?: string;
+}
+
+/** The Hub's reason for a refused device change, with the permission a 403 names. */
+export function bulkErrorText(err: unknown): string {
+  const e = err as ApiError | null;
+  if (e?.status === 403) {
+    return e.permission ? `Forbidden: needs ${e.permission}` : `Forbidden: ${e.message}`;
+  }
+  if (e?.status === 409) return `Refused while leased or reserved: ${e.message}`;
+  return e?.message || 'Request failed';
+}
+
+/** Runs `fn` for each target at once and reports every target's outcome. */
+export async function runBulk<T>(
+  targets: T[],
+  label: (t: T) => string,
+  fn: (t: T) => Promise<unknown>,
+): Promise<BulkResult[]> {
+  const settled = await Promise.allSettled(targets.map((t) => fn(t)));
+  return settled.map((r, i) =>
+    r.status === 'fulfilled'
+      ? { label: label(targets[i]), ok: true }
+      : { label: label(targets[i]), ok: false, message: bulkErrorText(r.reason) },
+  );
+}
+
+export interface ReserveDialogProps {
+  onClose: () => void;
+  onReserved: () => void;
+  /**
+   * Devices chosen elsewhere (the Devices selection). The UDID and owner fields are then hidden:
+   * the Hub makes the caller the owner. Each device is reserved separately.
+   */
+  devices?: { udid: string; name: string }[];
+  /** With `devices`: every device's outcome, reported before `onReserved`. */
+  onResults?: (results: BulkResult[]) => void;
+}
+
+export function ReserveDialog({ onClose, onReserved, devices, onResults }: ReserveDialogProps) {
+  const { me } = useMe();
+  const preset = devices && devices.length > 0 ? devices : null;
   const [udid, setUdid] = useState('');
   const [who, setWho] = useState('');
   const [hours, setHours] = useState<number>(1);
@@ -191,26 +239,31 @@ function ReserveDialog({ onClose, onReserved }: { onClose: () => void; onReserve
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  // Esc to close; avoid closing while a submit is in-flight.
-  useEffect(() => {
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [busy, onClose]);
+  const ready = preset ? true : !!udid.trim() && !!who.trim();
 
-  const submit = async (e: React.FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!udid.trim() || !who.trim()) return;
+    if (!ready) return;
     setBusy(true);
     setErr(null);
+    const body = {
+      // The Hub ignores this and records the caller; the type still asks for it.
+      reservedBy: preset ? (me.email ?? me.actor.id) : who.trim(),
+      duration: Math.max(1, Math.round(hours)) * 3600_000,
+      reason: reason.trim() || null,
+    };
+    if (preset) {
+      const results = await runBulk(
+        preset,
+        (d) => d.name,
+        (d) => reserveDevice(d.udid, body),
+      );
+      onResults?.(results);
+      onReserved();
+      return;
+    }
     try {
-      await reserveDevice(udid.trim(), {
-        reservedBy: who.trim(),
-        duration: Math.max(1, Math.round(hours)) * 3600_000,
-        reason: reason.trim() || null,
-      });
+      await reserveDevice(udid.trim(), body);
       onReserved();
     } catch (e2: any) {
       setErr(e2?.message ?? 'Reserve failed');
@@ -221,49 +274,33 @@ function ReserveDialog({ onClose, onReserved }: { onClose: () => void; onReserve
   const input = { ...controlStyle, width: '100%' };
 
   return (
-    <div
-      onClick={onClose}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'color-mix(in srgb, var(--surface-canvas) 70%, transparent)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 100,
-      }}
+    <Dialog
+      title={
+        preset
+          ? `Reserve ${preset.length === 1 ? preset[0].name : `${preset.length} devices`}`
+          : 'Reserve device'
+      }
+      onClose={onClose}
+      busy={busy}
+      onSubmit={submit}
+      actions={
+        <>
+          <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
+            Cancel
+          </Btn>
+          <Btn type="submit" variant="primary" size="lg" disabled={busy || !ready}>
+            {busy ? 'Reserving…' : 'Reserve'}
+          </Btn>
+        </>
+      }
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reserve-dialog-title"
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          width: 400,
-          maxWidth: 'calc(100vw - 32px)',
-          background: 'var(--surface-raised)',
-          border: '1px solid var(--line-menu)',
-          borderRadius: 12,
-          boxShadow: 'var(--shadow-menu)',
-        }}
-      >
-        <form
-          onSubmit={submit}
-          style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 16 }}
-        >
-          <h2
-            id="reserve-dialog-title"
-            style={{
-              margin: 0,
-              fontSize: 16,
-              lineHeight: '24px',
-              fontWeight: 600,
-              letterSpacing: '-0.32px',
-              color: 'var(--text-primary)',
-            }}
-          >
-            Reserve device
-          </h2>
+      {preset ? (
+        <div style={{ fontSize: 14, lineHeight: '20px', color: 'var(--text-secondary)' }}>
+          Reserved for you. Each device is reserved on its own; one that is busy or already reserved
+          is reported and the rest go ahead.
+        </div>
+      ) : (
+        <>
           <Field label="UDID">
             <input
               className="mono"
@@ -281,38 +318,26 @@ function ReserveDialog({ onClose, onReserved }: { onClose: () => void; onReserve
               style={input}
             />
           </Field>
-          <Field label="Hours">
-            <input
-              value={String(hours)}
-              placeholder="1"
-              onChange={(e) => setHours(Number(e.target.value) || 1)}
-              style={input}
-            />
-          </Field>
-          <Field label="Reason (optional)">
-            <input
-              value={reason}
-              placeholder="e.g. manual bug repro"
-              onChange={(e) => setReason(e.target.value)}
-              style={input}
-            />
-          </Field>
-          {err && <FieldError>{err}</FieldError>}
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 8 }}>
-            <Btn type="button" variant="outline" size="lg" onClick={onClose}>
-              Cancel
-            </Btn>
-            <Btn
-              type="submit"
-              variant="primary"
-              size="lg"
-              disabled={busy || !udid.trim() || !who.trim()}
-            >
-              {busy ? 'Reserving…' : 'Reserve'}
-            </Btn>
-          </div>
-        </form>
-      </div>
-    </div>
+        </>
+      )}
+      <Field label="Hours">
+        <input
+          value={String(hours)}
+          placeholder="1"
+          inputMode="numeric"
+          onChange={(e) => setHours(Number(e.target.value) || 1)}
+          style={input}
+        />
+      </Field>
+      <Field label="Reason (optional)">
+        <input
+          value={reason}
+          placeholder="e.g. manual bug repro"
+          onChange={(e) => setReason(e.target.value)}
+          style={input}
+        />
+      </Field>
+      {err && <FieldError>{err}</FieldError>}
+    </Dialog>
   );
 }

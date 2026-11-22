@@ -42,6 +42,8 @@ import { useEventStream, DashboardEvents, type DashboardEnvelope } from '../real
 interface OverviewScreenProps {
   fleetState: FleetState;
   onNav?: (routeKey: string) => void;
+  /** Opens the sessions of one build; without it, build rows have no open control. */
+  onOpenBuild?: (build: DashboardBuild) => void;
 }
 
 /** Panel and rail section heading: subhead role, 16/24 600. */
@@ -49,7 +51,11 @@ const HEADING = 'm-0 text-[16px] leading-6 font-semibold tracking-[-0.32px] text
 /** Sentence-case group label inside a panel: 12/16 500 muted. */
 const GROUP_LABEL = 'text-xs leading-4 font-medium text-text-muted';
 
-export const OverviewScreen = ({ fleetState: _fleetState, onNav }: OverviewScreenProps) => {
+export const OverviewScreen = ({
+  fleetState: _fleetState,
+  onNav,
+  onOpenBuild,
+}: OverviewScreenProps) => {
   void _fleetState;
 
   const { data: devices, loading: devLoad } = useResource(fetchDevices);
@@ -210,7 +216,11 @@ export const OverviewScreen = ({ fleetState: _fleetState, onNav }: OverviewScree
             />
           </div>
 
-          <RecentBuildsPanel builds={builds} onViewAll={() => onNav?.('builds')} />
+          <RecentBuildsPanel
+            builds={builds}
+            onViewAll={() => onNav?.('builds')}
+            onOpenBuild={onOpenBuild}
+          />
         </main>
       </div>
       <HealthAndActivityRail alerts={alerts} />
@@ -375,16 +385,20 @@ export const NodeHealthGrid = ({ nodes = [] }: NodeHealthGridProps) => (
 interface BuildRowProps {
   build: DashboardBuild;
   last: boolean;
+  /** Opens the build's sessions. Without it the row has no open control. */
+  onOpen?: () => void;
 }
 
 /** One build as a grid row (also used by the Builds screen). */
-export const BuildRow = ({ build, last }: BuildRowProps) => {
+export const BuildRow = ({ build, last, onOpen }: BuildRowProps) => {
   const rate = build.pass_rate;
   return (
+    // The row click is a mouse shortcut; the chevron button is the keyboard control.
     <div
+      onClick={onOpen}
       className={`grid items-center gap-3 px-4 py-[var(--row-py)] text-sm hover:bg-inset ${
         last ? '' : 'border-b border-line'
-      }`}
+      } ${onOpen ? 'cursor-pointer' : ''}`}
       style={{ gridTemplateColumns: '120px 1fr 90px 140px 90px auto' }}
     >
       <StatusBadge
@@ -418,13 +432,23 @@ export const BuildRow = ({ build, last }: BuildRowProps) => {
       <span className="text-xs leading-4 text-text-secondary tabnum">
         {build.duration_ms != null ? formatDur(build.duration_ms) : '—'}
       </span>
-      <button
-        type="button"
-        aria-label={`Build ${build.name}`}
-        className="inline-flex items-center justify-center w-6 h-6 rounded-control text-text-muted hover:text-ink"
-      >
-        <IconChevRight size={16} />
-      </button>
+      {onOpen ? (
+        <button
+          type="button"
+          aria-label={`Open sessions of build ${build.name}`}
+          title="Open this build's sessions"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpen();
+          }}
+          className="inline-flex items-center justify-center w-6 h-6 rounded-control text-text-muted hover:text-ink"
+        >
+          <IconChevRight size={16} />
+        </button>
+      ) : (
+        // Keeps the last grid column as wide as it is with the chevron.
+        <span aria-hidden="true" className="w-6 h-6" />
+      )}
     </div>
   );
 };
@@ -836,9 +860,11 @@ const NodesListPanel = ({
 const RecentBuildsPanel = ({
   builds,
   onViewAll,
+  onOpenBuild,
 }: {
   builds: DashboardBuild[];
   onViewAll: () => void;
+  onOpenBuild?: (build: DashboardBuild) => void;
 }) => (
   <Panel
     title="Recent builds"
@@ -866,7 +892,12 @@ const RecentBuildsPanel = ({
       builds
         .slice(0, 5)
         .map((b, i) => (
-          <BuildRow key={b.id} build={b} last={i === Math.min(4, builds.length - 1)} />
+          <BuildRow
+            key={b.id}
+            build={b}
+            last={i === Math.min(4, builds.length - 1)}
+            onOpen={onOpenBuild && (() => onOpenBuild(b))}
+          />
         ))
     )}
   </Panel>
