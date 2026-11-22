@@ -37,7 +37,8 @@ Usage: install-node.sh [options]
 
 Install or upgrade:
   --hub-url URL                 Hub base URL, e.g. http://hub.lab:4723 (required on first install)
-  --enrollment-token-file FILE  file holding the Hub's XENON_NODE_TOKEN; "-" reads stdin.
+  --enrollment-token-file FILE  file holding an enrollment token: an organisation's single-use
+                                xne_... token, or the Hub's XENON_NODE_TOKEN; "-" reads stdin.
                                 Without it the installer prompts (hidden), unless the Node
                                 already has a credential or a token is already configured.
   --name NAME                   Node name (default: kept from the existing install, else the
@@ -376,7 +377,7 @@ read_token() {
 
 prompt_token() {
   has_tty || die "no enrollment token: pass --enrollment-token-file FILE (or - for stdin)"
-  printf 'Enrollment token (the Hub'"'"'s XENON_NODE_TOKEN, input hidden): ' >/dev/tty
+  printf 'Enrollment token (xne_... from your organisation, or the Hub'"'"'s XENON_NODE_TOKEN; input hidden): ' >/dev/tty
   IFS= read -rs TOKEN </dev/tty || true
   printf '\n' >/dev/tty
   [ -n "$TOKEN" ] || die "the enrollment token is empty"
@@ -806,8 +807,9 @@ purge_or_keep() {
   local state="$1"
   if [ -z "$state" ]; then return; fi
   if [ "$PURGE" = 1 ]; then
-    rm -f "$state"
-    log "deleted the Node credential $state; enrolling again needs a new token"
+    # The client certificate and key the Node made beside its state (docs/adr/0016).
+    rm -f "$state" "${state%.json}.cert.pem" "${state%.json}.key.pem"
+    log "deleted the Node credential $state and its certificate; enrolling again needs a new token"
   elif [ -f "$state" ]; then
     log "kept the Node credential $state; reinstalling reuses it"
   fi

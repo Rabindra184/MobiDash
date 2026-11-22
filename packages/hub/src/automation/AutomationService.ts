@@ -5,6 +5,11 @@ import { createLogger, nodeProtocol } from '@xenon/core';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import { safeEqual } from '../auth/secrets';
 import { hashCredential } from '../node-gateway/NodeGateway';
+import {
+  admitNodeChannel,
+  certificateMatchesPin,
+  type NodeChannelMode,
+} from '../node-gateway/NodeTls';
 import type { AllocatedSession, LeasedSessionService } from '../session/LeasedSessionService';
 import type { Principal } from '../auth/principal';
 import {
@@ -108,8 +113,21 @@ export class AutomationService {
   private readonly tunnels = new Map<string, Tunnel>();
   private readonly active = new Map<string, AutomationSession>();
   private sweepTimer: NodeJS.Timeout | null = null;
-  private server: http.Server | null = null;
-  private readonly onUpgrade = (req: http.IncomingMessage, socket: any, head: Buffer) => {
+  private readonly listeners: Array<[http.Server, (...args: any[]) => void]> = [];
+  /** True once tunnels are served on the mutual-TLS Node listener (ADR-0016). */
+  private mtls = false;
+
+  private upgradeHandler(mode: NodeChannelMode) {
+    return (req: http.IncomingMessage, socket: any, head: Buffer) =>
+      this.onUpgrade(req, socket, head, mode);
+  }
+
+  private onUpgrade(
+    req: http.IncomingMessage,
+    socket: any,
+    head: Buffer,
+    mode: NodeChannelMode,
+  ): void {
     const path = (req.url ?? '').split('?')[0];
     if (!path.startsWith(nodeProtocol.NODE_TUNNEL_WS_PREFIX)) return;
     let tunnelId: string;
@@ -121,8 +139,10 @@ export class AutomationService {
       socket.destroy();
       return;
     }
-    void this.acceptTunnel(req, socket, head, tunnelId);
-  };
+    const admitted = admitNodeChannel(req, socket, mode);
+    if (!admitted) return;
+    void this.acceptTunnel(req, socket, head, tunnelId, admitted.certificateSha256);
+  }
 
   constructor(options: AutomationOptions) {
     this.db = options.db;
@@ -135,16 +155,27 @@ export class AutomationService {
     this.sweepIntervalMs = options.sweepIntervalMs ?? 15_000;
   }
 
-  attach(server: http.Server): void {
-    this.server = server;
-    server.on('upgrade', this.onUpgrade);
+  /**
+   * Serve tunnels on `server`; with `nodeServer` (the mutual-TLS Node listener, ADR-0016) serve
+   * them there only, to Nodes with their pinned certificate, and refuse them on `server`.
+   */
+  attach(server: http.Server, nodeServer?: http.Server): void {
+    this.mtls = nodeServer !== undefined;
+    this.listen(server, nodeServer ? 'closed' : 'plain');
+    if (nodeServer) this.listen(nodeServer, 'mtls');
     this.sweepTimer = setInterval(() => void this.sweep(), this.sweepIntervalMs);
     this.sweepTimer.unref();
   }
 
+  private listen(server: http.Server, mode: NodeChannelMode): void {
+    const handler = this.upgradeHandler(mode);
+    server.on('upgrade', handler);
+    this.listeners.push([server, handler]);
+  }
+
   async close(): Promise<void> {
     if (this.sweepTimer) clearInterval(this.sweepTimer);
-    this.server?.off('upgrade', this.onUpgrade);
+    for (const [server, handler] of this.listeners.splice(0)) server.off('upgrade', handler);
     for (const session of [...this.active.values()])
       await this.finish(session, 'hub shutting down', 'failed');
     for (const client of this.wss.clients) client.terminate();
@@ -418,6 +449,7 @@ export class AutomationService {
     socket: any,
     head: Buffer,
     tunnelId: string,
+    certificateSha256: string | null,
   ) {
     try {
       const nodeId = req.headers['x-xenon-node-id'];
@@ -426,6 +458,10 @@ export class AutomationService {
         return this.refuse(socket, 401, 'Unauthorized');
       const node = await this.db.node.findUnique({ where: { id: nodeId } });
       if (!node?.credentialHash || !safeEqual(hashCredential(credential), node.credentialHash)) {
+        return this.refuse(socket, 401, 'Unauthorized');
+      }
+      // The certificate pinned for the Node this tunnel claims to be, not just any Node's.
+      if (!certificateMatchesPin(node, certificateSha256, this.mtls)) {
         return this.refuse(socket, 401, 'Unauthorized');
       }
       const tunnel = this.tunnels.get(tunnelId);

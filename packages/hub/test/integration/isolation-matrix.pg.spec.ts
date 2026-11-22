@@ -206,6 +206,11 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       });
     }
+    async function enrollmentTokenOf(headers: Headers): Promise<{ id: string; token: string }> {
+      const res = await call('post', `${V1}/node-enrollment-tokens`, headers, { name: `t${++n}` });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body;
+    }
     async function invite(orgId: string, email: string) {
       const res = await call('post', `${V1}/members/invite`, orgId === ORG_A ? asA : asB, {
         email,
@@ -546,6 +551,69 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
 
+      // ── Node enrollment tokens (ADR-0016) ───
+      {
+        method: 'get',
+        path: `${V1}/node-enrollment-tokens`,
+        kind: 'collection',
+        check: async () => {
+          const ofA = await enrollmentTokenOf(asA);
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/node-enrollment-tokens`, h).expect(200)).body.tokens.map(
+              (t: any) => t.id,
+            );
+          expect(await ids(asB)).to.not.include(ofA.id);
+          expect(await ids(asA)).to.include(ofA.id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/node-enrollment-tokens`,
+        kind: 'create',
+        check: async () => {
+          // B's token enrolls into B, whatever the Node is called.
+          const ofB = await enrollmentTokenOf(asB);
+          const row = await db.nodeEnrollmentToken.findUnique({ where: { id: ofB.id } });
+          expect(row.organizationId).to.equal(ORG_B);
+          const node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+          try {
+            const welcome = await node.connect({
+              name: `mac-b-${++n}`,
+              enrollmentToken: ofB.token,
+            });
+            const enrolled = await db.node.findUnique({ where: { id: welcome.node_id } });
+            expect(enrolled.organizationId).to.equal(ORG_B);
+          } finally {
+            await node.crash();
+          }
+          // ...and can never take over a Node of A's.
+          const taker = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+          const second = await enrollmentTokenOf(asB);
+          const refused = await taker
+            .connect({ name: 'mac-a', enrollmentToken: second.token })
+            .then(
+              () => null,
+              (e) => e,
+            );
+          await taker.crash();
+          expect(refused?.payload?.code).to.equal('unauthorized');
+          expect((await db.node.findUnique({ where: { name: 'mac-a' } })).organizationId).to.equal(
+            ORG_A,
+          );
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/node-enrollment-tokens/:tokenId`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = await enrollmentTokenOf(asA);
+          await expectHiddenFromB('delete', (x) => `${V1}/node-enrollment-tokens/${x}`, ofA.id);
+          const row = await db.nodeEnrollmentToken.findUnique({ where: { id: ofA.id } });
+          expect(row.revokedAt).to.equal(null);
+          await call('delete', `${V1}/node-enrollment-tokens/${ofA.id}`, asA).expect(204);
+        },
+      },
       // ── members ───
       {
         method: 'get',
@@ -958,10 +1026,9 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
 
       nodeA = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
       nodeB = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
-      await nodeA.connect({ name: 'mac-a', enrollmentToken: 'enroll-me' });
-      await nodeB.connect({ name: 'mac-b', enrollmentToken: 'enroll-me' });
-      await db.node.update({ where: { id: nodeA.nodeId }, data: { organizationId: ORG_A } });
-      await db.node.update({ where: { id: nodeB.nodeId }, data: { organizationId: ORG_B } });
+      // Each organisation enrolls its own Node with a token of its own (ADR-0016).
+      await nodeA.connect({ name: 'mac-a', enrollmentToken: (await enrollmentTokenOf(asA)).token });
+      await nodeB.connect({ name: 'mac-b', enrollmentToken: (await enrollmentTokenOf(asB)).token });
       // The same udid on both Nodes: a udid is unique only per host.
       nodeA.inventory([{ udid: 'pixel-a' }, { udid: 'shared' }]);
       nodeB.inventory([{ udid: 'pixel-b' }, { udid: 'shared' }]);
