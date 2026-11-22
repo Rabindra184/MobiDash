@@ -42,26 +42,26 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 ## 2. Distributed Node infrastructure
 
-| Id      | Feature                           | Pri | Status | Notes                                            |
-| ------- | --------------------------------- | --- | ------ | ------------------------------------------------ |
-| NOD-001 | Installable Node agent            | P0  | 🟡     | Rust binary; installer, launchd/systemd units ⬜ |
-| NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential           |
-| NOD-003 | mTLS authentication               | P0  | ⬜     | credential over TLS today                        |
-| NOD-004 | Discovery on each Node            | P0  | ✅     |                                                  |
-| NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health ⬜                        |
-| NOD-006 | Online / offline / degraded       | P0  | 🟡     | degraded ⬜                                      |
-| NOD-007 | Resource monitoring               | P1  | ⬜     |                                                  |
-| NOD-008 | Reconnection                      | P0  | ✅     | jittered backoff                                 |
-| NOD-009 | Restart and device reconciliation | P0  | ✅     | leases survive Node restarts                     |
-| NOD-010 | Draining before maintenance       | P1  | ⬜     |                                                  |
-| NOD-011 | Remote configuration              | P1  | ⬜     |                                                  |
-| NOD-012 | Upgrades and version management   | P1  | ⬜     |                                                  |
-| NOD-013 | Capability registration           | P0  | 🟡     | host platform; command/feature capabilities ⬜   |
-| NOD-014 | Many Nodes under one Hub          | P0  | ✅     |                                                  |
-| NOD-015 | Geographically distributed Nodes  | P1  | 🟡     | outbound-only design; untested over WAN          |
-| NOD-016 | Node workload limits              | P1  | ⬜     |                                                  |
-| NOD-017 | Offline recovery and local policy | P1  | 🟡     | leases kept; local-operation policy ⬜           |
-| NOD-018 | Clustering and HA                 | P2  | ⬜     |                                                  |
+| Id      | Feature                           | Pri | Status | Notes                                          |
+| ------- | --------------------------------- | --- | ------ | ---------------------------------------------- |
+| NOD-001 | Installable Node agent            | P0  | 🟡     | `scripts/install-node.sh`; reboot untested ⬜  |
+| NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential         |
+| NOD-003 | mTLS authentication               | P0  | ⬜     | credential over TLS today                      |
+| NOD-004 | Discovery on each Node            | P0  | ✅     |                                                |
+| NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health ⬜                      |
+| NOD-006 | Online / offline / degraded       | P0  | 🟡     | degraded ⬜                                    |
+| NOD-007 | Resource monitoring               | P1  | ⬜     |                                                |
+| NOD-008 | Reconnection                      | P0  | ✅     | jittered backoff                               |
+| NOD-009 | Restart and device reconciliation | P0  | ✅     | leases survive Node restarts                   |
+| NOD-010 | Draining before maintenance       | P1  | ⬜     |                                                |
+| NOD-011 | Remote configuration              | P1  | ⬜     |                                                |
+| NOD-012 | Upgrades and version management   | P1  | ⬜     |                                                |
+| NOD-013 | Capability registration           | P0  | 🟡     | host platform; command/feature capabilities ⬜ |
+| NOD-014 | Many Nodes under one Hub          | P0  | ✅     |                                                |
+| NOD-015 | Geographically distributed Nodes  | P1  | 🟡     | outbound-only design; untested over WAN        |
+| NOD-016 | Node workload limits              | P1  | ⬜     |                                                |
+| NOD-017 | Offline recovery and local policy | P1  | 🟡     | leases kept; local-operation policy ⬜         |
+| NOD-018 | Clustering and HA                 | P2  | ⬜     |                                                |
 
 ## 3. Allocation and scheduling
 
