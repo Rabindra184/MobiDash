@@ -159,6 +159,10 @@ order so each step ships on its own:
 4. Rework screens one by one, starting with Remote control and Devices (most used), then
    Account and Organization, then the legacy screens as XEN-070 replaces them.
 
+All four steps are done: every dashboard screen, the legacy ones included, uses these tokens.
+The old token names in `tokens.css` remain only as aliases and can go once nothing references
+them.
+
 ## Checklist for every UI change
 
 - Chrome is ink and grey; color appears only for data or state, with a word or shape beside it.

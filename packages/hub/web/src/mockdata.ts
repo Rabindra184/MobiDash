@@ -34,11 +34,11 @@ export const FAILURE_CATEGORIES: string[] = [
 ];
 
 export const HEALING_TIERS: HealingTier[] = [
-  { tier: 1, name: 'Native', color: 'var(--tier-1)', desc: 'Native selector retry' },
-  { tier: 2, name: 'Fuzzy XML', color: 'var(--tier-2)', desc: 'XML fuzzy match' },
-  { tier: 3, name: 'OCR', color: 'var(--tier-3)', desc: 'Text from screenshot' },
-  { tier: 4, name: 'Visual AI', color: 'var(--tier-4)', desc: 'Visual match' },
-  { tier: 5, name: 'LLM Reasoning', color: 'var(--tier-5)', desc: 'Model picks element' },
+  { tier: 1, name: 'Native', color: 'var(--chart-4)', desc: 'Native selector retry' },
+  { tier: 2, name: 'Fuzzy XML', color: 'var(--chart-1)', desc: 'XML fuzzy match' },
+  { tier: 3, name: 'OCR', color: 'var(--chart-5)', desc: 'Text from screenshot' },
+  { tier: 4, name: 'Visual AI', color: 'var(--chart-3)', desc: 'Visual match' },
+  { tier: 5, name: 'LLM Reasoning', color: 'var(--chart-2)', desc: 'Model picks element' },
 ];
 
 // ============ Deterministic-ish RNG ============

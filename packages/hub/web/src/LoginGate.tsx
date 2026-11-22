@@ -377,12 +377,15 @@ function LinkPage({
       {invite ? (
         <div style={muted}>
           Join{' '}
-          <b style={{ color: 'var(--fg-0)' }}>{info.organization?.name ?? 'an organisation'}</b> as{' '}
-          <b style={{ color: 'var(--fg-0)' }}>{info.email}</b>.
+          <b style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
+            {info.organization?.name ?? 'an organisation'}
+          </b>{' '}
+          as <b style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{info.email}</b>.
         </div>
       ) : (
         <div style={muted}>
-          Choose a new password for <b style={{ color: 'var(--fg-0)' }}>{info.email}</b>.
+          Choose a new password for{' '}
+          <b style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{info.email}</b>.
         </div>
       )}
       {invite && (
