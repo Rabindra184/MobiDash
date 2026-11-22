@@ -108,6 +108,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                       |
 | STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                       |
 | STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                       |
+| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                 |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.
@@ -166,6 +167,10 @@ engine or WDA screenshots.
 | AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                         |
 | AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                         |
 | AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                         |
+| AUT-031 | Self-healing locators            | P1  | ⬜     | port: plugin `src/services/healing` (six escalating strategies)                                         |
+| AUT-032 | OCR and AI-description locators  | P1  | ⬜     | port: plugin `src/services/omni-vision`                                                                 |
+| AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                             |
+| AUT-034 | Selector health report           | P1  | ⬜     | port: plugin `src/services/selector-health`                                                             |
 
 ## 7. App management
 
@@ -213,9 +218,11 @@ engine or WDA screenshots.
 | CFG-018 | Dark / light appearance               | P1  | ⬜     |
 | CFG-019 | Font size and display scaling         | P1  | ⬜     |
 | CFG-020 | Reset device configuration            | P0  | ⬜     |
+| CFG-021 | Media and file injection              | P1  | ⬜     |
 
 Many of these need OS-specific mechanisms (and some are impossible on some OS versions); each lands
-with a row in the capability matrix.
+with a row in the capability matrix. CFG-021 pushes photos, videos and documents into the gallery or
+files before a test (CFG-011 covers the camera feed only).
 
 ## 9. Execution orchestration
 
@@ -268,6 +275,9 @@ with a row in the capability matrix.
 | DBG-020 | Failure comparison across devices   | P1  | ⬜     |
 | DBG-021 | Flaky-test identification           | P2  | ⬜     |
 | DBG-022 | AI failure diagnosis                | P2  | ⬜     |
+| DBG-023 | Visual regression testing           | P1  | ⬜     |
+| DBG-024 | Automated accessibility audit       | P1  | ⬜     |
+| DBG-025 | Network mocking                     | P1  | ⬜     |
 
 The single execution timeline (allocation → install → steps → network → assertion → evidence →
 cleanup), every event carrying execution, device, session and trace ids, is a core feature.
@@ -349,6 +359,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | INT-015 | OpenAPI documentation           | P0  | ⬜     |                                          |
 | INT-016 | Build-to-execution traceability | P1  | ⬜     |                                          |
 | INT-017 | Private-network testing tunnel  | P1  | ⬜     | reuse the Node's outbound-tunnel pattern |
+| INT-018 | MCP server for AI agents        | P1  | ⬜     | port: plugin `src/mcp`                   |
 
 ## 15. Identity and access management
 
@@ -432,6 +443,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | OPS-013 | Operational audit history   | P1  | ⬜     |                                                      |
 | OPS-014 | Support workflows           | P2  | ⬜     |                                                      |
 | OPS-015 | Branding / white-labelling  | P2  | ⬜     |                                                      |
+| OPS-016 | Public status page          | P2  | ⬜     | Hub, Node and stream uptime; incident history        |
 
 ## 19. Further capabilities (tracked as epics)
 
@@ -444,6 +456,42 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | DEPLOY — enterprise deployment | self-hosted, customer Nodes, private pools, multi-DC and multi-region, HA, DR, customer storage, air-gapped, customer certificates and secrets, cross-org administration                                                  |
 
 Each epic is broken into ids when it is scheduled.
+
+## Prior art in the original Xenon plugin
+
+The original Appium plugin (`@xenon-device-management/xenon`, 2.39, a sibling checkout named `xenon`;
+read-only reference, see `AGENTS.md`) already ships many ⬜ features below. Port its logic and
+lessons, not its Appium-coupled code: in Xenon each one runs on protocol v1, the Rust Node,
+organisation scoping and the lease model. Retiring the legacy path (XEN-070) should not drop a
+feature users have today without a port planned.
+
+| Catalogue ids             | In the plugin                                                                 | Plugin module (`src/…`)                          | Limits there                 |
+| ------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------- |
+| STR-010, DBG-002, MLT-010 | Session video; several phones recorded side by side                           | `services/recording`                             |                              |
+| STR-019                   | Marks drawn on screens while recording; downloadable proof bundle             | `services/recording`                             |                              |
+| DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | iOS from driver and os_trace |
+| DBG-009, DBG-010, DBG-025 | Network capture through a proxy, request mocks, HAR export                    | `services/interceptor`                           | Android only                 |
+| CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | Android only                 |
+| PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: CPU only                |
+| DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                              |
+| DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                              |
+| AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | Appium `findElement` only    |
+| AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           |                              |
+| AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             |                              |
+| AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              |                              |
+| CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         |                              |
+| STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | in progress as XEN-065       |
+| IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | in progress as XEN-064       |
+| IAM-004, SCH-012          | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          |                              |
+| INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          |                              |
+| INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  |                              |
+
+Features neither the plugin nor Xenon has today are the ⬜ rows without a plugin module above, among
+them GPS, locale and time zone, biometrics, camera and media injection, appearance and font
+scaling, visual regression (DBG-023), accessibility audits (DBG-024), the flow recorder (AUT-033),
+iOS network conditioning and capture, and the status page (OPS-016). Push notifications, deep and
+universal links, calls and SMS, camera/QR and screen readers stay in the ADV epic until scheduled;
+mobile browser testing is a later expansion (product boundaries below).
 
 ## Product boundaries
 
@@ -469,19 +517,19 @@ Counts are maintained by hand; recount when statuses change.
 | 1 Devices           | 18       | 5      | 3      | 10      |
 | 2 Nodes             | 18       | 6      | 5      | 7       |
 | 3 Scheduling        | 18       | 8      | 4      | 6       |
-| 4 Streaming         | 18       | 5      | 4      | 9       |
+| 4 Streaming         | 19       | 5      | 4      | 10      |
 | 5 Control           | 15       | 7      | 3      | 5       |
-| 6 Automation engine | 30       | 1      | 17     | 12      |
+| 6 Automation engine | 34       | 1      | 17     | 16      |
 | 7 Apps              | 17       | 0      | 6      | 11      |
-| 8 Configuration     | 20       | 0      | 0      | 20      |
+| 8 Configuration     | 21       | 0      | 0      | 21      |
 | 9 Execution         | 20       | 3      | 7      | 10      |
-| 10 Diagnostics      | 22       | 0      | 1      | 21      |
+| 10 Diagnostics      | 25       | 0      | 1      | 24      |
 | 11 Multi-device     | 14       | 0      | 0      | 14      |
 | 12 Performance      | 14       | 0      | 0      | 14      |
 | 13 Artifacts        | 13       | 0      | 0      | 13      |
-| 14 Integrations     | 17       | 1      | 2      | 14      |
+| 14 Integrations     | 18       | 1      | 2      | 15      |
 | 15 IAM              | 16       | 4      | 3      | 9       |
 | 16 Security         | 18       | 1      | 2      | 15      |
 | 17 Analytics        | 14       | 0      | 0      | 14      |
-| 18 Operations       | 15       | 0      | 5      | 10      |
-| **Total**           | **317**  | **41** | **62** | **214** |
+| 18 Operations       | 16       | 0      | 5      | 11      |
+| **Total**           | **328**  | **41** | **62** | **225** |
