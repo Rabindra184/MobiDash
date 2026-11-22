@@ -7,6 +7,8 @@ import type {
   MouseEventHandler,
   ChangeEventHandler,
 } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import type { Platform as PlatformOS } from './types';
 import { isLegacyForbidden } from './api';
 
@@ -887,3 +889,206 @@ export const Skeleton = ({ width = '100%', height = 14, style }: SkeletonProps) 
     style={{ display: 'inline-block', width, height, ...style }}
   />
 );
+
+// ======================== DIALOG ========================
+export interface DialogProps {
+  title: string;
+  onClose: () => void;
+  /** While true, Escape and the backdrop do not close the dialog (a request is in flight). */
+  busy?: boolean;
+  /** When set, the body is a form and Enter submits it. */
+  onSubmit?: (e: FormEvent) => void;
+  width?: number;
+  children: ReactNode;
+  /** Buttons, right-aligned under the body. */
+  actions?: ReactNode;
+}
+
+/**
+ * A modal dialog: raised surface, menu border and shadow, 12px radius. Escape and a backdrop click
+ * close it; focus moves into it on open and back to where it was on close.
+ */
+export const Dialog = ({
+  title,
+  onClose,
+  busy,
+  onSubmit,
+  width = 400,
+  children,
+  actions,
+}: DialogProps) => {
+  const titleId = useId();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    const first = box.current?.querySelector<HTMLElement>(
+      'input, select, textarea, button:not([disabled])',
+    );
+    first?.focus();
+    return () => before?.focus?.();
+  }, []);
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onClose]);
+
+  const body = (
+    <>
+      <h2
+        id={titleId}
+        style={{
+          margin: 0,
+          fontSize: 16,
+          lineHeight: '24px',
+          fontWeight: 600,
+          letterSpacing: '-0.32px',
+          color: 'var(--text-primary)',
+        }}
+      >
+        {title}
+      </h2>
+      {children}
+      {actions && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>{actions}</div>
+      )}
+    </>
+  );
+  const pad: CSSProperties = { padding: 24, display: 'flex', flexDirection: 'column', gap: 16 };
+
+  return (
+    <div
+      onClick={() => !busy && onClose()}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        background: 'color-mix(in srgb, var(--surface-canvas) 70%, transparent)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 100,
+      }}
+    >
+      <div
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width,
+          maxWidth: 'calc(100vw - 32px)',
+          background: 'var(--surface-raised)',
+          border: '1px solid var(--line-menu)',
+          borderRadius: 12,
+          boxShadow: 'var(--shadow-menu)',
+        }}
+      >
+        {onSubmit ? (
+          <form onSubmit={onSubmit} style={pad}>
+            {body}
+          </form>
+        ) : (
+          <div style={pad}>{body}</div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// ======================== MENU ========================
+export interface MenuItem {
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+}
+
+/**
+ * A button that opens a short list of actions. Escape or a click outside closes it; arrow keys
+ * move between items.
+ */
+export const Menu = ({
+  label,
+  icon,
+  items,
+}: {
+  /** Accessible name of the trigger, also its tooltip. */
+  label: string;
+  icon: ReactNode;
+  items: MenuItem[];
+}) => {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    wrap.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const onListKey = (e: React.KeyboardEvent) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const el = [
+      ...(wrap.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []),
+    ];
+    const i = el.indexOf(document.activeElement as HTMLElement);
+    el[(i + (e.key === 'ArrowDown' ? 1 : -1) + el.length) % el.length]?.focus();
+  };
+
+  return (
+    <div ref={wrap} style={{ position: 'relative', display: 'inline-flex' }}>
+      <button
+        type="button"
+        title={label}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="inline-flex items-center justify-center h-8 w-8 rounded-control text-text-secondary hover:bg-inset hover:text-ink transition-colors duration-150 ease-out"
+      >
+        {icon}
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label={label}
+          onKeyDown={onListKey}
+          className="absolute right-0 top-full mt-1 z-30 min-w-[160px] py-1 bg-raised border border-line-menu rounded-control"
+          style={{ boxShadow: 'var(--shadow-menu)' }}
+        >
+          {items.map((it) => (
+            <button
+              key={it.label}
+              type="button"
+              role="menuitem"
+              disabled={it.disabled}
+              onClick={() => {
+                setOpen(false);
+                it.onSelect();
+              }}
+              className={`w-full text-left h-8 px-3 text-sm hover:bg-inset focus-visible:bg-inset disabled:opacity-40 ${
+                it.danger ? 'text-state-error' : 'text-ink'
+              }`}
+            >
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
