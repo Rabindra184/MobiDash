@@ -1,0 +1,490 @@
+import { randomUUID } from 'crypto';
+import { createLogger } from '@xenon/core';
+import { ArtifactStorageUnavailable, type ArtifactService } from '../artifacts/ArtifactService';
+import type { UploadTarget } from '../artifacts/ArtifactStore';
+import { NO_AUDIT, type AuditAction, type AuditSink } from '../audit/AuditService';
+import type { Principal } from '../auth/principal';
+import {
+  SESSION_OWNED_BY_ANOTHER,
+  mayActOnSession,
+  type SessionCreator,
+} from '../auth/sessionOwnership';
+import type { LeaseService } from '../lease/LeaseService';
+import { CommandError, type NodeGateway } from '../node-gateway/NodeGateway';
+import { AppIdentityError, readAppIdentity } from './appIdentity';
+
+const log = createLogger('AppLibrary');
+
+export type AppAction = 'install' | 'uninstall' | 'launch' | 'terminate';
+export const APP_ACTIONS: readonly AppAction[] = ['install', 'uninstall', 'launch', 'terminate'];
+
+const COMMAND: Record<AppAction, 'app.install' | 'app.uninstall' | 'app.launch' | 'app.terminate'> =
+  {
+    install: 'app.install',
+    uninstall: 'app.uninstall',
+    launch: 'app.launch',
+    terminate: 'app.terminate',
+  };
+
+/** How long the Node may take: a large app downloads and installs for minutes. */
+const TIMEOUT_MS: Record<AppAction, number> = {
+  install: 15 * 60_000,
+  uninstall: 2 * 60_000,
+  launch: 60_000,
+  terminate: 60_000,
+};
+
+const SHA256 = /^[0-9a-f]{64}$/;
+
+export interface AppView {
+  id: string;
+  platform: 'android' | 'ios';
+  packageId: string;
+  version: string | null;
+  buildNumber: string | null;
+  name: string;
+  sizeBytes: number;
+  sha256: string;
+  artifactId: string;
+  createdBy: { type: string; id: string };
+  createdAt: string;
+}
+
+export interface UploadSpec {
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export type StartUpload =
+  /** These bytes are already in the library: nothing to upload. */
+  { status: 'exists'; app: AppView } | { status: 'upload'; uploadId: string; upload: UploadTarget };
+
+/** A refusal with the HTTP status the router answers and a stable code. */
+export class AppLibraryError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly extra: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = 'AppLibraryError';
+  }
+}
+
+/** The Node's error codes that say something about the request, not the Node. */
+const NODE_CODE_STATUS: Record<string, number> = {
+  unsupported: 501,
+  not_installed: 409,
+  not_launchable: 409,
+  lease_not_current: 409,
+  protected_app: 403,
+  platform_mismatch: 422,
+  install_failed: 422,
+  checksum_mismatch: 502,
+};
+
+export interface AppLibraryOptions {
+  db: any;
+  artifacts: ArtifactService;
+  /** Largest upload accepted, in bytes (XENON_ARTIFACT_MAX_BYTES). */
+  maxBytes: number;
+  audit?: AuditSink;
+  /** The v1 device path; without it, device actions answer 503. */
+  devices?: {
+    leases: Pick<LeaseService, 'findActiveByOwner'>;
+    gateway: Pick<NodeGateway, 'sendCommand' | 'supports' | 'isConnected'>;
+    creatorOf(sessionId: string, orgId: string): Promise<SessionCreator | null>;
+  };
+}
+
+/**
+ * The organisation's app library (XEN-111): APKs and IPAs uploaded once (bytes as `app`
+ * artifacts, ADR-0012) and installed, uninstalled, launched or terminated on a device a session of
+ * the caller holds, through the Node's `app.*` commands fenced on that session's lease. Every
+ * method takes the organisation; another organisation's app or session is 404.
+ */
+export class AppLibraryService {
+  private readonly db: any;
+  private readonly artifacts: ArtifactService;
+  private readonly maxBytes: number;
+  private readonly audit: AuditSink;
+  private devices: AppLibraryOptions['devices'];
+
+  constructor(options: AppLibraryOptions) {
+    this.db = options.db;
+    this.artifacts = options.artifacts;
+    this.maxBytes = options.maxBytes;
+    this.audit = options.audit ?? NO_AUDIT;
+    this.devices = options.devices;
+  }
+
+  /** Turn on device actions once the v1 Node path is up. */
+  attachDevices(devices: NonNullable<AppLibraryOptions['devices']>): void {
+    this.devices = devices;
+  }
+
+  // ── library ───
+
+  async list(
+    orgId: string,
+    filter: { platform?: string; packageId?: string; limit?: number; after?: string } = {},
+  ): Promise<AppView[]> {
+    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
+    const where: Record<string, unknown> = { organizationId: orgId };
+    if (filter.platform) where.platform = filter.platform;
+    if (filter.packageId) where.packageId = filter.packageId;
+    if (filter.after) {
+      const cursor = await this.db.libraryApp.findFirst({
+        where: { id: filter.after, organizationId: orgId },
+        select: { createdAt: true, id: true },
+      });
+      // An unknown or foreign cursor is an empty page, not an error that confirms it exists.
+      if (!cursor) return [];
+      where.OR = [
+        { createdAt: { lt: cursor.createdAt } },
+        { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+      ];
+    }
+    const rows = await this.db.libraryApp.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+    });
+    return rows.map(view);
+  }
+
+  async get(orgId: string, appId: string): Promise<AppView | null> {
+    const row = await this.find(orgId, appId);
+    return row ? view(row) : null;
+  }
+
+  /**
+   * Start an upload: a presigned PUT the client sends the file to, then `complete`. The same
+   * bytes already in the library answer `exists` instead.
+   */
+  async startUpload(p: Principal, spec: UploadSpec): Promise<StartUpload> {
+    const sha256 = spec.sha256.toLowerCase();
+    if (!SHA256.test(sha256)) {
+      throw new AppLibraryError(400, 'invalid_request', 'sha256 must be 64 hex characters');
+    }
+    if (!Number.isSafeInteger(spec.sizeBytes) || spec.sizeBytes < 1) {
+      throw new AppLibraryError(400, 'invalid_request', 'sizeBytes must be a positive integer');
+    }
+    if (spec.sizeBytes > this.maxBytes) {
+      throw new AppLibraryError(413, 'too_large', `apps are limited to ${this.maxBytes} bytes`);
+    }
+    if (typeof spec.fileName !== 'string' || !/\.(apk|ipa)$/i.test(spec.fileName.trim())) {
+      throw new AppLibraryError(400, 'invalid_request', 'fileName must end in .apk or .ipa');
+    }
+    const existing = await this.db.libraryApp.findFirst({
+      where: { organizationId: p.orgId, sha256 },
+    });
+    if (existing) return { status: 'exists', app: view(existing) };
+    try {
+      const { row, upload } = await this.artifacts.createUpload(p.orgId, p.actor, {
+        kind: 'app',
+        name: spec.fileName.trim(),
+        // The extension only picks the stored media type; what the file is comes from its bytes.
+        contentType: /\.apk$/i.test(spec.fileName.trim())
+          ? 'application/vnd.android.package-archive'
+          : 'application/octet-stream',
+        size: spec.sizeBytes,
+        sha256,
+      });
+      return { status: 'upload', uploadId: row.id, upload };
+    } catch (err) {
+      throw storageError(err);
+    }
+  }
+
+  /**
+   * After the client's PUT: verify the stored object (size, SHA-256, encryption), read the app's
+   * identity from it and add it to the library. Audited as `app.upload`.
+   */
+  async completeUpload(
+    p: Principal,
+    uploadId: string,
+  ): Promise<{ app: AppView; created: boolean }> {
+    const row = await this.db.artifact.findFirst({
+      where: { id: uploadId, organizationId: p.orgId, kind: 'app', nodeId: null },
+    });
+    if (!row) throw new AppLibraryError(404, 'not_found', 'upload not found');
+    const already = await this.db.libraryApp.findFirst({ where: { artifactId: row.id } });
+    if (already) return { app: view(already), created: false };
+
+    const record = (outcome: 'success' | 'failure', extra: Record<string, any>) =>
+      this.audit.record({
+        orgId: p.orgId,
+        action: 'app.upload',
+        outcome,
+        ...extra,
+      });
+
+    let verified;
+    try {
+      verified = await this.artifacts.verify(row);
+    } catch (err) {
+      throw storageError(err);
+    }
+    if (verified.status === 'not_uploaded') {
+      throw new AppLibraryError(409, 'not_uploaded', 'the file is not in storage yet');
+    }
+    if (verified.status === 'failed') {
+      await record('failure', { target: { type: 'upload', id: row.id }, reason: verified.problem });
+      throw new AppLibraryError(422, 'verification_failed', verified.problem);
+    }
+
+    let identity;
+    try {
+      identity = await readAppIdentity(this.artifacts.rangeReader(row), Number(row.sizeBytes));
+    } catch (err) {
+      if (!(err instanceof AppIdentityError)) throw err;
+      // Not an app: the bytes leave the store and the upload cannot be completed again.
+      await this.artifacts.fail(row, err.message);
+      await record('failure', { target: { type: 'upload', id: row.id }, reason: err.message });
+      throw new AppLibraryError(422, 'invalid_app', err.message);
+    }
+
+    const id = randomUUID();
+    try {
+      const app = await this.db.libraryApp.create({
+        data: {
+          id,
+          organizationId: p.orgId,
+          artifactId: row.id,
+          platform: identity.platform,
+          packageId: identity.packageId,
+          version: identity.version,
+          buildNumber: identity.buildNumber,
+          name: row.name ?? `${identity.packageId}.${identity.platform === 'ios' ? 'ipa' : 'apk'}`,
+          sizeBytes: row.sizeBytes,
+          sha256: row.sha256,
+          createdByType: p.actor.type,
+          createdById: p.actor.id,
+        },
+      });
+      await record('success', {
+        target: { type: 'app', id },
+        detail: {
+          platform: identity.platform,
+          packageId: identity.packageId,
+          version: identity.version,
+          sizeBytes: Number(row.sizeBytes),
+        },
+      });
+      log.info(`app ${identity.packageId} (${identity.platform}) added to ${p.orgId}'s library`);
+      return { app: view(app), created: true };
+    } catch (err: any) {
+      if (err?.code !== 'P2002') throw err;
+      // The same bytes were completed twice at once, or under two uploads: keep the first.
+      const first = await this.db.libraryApp.findFirst({
+        where: { organizationId: p.orgId, sha256: row.sha256 },
+      });
+      if (!first) throw err;
+      if (first.artifactId !== row.id) await this.discardArtifact(row);
+      return { app: view(first), created: false };
+    }
+  }
+
+  /** Remove an app from the library and its file from storage. Audited as `app.delete`. */
+  async delete(p: Principal, appId: string): Promise<boolean> {
+    const app = await this.find(p.orgId, appId);
+    if (!app) return false;
+    const artifact = await this.db.artifact.findUnique({ where: { id: app.artifactId } });
+    await this.db.$transaction([
+      this.db.libraryApp.delete({ where: { id: app.id } }),
+      this.db.artifact.delete({ where: { id: app.artifactId } }),
+    ]);
+    if (artifact) await this.artifacts.deleteObject(artifact);
+    await this.audit.record({
+      orgId: p.orgId,
+      action: 'app.delete',
+      target: { type: 'app', id: app.id },
+      detail: { packageId: app.packageId, platform: app.platform },
+    });
+    return true;
+  }
+
+  /** A short-lived signed GET for the app's file. */
+  async downloadUrl(
+    orgId: string,
+    appId: string,
+  ): Promise<{ url: string; expiresAt: Date } | null> {
+    const app = await this.find(orgId, appId);
+    if (!app) return null;
+    const artifact = await this.db.artifact.findFirst({
+      where: { id: app.artifactId, organizationId: orgId, status: 'AVAILABLE' },
+    });
+    if (!artifact) return null;
+    try {
+      return await this.artifacts.presignDownloadFor(artifact);
+    } catch (err) {
+      throw storageError(err);
+    }
+  }
+
+  // ── on a leased device ───
+
+  /**
+   * Install, uninstall, launch or terminate a library app on the device `sessionId` holds. The
+   * caller must be allowed to act on the session (its creator, or an admin with
+   * `devices:maintain`); the command carries the lease's fencing token, so it does nothing once
+   * the lease has moved on.
+   */
+  async act(
+    p: Principal,
+    action: AppAction,
+    appId: string,
+    sessionId: string,
+  ): Promise<{ app: AppView; deviceId: string; udid: string; result: Record<string, unknown> }> {
+    if (!this.devices) {
+      throw new AppLibraryError(503, 'devices_unavailable', 'the Node protocol v1 path is off');
+    }
+    const app = await this.find(p.orgId, appId);
+    if (!app) throw new AppLibraryError(404, 'not_found', 'app not found');
+    const creator = await this.devices.creatorOf(sessionId, p.orgId);
+    if (!creator) throw new AppLibraryError(404, 'unknown_session', 'unknown session');
+    if (!mayActOnSession(p, creator)) {
+      throw new AppLibraryError(403, 'forbidden', SESSION_OWNED_BY_ANOTHER);
+    }
+    const held = await this.devices.leases.findActiveByOwner(p.orgId, {
+      type: 'session',
+      id: sessionId,
+    });
+    if (!held) throw new AppLibraryError(409, 'lease_not_held', 'the session holds no device');
+    const { lease, device } = held;
+    const event = {
+      orgId: p.orgId,
+      action: `app.${action}` as AuditAction,
+      target: { type: 'app', id: app.id },
+      detail: {
+        packageId: app.packageId,
+        sessionId,
+        deviceId: device.id,
+        udid: device.udid,
+      },
+    };
+    const refuse = async (error: AppLibraryError): Promise<never> => {
+      await this.audit.record({ ...event, outcome: 'failure', reason: error.message });
+      throw error;
+    };
+
+    if ((device.platform ?? '').toLowerCase() !== app.platform) {
+      return refuse(
+        new AppLibraryError(422, 'platform_mismatch', `the app is for ${app.platform}`),
+      );
+    }
+    const nodeId = device.nodeId;
+    if (!nodeId || !this.devices.gateway.isConnected(nodeId)) {
+      return refuse(new AppLibraryError(503, 'node_offline', "the device's Node is not connected"));
+    }
+    if (!this.devices.gateway.supports(nodeId, COMMAND[action])) {
+      return refuse(
+        new AppLibraryError(
+          501,
+          'not_supported_by_node',
+          `the Node does not run ${COMMAND[action]}`,
+        ),
+      );
+    }
+
+    const params: Record<string, unknown> = { package_id: app.packageId };
+    if (action === 'install') {
+      const artifact = await this.db.artifact.findFirst({
+        where: { id: app.artifactId, organizationId: p.orgId, status: 'AVAILABLE' },
+      });
+      if (!artifact) {
+        return refuse(new AppLibraryError(409, 'app_unavailable', "the app's file is missing"));
+      }
+      let signed;
+      try {
+        // Minted now, for the Node only; never logged or audited.
+        signed = await this.artifacts.presignDownloadFor(artifact);
+      } catch (err) {
+        const refusal = storageError(err);
+        if (refusal instanceof AppLibraryError) return refuse(refusal);
+        throw err;
+      }
+      Object.assign(params, {
+        app_id: app.id,
+        platform: app.platform,
+        size_bytes: Number(app.sizeBytes),
+        sha256: app.sha256,
+        download: { url: signed.url, expires_at: signed.expiresAt.toISOString() },
+      });
+    }
+
+    let result: Record<string, unknown>;
+    try {
+      result = await this.devices.gateway.sendCommand(nodeId, {
+        commandType: COMMAND[action],
+        deviceUdid: device.udid,
+        fencingToken: lease.fencingToken,
+        timeoutMs: TIMEOUT_MS[action],
+        params,
+      });
+    } catch (err) {
+      return refuse(commandError(err));
+    }
+    await this.audit.record({ ...event, outcome: 'success' });
+    return { app: view(app), deviceId: device.id, udid: device.udid, result };
+  }
+
+  private find(orgId: string, appId: string): Promise<any | null> {
+    return this.db.libraryApp.findFirst({ where: { id: appId, organizationId: orgId } });
+  }
+
+  private async discardArtifact(row: any): Promise<void> {
+    await this.db.artifact.deleteMany({ where: { id: row.id } });
+    await this.artifacts.deleteObject(row);
+  }
+}
+
+function storageError(err: unknown): unknown {
+  if (err instanceof ArtifactStorageUnavailable) {
+    return new AppLibraryError(503, 'artifact_storage_unavailable', 'no artifact storage');
+  }
+  return err;
+}
+
+/** What the caller is told when a Node command did not succeed. */
+function commandError(err: unknown): AppLibraryError {
+  if (!(err instanceof CommandError)) {
+    return new AppLibraryError(500, 'internal_error', 'internal error');
+  }
+  switch (err.code) {
+    case 'failed': {
+      const code = err.nodeCode ?? 'failed';
+      const message = err.message.replace(/^[^:]+:\s*/, '');
+      return new AppLibraryError(NODE_CODE_STATUS[code] ?? 502, code, message);
+    }
+    case 'rejected':
+      // Refused at acknowledgement, e.g. lease_not_current or unknown_device.
+      return new AppLibraryError(409, 'rejected_by_node', err.message);
+    case 'node_offline':
+      return new AppLibraryError(503, 'node_offline', err.message);
+    default:
+      // The Node may have done it anyway; never retried under a new command id.
+      return new AppLibraryError(504, err.code, err.message, {
+        outcomeUnknown: err.outcomeUnknown,
+      });
+  }
+}
+
+function view(row: any): AppView {
+  return {
+    id: row.id,
+    platform: row.platform,
+    packageId: row.packageId,
+    version: row.version,
+    buildNumber: row.buildNumber,
+    name: row.name,
+    sizeBytes: Number(row.sizeBytes),
+    sha256: row.sha256,
+    artifactId: row.artifactId,
+    createdBy: { type: row.createdByType, id: row.createdById },
+    createdAt: row.createdAt.toISOString(),
+  };
+}

@@ -327,5 +327,68 @@
         "message": "uninstall com.example.shop: Failure [DELETE_FAILED_INTERNAL_ERROR]"
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 5,
+    "type": "command",
+    "payload": {
+      "command_id": "app.install:6a1f0c3e-2b7d-4e9a-8c55-1d0e3f2a9b71",
+      "command_type": "app.install",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "9",
+      "deadline": "2026-11-22T12:10:00.000Z",
+      "params": {
+        "app_id": "3c2b1a00-5e4d-4f6a-9b8c-7d6e5f4a3b2c",
+        "platform": "android",
+        "package_id": "com.example.shop",
+        "size_bytes": 5242880,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "download": {
+          "url": "https://storage.example.com/xenon/orgs/org_default/artifacts/3c2b1a00?X-Amz-Signature=redacted",
+          "expires_at": "2026-11-22T12:11:00.000Z"
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 10,
+    "type": "command.result",
+    "payload": {
+      "command_id": "app.install:6a1f0c3e-2b7d-4e9a-8c55-1d0e3f2a9b71",
+      "status": "ok",
+      "result": {
+        "package_id": "com.example.shop"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 6,
+    "type": "command",
+    "payload": {
+      "command_id": "0b8e7d6c-5a4f-4e3d-9c2b-1a0f9e8d7c6b",
+      "command_type": "app.launch",
+      "device_udid": "00008150-000E78612168C01C",
+      "fencing_token": "12",
+      "deadline": "2026-11-22T12:10:00.000Z",
+      "params": {
+        "package_id": "com.example.Shop"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 11,
+    "type": "command.result",
+    "payload": {
+      "command_id": "0b8e7d6c-5a4f-4e3d-9c2b-1a0f9e8d7c6b",
+      "status": "error",
+      "error": {
+        "code": "unsupported",
+        "message": "launching iOS apps is not supported by this Node yet"
+      }
+    }
   }
 ]

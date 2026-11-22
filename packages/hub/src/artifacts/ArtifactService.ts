@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { createLogger, type nodeProtocol } from '@xenon/core';
-import type { ArtifactStore } from './ArtifactStore';
+import type { ArtifactStore, UploadTarget } from './ArtifactStore';
 import { hexToBase64 } from './checksum';
 import type { ArtifactStorageConfig } from './config';
 
@@ -10,12 +10,14 @@ type UploadRequest = nodeProtocol.ArtifactUploadRequestPayload;
 type UploadComplete = nodeProtocol.ArtifactUploadCompletePayload;
 type HubArtifactPayload = nodeProtocol.HubArtifactPayload;
 
-export type ArtifactKind = UploadRequest['kind'];
+/** What Nodes upload (protocol v1), plus `app` for app library uploads, which only REST creates. */
+export type ArtifactKind = UploadRequest['kind'] | 'app';
 export const ARTIFACT_KINDS: readonly ArtifactKind[] = [
   'screenshot',
   'video',
   'device_log',
   'other',
+  'app',
 ];
 
 /** A media type without line breaks or other header-breaking characters (RFC 6838 tokens). */
@@ -159,8 +161,32 @@ export class ArtifactService {
     if (!row) return refuse('unknown_artifact', 'no such upload from this Node');
     if (row.status !== 'PENDING') return this.answer(done.request_id, row);
 
+    const verified = await this.verify(row);
+    if (verified.status === 'not_uploaded') {
+      return refuse('not_uploaded', 'the object is not in storage yet');
+    }
+    if (verified.status === 'failed') return refuse('verification_failed', verified.problem);
+    return this.answer(done.request_id, verified.row);
+  }
+
+  /**
+   * Check a PENDING row's object against what was declared and mark it AVAILABLE, or delete the
+   * object and mark it FAILED. Rows already settled are returned as they are.
+   */
+  async verify(
+    row: any,
+  ): Promise<
+    | { status: 'available'; row: any }
+    | { status: 'not_uploaded' }
+    | { status: 'failed'; problem: string }
+  > {
+    if (!this.store || !this.config) throw new ArtifactStorageUnavailable();
+    if (row.status === 'AVAILABLE') return { status: 'available', row };
+    if (row.status !== 'PENDING') {
+      return { status: 'failed', problem: row.failureReason ?? 'upload rejected' };
+    }
     const stored = await this.store.head(row.objectKey);
-    if (!stored) return refuse('not_uploaded', 'the object is not in storage yet');
+    if (!stored) return { status: 'not_uploaded' };
     const problem =
       stored.size !== Number(row.sizeBytes)
         ? 'size differs from the declared size'
@@ -170,26 +196,98 @@ export class ArtifactService {
             ? 'stored checksum missing or different from the declared SHA-256'
             : null;
     if (problem) {
-      // Never serve an object that does not match its row; the Node may request a new upload.
-      await this.store.delete(row.objectKey).catch((err) => {
-        log.warn(`could not delete rejected artifact ${row.id}: ${err?.message ?? err}`);
-      });
-      await this.db.artifact.updateMany({
-        where: { id: row.id, status: 'PENDING' },
-        data: { status: 'FAILED', failureReason: problem, completedAt: new Date() },
-      });
-      log.warn(`artifact ${row.id} rejected: ${problem}`);
-      return refuse('verification_failed', problem);
+      // Never serve an object that does not match its row; the producer may start a new upload.
+      await this.fail(row, problem);
+      return { status: 'failed', problem };
     }
     await this.db.artifact.updateMany({
       where: { id: row.id, status: 'PENDING' },
       data: { status: 'AVAILABLE', completedAt: new Date() },
     });
-    const now = await this.db.artifact.findUnique({ where: { id: row.id } });
     log.info(
       `artifact ${row.id} (${row.kind}, ${row.sizeBytes} bytes) stored for ${row.organizationId}`,
     );
-    return this.answer(done.request_id, now);
+    return {
+      status: 'available',
+      row: await this.db.artifact.findUnique({ where: { id: row.id } }),
+    };
+  }
+
+  /** Delete a row's object and mark the row FAILED, e.g. when its content is not acceptable. */
+  async fail(row: any, problem: string): Promise<void> {
+    await this.store?.delete(row.objectKey).catch((err) => {
+      log.warn(`could not delete rejected artifact ${row.id}: ${err?.message ?? err}`);
+    });
+    await this.db.artifact.updateMany({
+      where: { id: row.id, status: { in: ['PENDING', 'AVAILABLE'] } },
+      data: { status: 'FAILED', failureReason: problem, completedAt: new Date() },
+    });
+    log.warn(`artifact ${row.id} rejected: ${problem}`);
+  }
+
+  // ── Uploads by people and service accounts (the app library, XEN-111) ───
+
+  /**
+   * A PENDING artifact of `organizationId` and a presigned PUT for it. The caller has checked
+   * the permission; the key is built from the new row only.
+   */
+  async createUpload(
+    organizationId: string,
+    createdBy: { type: string; id: string },
+    spec: { kind: string; name: string | null; contentType: string; size: number; sha256: string },
+  ): Promise<{ row: any; upload: UploadTarget }> {
+    if (!this.store || !this.config) throw new ArtifactStorageUnavailable();
+    const id = randomUUID();
+    const row = await this.db.artifact.create({
+      data: {
+        id,
+        organizationId,
+        kind: spec.kind,
+        objectKey: objectKeyFor(organizationId, id),
+        contentType: spec.contentType,
+        sizeBytes: BigInt(spec.size),
+        sha256: spec.sha256,
+        name: displayName(spec.name ?? undefined),
+        createdByType: createdBy.type,
+        createdById: createdBy.id,
+      },
+    });
+    return { row, upload: await this.uploadTarget(row) };
+  }
+
+  /** A fresh presigned PUT for a PENDING row (the previous one may have expired). */
+  uploadTarget(row: any): Promise<UploadTarget> {
+    if (!this.store) throw new ArtifactStorageUnavailable();
+    return this.store.presignUpload({
+      key: row.objectKey,
+      contentType: row.contentType,
+      size: Number(row.sizeBytes),
+      sha256Hex: row.sha256,
+    });
+  }
+
+  /** Bytes of a stored object, for reading an archive's index without fetching all of it. */
+  rangeReader(row: any): (offset: number, length: number) => Promise<Buffer> {
+    if (!this.store) throw new ArtifactStorageUnavailable();
+    const store = this.store;
+    return (offset, length) => store.readRange(row.objectKey, offset, length);
+  }
+
+  /** A short-lived signed GET for any row of the organisation the caller already resolved. */
+  presignDownloadFor(row: any): Promise<{ url: string; expiresAt: Date }> {
+    if (!this.store) throw new ArtifactStorageUnavailable();
+    return this.store.presignDownload({
+      key: row.objectKey,
+      contentType: row.contentType,
+      fileName: row.name ?? `${row.kind}-${row.id}`,
+    });
+  }
+
+  /** Remove an object from the bucket; a failure is logged, since the row is already gone. */
+  async deleteObject(row: any): Promise<void> {
+    await this.store?.delete(row.objectKey).catch((err) => {
+      log.warn(`could not delete the object of artifact ${row.id}: ${err?.message ?? err}`);
+    });
   }
 
   // ── Reads, always within one organisation ───

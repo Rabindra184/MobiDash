@@ -169,13 +169,15 @@ export interface Reservation {
 
 export interface AppRecord {
   id: string;
+  /** The uploaded file's name. */
   name: string;
-  filename: string;
   platform: Platform | null;
+  /** Android package or iOS bundle id, read from the file. */
+  packageId: string;
   version: string | null;
-  packageName: string | null;
+  buildNumber: string | null;
   size: number;
-  md5: string | null;
+  sha256: string;
   createdAt: number;
 }
 
