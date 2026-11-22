@@ -1,77 +1,78 @@
 # Device lifecycle
 
-A device's lifecycle state lives in `Device.lifecycle_state` and changes only through
-`DeviceStateMachine` (`packages/core/src/device/DeviceStateMachine.ts`). Ownership is separate: it
-lives in `device_leases` (`docs/spec/data-model.md`). The state says what the device is doing; the
-lease says who it belongs to.
+A device has two independent states, both defined in `DeviceStateMachine`
+(`packages/core/src/device/DeviceStateMachine.ts`) and changed only through it:
+
+- its **operational (lifecycle) state**, `Device.lifecycle_state`: what it is doing;
+- its **connection state**, `Device.connection_state`: whether its Node can reach and use it now
+  ([Connection state](#connection-state-xen-101)).
+
+Ownership is separate again: it lives in `device_leases` (`docs/spec/data-model.md`). The lifecycle
+says what the device is doing, the connection whether it is reachable, the lease who it belongs to.
+A device is handed out only when it is `CONNECTED` **and** `AVAILABLE` (or `RESERVED` for the
+reservation owner): `isLeasable(connection, state)`.
 
 ## States
 
-| State          | Meaning                                                                   | Leasable           |
-| -------------- | ------------------------------------------------------------------------- | ------------------ |
-| `DISCOVERED`   | seen for the first time                                                   | no                 |
-| `REGISTERED`   | known to the Hub, not usable yet (unauthorized, untrusted, not described) | no                 |
-| `AVAILABLE`    | attached, ready, nobody owns it                                           | **yes**            |
-| `RESERVED`     | set aside for a reservation owner                                         | only by that owner |
-| `LEASED`       | a session owns it                                                         | no                 |
-| `EXECUTING`    | a session is actively running work (reserved for richer session tracking) | no                 |
-| `CLEANUP`      | the Node is wiping what a session left (ADR-0013)                         | no                 |
-| `DISCONNECTED` | not reachable: unplugged, Node down, or visible but unusable              | no                 |
-| `RECOVERING`   | back after an outage or admin action, waiting to be confirmed ready       | no                 |
-| `MAINTENANCE`  | taken out of service by an operator ("blocked")                           | no                 |
-| `QUARANTINED`  | considered faulty                                                         | no                 |
+| State         | Meaning                                                                   | Leasable           |
+| ------------- | ------------------------------------------------------------------------- | ------------------ |
+| `DISCOVERED`  | seen for the first time                                                   | no                 |
+| `REGISTERED`  | known to the Hub, not usable yet (unauthorized, untrusted, not described) | no                 |
+| `AVAILABLE`   | attached, ready, nobody owns it                                           | **yes**            |
+| `RESERVED`    | set aside for a reservation owner                                         | only by that owner |
+| `LEASED`      | a session owns it                                                         | no                 |
+| `EXECUTING`   | a session is actively running work (reserved for richer session tracking) | no                 |
+| `CLEANUP`     | the Node is wiping what a session left (ADR-0013)                         | no                 |
+| `MAINTENANCE` | taken out of service by an operator ("blocked")                           | no                 |
+| `QUARANTINED` | considered faulty                                                         | no                 |
 
 ## Events and transitions
 
-| Event               | From → To                                                      |
-| ------------------- | -------------------------------------------------------------- |
-| `REGISTER`          | DISCOVERED → REGISTERED                                        |
-| `READY`             | REGISTERED, RECOVERING → AVAILABLE                             |
-| `RESERVE`           | AVAILABLE → RESERVED                                           |
-| `LEASE`             | AVAILABLE, RESERVED → LEASED                                   |
-| `START_EXECUTION`   | LEASED → EXECUTING                                             |
-| `RELEASE`           | RESERVED → AVAILABLE; LEASED, EXECUTING → CLEANUP              |
-| `CLEANUP_SUCCEEDED` | CLEANUP → AVAILABLE                                            |
-| `CLEANUP_FAILED`    | CLEANUP → QUARANTINED                                          |
-| `CLEANUP_REQUIRED`  | RECOVERING → CLEANUP (instead of `READY` while a wipe is owed) |
-| `DISCONNECT`        | any attached state (DISCOVERED … RECOVERING) → DISCONNECTED    |
-| `RECONNECT`         | DISCONNECTED → RECOVERING                                      |
-| `RECOVERY_FAILED`   | RECOVERING → QUARANTINED                                       |
-| `QUARANTINE`        | REGISTERED, AVAILABLE, CLEANUP, RECOVERING → QUARANTINED       |
-| `UNQUARANTINE`      | QUARANTINED → RECOVERING                                       |
-| `ENTER_MAINTENANCE` | REGISTERED, AVAILABLE, DISCONNECTED, QUARANTINED → MAINTENANCE |
-| `EXIT_MAINTENANCE`  | MAINTENANCE → RECOVERING                                       |
+| Event               | From → To                                                                                |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| `REGISTER`          | DISCOVERED → REGISTERED                                                                  |
+| `READY`             | REGISTERED → AVAILABLE (the first ready report)                                          |
+| `RESERVE`           | AVAILABLE → RESERVED                                                                     |
+| `LEASE`             | AVAILABLE, RESERVED → LEASED                                                             |
+| `START_EXECUTION`   | LEASED → EXECUTING                                                                       |
+| `RELEASE`           | RESERVED → AVAILABLE; LEASED, EXECUTING → CLEANUP                                        |
+| `CLEANUP_SUCCEEDED` | CLEANUP → AVAILABLE                                                                      |
+| `CLEANUP_FAILED`    | CLEANUP → QUARANTINED                                                                    |
+| `CLEANUP_REQUIRED`  | AVAILABLE → CLEANUP (right after leaving maintenance or quarantine while a wipe is owed) |
+| `QUARANTINE`        | REGISTERED, AVAILABLE, CLEANUP → QUARANTINED                                             |
+| `UNQUARANTINE`      | QUARANTINED → AVAILABLE                                                                  |
+| `ENTER_MAINTENANCE` | REGISTERED, AVAILABLE, QUARANTINED → MAINTENANCE                                         |
+| `EXIT_MAINTENANCE`  | MAINTENANCE → AVAILABLE                                                                  |
 
 Any other combination is refused (`InvalidDeviceTransitionError`); the HTTP surface turns that into
 `409`. Every state has at least one way out (tested).
 
 ## Who drives which event
 
-| Trigger                                              | Component                               | Events                                                                                                                                                 |
-| ---------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Inventory snapshot: device present and ready         | `DeviceRegistry`                        | `RECONNECT`, `REGISTER`, `READY` (or `CLEANUP_REQUIRED` while a wipe is owed); then `LEASE` or `RESERVE` if a live lease of that kind still exists     |
-| Present but not ready                                | `DeviceRegistry`                        | AVAILABLE → `DISCONNECT`                                                                                                                               |
-| Missing from a snapshot; Node disconnected or silent | `DeviceRegistry` / `NodeGateway`        | `DISCONNECT`                                                                                                                                           |
-| Grant                                                | `LeaseService.acquire`                  | `LEASE`                                                                                                                                                |
-| Reservation                                          | `LeaseService.reserve`                  | `RESERVE`                                                                                                                                              |
-| Ownership lease ends                                 | `LeaseService`                          | `RELEASE`; and at once `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved) only for a Node without `device.cleanup` or a grant the client never got |
-| Node answers `device.cleanup`                        | `DeviceCleanupService`                  | `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved), or `CLEANUP_FAILED`                                                                            |
-| Reservation ends                                     | `LeaseService`                          | RESERVED → `RELEASE`; no change if the owner's session is running                                                                                      |
-| Operator                                             | `DeviceAdminService`                    | `ENTER/EXIT_MAINTENANCE`, `QUARANTINE`, `UNQUARANTINE`; then `READY` or `CLEANUP_REQUIRED`                                                             |
-| 3 consecutive grants failing on the device           | `DeviceAdminService.recordGrantFailure` | `QUARANTINE`                                                                                                                                           |
+| Trigger                                    | Component                               | Events                                                                                                                                                 |
+| ------------------------------------------ | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| First inventory report of a device         | `DeviceRegistry`                        | `REGISTER`, and `READY` if it is ready (later reports only change the connection state)                                                                |
+| Grant                                      | `LeaseService.acquire`                  | `LEASE`                                                                                                                                                |
+| Reservation                                | `LeaseService.reserve`                  | `RESERVE`                                                                                                                                              |
+| Ownership lease ends                       | `LeaseService`                          | `RELEASE`; and at once `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved) only for a Node without `device.cleanup` or a grant the client never got |
+| Node answers `device.cleanup`              | `DeviceCleanupService`                  | `CLEANUP_SUCCEEDED` (then `RESERVE` if still reserved), or `CLEANUP_FAILED`                                                                            |
+| Reservation ends                           | `LeaseService`                          | RESERVED → `RELEASE`; no change if the owner's session is running                                                                                      |
+| Operator                                   | `DeviceAdminService`                    | `ENTER/EXIT_MAINTENANCE`, `QUARANTINE`, `UNQUARANTINE`; then `CLEANUP_REQUIRED` while a wipe is owed                                                   |
+| 3 consecutive grants failing on the device | `DeviceAdminService.recordGrantFailure` | `QUARANTINE`                                                                                                                                           |
 
-Leaving maintenance or quarantine goes to `RECOVERING`, and on to `AVAILABLE` only if the Node's last
-report says the device is ready (`reported_ready`) and no cleanup is owed (otherwise to `CLEANUP`).
+Leaving maintenance or quarantine goes to `AVAILABLE`, or to `CLEANUP` while a cleanup is owed. It
+is used only once its Node also reports it `CONNECTED`.
 
 ## Rules
 
 1. **Writes are compare-and-set.** Registry updates use `WHERE lifecycle_state = <expected>`; lease
    changes lock the device row (`FOR UPDATE`) in the same transaction as the lease.
-2. **A missing heartbeat alone never frees a device.** A Node outage makes devices `DISCONNECTED`;
-   leases are left to expire on their own clock. When the Node comes back, a device whose lease is
-   still live returns to `LEASED` for the same owner.
-3. **Unplug during a session** → `DISCONNECTED`; releasing the lease meanwhile does not make it
-   `AVAILABLE` — only a fresh "ready" report does.
+2. **A missing heartbeat alone never frees a device.** A Node outage makes its devices'
+   connection `DISCONNECTED` and leaves their lifecycle alone; leases expire on their own clock.
+   When the Node comes back, a device whose lease is still live is still `LEASED` for the same owner.
+3. **Unplug during a session** → still `LEASED`, connection `DISCONNECTED`. Releasing the lease
+   meanwhile moves it on (`CLEANUP`, or `AVAILABLE` for a Node without cleanup), but it is never
+   handed out until a fresh "ready" report makes it `CONNECTED`.
 4. **Administrative states stick.** `MAINTENANCE` and `QUARANTINED` survive inventory snapshots and
    Node outages.
 5. **Only device faults count toward quarantine.** A grant error the Node reports after trying the
@@ -84,37 +85,83 @@ report says the device is ready (`reported_ready`) and no cleanup is owed (other
    unacknowledged sends in a row → `QUARANTINED`. `cleanup_id` stays set until a cleanup succeeds,
    whatever happens to the device meanwhile, and a recovering device with it set goes to `CLEANUP`,
    never straight to `AVAILABLE`; `acquire`/`reserve` skip such devices too. A Node without the
-   command, and a grant the client never received, return the device at once (logged).
+   command, and a grant the client never received, return the device at once (logged). Cleanup
+   commands go only to `CONNECTED` devices; a device that comes back `CONNECTED` while in `CLEANUP`
+   starts a new round (fresh `cleanup_id`), and a failure answered after the device went away keeps
+   the round open rather than quarantining it.
+7. **Every change of either state is recorded** in `device_events` (below).
 
 ## Failure scenarios and expected outcomes
 
-| Scenario                                       | Outcome                                                          | Test                                             |
-| ---------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------ |
-| Hub restarts with queued requests              | requests survive in `session_requests` and are served            | `session-queue.pg.spec.ts`                       |
-| Hub dies mid-allocation                        | claim older than 60 s is requeued; its lease is released         | `session-queue.pg.spec.ts`                       |
-| Node crashes                                   | devices `DISCONNECTED`, Node `OFFLINE`, leases kept until expiry | `node-gateway.pg.spec.ts`, real hardware         |
-| Node returns                                   | leased devices back to `LEASED`, others `AVAILABLE`              | `node-gateway.pg.spec.ts`, real hardware         |
-| Device unplugged                               | `DISCONNECTED`; back via `RECOVERING`                            | `node-gateway.pg.spec.ts`; real replug Planned   |
-| Two clients want one device                    | exactly one lease (row lock + partial unique index)              | `lease-service.pg.spec.ts`                       |
-| Stale owner acts after expiry                  | renew/release/fencing check refuse it                            | `lease-service.pg.spec.ts`                       |
-| Node refuses or ignores a grant                | lease released; request retried up to 3 times                    | `session-queue.pg.spec.ts`                       |
-| Reservation expires during the owner's session | session continues; device returns to pool afterwards             | `reservations.pg.spec.ts`                        |
-| Automation client vanishes                     | lease expires; Appium stopped; history `failed`                  | `automation.pg.spec.ts`                          |
-| Session ends / lease expires                   | `CLEANUP`, Node wipes the device, then `AVAILABLE`               | `device-cleanup.pg.spec.ts`; real device Planned |
-| Cleanup fails or times out                     | `QUARANTINED` with the reason; cleaned again on unquarantine     | `device-cleanup.pg.spec.ts`                      |
-| Unplug or Node crash during cleanup            | `DISCONNECTED`; back through `CLEANUP`, never straight to pool   | `device-cleanup.pg.spec.ts`                      |
-| Hub dies mid-cleanup                           | claim runs out; another pass re-sends the same command id        | `device-cleanup.pg.spec.ts`                      |
+| Scenario                                       | Outcome                                                                                       | Test                                             |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Hub restarts with queued requests              | requests survive in `session_requests` and are served                                         | `session-queue.pg.spec.ts`                       |
+| Hub dies mid-allocation                        | claim older than 60 s is requeued; its lease is released                                      | `session-queue.pg.spec.ts`                       |
+| Node crashes                                   | devices' connection `DISCONNECTED`, lifecycle kept, Node `OFFLINE`, leases kept until expiry  | `node-gateway.pg.spec.ts`, real hardware         |
+| Node returns                                   | devices `CONNECTED` again; leased ones still `LEASED`                                         | `node-gateway.pg.spec.ts`, real hardware         |
+| Device unplugged                               | connection `DISCONNECTED`, lifecycle kept; not leasable until reported ready                  | `node-gateway.pg.spec.ts`; real replug Planned   |
+| Device attached but not ready                  | connection `NOT_READY`; not leasable                                                          | `node-gateway.pg.spec.ts`                        |
+| Two clients want one device                    | exactly one lease (row lock + partial unique index)                                           | `lease-service.pg.spec.ts`                       |
+| Stale owner acts after expiry                  | renew/release/fencing check refuse it                                                         | `lease-service.pg.spec.ts`                       |
+| Node refuses or ignores a grant                | lease released; request retried up to 3 times                                                 | `session-queue.pg.spec.ts`                       |
+| Reservation expires during the owner's session | session continues; device returns to pool afterwards                                          | `reservations.pg.spec.ts`                        |
+| Automation client vanishes                     | lease expires; Appium stopped; history `failed`                                               | `automation.pg.spec.ts`                          |
+| Session ends / lease expires                   | `CLEANUP`, Node wipes the device, then `AVAILABLE`                                            | `device-cleanup.pg.spec.ts`; real device Planned |
+| Cleanup fails or times out                     | `QUARANTINED` with the reason; cleaned again on unquarantine                                  | `device-cleanup.pg.spec.ts`                      |
+| Unplug or Node crash during cleanup            | stays `CLEANUP`, not sent while away, new round on return; a late failure does not quarantine | `device-cleanup.pg.spec.ts`                      |
+| Hub dies mid-cleanup                           | claim runs out; another pass re-sends the same command id                                     | `device-cleanup.pg.spec.ts`                      |
 
-## Planned: separate connection and operational state
+## Connection state (XEN-101)
 
-The catalogue requires two independent states, because a connected phone is not necessarily healthy
-or available:
+A device has two independent states. `lifecycle_state` (above) is operational: what it is doing and
+who it is set aside for. `connection_state` says whether its Node can reach and use it, driven only
+by inventory reports and Node presence (`DeviceRegistry`):
 
-| Connection state                                                          | Operational state                                                                      |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `CONNECTED`, `DISCONNECTED`, `UNSTABLE` (flapping, failing health checks) | `AVAILABLE`, `RESERVED`, `EXECUTING` (leased), `CLEANUP`, `MAINTENANCE`, `QUARANTINED` |
+| Connection     | Meaning                                                         |
+| -------------- | --------------------------------------------------------------- |
+| `CONNECTED`    | reported by its Node, attached and ready                        |
+| `NOT_READY`    | reported but unusable (unauthorized, untrusted, locked)         |
+| `DISCONNECTED` | missing from its Node's inventory, or the Node is gone / silent |
 
-Plan: add `connection_state` (driven by the Node registry and health checks) and keep
-`lifecycle_state` for the operational side. `DISCONNECTED` and `RECOVERING` move out of the
-operational machine; "leasable" becomes `connection = CONNECTED` and `operation = AVAILABLE` (or
-`RESERVED` for its owner). A device history table records every transition of both (DEV-010).
+`DISCONNECTED`, `RECOVERING`, `DISCONNECT`, `RECONNECT` and `RECOVERY_FAILED` left the operational
+machine: an unplugged leased device stays `LEASED`; leaving maintenance or quarantine goes straight
+to `AVAILABLE` (or `CLEANUP` via `CLEANUP_REQUIRED` when a wipe is owed). Leasable means
+`connection = CONNECTED` and operation `AVAILABLE` (or `RESERVED` for its owner); `acquire`,
+`reserve` and the cleanup claim all require `CONNECTED`. A device coming back `CONNECTED` while in
+`CLEANUP` gets a fresh cleanup round; a cleanup failure reported while it is unreachable keeps the
+round open instead of quarantining. `UNSTABLE` (flapping, failing health checks) is planned with
+XEN-105.
+
+| Connection event     | To             | Driven by                                              |
+| -------------------- | -------------- | ------------------------------------------------------ |
+| `REPORTED_READY`     | `CONNECTED`    | inventory: present and ready                           |
+| `REPORTED_NOT_READY` | `NOT_READY`    | inventory: present, not ready                          |
+| `LOST`               | `DISCONNECTED` | missing from an inventory; Node disconnected or silent |
+
+Every event is accepted from every connection state: the Node's latest report is the truth about
+reachability. An operator cannot set the connection state.
+
+## History (DEV-010)
+
+Every change of either state is a row in `device_events`: `kind` (`lifecycle` or `connection`),
+`from_state`, `to_state`, `event` (several applied in one write are joined, e.g.
+`REGISTER+READY`), `cause` (`inventory`, `inventory.missing`, `node.disconnected`,
+`lease.acquired`, `lease.released`, `lease.expired`, `reservation.*`, `cleanup.succeeded`,
+`cleanup.failed`, `grant.failures`, or the audit action of an operator change), `actor_type` /
+`actor_id` (the request's principal, the Node, or `system:hub` for sweeps and cleanup), `ref`
+(lease id, Node id or cleanup round) and `reason`. The `device_state_history` trigger on `Device`
+writes the rows, so no writer can skip one; writers name the cause with `deviceCauseTx`
+(`packages/hub/src/device/deviceHistory.ts`), a transaction-local setting. A write without it is
+still recorded, with no cause. `test/device/state-writers.spec.ts` fails when a new source file
+touches the state columns without review.
+
+Read it at `GET /xenon/api/v1/devices/:id/history` (`devices:read`), by the device `id` from
+`GET /xenon/api/v1/devices` (a udid is unique only per host). Newest first:
+`{ events: [{ id, at, kind, from, to, event, cause, actor: { type, id }, ref, reason }], next }`;
+`limit` (1–500, default 100), `cursor` (pass `next` back for older events) and `kind`
+(`lifecycle` or `connection`). Another organisation's device is `404`, and only rows written while
+the device belonged to the caller's organisation are returned. On the dashboard, select one device on the Devices
+screen and choose **History**: newest first, filterable by state or connection, with older pages on
+demand. Migration `20261122310000_device_connection_state`
+backfills: active ownership lease → `LEASED`, else `cleanup_id` → `CLEANUP`, else active
+reservation → `RESERVED`, else `AVAILABLE`.

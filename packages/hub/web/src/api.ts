@@ -496,6 +496,7 @@ interface RawV1Device {
   platform?: string | null;
   osVersion?: string | null;
   state: string;
+  connectionState?: string | null;
   nodeId?: string | null;
   nodeName?: string | null;
   nodeOnline?: boolean;
@@ -507,9 +508,12 @@ interface RawV1Device {
   reservedUntil?: string | null;
 }
 
-/** Buckets a lifecycle state into the five statuses the filters and counts use. */
-function statusOfState(state: string, nodeOnline: boolean): DashboardDevice['status'] {
-  if (!nodeOnline) return 'offline';
+/**
+ * Buckets a device into the five statuses the filters and counts use. A device its Node cannot
+ * reach or use is offline whatever its lifecycle; the card still shows both.
+ */
+function statusOfState(state: string, connection: string): DashboardDevice['status'] {
+  if (connection !== 'CONNECTED') return 'offline';
   switch (state) {
     case 'AVAILABLE':
       return 'free';
@@ -530,14 +534,17 @@ function statusOfState(state: string, nodeOnline: boolean): DashboardDevice['sta
 function adaptV1Device(raw: RawV1Device): DashboardDevice {
   const platform = String(raw.platform ?? '').toLowerCase();
   const nodeOnline = raw.nodeOnline !== false;
+  // The database says DISCONNECTED a moment after a Node drops; the live socket says it at once.
+  const connection = nodeOnline ? (raw.connectionState ?? 'CONNECTED') : 'DISCONNECTED';
   return {
     id: raw.id,
     udid: raw.udid,
     name: raw.name || raw.udid,
     platform: (platform === 'ios' ? 'ios' : 'android') as Platform,
     version: raw.osVersion && raw.osVersion !== 'unknown' ? raw.osVersion : '',
-    status: statusOfState(raw.state, nodeOnline),
-    state: nodeOnline ? raw.state : 'DISCONNECTED',
+    status: statusOfState(raw.state, connection),
+    state: raw.state,
+    connection,
     node_id: raw.nodeId ?? null,
     node_host: raw.nodeName ?? null,
     battery: raw.batteryLevel ?? null,
@@ -740,6 +747,40 @@ export const fetchNodes = (): Promise<DashboardNode[]> =>
   apiFetch<RawV1Node[]>('/v1/nodes').then((r) => r.map(adaptV1Node));
 export const fetchDevices = (): Promise<DashboardDevice[]> =>
   apiFetch<RawV1Device[]>('/v1/devices').then((r) => r.map(adaptV1Device));
+
+/** One change of a device's lifecycle or connection state (GET /v1/devices/:id/history). */
+export interface DeviceHistoryEvent {
+  id: string;
+  at: string;
+  kind: 'lifecycle' | 'connection';
+  from: string | null;
+  to: string;
+  event: string | null;
+  cause: string | null;
+  actor: { type: string; id: string } | null;
+  ref: string | null;
+  reason: string | null;
+}
+
+export interface DeviceHistoryPage {
+  events: DeviceHistoryEvent[];
+  next: string | null;
+}
+
+/** A device's state history, newest first; pass `cursor` (a page's `next`) for older events. */
+export const fetchDeviceHistory = (
+  deviceId: string,
+  options: { kind?: 'lifecycle' | 'connection'; cursor?: string; limit?: number } = {},
+): Promise<DeviceHistoryPage> => {
+  const q = new URLSearchParams();
+  if (options.kind) q.set('kind', options.kind);
+  if (options.cursor) q.set('cursor', options.cursor);
+  if (options.limit) q.set('limit', String(options.limit));
+  const qs = q.toString();
+  return apiFetch<DeviceHistoryPage>(
+    `/v1/devices/${encodeURIComponent(deviceId)}/history${qs ? `?${qs}` : ''}`,
+  );
+};
 export const fetchSessions = (): Promise<Session[]> =>
   apiFetch<RawSession[]>('/dashboard/session').then((r) => r.map(adaptSession));
 export const fetchBuilds = (): Promise<DashboardBuild[]> =>
@@ -1055,9 +1096,12 @@ export interface FarmDevice {
   name: string | null;
   platform: string | null;
   osVersion: string | null;
-  /** Device lifecycle state, e.g. AVAILABLE, LEASED, DISCONNECTED. */
+  /** Operational lifecycle state, e.g. AVAILABLE, LEASED, CLEANUP, MAINTENANCE. */
   state: string;
   stateReason: string | null;
+  /** Whether the Node can reach and use the device: CONNECTED, NOT_READY or DISCONNECTED. */
+  connectionState: string;
+  connectionChangedAt: string | null;
   nodeName: string | null;
   nodeOnline: boolean;
   viewers: number;

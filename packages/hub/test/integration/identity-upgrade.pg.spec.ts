@@ -202,7 +202,9 @@ function copyUpToPrevious(): string {
       ]);
       await until('old devices online', async () => {
         const res = await request(server).get('/xenon/api/v1/devices').set(asKey);
-        return res.body.every?.((d: any) => d.nodeOnline) && res.body.length === 2;
+        // Usable once the Node has reported them, not just once it is connected.
+        const usable = (d: any) => d.nodeOnline && d.connectionState === 'CONNECTED';
+        return res.body.every?.(usable) && res.body.length === 2;
       });
 
       const made = await request(server)

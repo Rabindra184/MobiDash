@@ -13,6 +13,11 @@ export {
   transition,
   OWNED_STATES,
   LEASABLE_STATES,
+  ConnectionState,
+  ConnectionEvent,
+  connectionTransition,
+  reportedConnectionEvent,
+  isLeasable,
 } from './device/DeviceStateMachine';
 
 // Hub <-> Node protocol v1

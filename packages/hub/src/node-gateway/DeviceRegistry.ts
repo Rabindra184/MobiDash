@@ -1,13 +1,18 @@
 import { randomUUID } from 'crypto';
 import {
+  ConnectionEvent,
+  ConnectionState,
   DeviceEvent as E,
   DeviceState,
   canTransition,
+  connectionTransition,
   createLogger,
+  reportedConnectionEvent,
   transition,
 } from '@xenon/core';
 import type { nodeProtocol } from '@xenon/core';
 import { DEFAULT_ORG_ID } from '../auth/principal';
+import { deviceCauseTx } from '../device/deviceHistory';
 import { LeaseService } from '../lease/LeaseService';
 
 const log = createLogger('DeviceRegistry');
@@ -20,48 +25,36 @@ export interface RegistryNode {
 export interface ReconcileSummary {
   reported: number;
   added: number;
+  /** Devices that became unreachable with this report (missing from it). */
   disconnected: number;
 }
 
-/** States from which an unplugged device moves to DISCONNECTED. */
-const ATTACHED_STATES = Object.values(DeviceState).filter((s) => canTransition(s, E.DISCONNECT));
-
 /**
- * Where a device should be after the Node reported it, given where it was.
- * A device that is busy (leased, executing, in cleanup) is left alone. One that still holds an
- * earlier session's data (`cleanupPending`) goes to CLEANUP rather than back to the pool.
+ * Where a device's lifecycle should be after its Node reported it. Only the first reports move
+ * it: a newly seen device is registered, and becomes AVAILABLE the first time it is ready. After
+ * that, readiness is the connection state's business and the lifecycle is left alone, so a
+ * leased, reserved or cleaning device keeps its state across unplugs and Node outages.
  */
-export function settleReportedState(
+export function settleReportedLifecycle(
   current: DeviceState,
   ready: boolean,
-  heldBy: 'OWNERSHIP' | 'RESERVATION' | null,
-  cleanupPending = false,
-): DeviceState {
+): { state: DeviceState; events: E[] } {
   let state = current;
+  const events: E[] = [];
   const step = (event: E) => {
-    if (canTransition(state, event)) state = transition(state, event);
+    if (!canTransition(state, event)) return;
+    state = transition(state, event);
+    events.push(event);
   };
-  if (state === DeviceState.DISCONNECTED) step(E.RECONNECT);
-  if (state === DeviceState.DISCOVERED) step(E.REGISTER);
-  if (ready) {
-    // A session still holding the device keeps it; otherwise wipe what the last one left.
-    if (state === DeviceState.RECOVERING && cleanupPending && heldBy !== 'OWNERSHIP') {
-      step(E.CLEANUP_REQUIRED);
-    }
-    step(E.READY);
-    // Whoever held the device while it was away still holds it.
-    if (state === DeviceState.AVAILABLE && heldBy === 'OWNERSHIP') step(E.LEASE);
-    else if (state === DeviceState.AVAILABLE && heldBy === 'RESERVATION') step(E.RESERVE);
-  } else if (state === DeviceState.AVAILABLE) {
-    // Visible but unusable (unauthorized, locked): must not be handed out.
-    step(E.DISCONNECT);
-  }
-  return state;
+  step(E.REGISTER);
+  if (ready) step(E.READY);
+  return { state, events };
 }
 
 /**
- * Persists what Nodes report about their devices. The Node says what is attached; this class
- * decides the lifecycle state. It never touches leases.
+ * Persists what Nodes report about their devices. The Node says what is attached and whether it is
+ * usable; this class turns that into the connection state, and moves the lifecycle state only for
+ * a newly seen device. It never touches leases.
  */
 export class DeviceRegistry {
   private readonly leases: LeaseService;
@@ -98,9 +91,11 @@ export class DeviceRegistry {
       const byUdid = new Map(known.map((d) => [d.udid as string, d]));
       const summary: ReconcileSummary = { reported: devices.length, added: 0, disconnected: 0 };
 
+      const actor = { type: 'node', id: node.id };
       for (const reported of devices) {
         const current = byUdid.get(reported.udid);
         const deviceType = reported.device_type ?? 'real';
+        const connectionEvent = reportedConnectionEvent(reported.ready);
         const facts = {
           platform: reported.platform,
           sdk: reported.os_version,
@@ -113,6 +108,14 @@ export class DeviceRegistry {
         };
 
         if (!current) {
+          const settled = settleReportedLifecycle(DeviceState.DISCOVERED, reported.ready);
+          await deviceCauseTx(tx, {
+            cause: 'inventory',
+            event: settled.events.join('+') || null,
+            connectionEvent,
+            actor,
+            ref: node.id,
+          });
           await tx.device.upsert({
             where: { udid_host: { udid: reported.udid, host: node.name } },
             create: {
@@ -120,60 +123,77 @@ export class DeviceRegistry {
               host: node.name,
               organizationId: DEFAULT_ORG_ID,
               ...facts,
-              lifecycleState: settleReportedState(DeviceState.DISCOVERED, reported.ready, null),
+              lifecycleState: settled.state,
+              connectionState: connectionTransition(ConnectionState.DISCONNECTED, connectionEvent),
             },
-            // A row left over from before this Node had an id: adopt it, state settles below.
-            update: facts,
+            // A row left over from before this Node had an id: adopt it, lifecycle settles on the
+            // next report.
+            update: {
+              ...facts,
+              connectionState: connectionTransition(ConnectionState.DISCONNECTED, connectionEvent),
+            },
           });
           summary.added++;
           continue;
         }
 
         const before = current.lifecycleState as DeviceState;
-        let heldBy: 'OWNERSHIP' | 'RESERVATION' | null = null;
-        if (before === DeviceState.DISCONNECTED) {
-          const live: { kind: string }[] = await tx.deviceLease.findMany({
-            where: { deviceId: current.id, state: 'ACTIVE', expiresAt: { gt: new Date() } },
-            select: { kind: true },
-          });
-          if (live.some((l) => l.kind === 'OWNERSHIP')) heldBy = 'OWNERSHIP';
-          else if (live.some((l) => l.kind === 'RESERVATION')) heldBy = 'RESERVATION';
-        }
-        const after = settleReportedState(
-          before,
-          reported.ready,
-          heldBy,
-          current.cleanupId != null,
+        const wasConnected = current.connectionState === ConnectionState.CONNECTED;
+        const connection = connectionTransition(
+          current.connectionState as ConnectionState,
+          connectionEvent,
         );
+        await deviceCauseTx(tx, { cause: 'inventory', connectionEvent, actor, ref: node.id });
+        await tx.device.update({
+          where: { id: current.id },
+          data: { ...facts, connectionState: connection },
+        });
 
-        await tx.device.update({ where: { id: current.id }, data: facts });
-        if (after !== before) {
-          // A new cleanup round: a fresh id, so the Node does not replay an earlier answer.
-          const round =
-            after === DeviceState.CLEANUP
-              ? { cleanupId: randomUUID(), cleanupAttempts: 0, cleanupNotBefore: null }
-              : {};
+        if (!wasConnected && connection === ConnectionState.CONNECTED) {
+          // Back after an unplug or outage with a cleanup still owed: a new round, with a fresh
+          // id, so the Node does not replay an answer it gave before the device went away.
+          const rotated = await tx.device.updateMany({
+            where: { id: current.id, lifecycleState: DeviceState.CLEANUP },
+            data: { cleanupId: randomUUID(), cleanupAttempts: 0, cleanupNotBefore: null },
+          });
+          if (rotated.count > 0) {
+            log.info(`Device ${reported.udid} is back; cleaning it before it is used`);
+          }
+        }
+
+        const settled = settleReportedLifecycle(before, reported.ready);
+        if (settled.state !== before) {
+          await deviceCauseTx(tx, {
+            cause: 'inventory',
+            event: settled.events.join('+'),
+            actor,
+            ref: node.id,
+          });
           // Compare-and-set: a lease granted since we read the row must not be overwritten.
           await tx.device.updateMany({
             where: { id: current.id, lifecycleState: before },
-            data: { lifecycleState: after, ...round },
+            data: { lifecycleState: settled.state },
           });
-          if (after === DeviceState.CLEANUP) {
-            log.info(`Device ${reported.udid} is back; cleaning it before it is used`);
-          }
         }
       }
 
       const reportedUdids = new Set(devices.map((d) => d.udid));
       const missing = known.filter((d) => !reportedUdids.has(d.udid)).map((d) => d.id);
       if (missing.length > 0) {
+        await deviceCauseTx(tx, {
+          cause: 'inventory.missing',
+          connectionEvent: ConnectionEvent.LOST,
+          actor,
+          ref: node.id,
+        });
         await tx.device.updateMany({
           where: { id: { in: missing } },
           data: { reportedReady: false },
         });
+        // The lifecycle is untouched: a leased device that is unplugged is still leased.
         const result = await tx.device.updateMany({
-          where: { id: { in: missing }, lifecycleState: { in: ATTACHED_STATES } },
-          data: { lifecycleState: DeviceState.DISCONNECTED },
+          where: { id: { in: missing }, connectionState: { not: ConnectionState.DISCONNECTED } },
+          data: { connectionState: ConnectionState.DISCONNECTED },
         });
         summary.disconnected = result.count;
       }
@@ -185,13 +205,24 @@ export class DeviceRegistry {
     });
   }
 
-  /** The Node went away: none of its devices can be reached. Leases are left to expire. */
+  /**
+   * The Node went away: none of its devices can be reached. Only their connection state changes;
+   * leases are left to expire on their own clock.
+   */
   async markNodeDisconnected(nodeId: string): Promise<number> {
-    await this.db.device.updateMany({ where: { nodeId }, data: { reportedReady: false } });
-    const result = await this.db.device.updateMany({
-      where: { nodeId, lifecycleState: { in: ATTACHED_STATES } },
-      data: { lifecycleState: DeviceState.DISCONNECTED },
+    return this.db.$transaction(async (tx: any) => {
+      await deviceCauseTx(tx, {
+        cause: 'node.disconnected',
+        connectionEvent: ConnectionEvent.LOST,
+        actor: { type: 'node', id: nodeId },
+        ref: nodeId,
+      });
+      await tx.device.updateMany({ where: { nodeId }, data: { reportedReady: false } });
+      const result = await tx.device.updateMany({
+        where: { nodeId, connectionState: { not: ConnectionState.DISCONNECTED } },
+        data: { connectionState: ConnectionState.DISCONNECTED },
+      });
+      return result.count;
     });
-    return result.count;
   }
 }

@@ -1,6 +1,12 @@
 /**
- * Device lifecycle state machine. Pure: no I/O, no clock. Callers persist the returned state in
- * the same transaction as whatever caused the event (see LeaseService in @xenon/hub).
+ * Device state machines. Pure: no I/O, no clock. Callers persist the returned state in the same
+ * transaction as whatever caused the event (see LeaseService in @xenon/hub).
+ *
+ * A device has two independent states (docs/spec/device-lifecycle.md):
+ * - its operational (lifecycle) state, `DeviceState`: what it is doing and who it is set aside for;
+ * - its connection state, `ConnectionState`: whether its Node can reach it and use it right now.
+ * Unplugging a leased phone changes the second, never the first: it is still LEASED, just
+ * unreachable. Only a device that is both CONNECTED and in a leasable state is ever handed out.
  */
 
 export enum DeviceState {
@@ -11,8 +17,6 @@ export enum DeviceState {
   LEASED = 'LEASED',
   EXECUTING = 'EXECUTING',
   CLEANUP = 'CLEANUP',
-  DISCONNECTED = 'DISCONNECTED',
-  RECOVERING = 'RECOVERING',
   MAINTENANCE = 'MAINTENANCE',
   QUARANTINED = 'QUARANTINED',
 }
@@ -26,11 +30,8 @@ export enum DeviceEvent {
   RELEASE = 'RELEASE',
   CLEANUP_SUCCEEDED = 'CLEANUP_SUCCEEDED',
   CLEANUP_FAILED = 'CLEANUP_FAILED',
-  /** A recovering device still holds an earlier session's data: wipe it before it is used. */
+  /** A device back in service still holds an earlier session's data: wipe it before it is used. */
   CLEANUP_REQUIRED = 'CLEANUP_REQUIRED',
-  DISCONNECT = 'DISCONNECT',
-  RECONNECT = 'RECONNECT',
-  RECOVERY_FAILED = 'RECOVERY_FAILED',
   QUARANTINE = 'QUARANTINE',
   UNQUARANTINE = 'UNQUARANTINE',
   ENTER_MAINTENANCE = 'ENTER_MAINTENANCE',
@@ -40,25 +41,14 @@ export enum DeviceEvent {
 const S = DeviceState;
 const E = DeviceEvent;
 
-/** Every state a physically attached device can be in when its USB link drops. */
-const ATTACHED: DeviceState[] = [
-  S.DISCOVERED,
-  S.REGISTERED,
-  S.AVAILABLE,
-  S.RESERVED,
-  S.LEASED,
-  S.EXECUTING,
-  S.CLEANUP,
-  S.RECOVERING,
-];
-
 function from(states: DeviceState[], to: DeviceState): Partial<Record<DeviceState, DeviceState>> {
   return Object.fromEntries(states.map((s) => [s, to]));
 }
 
 const TRANSITIONS: Record<DeviceEvent, Partial<Record<DeviceState, DeviceState>>> = {
   [E.REGISTER]: { [S.DISCOVERED]: S.REGISTERED },
-  [E.READY]: { [S.REGISTERED]: S.AVAILABLE, [S.RECOVERING]: S.AVAILABLE },
+  // The first "ready" report. Later ones only change the connection state.
+  [E.READY]: { [S.REGISTERED]: S.AVAILABLE },
   [E.RESERVE]: { [S.AVAILABLE]: S.RESERVED },
   [E.LEASE]: { [S.AVAILABLE]: S.LEASED, [S.RESERVED]: S.LEASED },
   [E.START_EXECUTION]: { [S.LEASED]: S.EXECUTING },
@@ -66,20 +56,55 @@ const TRANSITIONS: Record<DeviceEvent, Partial<Record<DeviceState, DeviceState>>
   [E.RELEASE]: { [S.RESERVED]: S.AVAILABLE, [S.LEASED]: S.CLEANUP, [S.EXECUTING]: S.CLEANUP },
   [E.CLEANUP_SUCCEEDED]: { [S.CLEANUP]: S.AVAILABLE },
   [E.CLEANUP_FAILED]: { [S.CLEANUP]: S.QUARANTINED },
-  // In place of READY for a device whose cleanup never finished (docs/adr/0013).
-  [E.CLEANUP_REQUIRED]: { [S.RECOVERING]: S.CLEANUP },
-  // Quarantined and maintenance devices keep their administrative state while unplugged.
-  [E.DISCONNECT]: from(ATTACHED, S.DISCONNECTED),
-  [E.RECONNECT]: { [S.DISCONNECTED]: S.RECOVERING },
-  [E.RECOVERY_FAILED]: { [S.RECOVERING]: S.QUARANTINED },
-  [E.QUARANTINE]: from([S.REGISTERED, S.AVAILABLE, S.CLEANUP, S.RECOVERING], S.QUARANTINED),
-  [E.UNQUARANTINE]: { [S.QUARANTINED]: S.RECOVERING },
-  [E.ENTER_MAINTENANCE]: from(
-    [S.REGISTERED, S.AVAILABLE, S.DISCONNECTED, S.QUARANTINED],
-    S.MAINTENANCE,
-  ),
-  [E.EXIT_MAINTENANCE]: { [S.MAINTENANCE]: S.RECOVERING },
+  // Right after leaving maintenance or quarantine, for a device whose cleanup never finished
+  // (docs/adr/0013).
+  [E.CLEANUP_REQUIRED]: { [S.AVAILABLE]: S.CLEANUP },
+  [E.QUARANTINE]: from([S.REGISTERED, S.AVAILABLE, S.CLEANUP], S.QUARANTINED),
+  [E.UNQUARANTINE]: { [S.QUARANTINED]: S.AVAILABLE },
+  [E.ENTER_MAINTENANCE]: from([S.REGISTERED, S.AVAILABLE, S.QUARANTINED], S.MAINTENANCE),
+  [E.EXIT_MAINTENANCE]: { [S.MAINTENANCE]: S.AVAILABLE },
 };
+
+/** Whether the device's Node can reach it and use it. Driven only by what Nodes report. */
+export enum ConnectionState {
+  /** Reported by its Node, attached and usable. */
+  CONNECTED = 'CONNECTED',
+  /** Reported by its Node but not usable: unauthorized, untrusted, locked, still booting. */
+  NOT_READY = 'NOT_READY',
+  /** Missing from its Node's inventory, or the Node itself is gone. */
+  DISCONNECTED = 'DISCONNECTED',
+}
+
+export enum ConnectionEvent {
+  /** The Node reports the device attached and ready. */
+  REPORTED_READY = 'REPORTED_READY',
+  /** The Node reports the device attached but not ready. */
+  REPORTED_NOT_READY = 'REPORTED_NOT_READY',
+  /** The device is missing from an inventory, or its Node disconnected or went silent. */
+  LOST = 'LOST',
+}
+
+const CONNECTION_TARGET: Record<ConnectionEvent, ConnectionState> = {
+  [ConnectionEvent.REPORTED_READY]: ConnectionState.CONNECTED,
+  [ConnectionEvent.REPORTED_NOT_READY]: ConnectionState.NOT_READY,
+  [ConnectionEvent.LOST]: ConnectionState.DISCONNECTED,
+};
+
+/**
+ * The connection state after an event. Every report is accepted from every state: the Node's
+ * latest word is the truth about reachability, and the operational state is not affected.
+ */
+export function connectionTransition(
+  _state: ConnectionState,
+  event: ConnectionEvent,
+): ConnectionState {
+  return CONNECTION_TARGET[event];
+}
+
+/** The connection event for one device in a Node's inventory report. */
+export function reportedConnectionEvent(ready: boolean): ConnectionEvent {
+  return ready ? ConnectionEvent.REPORTED_READY : ConnectionEvent.REPORTED_NOT_READY;
+}
 
 export class InvalidDeviceTransitionError extends Error {
   constructor(
@@ -104,7 +129,15 @@ export function transition(state: DeviceState, event: DeviceEvent): DeviceState 
 /** States in which the device is held by a lease or reservation. */
 export const OWNED_STATES: readonly DeviceState[] = [S.RESERVED, S.LEASED, S.EXECUTING];
 
-/** States a lease can be granted from. */
+/** Operational states a lease can be granted from (the device must also be CONNECTED). */
 export const LEASABLE_STATES: readonly DeviceState[] = Object.values(DeviceState).filter((s) =>
   canTransition(s, E.LEASE),
 );
+
+/**
+ * Whether a device may be handed out now: reachable and ready, and in a leasable operational
+ * state. A RESERVED device is leasable only by its reservation owner; that check is the caller's.
+ */
+export function isLeasable(connection: ConnectionState, state: DeviceState): boolean {
+  return connection === ConnectionState.CONNECTED && LEASABLE_STATES.includes(state);
+}

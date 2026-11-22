@@ -51,6 +51,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   ADR-0016); every Node-channel upgrade goes through `admitNodeChannel`.
 - **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
   (`packages/core/src/device/`).
+  A device has a lifecycle state and, separately, a `connection_state` (`CONNECTED`, `NOT_READY`,
+  `DISCONNECTED`) driven by Node reports; it is leasable only when `CONNECTED` and `AVAILABLE` (or
+  `RESERVED` for its owner). Every change of either is a `device_events` row, written by a trigger;
+  name the cause with `deviceCauseTx` (`packages/hub/src/device/deviceHistory.ts`).
 - **Ownership** is a Postgres lease with a fencing token (`LeaseService`): kind `OWNERSHIP` for a
   running session, `RESERVATION` for a reservation (`/xenon/api/reservation`), separate from each
   other. A reserved device sits in `RESERVED`; only the reserving actor's sessions can take it
@@ -72,7 +76,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
   only for the session holding the lease. Browser elements that cannot send headers use signed,
   view-only stream tokens (`POST /xenon/api/v1/stream-tokens`, ADR-0015), also behind share links
-  (`/xenon/#/watch/<token>`). Device list: `GET /xenon/api/v1/devices`; Node list:
+  (`/xenon/#/watch/<token>`). Device list: `GET /xenon/api/v1/devices`, one device's state history
+  `GET /xenon/api/v1/devices/:id/history`; Node list:
   `GET /xenon/api/v1/nodes` (the dashboard's Devices, Nodes and Overview read both).
 - **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes
   macOS drop the capture device, ADR-0006); video from `native/ios-capture`; input from the input

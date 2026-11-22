@@ -118,6 +118,7 @@ const reported = (udid: string) => ({
             platform: 'android',
             sdk: '14',
             reportedReady: true,
+            connectionState: 'CONNECTED',
             organizationId: ORG_B,
             lifecycleState: DeviceState.AVAILABLE,
           },
@@ -196,13 +197,15 @@ const reported = (udid: string) => ({
         expect(await stateOf('a')).to.equal(DeviceState.MAINTENANCE);
         await registry.markNodeDisconnected(NODE.id);
         expect(await stateOf('a')).to.equal(DeviceState.MAINTENANCE);
-        expect(await stateOf('b')).to.equal(DeviceState.DISCONNECTED);
+        expect(await stateOf('b')).to.equal(DeviceState.AVAILABLE);
+        expect((await device('b')).connectionState).to.equal('DISCONNECTED');
       });
 
       it('a device unblocked while unplugged waits until its Node reports it', async () => {
         await admin.enterMaintenance(ORG, 'a');
         await registry.reconcile(NODE, [reported('b')]);
-        expect(await admin.exitMaintenance(ORG, 'a')).to.equal(DeviceState.RECOVERING);
+        expect(await admin.exitMaintenance(ORG, 'a')).to.equal(DeviceState.AVAILABLE);
+        expect((await device('a')).connectionState).to.equal('DISCONNECTED');
         expect(await lease('a')).to.equal(null);
         await registry.reconcile(NODE, [reported('a'), reported('b')]);
         expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
@@ -210,7 +213,7 @@ const reported = (udid: string) => ({
 
       it('an unplugged device can be put in maintenance', async () => {
         await registry.reconcile(NODE, [reported('b')]);
-        expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);
+        expect((await device('a')).connectionState).to.equal('DISCONNECTED');
         expect(await admin.enterMaintenance(ORG, 'a')).to.equal(DeviceState.MAINTENANCE);
       });
     });

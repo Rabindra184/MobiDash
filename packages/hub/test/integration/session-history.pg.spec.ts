@@ -50,6 +50,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         platform: 'android',
         sdk: '17',
         lifecycleState: DeviceState.AVAILABLE,
+        connectionState: 'CONNECTED',
       },
     });
     grant = async () => ({});
