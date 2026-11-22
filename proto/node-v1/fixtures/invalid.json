@@ -167,5 +167,19 @@
         "status": "maybe"
       }
     }
+  },
+  {
+    "why": "supported_commands is not a list",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.hello",
+      "payload": {
+        "name": "mac-lab-01",
+        "agent_version": "0.1.0",
+        "host_platform": "macos",
+        "supported_commands": "device.cleanup"
+      }
+    }
   }
 ]

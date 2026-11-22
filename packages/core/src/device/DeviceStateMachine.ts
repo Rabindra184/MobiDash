@@ -26,6 +26,8 @@ export enum DeviceEvent {
   RELEASE = 'RELEASE',
   CLEANUP_SUCCEEDED = 'CLEANUP_SUCCEEDED',
   CLEANUP_FAILED = 'CLEANUP_FAILED',
+  /** A recovering device still holds an earlier session's data: wipe it before it is used. */
+  CLEANUP_REQUIRED = 'CLEANUP_REQUIRED',
   DISCONNECT = 'DISCONNECT',
   RECONNECT = 'RECONNECT',
   RECOVERY_FAILED = 'RECOVERY_FAILED',
@@ -64,6 +66,8 @@ const TRANSITIONS: Record<DeviceEvent, Partial<Record<DeviceState, DeviceState>>
   [E.RELEASE]: { [S.RESERVED]: S.AVAILABLE, [S.LEASED]: S.CLEANUP, [S.EXECUTING]: S.CLEANUP },
   [E.CLEANUP_SUCCEEDED]: { [S.CLEANUP]: S.AVAILABLE },
   [E.CLEANUP_FAILED]: { [S.CLEANUP]: S.QUARANTINED },
+  // In place of READY for a device whose cleanup never finished (docs/adr/0013).
+  [E.CLEANUP_REQUIRED]: { [S.RECOVERING]: S.CLEANUP },
   // Quarantined and maintenance devices keep their administrative state while unplugged.
   [E.DISCONNECT]: from(ATTACHED, S.DISCONNECTED),
   [E.RECONNECT]: { [S.DISCONNECTED]: S.RECOVERING },

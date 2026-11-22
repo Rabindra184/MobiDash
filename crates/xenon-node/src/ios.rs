@@ -307,6 +307,11 @@ impl InputRunner {
         })
     }
 
+    /// Press the Home button.
+    pub async fn home(&self) -> Result<()> {
+        self.post("/wda/homescreen", json!({})).await
+    }
+
     async fn post(&self, path: &str, body: Value) -> Result<()> {
         let (status, reply) = http(self.port, "POST", path, Some(body)).await?;
         if status != 200 {

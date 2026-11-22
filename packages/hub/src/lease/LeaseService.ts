@@ -131,6 +131,33 @@ function isUniqueViolation(err: unknown): boolean {
   return String(e?.meta?.code) === '23505' || /23505|unique constraint/i.test(e?.message ?? '');
 }
 
+/** The command a Node must list in `supported_commands` for its devices to be cleaned. */
+export const CLEANUP_COMMAND = 'device.cleanup';
+
+/**
+ * Where a device in CLEANUP goes once it is clean: AVAILABLE, or RESERVED when a reservation is
+ * still live for it, so it goes back to its owner rather than to the general pool. Call with the
+ * device row locked. Returns `state` unchanged when it is not CLEANUP.
+ */
+export async function stateAfterCleanupTx(
+  tx: LeaseTx,
+  deviceId: string,
+  state: DeviceState,
+): Promise<DeviceState> {
+  if (!canTransition(state, DeviceEvent.CLEANUP_SUCCEEDED)) return state;
+  let next = transition(state, DeviceEvent.CLEANUP_SUCCEEDED);
+  const reserved = await tx.$queryRawUnsafe<{ id: string }[]>(
+    `SELECT id FROM device_leases
+      WHERE device_id = $1 AND kind = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}`,
+    deviceId,
+    RESERVATION,
+  );
+  if (reserved[0] && canTransition(next, DeviceEvent.RESERVE)) {
+    next = transition(next, DeviceEvent.RESERVE);
+  }
+  return next;
+}
+
 export class LeaseService {
   private sweepTimer: NodeJS.Timeout | null = null;
 
@@ -174,6 +201,8 @@ export class LeaseService {
           AND ($3::text IS NULL OR starts_with(d.sdk, $3))
           AND ($4::text IS NULL OR d.udid = $4)
           AND d.organization_id = $5
+          -- Still holds an earlier session's data (ADR-0013): never handed out.
+          AND d.cleanup_id IS NULL
           AND ($6::text IS NULL OR CASE WHEN pg_input_is_valid(d.tags, 'jsonb')
                                         THEN d.tags::jsonb @> $6::jsonb ELSE false END)
           AND NOT EXISTS (SELECT 1 FROM device_leases l
@@ -236,6 +265,7 @@ export class LeaseService {
           `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name
              FROM "Device" d
             WHERE d.udid = $1 AND d.lifecycle_state = $2 AND d.organization_id = $3
+              AND d.cleanup_id IS NULL
               AND NOT EXISTS (SELECT 1 FROM device_leases l
                                WHERE l.device_id = d.id AND l.state = 'ACTIVE')
             LIMIT 1
@@ -296,8 +326,16 @@ export class LeaseService {
   /**
    * Give the device back. Returns false when this exact lease was already ended (safe to
    * retry); throws LeaseNotHeldError when the token does not match the lease.
+   *
+   * An ownership lease's device then goes through cleanup (ADR-0013) unless `cleanup` is false,
+   * which is only for a lease whose holder never received it (a failed or abandoned grant).
    */
-  async release(leaseId: string, fencingToken: bigint, reason = 'released'): Promise<boolean> {
+  async release(
+    leaseId: string,
+    fencingToken: bigint,
+    reason = 'released',
+    options: { cleanup?: boolean } = {},
+  ): Promise<boolean> {
     return this.db.$transaction(async (tx) => {
       const ended = await tx.$queryRawUnsafe<{ deviceId: string; kind: LeaseKind }[]>(
         `UPDATE device_leases
@@ -309,7 +347,7 @@ export class LeaseService {
         reason,
       );
       if (ended[0]) {
-        await this.freeDeviceTx(tx, ended[0].deviceId, ended[0].kind);
+        await this.freeDeviceTx(tx, ended[0].deviceId, ended[0].kind, options.cleanup ?? true);
         return true;
       }
       const known = await tx.$queryRawUnsafe<{ id: string }[]>(
@@ -451,16 +489,32 @@ export class LeaseService {
 
   /**
    * Update a device's lifecycle state after one of its leases ended.
-   * Cleanup is treated as instantly successful until the Node agent performs and reports it.
+   *
+   * An ended ownership lease on a device whose Node runs `device.cleanup` starts a cleanup round
+   * (ADR-0013): `cleanup_id` is stamped and the device stays in CLEANUP until
+   * DeviceCleanupService has the Node's answer. The round starts even when the device is not
+   * in a state that can be released (unplugged meanwhile): it must not come back without one.
+   * A Node that does not run cleanup gets the device back at once, as before.
    */
-  private async freeDeviceTx(tx: LeaseTx, deviceId: string, kind: LeaseKind): Promise<void> {
-    const rows = await tx.$queryRawUnsafe<{ lifecycleState: string }[]>(
-      `SELECT lifecycle_state AS "lifecycleState" FROM "Device" WHERE id = $1 FOR UPDATE`,
+  private async freeDeviceTx(
+    tx: LeaseTx,
+    deviceId: string,
+    kind: LeaseKind,
+    cleanup = true,
+  ): Promise<void> {
+    const rows = await tx.$queryRawUnsafe<
+      { lifecycleState: string; udid: string; nodeCleans: boolean | null }[]
+    >(
+      `SELECT d.lifecycle_state AS "lifecycleState", d.udid,
+              (SELECT '${CLEANUP_COMMAND}' = ANY(n.supported_commands)
+                 FROM nodes n WHERE n.id = d.node_id) AS "nodeCleans"
+         FROM "Device" d WHERE d.id = $1 FOR UPDATE OF d`,
       deviceId,
     );
     const before = rows[0]?.lifecycleState as DeviceState | undefined;
     if (!before) return;
     let state = before;
+    let wipe = false;
 
     if (kind === RESERVATION) {
       // A reservation that ends while its owner's session is running changes nothing yet:
@@ -468,27 +522,29 @@ export class LeaseService {
       if (state !== DeviceState.RESERVED) return;
       state = transition(state, DeviceEvent.RELEASE);
     } else {
-      // A device that was unplugged or quarantined meanwhile keeps that state.
-      if (state === DeviceState.RESERVED || !canTransition(state, DeviceEvent.RELEASE)) return;
-      state = transition(state, DeviceEvent.RELEASE);
-      if (canTransition(state, DeviceEvent.CLEANUP_SUCCEEDED)) {
-        state = transition(state, DeviceEvent.CLEANUP_SUCCEEDED);
+      wipe = cleanup && rows[0].nodeCleans === true;
+      if (cleanup && !wipe) {
+        log.warn(
+          `Device ${rows[0].udid}: its Node does not run device.cleanup; returned without cleanup`,
+        );
       }
-      // Still set aside for someone: back to RESERVED, not to the general pool.
-      const reserved = await tx.$queryRawUnsafe<{ id: string }[]>(
-        `SELECT id FROM device_leases
-          WHERE device_id = $1 AND kind = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}`,
-        deviceId,
-        RESERVATION,
-      );
-      if (reserved[0] && canTransition(state, DeviceEvent.RESERVE)) {
-        state = transition(state, DeviceEvent.RESERVE);
+      // A device that was unplugged or quarantined meanwhile keeps that state.
+      if (state !== DeviceState.RESERVED && canTransition(state, DeviceEvent.RELEASE)) {
+        state = transition(state, DeviceEvent.RELEASE);
+        if (!wipe) state = await stateAfterCleanupTx(tx, deviceId, state);
       }
     }
     await tx.$queryRawUnsafe(
-      `UPDATE "Device" SET lifecycle_state = $2, "updatedAt" = ${NOW} WHERE id = $1`,
+      `UPDATE "Device"
+          SET lifecycle_state = $2,
+              cleanup_id = CASE WHEN $3::boolean THEN gen_random_uuid()::text ELSE cleanup_id END,
+              cleanup_attempts = CASE WHEN $3::boolean THEN 0 ELSE cleanup_attempts END,
+              cleanup_not_before = CASE WHEN $3::boolean THEN NULL ELSE cleanup_not_before END,
+              "updatedAt" = ${NOW}
+        WHERE id = $1`,
       deviceId,
       state,
+      wipe,
     );
   }
 

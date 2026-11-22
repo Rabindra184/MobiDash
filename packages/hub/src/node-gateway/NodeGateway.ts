@@ -52,6 +52,16 @@ export type CommandErrorCode =
   | 'timeout'
   | 'node_disconnected';
 
+/** What a Node that lists no `supported_commands` in its hello can run. */
+export const ORIGINAL_COMMANDS: readonly nodeProtocol.CommandPayload['command_type'][] = [
+  'lease.grant',
+  'lease.end',
+  'stream.open',
+  'stream.close',
+  'automation.start',
+  'automation.stop',
+];
+
 export class CommandError extends Error {
   /**
    * True when the Node may have run the command anyway. Callers must not blindly retry such a
@@ -90,6 +100,8 @@ interface Connection {
   lastSeen: number;
   queue: Promise<void>;
   helloTimer: NodeJS.Timeout | null;
+  /** Command types the Node said it runs; a Node that does not know one would ignore it. */
+  supported: Set<string>;
   artifactRequests: number;
 }
 
@@ -176,6 +188,11 @@ export class NodeGateway extends EventEmitter {
     return [...this.connections.keys()];
   }
 
+  /** Whether the connected Node runs this command type. False when it is not connected. */
+  supports(nodeId: string, commandType: nodeProtocol.CommandPayload['command_type']): boolean {
+    return this.connections.get(nodeId)?.supported.has(commandType) ?? false;
+  }
+
   /**
    * Deliver a command and wait for its result. Rejects with CommandError; check
    * `outcomeUnknown` before deciding what to do next.
@@ -184,6 +201,12 @@ export class NodeGateway extends EventEmitter {
     const connection = this.connections.get(nodeId);
     if (!connection) {
       return Promise.reject(new CommandError('node_offline', `Node ${nodeId} is not connected`));
+    }
+    if (!connection.supported.has(request.commandType)) {
+      // Never sent: a Node that does not know the type would leave it unanswered.
+      return Promise.reject(
+        new CommandError('rejected', `Node ${nodeId} does not support ${request.commandType}`),
+      );
     }
     const commandId = request.commandId ?? randomUUID();
     const timeoutMs = request.timeoutMs ?? 10_000;
@@ -241,6 +264,7 @@ export class NodeGateway extends EventEmitter {
       lastSeen: Date.now(),
       queue: Promise.resolve(),
       helloTimer: null,
+      supported: new Set(ORIGINAL_COMMANDS),
       artifactRequests: 0,
     };
     this.sockets.add(connection);
@@ -393,7 +417,9 @@ export class NodeGateway extends EventEmitter {
     connection: Connection,
     hello: nodeProtocol.NodeHelloPayload,
   ): Promise<void> {
+    const supportedCommands = hello.supported_commands ?? [];
     const facts = {
+      supportedCommands,
       agentVersion: hello.agent_version,
       hostPlatform: hello.host_platform,
       protocolVersion: nodeProtocol.NODE_PROTOCOL_VERSION,
@@ -437,9 +463,20 @@ export class NodeGateway extends EventEmitter {
     const previous = this.connections.get(node.id);
     connection.nodeId = node.id;
     connection.name = node.name;
+    if (hello.supported_commands) connection.supported = new Set(supportedCommands);
     this.connections.set(node.id, connection);
     // A reconnect replaces the old socket; its close must not mark the Node down.
-    if (previous && previous !== connection) previous.ws.terminate();
+    if (previous && previous !== connection) {
+      previous.ws.terminate();
+      // Sent on the old socket, never answered on this one: fail them now, not at their
+      // deadline (a cleanup would otherwise time out and quarantine a healthy device).
+      for (const [commandId, pending] of [...this.pending]) {
+        if (pending.nodeId !== node.id) continue;
+        pending.reject(
+          new CommandError('node_disconnected', `Node reconnected during ${commandId}`),
+        );
+      }
+    }
 
     this.send(connection, 'hub.welcome', {
       node_id: node.id,
