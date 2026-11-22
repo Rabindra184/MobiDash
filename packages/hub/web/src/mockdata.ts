@@ -594,6 +594,7 @@ export const MOCK_WEBHOOKS: Webhook[] = [
   {
     id: 'wh_1',
     url: 'https://hooks.slack.com/…/T0A/B1C/xxxx',
+    type: 'generic',
     events: ['session_stopped', 'healing_success'],
     active: true,
     ok_24h: 142,
@@ -602,6 +603,7 @@ export const MOCK_WEBHOOKS: Webhook[] = [
   {
     id: 'wh_2',
     url: 'https://ci.acme.corp/xenon/callback',
+    type: 'generic',
     events: ['build_completed'],
     active: true,
     ok_24h: 87,
@@ -610,6 +612,7 @@ export const MOCK_WEBHOOKS: Webhook[] = [
   {
     id: 'wh_3',
     url: 'https://eng.acme.corp/pagerduty',
+    type: 'generic',
     events: ['node_disconnected', 'session_stopped'],
     active: true,
     ok_24h: 18,
@@ -618,6 +621,7 @@ export const MOCK_WEBHOOKS: Webhook[] = [
   {
     id: 'wh_4',
     url: 'https://datadog.acme.corp/events',
+    type: 'generic',
     events: ['*'],
     active: false,
     ok_24h: 0,

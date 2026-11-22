@@ -373,8 +373,11 @@ export const Tag = ({ children, style, onClick }: TagProps) => (
 // ======================== BUTTONS ========================
 export interface BtnProps {
   children?: ReactNode;
-  /** `outline` is the same as `secondary`; `danger` is error-colored text on a raised button. */
-  variant?: 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger';
+  /**
+   * `outline` is the same as `secondary`; `danger` is error-colored text on a raised button;
+   * `destructive` is the filled red button, only for the confirm inside a confirming dialog.
+   */
+  variant?: 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger' | 'destructive';
   size?: 'sm' | 'md' | 'lg';
   icon?: ReactNode;
   iconRight?: ReactNode;
@@ -394,6 +397,7 @@ const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
   ghost:
     'bg-transparent text-text-secondary border border-transparent hover:bg-inset hover:text-ink',
   danger: 'bg-raised text-state-error border border-line hover:bg-inset hover:border-line-strong',
+  destructive: 'bg-state-error text-on-primary border border-state-error hover:bg-state-error/85',
 };
 
 // 32px controls (sm is the tighter-padded variant for table rows); 36px in forms.
@@ -725,19 +729,26 @@ export interface ToggleProps {
   checked: boolean;
   onChange: (next: boolean) => void;
   label?: ReactNode;
+  disabled?: boolean;
+  /** Tooltip; with `disabled`, say why the switch cannot be used. */
+  title?: string;
 }
 
-export const Toggle = ({ checked, onChange, label }: ToggleProps) => (
+export const Toggle = ({ checked, onChange, label, disabled, title }: ToggleProps) => (
   <button
     role="switch"
     aria-checked={checked}
     onClick={() => onChange(!checked)}
+    disabled={disabled}
+    title={title}
     style={{
       display: 'inline-flex',
       alignItems: 'center',
       gap: 8,
       color: 'var(--text-secondary)',
       fontSize: 14,
+      opacity: disabled ? 0.4 : undefined,
+      cursor: disabled ? 'not-allowed' : undefined,
     }}
   >
     <span

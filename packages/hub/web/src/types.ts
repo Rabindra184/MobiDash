@@ -84,6 +84,8 @@ export interface DashboardBuild {
 export interface Webhook {
   id: string;
   url: string;
+  /** Payload format: 'generic' JSON or 'slack'. */
+  type: string;
   events: string[];
   active: boolean;
   ok_24h: number;

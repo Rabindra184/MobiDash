@@ -497,6 +497,7 @@ function adaptBuild(raw: RawBuild): DashboardBuild {
 interface RawWebhook {
   id: string;
   url: string;
+  type?: string | null;
   events?: string[] | string | null;
   active?: boolean | null;
   ok_24h?: number | null;
@@ -512,6 +513,7 @@ function adaptWebhook(raw: RawWebhook): Webhook {
   return {
     id: raw.id,
     url: raw.url,
+    type: raw.type || 'generic',
     events,
     active: !!raw.active,
     ok_24h: raw.ok_24h ?? 0,
@@ -709,9 +711,11 @@ export function useSidebarCounts(pollMs = POLL_INTERVAL_MS, enabled = true): Sid
       if (!cancelled) setCounts({ sessions, builds, devices, nodes, reservations, apps, webhooks });
     };
     load();
+    window.addEventListener(REFRESH_EVENT, load);
     const t = pollMs > 0 ? setInterval(load, pollMs) : null;
     return () => {
       cancelled = true;
+      window.removeEventListener(REFRESH_EVENT, load);
       if (t) clearInterval(t);
     };
   }, [pollMs, enabled]);
