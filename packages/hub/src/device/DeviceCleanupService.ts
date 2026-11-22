@@ -1,0 +1,296 @@
+import { EventEmitter } from 'events';
+import {
+  DeviceEvent as E,
+  DeviceState,
+  canTransition,
+  createLogger,
+  transition,
+} from '@xenon/core';
+import { CommandError } from '../node-gateway/NodeGateway';
+import type { NodeGateway } from '../node-gateway/NodeGateway';
+import { CLEANUP_COMMAND, stateAfterCleanupTx } from '../lease/LeaseService';
+import type { LeaseDb, LeaseTx } from '../lease/LeaseService';
+
+const log = createLogger('DeviceCleanupService');
+const NOW = `(now() AT TIME ZONE 'utc')`;
+/** Added to the command timeout: a claim older than both belongs to a Hub that died. */
+const CLAIM_GRACE_MS = 30_000;
+
+export interface DeviceCleanupOptions {
+  db: LeaseDb;
+  gateway: Pick<NodeGateway, 'sendCommand' | 'supports' | 'isConnected'>;
+  /** How long a Node may take to clean one device. */
+  timeoutMs?: number;
+  /** Wait before re-sending after an answer that settles nothing (refused, unacknowledged). */
+  retryDelayMs?: number;
+  /** Such answers in a row before the device is quarantined. */
+  maxInconclusive?: number;
+  /** Devices claimed per pass. */
+  batchSize?: number;
+}
+
+/** A device in CLEANUP this process has claimed. */
+interface Claimed {
+  id: string;
+  udid: string;
+  nodeId: string | null;
+  cleanupId: string;
+  /** Newest token of any lease the device has had; what the Node fences on. */
+  fencingToken: string | null;
+  leaseId: string | null;
+  reason: string | null;
+}
+
+type Outcome =
+  | { kind: 'clean'; detail: string }
+  | { kind: 'failed'; reason: string }
+  /** Nothing is known: try again later. `counts` toward quarantine when the Node was there. */
+  | { kind: 'retry'; reason: string; counts: boolean };
+
+export interface CleanedEvent {
+  deviceId: string;
+  udid: string;
+  state: DeviceState;
+}
+
+/**
+ * Finishes the cleanup rounds LeaseService starts when an ownership lease ends (ADR-0013): sends
+ * `device.cleanup` to the device's Node and moves the device out of CLEANUP on the answer, to
+ * AVAILABLE (or RESERVED) when the Node reports it clean, to QUARANTINED when cleanup failed or
+ * did not finish in time. Work is claimed in the database, so several Hub processes share it and
+ * a round a dead process had claimed is picked up again. Emits `cleaned` when a device is back.
+ */
+export class DeviceCleanupService extends EventEmitter {
+  private readonly db: LeaseDb;
+  private readonly gateway: DeviceCleanupOptions['gateway'];
+  private readonly timeoutMs: number;
+  private readonly retryDelayMs: number;
+  private readonly maxInconclusive: number;
+  private readonly batchSize: number;
+  private running: Promise<void> | null = null;
+  private again = false;
+  private timer: NodeJS.Timeout | null = null;
+  private readonly inFlight = new Set<Promise<void>>();
+
+  constructor(options: DeviceCleanupOptions) {
+    super();
+    this.db = options.db;
+    this.gateway = options.gateway;
+    this.timeoutMs = options.timeoutMs ?? 180_000;
+    this.retryDelayMs = options.retryDelayMs ?? 10_000;
+    this.maxInconclusive = options.maxInconclusive ?? 3;
+    this.batchSize = options.batchSize ?? 20;
+  }
+
+  /**
+   * Claim every device due for cleanup and send its command. Resolves once the commands are
+   * sent, not answered; `idle()` waits for the answers. Calls during a pass fold into one more.
+   */
+  sweep(): Promise<void> {
+    if (this.running) {
+      this.again = true;
+      return this.running;
+    }
+    this.running = (async () => {
+      try {
+        do {
+          this.again = false;
+          for (const device of await this.claim()) this.track(this.clean(device));
+        } while (this.again);
+      } finally {
+        this.running = null;
+      }
+    })();
+    return this.running;
+  }
+
+  /** Start a pass now, e.g. right after a session ended. */
+  kick(): void {
+    void this.sweep().catch((err) => log.error(`Cleanup sweep failed: ${err}`));
+  }
+
+  /** Wait until every command this process sent has been answered and recorded. */
+  async idle(): Promise<void> {
+    while (this.running || this.inFlight.size > 0) {
+      await this.running;
+      await Promise.all([...this.inFlight]);
+    }
+  }
+
+  start(intervalMs = 2_000): void {
+    if (this.timer) return;
+    // The timer is the safety net: it also finishes rounds started by lease expiry.
+    this.timer = setInterval(() => this.kick(), intervalMs);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  private track(work: Promise<void>): void {
+    const done = work
+      .catch((err) => log.error(`Cleanup failed unexpectedly: ${err?.stack ?? err}`))
+      .finally(() => this.inFlight.delete(done));
+    this.inFlight.add(done);
+  }
+
+  private async claim(): Promise<Claimed[]> {
+    return this.db.$queryRawUnsafe<Claimed[]>(
+      `WITH due AS (
+         SELECT id FROM "Device"
+          WHERE lifecycle_state = $1
+            AND (cleanup_not_before IS NULL OR cleanup_not_before <= ${NOW})
+          ORDER BY "updatedAt" ASC
+          LIMIT $2
+            FOR UPDATE SKIP LOCKED)
+       UPDATE "Device" d
+          SET cleanup_not_before = ${NOW} + ($3::double precision * interval '1 millisecond'),
+              cleanup_id = COALESCE(d.cleanup_id, gen_random_uuid()::text)
+         FROM due
+        WHERE d.id = due.id
+        RETURNING d.id, d.udid, d.node_id AS "nodeId", d.cleanup_id AS "cleanupId",
+          (SELECT max(l.fencing_token)::text FROM device_leases l
+            WHERE l.device_id = d.id) AS "fencingToken",
+          (SELECT l.id FROM device_leases l WHERE l.device_id = d.id AND l.kind = 'OWNERSHIP'
+            ORDER BY l.fencing_token DESC LIMIT 1) AS "leaseId",
+          (SELECT l.release_reason FROM device_leases l
+            WHERE l.device_id = d.id AND l.kind = 'OWNERSHIP'
+            ORDER BY l.fencing_token DESC LIMIT 1) AS reason`,
+      DeviceState.CLEANUP,
+      this.batchSize,
+      this.timeoutMs + CLAIM_GRACE_MS,
+    );
+  }
+
+  private async clean(device: Claimed): Promise<void> {
+    await this.finish(device, await this.ask(device));
+  }
+
+  private async ask(device: Claimed): Promise<Outcome> {
+    const { nodeId } = device;
+    if (!nodeId) return { kind: 'clean', detail: 'no Node owns the device; nothing to clean' };
+    if (!this.gateway.isConnected(nodeId)) {
+      return { kind: 'retry', reason: 'Node not connected', counts: false };
+    }
+    if (!this.gateway.supports(nodeId, CLEANUP_COMMAND)) {
+      // A Node downgraded mid-round: it cannot clean, and must not wedge the device.
+      log.warn(`Device ${device.udid}: its Node no longer runs ${CLEANUP_COMMAND}; skipped`);
+      return { kind: 'clean', detail: 'Node does not run cleanup' };
+    }
+    try {
+      const result = await this.gateway.sendCommand(nodeId, {
+        commandType: CLEANUP_COMMAND,
+        deviceUdid: device.udid,
+        fencingToken: BigInt(device.fencingToken ?? '0'),
+        timeoutMs: this.timeoutMs,
+        // One id per round: a re-sent command is answered from the Node's stored result.
+        commandId: `cleanup:${device.cleanupId}`,
+        params: { lease_id: device.leaseId, reason: device.reason ?? 'released' },
+      });
+      return { kind: 'clean', detail: summarize(result) };
+    } catch (err) {
+      if (!(err instanceof CommandError)) {
+        return { kind: 'retry', reason: String((err as Error)?.message ?? err), counts: false };
+      }
+      switch (err.code) {
+        case 'failed':
+        case 'timeout':
+          return { kind: 'failed', reason: err.message };
+        case 'rejected':
+        case 'not_acknowledged':
+          return { kind: 'retry', reason: `${err.code}: ${err.message}`, counts: true };
+        default:
+          // The Node went away; its devices are DISCONNECTED and come back through cleanup.
+          return { kind: 'retry', reason: `${err.code}: ${err.message}`, counts: false };
+      }
+    }
+  }
+
+  private async finish(device: Claimed, outcome: Outcome): Promise<void> {
+    const cleaned = await this.db.$transaction(async (tx) => {
+      const rows = await tx.$queryRawUnsafe<
+        { state: DeviceState; cleanupId: string | null; attempts: number }[]
+      >(
+        `SELECT lifecycle_state AS state, cleanup_id AS "cleanupId", cleanup_attempts AS attempts
+           FROM "Device" WHERE id = $1 FOR UPDATE`,
+        device.id,
+      );
+      const row = rows[0];
+      // A later round (or none) has taken over: this answer is about data no longer there.
+      if (!row || row.cleanupId !== device.cleanupId) return null;
+
+      if (outcome.kind === 'clean') {
+        const state = await stateAfterCleanupTx(tx, device.id, row.state);
+        await this.update(tx, device.id, state, { cleanupId: null, attempts: 0, notBefore: null });
+        log.info(`Device ${device.udid} cleaned (${outcome.detail}); ${row.state} -> ${state}`);
+        return state;
+      }
+
+      let failure = outcome.kind === 'failed' ? outcome.reason : null;
+      if (outcome.kind === 'retry') {
+        const attempts = row.attempts + (outcome.counts ? 1 : 0);
+        if (attempts < this.maxInconclusive) {
+          await this.update(tx, device.id, row.state, {
+            attempts,
+            notBefore: this.retryDelayMs,
+          });
+          log.warn(`Device ${device.udid}: cleanup not confirmed (${outcome.reason}); will retry`);
+          return null;
+        }
+        failure = `not confirmed after ${attempts} attempts (${outcome.reason})`;
+      }
+      // Failed: the data may still be there. The round stays open (cleanup_id kept), so the
+      // device is cleaned again before it is ever used, e.g. after an operator unquarantines it.
+      const quarantine = canTransition(row.state, E.CLEANUP_FAILED);
+      const state = quarantine ? transition(row.state, E.CLEANUP_FAILED) : row.state;
+      await this.update(tx, device.id, state, {
+        attempts: 0,
+        notBefore: null,
+        reason: quarantine ? `cleanup failed: ${failure}` : undefined,
+      });
+      log.warn(`Device ${device.udid}: cleanup failed (${failure}); ${row.state} -> ${state}`);
+      return null;
+    });
+    if (cleaned) this.emit('cleaned', { deviceId: device.id, udid: device.udid, state: cleaned });
+  }
+
+  private async update(
+    tx: LeaseTx,
+    deviceId: string,
+    state: DeviceState,
+    change: {
+      cleanupId?: null;
+      attempts: number;
+      /** null clears it; a number is a delay from now. */
+      notBefore: number | null;
+      reason?: string;
+    },
+  ): Promise<void> {
+    await tx.$queryRawUnsafe(
+      `UPDATE "Device"
+          SET lifecycle_state = $2,
+              cleanup_id = CASE WHEN $3::boolean THEN NULL ELSE cleanup_id END,
+              cleanup_attempts = $4,
+              cleanup_not_before = CASE WHEN $5::double precision IS NULL THEN NULL
+                ELSE ${NOW} + ($5::double precision * interval '1 millisecond') END,
+              state_reason = COALESCE($6::text, state_reason),
+              "updatedAt" = ${NOW}
+        WHERE id = $1`,
+      deviceId,
+      state,
+      change.cleanupId === null,
+      change.attempts,
+      change.notBefore,
+      change.reason ?? null,
+    );
+  }
+}
+
+/** One line about what the Node removed, for the log. */
+function summarize(result: Record<string, unknown>): string {
+  const count = (key: string) =>
+    Array.isArray(result[key]) ? (result[key] as unknown[]).length : 0;
+  return `${count('uninstalled')} app(s) removed, ${count('cleared')} cleared`;
+}

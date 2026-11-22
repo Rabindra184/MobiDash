@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
@@ -37,6 +37,9 @@ pub struct Streams {
     running: Mutex<HashMap<String, AbortHandle>>,
     /// Input runner ports already handed to iOS devices, so each device keeps its own.
     ios_ports: Mutex<HashMap<String, u16>>,
+    /// The input runner of each iOS device with a stream, while it runs; cleanup presses Home
+    /// through it.
+    ios_runners: Mutex<HashMap<String, Weak<InputRunner>>>,
     book: Arc<Mutex<LeaseBook>>,
     inventory: watch::Receiver<Vec<ReportedDevice>>,
 }
@@ -87,6 +90,7 @@ impl Streams {
             identity: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
             ios_ports: Mutex::new(HashMap::new()),
+            ios_runners: Mutex::new(HashMap::new()),
             book,
             inventory,
         }
@@ -327,6 +331,10 @@ impl Streams {
             match InputRunner::start(&xctestrun, &udid, port).await {
                 Ok(runner) => {
                     let runner = Arc::new(runner);
+                    self.ios_runners
+                        .lock()
+                        .unwrap()
+                        .insert(udid.clone(), Arc::downgrade(&runner));
                     let _ = tx.send(Some(runner.clone()));
                     // Hold the runner until no one is listening: the input task ended.
                     tx.closed().await;
@@ -338,6 +346,16 @@ impl Streams {
             }
         });
         rx
+    }
+
+    /// The running input runner of an iOS device, if a stream started one.
+    pub fn ios_runner(&self, udid: &str) -> Option<Arc<InputRunner>> {
+        let mut runners = self.ios_runners.lock().unwrap();
+        let runner = runners.get(udid).and_then(Weak::upgrade);
+        if runner.is_none() {
+            runners.remove(udid);
+        }
+        runner
     }
 
     /// Parse a forwarded input event and check it carries the current lease's token.
@@ -430,6 +448,8 @@ mod tests {
             ios_input_port_base: 8200,
             appium: "appium".into(),
             appium_args: Vec::new(),
+            ideviceinstaller: "ideviceinstaller".into(),
+            cleanup_keep: Vec::new(),
         };
         Streams::new(&config, book, watch::channel(Vec::new()).1)
     }

@@ -7,6 +7,8 @@
 //!   XENON_NODE_NAME          defaults to the host name
 //!   XENON_NODE_STATE         credential and fencing state file, default ~/.xenon/node-<name>.json
 //!   XENON_ADB                adb binary, default "adb"
+//!   XENON_IDEVICEINSTALLER   ideviceinstaller binary for iOS cleanup, default "ideviceinstaller"
+//!   XENON_CLEANUP_KEEP       comma-separated package/bundle ids cleanup never touches (`id*` = prefix)
 //!   RUST_LOG                 log filter, default "info"
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the
@@ -14,6 +16,7 @@
 
 mod adb;
 mod automation;
+mod cleanup;
 mod config;
 mod http;
 mod hub;

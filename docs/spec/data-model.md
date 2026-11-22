@@ -19,6 +19,7 @@ Postgres (`now() AT TIME ZONE 'utc'`), never by a Hub process clock.
 | `status`                                             | `ONLINE` / `OFFLINE`                                                        |
 | `host_platform`, `agent_version`, `protocol_version` | from `node.hello`                                                           |
 | `last_heartbeat_at`                                  | updated on every heartbeat                                                  |
+| `supported_commands`                                 | `command_type`s from `node.hello`; empty: the original six (ADR-0013)       |
 | `organization_id`                                    | FK → `organizations`, default `org_default`                                 |
 
 ### `Device` (legacy table, extended)
@@ -34,6 +35,8 @@ Primary key `(udid, host)` (legacy). v1 code addresses devices by the unique `id
 | `state_reason`                                                                               | why it is in `MAINTENANCE` / `QUARANTINED`                                        |
 | `reported_ready`                                                                             | the Node's last report: attached and usable                                       |
 | `grant_failures`                                                                             | consecutive grants that failed on the device; reset on success                    |
+| `cleanup_id`                                                                                 | set while a session's data has not been wiped; id of the cleanup round (ADR-0013) |
+| `cleanup_not_before`, `cleanup_attempts`                                                     | claim / retry time of the round's command; inconclusive answers in a row          |
 | `last_leased_at`                                                                             | for least-recently-used allocation                                                |
 | `organization_id`                                                                            | FK → `organizations`, default `org_default`                                       |
 | `busy`, `offline`, `userBlocked`, `sessionId`, `reservedBy`, `reservedUntil`, …              | legacy; `userBlocked` is mirrored for old queries, the rest are not written by v1 |
@@ -192,6 +195,7 @@ Every new table carries `organization_id` from the start.
 | `20261121020000_lease_note`              | `device_leases.note`                                                            |
 | `20261121030000_device_admin_state`      | `state_reason`, `reported_ready`, `grant_failures`                              |
 | `20261122000000_identity_and_tenancy`    | identity tables, default organisation, required `organization_id` + backfill    |
+| `20261122100000_device_cleanup`          | Device `cleanup_*` columns, `nodes.supported_commands`                          |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

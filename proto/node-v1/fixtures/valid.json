@@ -178,5 +178,96 @@
         "platform": "android"
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 0,
+    "type": "node.hello",
+    "payload": {
+      "name": "mac-lab-02",
+      "node_id": "9d1c7a52-0d0f-4f6e-9a55-6c1f2f3f8a10",
+      "credential": "q0hYcW5mZXhhbXBsZQ",
+      "agent_version": "0.2.0",
+      "host_platform": "linux",
+      "supported_commands": [
+        "lease.grant",
+        "lease.end",
+        "stream.open",
+        "stream.close",
+        "automation.start",
+        "automation.stop",
+        "device.cleanup"
+      ]
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 4,
+    "type": "command",
+    "payload": {
+      "command_id": "cleanup:4f0d2b8e-3c1a-4d55-9b7e-0a6c2f1e9d33",
+      "command_type": "device.cleanup",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "8",
+      "deadline": "2026-11-22T12:03:00.000Z",
+      "params": {
+        "lease_id": "lease-8",
+        "reason": "session_ended"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 9,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cleanup:4f0d2b8e-3c1a-4d55-9b7e-0a6c2f1e9d33",
+      "status": "ok",
+      "result": {
+        "steps": [
+          {
+            "step": "stop_automation",
+            "status": "done"
+          },
+          {
+            "step": "uninstall",
+            "status": "done",
+            "detail": "1 app"
+          },
+          {
+            "step": "clear_app_data",
+            "status": "done",
+            "detail": "3 apps"
+          },
+          {
+            "step": "home",
+            "status": "done"
+          },
+          {
+            "step": "forwards",
+            "status": "done"
+          },
+          {
+            "step": "verify",
+            "status": "done"
+          }
+        ],
+        "uninstalled": ["com.example.shop"],
+        "cleared": ["com.example.notes", "com.example.maps", "com.example.chat"]
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 10,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cleanup:7a7c4e21-1b8f-4f0e-a2d4-5c2b9e6f0a11",
+      "status": "error",
+      "error": {
+        "code": "cleanup_failed",
+        "message": "uninstall com.example.shop: Failure [DELETE_FAILED_INTERNAL_ERROR]"
+      }
+    }
   }
 ]

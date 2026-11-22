@@ -1,15 +1,29 @@
 [
   {
     "why": "wrong protocol version",
-    "message": { "protocol_version": 2, "seq": 0, "type": "node.heartbeat", "payload": {} }
+    "message": {
+      "protocol_version": 2,
+      "seq": 0,
+      "type": "node.heartbeat",
+      "payload": {}
+    }
   },
   {
     "why": "missing seq",
-    "message": { "protocol_version": 1, "type": "node.heartbeat", "payload": {} }
+    "message": {
+      "protocol_version": 1,
+      "type": "node.heartbeat",
+      "payload": {}
+    }
   },
   {
     "why": "unknown type",
-    "message": { "protocol_version": 1, "seq": 0, "type": "node.shell", "payload": {} }
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.shell",
+      "payload": {}
+    }
   },
   {
     "why": "hello without a name",
@@ -17,7 +31,10 @@
       "protocol_version": 1,
       "seq": 0,
       "type": "node.hello",
-      "payload": { "agent_version": "0.1.0", "host_platform": "macos" }
+      "payload": {
+        "agent_version": "0.1.0",
+        "host_platform": "macos"
+      }
     }
   },
   {
@@ -27,7 +44,14 @@
       "seq": 1,
       "type": "node.inventory",
       "payload": {
-        "devices": [{ "udid": "x", "platform": "tizen", "os_version": "1", "ready": true }]
+        "devices": [
+          {
+            "udid": "x",
+            "platform": "tizen",
+            "os_version": "1",
+            "ready": true
+          }
+        ]
       }
     }
   },
@@ -69,7 +93,23 @@
       "protocol_version": 1,
       "seq": 4,
       "type": "command.ack",
-      "payload": { "command_id": "cmd-1" }
+      "payload": {
+        "command_id": "cmd-1"
+      }
+    }
+  },
+  {
+    "why": "supported_commands is not a list",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.hello",
+      "payload": {
+        "name": "mac-lab-01",
+        "agent_version": "0.1.0",
+        "host_platform": "macos",
+        "supported_commands": "device.cleanup"
+      }
     }
   }
 ]

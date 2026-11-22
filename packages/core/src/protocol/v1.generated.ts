@@ -40,6 +40,12 @@ export interface NodeHelloPayload {
   enrollment_token?: string;
   agent_version: string;
   host_platform: 'macos' | 'linux' | 'windows';
+  /**
+   * Every command_type this Node can run. Absent means the original six (lease.grant, lease.end, stream.open, stream.close, automation.start, automation.stop); the Hub never sends a Node a command it did not list. Plain strings, so a Hub accepts names it does not know yet.
+   *
+   * @maxItems 64
+   */
+  supported_commands?: string[];
   [k: string]: unknown;
 }
 /**
@@ -155,7 +161,7 @@ export interface HubErrorPayload {
   [k: string]: unknown;
 }
 /**
- * An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token "0"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.
+ * An instruction from the Hub about one device. For lease commands and device.cleanup the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token "0"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.
  */
 export interface Command {
   protocol_version: ProtocolVersion;
@@ -175,7 +181,8 @@ export interface CommandPayload {
     | 'stream.open'
     | 'stream.close'
     | 'automation.start'
-    | 'automation.stop';
+    | 'automation.stop'
+    | 'device.cleanup';
   device_udid: string;
   fencing_token: FencingToken;
   /**
@@ -183,7 +190,7 @@ export interface CommandPayload {
    */
   deadline: string;
   /**
-   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id.
+   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands.
    */
   params: {
     [k: string]: unknown;
@@ -406,6 +413,16 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
                 "linux",
                 "windows"
               ]
+            },
+            "supported_commands": {
+              "description": "Every command_type this Node can run. Absent means the original six (lease.grant, lease.end, stream.open, stream.close, automation.start, automation.stop); the Hub never sends a Node a command it did not list. Plain strings, so a Hub accepts names it does not know yet.",
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
             }
           }
         }
@@ -677,7 +694,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     "Command": {
       "title": "Command",
-      "description": "An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token \"0\"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.",
+      "description": "An instruction from the Hub about one device. For lease commands and device.cleanup the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token \"0\"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.",
       "type": "object",
       "required": [
         "protocol_version",
@@ -721,7 +738,8 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
                 "stream.open",
                 "stream.close",
                 "automation.start",
-                "automation.stop"
+                "automation.stop",
+                "device.cleanup"
               ]
             },
             "device_udid": {
@@ -737,7 +755,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
             },
             "params": {
               "type": "object",
-              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id."
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands."
             }
           }
         }

@@ -8,6 +8,7 @@ import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import type { DeviceAdminService } from '../device/DeviceAdminService';
+import type { DeviceCleanupService } from '../device/DeviceCleanupService';
 import type { Principal } from '../auth/principal';
 import type { SessionQueue, SessionRequest } from './SessionQueue';
 import type { SessionHistory, SessionResult } from './SessionHistory';
@@ -67,6 +68,8 @@ export interface LeasedSessionOptions {
   deviceAdmin?: Pick<DeviceAdminService, 'recordGrantFailure' | 'recordGrantSuccess'>;
   /** When given, allocated sessions are recorded as dashboard `Session` rows. */
   history?: Pick<SessionHistory, 'started' | 'ended'>;
+  /** Told when a session's device needs cleaning, so it does not wait for the next sweep. */
+  cleanup?: Pick<DeviceCleanupService, 'kick'>;
   defaultTtlMs?: number;
   defaultQueueTimeoutMs?: number;
   commandTimeoutMs?: number;
@@ -82,6 +85,7 @@ export class LeasedSessionService {
   private readonly gateway: Pick<NodeGateway, 'sendCommand'>;
   private readonly deviceAdmin: LeasedSessionOptions['deviceAdmin'];
   private readonly history: LeasedSessionOptions['history'];
+  private readonly cleanup: LeasedSessionOptions['cleanup'];
   private readonly defaultTtlMs: number;
   private readonly defaultQueueTimeoutMs: number;
   private readonly commandTimeoutMs: number;
@@ -98,6 +102,7 @@ export class LeasedSessionService {
     this.gateway = options.gateway;
     this.deviceAdmin = options.deviceAdmin;
     this.history = options.history;
+    this.cleanup = options.cleanup;
     this.defaultTtlMs = options.defaultTtlMs ?? 5 * 60_000;
     this.defaultQueueTimeoutMs = options.defaultQueueTimeoutMs ?? 5 * 60_000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 10_000;
@@ -237,7 +242,8 @@ export class LeasedSessionService {
     const released = await this.leases.release(lease.id, lease.fencingToken, reason);
     await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
     await this.history?.ended(sessionId, result, reason);
-    // A device just came free: someone may be waiting for it.
+    this.cleanup?.kick();
+    // A device just came free (or will once cleaned): someone may be waiting for it.
     await this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`));
     return released;
   }
@@ -286,7 +292,12 @@ export class LeasedSessionService {
     for (const { id, organizationId } of await this.queue.requeueAbandoned(this.abandonedClaimMs)) {
       // The dead process may have leased a device without recording it; give it back.
       const held = await this.leases.findActiveByOwner(organizationId, { type: 'session', id });
-      if (held) await this.leases.release(held.lease.id, held.lease.fencingToken, 'abandoned');
+      // Never handed to the client, so nothing of its session is on the device to clean.
+      if (held) {
+        await this.leases.release(held.lease.id, held.lease.fencingToken, 'abandoned', {
+          cleanup: false,
+        });
+      }
       log.warn(`Session ${id}: abandoned claim returned to the queue`);
     }
 
@@ -338,7 +349,10 @@ export class LeasedSessionService {
       // Releasing is safe even when the Node may have applied the grant: the next lease on
       // this device carries a larger fencing token, which makes the Node drop this one.
       const reason = err instanceof CommandError ? err.code : 'internal_error';
-      await this.leases.release(lease.id, lease.fencingToken, `grant_failed:${reason}`);
+      // The client never received this lease, so no session touched the device: no cleanup.
+      await this.leases.release(lease.id, lease.fencingToken, `grant_failed:${reason}`, {
+        cleanup: false,
+      });
       // Only a failure the Node reported after trying the device counts against the device;
       // an unreachable or unresponsive Node says nothing about it.
       if (reason === 'failed') {

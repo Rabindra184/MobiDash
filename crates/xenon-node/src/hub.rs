@@ -3,6 +3,7 @@
 
 use crate::adb;
 use crate::automation::Automation;
+use crate::cleanup::Cleaner;
 use crate::config::Config;
 use crate::leases::{LeaseBook, Verdict};
 use crate::state::State;
@@ -19,8 +20,8 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 use tracing::{error, info, warn};
 use xenon_proto::{
-    encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandType, HostPlatform,
-    HubErrorCode, NodeHello, NodeInventory, Platform, ReportedDevice,
+    encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandStatus,
+    CommandType, HostPlatform, HubErrorCode, NodeHello, NodeInventory, Platform, ReportedDevice,
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -36,6 +37,7 @@ pub struct Agent {
     book: Arc<Mutex<LeaseBook>>,
     streams: Arc<Streams>,
     automation: Arc<Automation>,
+    cleaner: Arc<Cleaner>,
 }
 
 /// Why a connection ended, and whether retrying can help.
@@ -58,6 +60,12 @@ impl Agent {
             config.appium_args.clone(),
             &config.hub_url,
         ));
+        let cleaner = Arc::new(Cleaner::new(
+            config.adb.clone(),
+            config.ideviceinstaller.clone(),
+            config.cleanup_keep.clone(),
+            Cleaner::baseline_path(&config.state_path),
+        ));
         Agent {
             config,
             state,
@@ -65,6 +73,7 @@ impl Agent {
             book,
             streams,
             automation,
+            cleaner,
         }
     }
 
@@ -120,6 +129,12 @@ impl Agent {
             },
             agent_version: env!("CARGO_PKG_VERSION").to_string(),
             host_platform: HostPlatform::current(),
+            supported_commands: Some(
+                CommandType::ALL
+                    .iter()
+                    .map(|c| c.wire_name().to_string())
+                    .collect(),
+            ),
         };
         if hello.credential.is_none() && hello.enrollment_token.is_none() {
             return Ended::Fatal(anyhow!(
@@ -310,15 +325,28 @@ impl Agent {
                 let results = results.clone();
                 let streams = self.streams.clone();
                 let automation = self.automation.clone();
+                let cleaner = self.cleaner.clone();
                 tokio::spawn(async move {
                     let result = match command.command_type {
                         CommandType::StreamOpen => streams.open(&command).await,
                         CommandType::StreamClose => streams.close(&command),
                         CommandType::AutomationStart => automation.start(&command).await,
                         CommandType::AutomationStop => automation.stop(&command),
-                        CommandType::LeaseGrant | CommandType::LeaseEnd => {
-                            execute(&adb_path, platform, &command).await
+                        CommandType::DeviceCleanup => {
+                            let stopped = automation.stop_device(&command.device_udid);
+                            let runner = streams.ios_runner(&command.device_udid);
+                            cleaner.run(&command, platform, stopped, runner).await
                         }
+                        CommandType::LeaseGrant => {
+                            let result = execute(&adb_path, platform, &command).await;
+                            if result.status == CommandStatus::Ok {
+                                cleaner
+                                    .remember_baseline(platform, &command.device_udid)
+                                    .await;
+                            }
+                            result
+                        }
+                        CommandType::LeaseEnd => execute(&adb_path, platform, &command).await,
                     };
                     book.lock().unwrap().remember(result.clone());
                     let _ = results.send(result).await;
@@ -367,10 +395,11 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         CommandType::StreamOpen
         | CommandType::StreamClose
         | CommandType::AutomationStart
-        | CommandType::AutomationStop => CommandResult::error(
+        | CommandType::AutomationStop
+        | CommandType::DeviceCleanup => CommandResult::error(
             id,
             "internal_error",
-            "stream and automation commands have their own handlers",
+            "stream, automation and cleanup commands have their own handlers",
         ),
     }
 }

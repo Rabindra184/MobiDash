@@ -73,7 +73,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-004 | Allocate by tags and capabilities  | P0  | 🟡     | tags; capabilities ⬜                 |
 | SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
 | SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
-| SCH-007 | Automatic release and cleanup      | P0  | 🟡     | release ✅; device cleanup ⬜         |
+| SCH-007 | Automatic release and cleanup      | P0  | 🟡     | built (ADR-0013); real device ⬜      |
 | SCH-008 | Atomic multi-device allocation     | P1  | ⬜     |                                       |
 | SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                             |
 | SCH-010 | Priority scheduling                | P1  | ✅     |                                       |
@@ -81,7 +81,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-012 | Team and project quotas            | P1  | ⬜     |                                       |
 | SCH-013 | Fair scheduling across teams       | P1  | ⬜     |                                       |
 | SCH-014 | Cross-Node allocation              | P1  | ✅     |                                       |
-| SCH-015 | Quarantine after failed cleanup    | P0  | 🟡     | after failed grants; after cleanup ⬜ |
+| SCH-015 | Quarantine after failed cleanup    | P0  | ✅     | failed grants and failed cleanup      |
 | SCH-016 | Fencing tokens                     | P0  | ✅     |                                       |
 | SCH-017 | Health-aware allocation            | P2  | ⬜     |                                       |
 | SCH-018 | Cost/utilisation-aware scheduling  | P2  | ⬜     |                                       |
@@ -212,10 +212,14 @@ engine or WDA screenshots.
 | CFG-017 | Date / time manipulation              | P1  | ⬜     |
 | CFG-018 | Dark / light appearance               | P1  | ⬜     |
 | CFG-019 | Font size and display scaling         | P1  | ⬜     |
-| CFG-020 | Reset device configuration            | P0  | ⬜     |
+| CFG-020 | Reset device configuration            | P0  | 🟡     |
 
 Many of these need OS-specific mechanisms (and some are impossible on some OS versions); each lands
 with a row in the capability matrix.
+
+CFG-020 so far: after every lease the Node removes session-installed apps, clears app data
+(Android), returns to the home screen and drops port forwards (ADR-0013). Settings a session changed
+(animation scales, locale, Wi-Fi, appearance) are not reset yet.
 
 ## 9. Execution orchestration
 
@@ -383,7 +387,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | SEC-006 | Device access audit                  | P1  | ⬜     |                                                                                                                    |
 | SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                    |
 | SEC-008 | Artifact access control              | P0  | ⬜     |                                                                                                                    |
-| SEC-009 | Secure device reset between sessions | P0  | ⬜     |                                                                                                                    |
+| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: Android apps removed or wiped; iOS session apps removed, data of preinstalled apps kept; settings ⬜     |
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                    |
 | SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                    |
 | SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                    |

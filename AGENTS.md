@@ -58,6 +58,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Maintenance**: `POST /xenon/api/devices/:udid/block` → `MAINTENANCE` (`DeviceAdminService`), 409
   while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count
   against the device.
+- **Cleanup** (ADR-0013): every ended ownership lease leaves the device in `CLEANUP` with
+  `cleanup_id` set; `DeviceCleanupService` sends `device.cleanup` to the Node and moves it to
+  `AVAILABLE` on success, `QUARANTINED` on failure or timeout. `cleanup_id` stays set until a cleanup
+  succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. Nodes that do not
+  list `device.cleanup` in `node.hello` `supported_commands` get the device back at once.
 - **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
   only for the session holding the lease. Device list: `GET /xenon/api/v1/devices`; Node list:
@@ -156,7 +161,8 @@ refuses to start unless an admin key or user exists, and dev mode is open until 
 `NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (Node enrollment, turns on
 the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
 hop: client address for rate limiting, HTTPS for the cookie; default off), `XENON_PUBLIC_URL` (base
-of invite and reset links).
+of invite and reset links), `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device,
+default 180000).
 
 Running things locally:
 

@@ -31,7 +31,8 @@ pub struct Automation {
     /// e.g. ws://hub:4723/ws/nodes/tunnel/
     tunnel_base: String,
     identity: Mutex<Option<(String, String)>>,
-    running: Mutex<HashMap<String, AbortHandle>>,
+    /// Running sessions by tunnel id, with the device each one drives.
+    running: Mutex<HashMap<String, (String, AbortHandle)>>,
 }
 
 /// The tunnel channel prefix on the same Hub as the Node endpoint.
@@ -64,9 +65,26 @@ impl Automation {
     }
 
     pub fn close_all(&self) {
-        for (_, task) in self.running.lock().unwrap().drain() {
+        for (_, (_, task)) in self.running.lock().unwrap().drain() {
             task.abort();
         }
+    }
+
+    /// Stop every Appium session on one device; returns how many were running. Killing Appium
+    /// also ends the helpers it started (UiAutomator2 server, WebDriverAgent, their forwards).
+    pub fn stop_device(&self, udid: &str) -> usize {
+        let mut running = self.running.lock().unwrap();
+        let tunnels: Vec<String> = running
+            .iter()
+            .filter(|(_, (device, _))| device == udid)
+            .map(|(tunnel, _)| tunnel.clone())
+            .collect();
+        for tunnel in &tunnels {
+            if let Some((_, task)) = running.remove(tunnel) {
+                task.abort();
+            }
+        }
+        tunnels.len()
     }
 
     pub async fn start(self: Arc<Self>, command: &Command) -> CommandResult {
@@ -97,7 +115,7 @@ impl Automation {
             .get("tunnel_id")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if let Some(task) = self.running.lock().unwrap().remove(tunnel_id) {
+        if let Some((_, task)) = self.running.lock().unwrap().remove(tunnel_id) {
             task.abort();
             info!(
                 device = command.device_udid,
@@ -167,6 +185,7 @@ impl Automation {
             .context("opening the Appium tunnel")?;
         let (mut sink, mut inbound) = socket.split();
 
+        let device = udid.to_string();
         let udid = udid.to_string();
         let key = tunnel_id.to_string();
         let me = self.clone();
@@ -208,7 +227,7 @@ impl Automation {
         self.running
             .lock()
             .unwrap()
-            .insert(tunnel_id.to_string(), task.abort_handle());
+            .insert(tunnel_id.to_string(), (device, task.abort_handle()));
         Ok(port)
     }
 }
