@@ -2,6 +2,7 @@
 //! commands. Reconnects forever with jittered backoff.
 
 use crate::adb;
+use crate::artifacts::Uploads;
 use crate::automation::Automation;
 use crate::cleanup::Cleaner;
 use crate::config::Config;
@@ -38,6 +39,7 @@ pub struct Agent {
     streams: Arc<Streams>,
     automation: Arc<Automation>,
     cleaner: Arc<Cleaner>,
+    uploads: Arc<Uploads>,
 }
 
 /// Why a connection ended, and whether retrying can help.
@@ -52,7 +54,7 @@ impl Agent {
         config: Config,
         state: State,
         inventory: watch::Receiver<Vec<ReportedDevice>>,
-    ) -> Self {
+    ) -> Result<Self> {
         let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
         let streams = Arc::new(Streams::new(&config, book.clone(), inventory.clone()));
         let automation = Arc::new(Automation::new(
@@ -66,7 +68,8 @@ impl Agent {
             config.cleanup_keep.clone(),
             Cleaner::baseline_path(&config.state_path),
         ));
-        Agent {
+        let uploads = Arc::new(Uploads::new()?);
+        Ok(Agent {
             config,
             state,
             inventory,
@@ -74,7 +77,8 @@ impl Agent {
             streams,
             automation,
             cleaner,
-        }
+            uploads,
+        })
     }
 
     /// Handles for stopping streams and Appium sessions from outside the connection loop.
@@ -86,6 +90,11 @@ impl Agent {
         self.automation.clone()
     }
 
+    /// Artifact uploads through this agent's Hub connection (docs/adr/0012).
+    pub fn uploads(&self) -> Arc<Uploads> {
+        self.uploads.clone()
+    }
+
     pub async fn run(mut self) -> Result<()> {
         let mut backoff = MIN_BACKOFF;
         loop {
@@ -94,6 +103,8 @@ impl Agent {
             // The Hub forgets streams with the connection; do not leave scrcpy running.
             self.streams.close_all();
             self.automation.close_all();
+            // Uploads waiting on the Hub fail over to the next connection.
+            self.uploads.detach();
             match ended {
                 Ended::Fatal(e) => return Err(e),
                 Ended::Retry(e) => warn!(error = %e, "disconnected from Hub"),
@@ -231,6 +242,9 @@ impl Agent {
         send(sink, seq, Body::NodeInventory(NodeInventory { devices })).await?;
 
         let (results_tx, mut results_rx) = mpsc::channel::<CommandResult>(64);
+        // Artifact upload requests and completions, from Uploads, to send in order with the rest.
+        let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<Body>(32);
+        self.uploads.attach(outgoing_tx);
         let mut heartbeat = interval(Duration::from_millis(heartbeat_ms.max(100)));
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         heartbeat.tick().await; // the first tick is immediate
@@ -247,6 +261,7 @@ impl Agent {
                 Some(result) = results_rx.recv() => {
                     send(sink, seq, Body::CommandResult(result)).await?;
                 }
+                Some(body) = outgoing_rx.recv() => send(sink, seq, body).await?,
                 frame = stream.next() => match frame {
                     None => return Ok(()),
                     Some(Err(e)) => return Err(e.into()),
@@ -255,6 +270,7 @@ impl Agent {
                         Ok(message) => match message.body {
                             Body::Command(command) => self.on_command(sink, seq, command, &results_tx).await?,
                             Body::HubError(refusal) => bail!("Hub closed the session: {}", refusal.message),
+                            Body::HubArtifact(answer) => self.uploads.deliver(answer),
                             _ => {}
                         },
                         Err(e) => warn!(error = %e, "ignoring a message the Node does not understand"),

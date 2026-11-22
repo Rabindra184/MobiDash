@@ -113,8 +113,9 @@ different content is `invalid_request`. Completion is idempotent. Errors (`error
 `verification_failed` (the object was deleted; start over with a new `request_id`), `busy` (more
 than 16 requests in flight on the connection), `internal`.
 
-Built: the Hub side and the test Node (`FakeNode`). Not built: the Rust Node's uploader (it needs an
-HTTPS client; it comes with the first producer, XEN-053).
+Built: the Hub side, the test Node (`FakeNode`) and the Rust Node's uploader
+(`crates/xenon-node/src/artifacts.rs`: at most 8 uploads at once, the same `request_id` retried
+after a reconnect). Nothing on the Rust Node produces an artifact yet (first: XEN-053, XEN-113).
 
 ## Media channel
 
