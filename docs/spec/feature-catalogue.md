@@ -102,7 +102,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-010 | Session recording                 | P0  | ⬜     |                                                                                                                  |
 | STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                               |
 | STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                 |
-| STR-013 | Audio                             | P2  | ⬜     | spike S4 (ADR-0016): Android 11+ call and media capture via scrcpy 3.x; iOS media only, not calls                |
+| STR-013 | Audio                             | P2  | ⬜     | spike S4 (ADR-0016): Android 11+ call and media capture via scrcpy 3.x; iOS media; calls via app tap             |
 | STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015) |
 | STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                  |
 | STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                  |

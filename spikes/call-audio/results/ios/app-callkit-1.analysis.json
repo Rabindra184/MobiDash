@@ -1,0 +1,1 @@
+{"file": "results/ios/app-callkit-1.wav", "dur_s": 42.09, "rms_dbfs": -240.0, "peak_dbfs": -240.0, "silent": true, "vad": {"floor_db": -120.0, "threshold_db": -60.0, "segments_s": []}, "chirp": {"peak": 0.0, "at_s": 0.0, "found": false}, "dtmf": "", "dtmf_ok": false}

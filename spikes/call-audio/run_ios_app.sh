@@ -6,6 +6,10 @@
 set -uo pipefail
 udid=$1 name=$2 secs=$3
 out=results/ios
+iproxy 18302:8302 -u "$udid" >/dev/null 2>&1 &
+ip2=$!
+python3 ios_status_log.py "$out/$name.status.jsonl" --seconds "$secs" &
 open -W -n --stdout "$PWD/$out/$name.json" --stderr /dev/null ios-audio-probe/build/IOSAudioProbe.app \
   --args "$secs" "$PWD/$out/$name.wav" --video
+kill $ip2 2>/dev/null
 python3 analyze.py "$out/$name.wav" > "$out/$name.analysis.json"
