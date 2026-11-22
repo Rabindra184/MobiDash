@@ -11,6 +11,8 @@ import {
   StatusDot,
   STATE_COLOR,
   Btn,
+  Dialog,
+  FieldError,
   Input,
   Panel,
   Platform,
@@ -36,13 +38,39 @@ import {
 import type { Session, CommandLogEntry, DeviceLogEntry, Platform as PlatformType } from '../types';
 import { formatDur, formatTime, relTime } from '../format';
 import { useDashboardEvent, DashboardEvents } from '../realtime';
-import { fetchSessionCommandLog, mediaUrl } from '../api';
+import { authMode, fetchSessionCommandLog, mediaUrl, refreshAll, terminateSession } from '../api';
+import type { ApiError } from '../api';
 
 interface SessionDetailScreenProps {
   session: Session;
   onBack: () => void;
   live: boolean;
+  /** Go to another top-level route (e.g. 'nodes'). Without it the Node button is disabled. */
+  onNav?: (route: string) => void;
+  /** Open the Sessions list with a filter. Without it "Open related" is disabled. */
+  onOpenSessions?: (filter: { q?: string; build?: string }) => void;
 }
+
+/** Saves a Blob as a file through a temporary object URL. */
+const saveBlob = (blob: Blob, filename: string): void => {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+};
+
+/** A filename-safe slug of a session id. */
+const fileSlug = (id: string): string => id.replace(/[^A-Za-z0-9_.-]+/g, '_');
+
+/** Copies text, rejecting where the Clipboard API is missing (plain-HTTP origins). */
+const copyText = (text: string): Promise<void> =>
+  navigator.clipboard?.writeText
+    ? navigator.clipboard.writeText(text)
+    : Promise.reject(new Error('The browser blocks clipboard access on this page'));
 
 type LogFilter = 'all' | 'ok' | 'error' | 'heal';
 type RightTab = 'cmd' | 'device' | 'caps';
@@ -62,8 +90,22 @@ const wellStyle: CSSProperties = {
   padding: '8px 10px',
 };
 
-export const SessionDetailScreen = ({ session, onBack, live }: SessionDetailScreenProps) => {
+export const SessionDetailScreen = ({
+  session,
+  onBack,
+  live,
+  onNav,
+  onOpenSessions,
+}: SessionDetailScreenProps) => {
+  // Without a session the screen shows the mock featured session: nothing on it may be exported.
+  const isMock = !session;
   const s: Session = session || FEATURED_SESSION;
+  const [copied, setCopied] = useState<boolean>(false);
+  const [headerError, setHeaderError] = useState<string | null>(null);
+  const [confirmTerminate, setConfirmTerminate] = useState<boolean>(false);
+  const [terminating, setTerminating] = useState<boolean>(false);
+  const [terminateError, setTerminateError] = useState<string | null>(null);
+  const [terminated, setTerminated] = useState<boolean>(false);
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
   const [logQ, setLogQ] = useState<string>('');
   const [autoScroll, setAutoScroll] = useState<boolean>(true);
@@ -115,7 +157,8 @@ export const SessionDetailScreen = ({ session, onBack, live }: SessionDetailScre
   });
 
   // If running on mock data, stream incrementally; otherwise show all.
-  const streaming = s.status === 'running';
+  // The session prop is a snapshot; once the Hub confirms a terminate, show it as ended.
+  const streaming = s.status === 'running' && !terminated;
   const hasLive = liveCmds.length > 0;
   const hasHistorical = historicalCmds !== null && historicalCmds.length > 0;
   useEffect(() => {
@@ -152,6 +195,72 @@ export const SessionDetailScreen = ({ session, onBack, live }: SessionDetailScre
       return false;
     return true;
   });
+
+  // Only rows the API returned (history) or pushed (live) are exported, never the mock stream.
+  const realCmds: CommandLogEntry[] = isMock
+    ? []
+    : hasHistorical
+      ? [...(historicalCmds ?? []), ...liveCmds]
+      : liveCmds;
+
+  const copyId = () => {
+    setHeaderError(null);
+    copyText(s.id)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })
+      .catch((err: Error) => setHeaderError(`Could not copy: ${err.message}`));
+  };
+
+  const downloadLogs = () => {
+    const body = {
+      exported_at: new Date().toISOString(),
+      session: {
+        id: s.id,
+        title: s.title,
+        status: s.status,
+        build_name: s.build_name ?? null,
+        device_id: s.device_id ?? null,
+        device_name: s.device_name,
+        node_host: s.node_host ?? null,
+        started_at: s.started_at,
+        duration_ms: s.duration_ms,
+        failure_category: s.failure_category,
+      },
+      command_log: realCmds,
+    };
+    saveBlob(
+      new Blob([JSON.stringify(body, null, 2)], { type: 'application/json' }),
+      `session-${fileSlug(s.id)}-logs.json`,
+    );
+  };
+
+  const canTerminate = !isMock && s.status === 'running' && !terminated;
+  const terminate = () => {
+    setTerminating(true);
+    setTerminateError(null);
+    terminateSession(s.id)
+      .then(() => {
+        setTerminated(true);
+        setConfirmTerminate(false);
+        refreshAll();
+      })
+      .catch((err: ApiError) => {
+        if (err.status === 403) {
+          setTerminateError(
+            `This session belongs to another actor. Only its owner or an organisation admin can end it. (${err.message})`,
+          );
+        } else if (err.status === 404) {
+          setTerminateError(
+            'The Hub has no live v1 session with this id. Sessions recorded by older paths cannot be ended here.',
+          );
+        } else {
+          setTerminateError(err.message);
+        }
+      })
+      .finally(() => setTerminating(false));
+  };
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
@@ -192,7 +301,7 @@ export const SessionDetailScreen = ({ session, onBack, live }: SessionDetailScre
             >
               {s.title}
             </h1>
-            <StatusBadge status={s.status} />
+            <StatusBadge status={terminated ? 'failed' : s.status} />
             {s.failure_category && <Status tone="error">{s.failure_category}</Status>}
           </div>
           <div
@@ -210,20 +319,108 @@ export const SessionDetailScreen = ({ session, onBack, live }: SessionDetailScre
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Btn variant="secondary" size="sm" icon={<IconCopy size={16} />}>
-            Copy session ID
+          <Btn
+            variant="secondary"
+            size="sm"
+            type="button"
+            icon={<IconCopy size={16} />}
+            onClick={copyId}
+            disabled={isMock}
+            title={isMock ? 'Not available: this is sample data, not a recorded session' : s.id}
+          >
+            {copied ? 'Copied' : 'Copy session ID'}
           </Btn>
-          <Btn variant="secondary" size="sm" icon={<IconDownload size={16} />}>
+          <Btn
+            variant="secondary"
+            size="sm"
+            type="button"
+            icon={<IconDownload size={16} />}
+            onClick={downloadLogs}
+            disabled={realCmds.length === 0}
+            title={
+              realCmds.length === 0
+                ? 'Not available: the Hub has recorded no commands for this session'
+                : 'Download the command log the Hub recorded, as JSON'
+            }
+          >
             Logs
           </Btn>
-          <Btn variant="secondary" size="sm" icon={<IconExternal size={16} />}>
+          <Btn
+            variant="secondary"
+            size="sm"
+            type="button"
+            icon={<IconExternal size={16} />}
+            onClick={() => onNav?.('nodes')}
+            disabled={!onNav}
+            title={onNav ? 'Open the Nodes screen' : 'Not available: navigation is not wired here'}
+          >
             Node
           </Btn>
-          <Btn variant="danger" size="sm" icon={<IconStop size={16} />}>
+          <Btn
+            variant="danger"
+            size="sm"
+            type="button"
+            icon={<IconStop size={16} />}
+            onClick={() => {
+              setTerminateError(null);
+              setConfirmTerminate(true);
+            }}
+            disabled={!canTerminate}
+            title={
+              canTerminate
+                ? 'End this session as failed'
+                : terminated
+                  ? 'This session has been ended'
+                  : 'Only a running session can be terminated'
+            }
+          >
             Terminate
           </Btn>
         </div>
+        {(headerError || terminated) && (
+          <div style={{ flexBasis: '100%' }}>
+            {headerError && <FieldError>{headerError}</FieldError>}
+            {terminated && (
+              <Status tone="ok" size="sm">
+                Session ended. The Hub recorded it as failed (terminated from the dashboard).
+              </Status>
+            )}
+          </div>
+        )}
       </div>
+
+      {confirmTerminate && (
+        <Dialog
+          title="Terminate session?"
+          onClose={() => setConfirmTerminate(false)}
+          busy={terminating}
+          actions={
+            <Fragment>
+              <Btn
+                variant="secondary"
+                type="button"
+                onClick={() => setConfirmTerminate(false)}
+                disabled={terminating}
+              >
+                Cancel
+              </Btn>
+              <Btn variant="destructive" type="button" onClick={terminate} disabled={terminating}>
+                {terminating ? 'Terminating' : 'Terminate session'}
+              </Btn>
+            </Fragment>
+          }
+        >
+          <div style={{ fontSize: 14, lineHeight: '20px', color: 'var(--text-secondary)' }}>
+            <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{s.title}</span> (
+            <span className="mono">{s.id}</span>) will end now and be recorded as failed.
+          </div>
+          {terminateError && (
+            <div style={{ marginTop: 12 }}>
+              <FieldError>{terminateError}</FieldError>
+            </div>
+          )}
+        </Dialog>
+      )}
 
       <div
         className="session-detail-grid"
@@ -247,7 +444,7 @@ export const SessionDetailScreen = ({ session, onBack, live }: SessionDetailScre
           }}
         >
           {/* Video */}
-          <VideoPanel session={s} live={live} />
+          <VideoPanel session={terminated ? { ...s, status: 'failed' } : s} live={live} />
 
           {/* Metadata grid */}
           <div
@@ -262,7 +459,9 @@ export const SessionDetailScreen = ({ session, onBack, live }: SessionDetailScre
           </div>
 
           {/* AI failure analysis */}
-          {s.status === 'failed' && <AIAnalysisPanel session={s} />}
+          {s.status === 'failed' && (
+            <AIAnalysisPanel session={s} isMock={isMock} onOpenSessions={onOpenSessions} />
+          )}
 
           {/* Healing timeline */}
           {s.healing_count > 0 && <HealingTimeline />}
@@ -445,10 +644,18 @@ interface VideoPanelProps {
   live: boolean;
 }
 
-const LiveMjpegFrame = ({ udid }: { udid: string }) => {
-  const [errored, setErrored] = useState(false);
+const streamPath = (udid: string): string => `/control/${encodeURIComponent(udid)}/stream`;
+
+interface LiveMjpegFrameProps {
+  udid: string;
+  imgRef: { current: HTMLImageElement | null };
+  errored: boolean;
+  onError: () => void;
+}
+
+const LiveMjpegFrame = ({ udid, imgRef, errored, onError }: LiveMjpegFrameProps) => {
   // A cookie session sends its cookie; only key sign-in puts the key in the URL.
-  const src = mediaUrl(`/control/${encodeURIComponent(udid)}/stream`);
+  const src = mediaUrl(streamPath(udid));
   if (errored) {
     return (
       <div style={{ textAlign: 'center', padding: 20, maxWidth: 360 }}>
@@ -463,26 +670,87 @@ const LiveMjpegFrame = ({ udid }: { udid: string }) => {
   }
   return (
     <img
+      ref={imgRef}
       src={src}
       alt={`Live stream for ${udid}`}
-      onError={() => setErrored(true)}
+      onError={onError}
       style={{ maxWidth: '100%', maxHeight: '60vh', objectFit: 'contain', borderRadius: 8 }}
     />
   );
 };
 
+const SPEEDS = [0.5, 1, 2] as const;
+type Speed = (typeof SPEEDS)[number];
+
 const VideoPanel = ({ session, live }: VideoPanelProps) => {
   const isRunning = session.status === 'running' && live;
   const [playing, setPlaying] = useState<boolean>(isRunning);
+  const [speed, setSpeed] = useState<Speed>(1);
   const [t, setT] = useState<number>(
     isRunning ? session.duration_ms : Math.floor(session.duration_ms * 0.83),
   );
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [streamErrored, setStreamErrored] = useState<boolean>(false);
+  const [frameError, setFrameError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!playing) return;
-    const h = setInterval(() => setT((tt) => Math.min(session.duration_ms, tt + 1000)), 1000);
+    // The playhead advances one second of session time per tick, scaled by the chosen speed.
+    const h = setInterval(
+      () => setT((tt) => Math.min(session.duration_ms, tt + 1000 * speed)),
+      1000,
+    );
     return () => clearInterval(h);
-  }, [playing, session.duration_ms]);
+  }, [playing, speed, session.duration_ms]);
+
+  const udid = session.device_id;
+  const liveShowing = isRunning && !!udid && !streamErrored;
+  useEffect(() => {
+    setStreamErrored(false);
+    setFrameError(null);
+  }, [udid]);
+
+  const downloadFrame = () => {
+    setFrameError(null);
+    const img = imgRef.current;
+    if (!img || !img.naturalWidth) {
+      setFrameError('No frame has arrived from the stream yet.');
+      return;
+    }
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('This browser cannot draw the frame.');
+      ctx.drawImage(img, 0, 0);
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          setFrameError('The browser could not encode the frame.');
+          return;
+        }
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        saveBlob(blob, `${fileSlug(udid ?? 'device')}-${stamp}.png`);
+      }, 'image/png');
+    } catch (err) {
+      setFrameError(
+        (err as Error)?.name === 'SecurityError'
+          ? 'The browser will not export this frame (the stream is from another origin).'
+          : `Could not save the frame: ${(err as Error)?.message ?? String(err)}`,
+      );
+    }
+  };
+
+  // Under key sign-in the stream URL carries the key, which must never land in a tab's address
+  // bar or history. Cookie (and open dev) sign-in sends no secret in the URL.
+  const keyInUrl = authMode() === 'key';
+  const canOpenStream = liveShowing && !keyInUrl;
+  const openStream = () => {
+    if (!udid || keyInUrl) return;
+    const url = mediaUrl(streamPath(udid));
+    if (/[?&]apiKey=/.test(url)) return;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
 
   const hudLabel: CSSProperties = { color: 'var(--text-muted)' };
 
@@ -528,16 +796,37 @@ const VideoPanel = ({ session, live }: VideoPanelProps) => {
           <Btn
             variant="ghost"
             size="sm"
-            title="Download last frame"
+            type="button"
+            onClick={downloadFrame}
+            disabled={!liveShowing}
+            title={
+              liveShowing
+                ? 'Download last frame'
+                : 'Download last frame: not available without a live stream'
+            }
             icon={<IconDownload size={16} />}
           />
           <Btn
             variant="ghost"
             size="sm"
-            title="Open stream in new tab"
+            type="button"
+            onClick={openStream}
+            disabled={!canOpenStream}
+            title={
+              !liveShowing
+                ? 'Open stream in new tab: not available without a live stream'
+                : keyInUrl
+                  ? 'Open stream in new tab: not available under API key sign-in, the link would carry your key'
+                  : 'Open stream in new tab'
+            }
             icon={<IconExternal size={16} />}
           />
         </div>
+        {frameError && (
+          <div style={{ flexBasis: '100%' }}>
+            <FieldError>{frameError}</FieldError>
+          </div>
+        )}
       </div>
 
       {/* Readouts sit above the frame so they never cover the device screen. */}
@@ -581,8 +870,13 @@ const VideoPanel = ({ session, live }: VideoPanelProps) => {
             justifyContent: 'center',
           }}
         >
-          {isRunning && session.device_id ? (
-            <LiveMjpegFrame udid={session.device_id} />
+          {isRunning && udid ? (
+            <LiveMjpegFrame
+              udid={udid}
+              imgRef={imgRef}
+              errored={streamErrored}
+              onError={() => setStreamErrored(true)}
+            />
           ) : (
             <MockPhoneFrame os={session.device_platform} failed={session.status === 'failed'} />
           )}
@@ -635,12 +929,14 @@ const VideoPanel = ({ session, live }: VideoPanelProps) => {
           {formatTime(t)}
         </span>
         <div style={{ display: 'flex', gap: 2 }}>
-          {['0.5x', '1x', '2x'].map((sp) => {
-            const on = sp === '1x';
+          {SPEEDS.map((sp) => {
+            const on = sp === speed;
             return (
               <button
                 key={sp}
+                type="button"
                 aria-pressed={on}
+                onClick={() => setSpeed(sp)}
                 className="tabnum"
                 style={{
                   height: 24,
@@ -652,7 +948,7 @@ const VideoPanel = ({ session, live }: VideoPanelProps) => {
                   borderRadius: 6,
                 }}
               >
-                {sp}
+                {sp}x
               </button>
             );
           })}
@@ -964,42 +1260,97 @@ const CapabilitiesPanel = ({ session }: CapabilitiesPanelProps) => {
 // ====== AI ANALYSIS ======
 interface AIAnalysisPanelProps {
   session: Session;
+  isMock: boolean;
+  onOpenSessions?: (filter: { q?: string; build?: string }) => void;
 }
 
-const AIAnalysisPanel = ({ session }: AIAnalysisPanelProps) => (
-  <Panel
-    title="AI failure analysis"
-    subtitle={
-      <span className="tabnum">
-        <span className="mono">claude · sonnet 4.5</span> · generated 2.1s · 1,847 tok
-      </span>
-    }
-  >
-    <p
-      style={{
-        ...wellStyle,
-        padding: '12px 14px',
-        margin: 0,
-        fontSize: 14,
-        lineHeight: '22px',
-        color: 'var(--text-secondary)',
-      }}
+const AIAnalysisPanel = ({ session, isMock, onOpenSessions }: AIAnalysisPanelProps) => {
+  const [copied, setCopied] = useState<boolean>(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  // `ai_analysis` comes from the Hub's session row; the mock featured session must not be copied.
+  const analysis = isMock ? '' : (session.ai_analysis ?? '').trim();
+  const category = session.failure_category ?? '';
+  const copy = () => {
+    setCopyError(null);
+    copyText(analysis)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })
+      .catch((err: Error) => setCopyError(`Could not copy: ${err.message}`));
+  };
+  return (
+    <Panel
+      title="AI failure analysis"
+      subtitle={
+        <span className="tabnum">
+          <span className="mono">claude · sonnet 4.5</span> · generated 2.1s · 1,847 tok
+        </span>
+      }
     >
-      {session.ai_analysis ?? '—'}
-    </p>
-    <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-      <Btn variant="secondary" size="sm" icon={<IconCopy size={16} />}>
-        Copy
-      </Btn>
-      <Btn variant="secondary" size="sm" icon={<IconExternal size={16} />}>
-        Open related
-      </Btn>
-      <Btn variant="ghost" size="sm">
-        Not helpful
-      </Btn>
-    </div>
-  </Panel>
-);
+      <p
+        style={{
+          ...wellStyle,
+          padding: '12px 14px',
+          margin: 0,
+          fontSize: 14,
+          lineHeight: '22px',
+          color: 'var(--text-secondary)',
+        }}
+      >
+        {session.ai_analysis ?? '—'}
+      </p>
+      <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+        <Btn
+          variant="secondary"
+          size="sm"
+          type="button"
+          icon={<IconCopy size={16} />}
+          onClick={copy}
+          disabled={!analysis}
+          title={
+            analysis
+              ? 'Copy the analysis text'
+              : 'Not available: the Hub has no analysis for this session'
+          }
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </Btn>
+        <Btn
+          variant="secondary"
+          size="sm"
+          type="button"
+          icon={<IconExternal size={16} />}
+          onClick={() => onOpenSessions?.({ q: category })}
+          disabled={!onOpenSessions || !category}
+          title={
+            !category
+              ? 'Not available: this session has no failure category'
+              : !onOpenSessions
+                ? 'Not available: navigation is not wired here'
+                : `Open sessions that failed with ${category}`
+          }
+        >
+          Open related
+        </Btn>
+        <Btn
+          variant="ghost"
+          size="sm"
+          type="button"
+          disabled
+          title="Not available: the Hub has no route to record feedback on an analysis"
+        >
+          Not helpful
+        </Btn>
+      </div>
+      {copyError && (
+        <div style={{ marginTop: 8 }}>
+          <FieldError>{copyError}</FieldError>
+        </div>
+      )}
+    </Panel>
+  );
+};
 
 // ====== HEALING TIMELINE ======
 export const HealingTimeline = () => {
