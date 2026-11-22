@@ -153,6 +153,13 @@ Every change of either state is a row in `device_events`: `kind` (`lifecycle` or
 writes the rows, so no writer can skip one; writers name the cause with `deviceCauseTx`
 (`packages/hub/src/device/deviceHistory.ts`), a transaction-local setting. A write without it is
 still recorded, with no cause. `test/device/state-writers.spec.ts` fails when a new source file
-touches the state columns without review. There is no read API yet. Migration `20261122310000_device_connection_state`
+touches the state columns without review.
+
+Read it at `GET /xenon/api/v1/devices/:id/history` (`devices:read`), by the device `id` from
+`GET /xenon/api/v1/devices` (a udid is unique only per host). Newest first:
+`{ events: [{ id, at, kind, from, to, event, cause, actor: { type, id }, ref, reason }], next }`;
+`limit` (1–500, default 100), `cursor` (pass `next` back for older events) and `kind`
+(`lifecycle` or `connection`). Another organisation's device is `404`, and only rows written while
+the device belonged to the caller's organisation are returned. Migration `20261122310000_device_connection_state`
 backfills: active ownership lease → `LEASED`, else `cleanup_id` → `CLEANUP`, else active
 reservation → `RESERVED`, else `AVAILABLE`.

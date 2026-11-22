@@ -4,6 +4,10 @@
  * XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
+import express from 'express';
+import request from 'supertest';
+import type { Principal } from '../../src/auth/principal';
+import { makeV1DeviceRouter } from '../../src/routers/v1-device.router';
 import { withAuditContext } from '../../src/audit/context';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { DeviceAdminService } from '../../src/device/DeviceAdminService';
@@ -198,6 +202,104 @@ const reported = (udid: string, ready = true) => ({
       from: 'AVAILABLE',
       to: 'MAINTENANCE',
       cause: null,
+    });
+  });
+
+  describe('GET /xenon/api/v1/devices/:id/history', () => {
+    const asOrg = (orgId: string, role = 'viewer') => {
+      const app = express();
+      app.use((req, _res, next) => {
+        (req as any).principal = {
+          orgId,
+          role,
+          actor: { type: 'user', id: 'reader' },
+          scopes: 'all',
+          platformAdmin: false,
+          via: 'session',
+        } as unknown as Principal;
+        next();
+      });
+      app.use('/devices', makeV1DeviceRouter(db, { isConnected: () => true }));
+      return app;
+    };
+    const idOf = async (udid: string) => (await db.device.findFirst({ where: { udid } })).id;
+
+    it('lists the history newest first, in pages, filtered by kind', async () => {
+      await registry.reconcile(NODE, [reported('a')]);
+      await registry.reconcile(NODE, []);
+      await registry.reconcile(NODE, [reported('a')]);
+      const id = await idOf('a');
+      const app = asOrg(ORG);
+
+      const all = (await request(app).get(`/devices/${id}/history`).expect(200)).body;
+      expect(all.next).to.equal(null);
+      expect(all.events.map((e: any) => [e.kind, e.to])).to.deep.equal([
+        ['connection', 'CONNECTED'],
+        ['connection', 'DISCONNECTED'],
+        ['connection', 'CONNECTED'],
+        ['lifecycle', 'AVAILABLE'],
+      ]);
+      expect(all.events[1]).to.include({
+        from: 'CONNECTED',
+        event: 'LOST',
+        cause: 'inventory.missing',
+        ref: NODE.id,
+      });
+      expect(all.events[1].actor).to.deep.equal({ type: 'node', id: NODE.id });
+      expect(Date.parse(all.events[1].at)).to.be.a('number').and.not.NaN;
+
+      const first = (await request(app).get(`/devices/${id}/history?limit=3`).expect(200)).body;
+      expect(first.events).to.have.length(3);
+      const second = (
+        await request(app).get(`/devices/${id}/history?limit=3&cursor=${first.next}`).expect(200)
+      ).body;
+      expect(second).to.deep.equal({ events: [all.events[3]], next: null });
+
+      const lifecycle = (
+        await request(app).get(`/devices/${id}/history?kind=lifecycle`).expect(200)
+      ).body;
+      expect(lifecycle.events.map((e: any) => e.to)).to.deep.equal(['AVAILABLE']);
+    });
+
+    it("answers 404 for another organisation's device, as for an unknown id", async () => {
+      await db.organization.upsert({
+        where: { id: 'org_hist_other' },
+        create: { id: 'org_hist_other', name: 'Other', slug: 'hist-other' },
+        update: {},
+      });
+      await registry.reconcile(NODE, [reported('a')]);
+      const id = await idOf('a');
+      const other = asOrg('org_hist_other');
+      const hidden = await request(other).get(`/devices/${id}/history`).expect(404);
+      const unknown = await request(other).get('/devices/no-such-id/history').expect(404);
+      expect(hidden.body).to.deep.equal(unknown.body);
+    });
+
+    it("never shows a device's history from before it moved organisation", async () => {
+      await db.organization.upsert({
+        where: { id: 'org_hist_new' },
+        create: { id: 'org_hist_new', name: 'New', slug: 'hist-new' },
+        update: {},
+      });
+      await registry.reconcile(NODE, [reported('a')]);
+      await db.device.updateMany({
+        where: { udid: 'a' },
+        data: { organizationId: 'org_hist_new' },
+      });
+      await registry.reconcile(NODE, []);
+      const id = await idOf('a');
+      const page = (await request(asOrg('org_hist_new')).get(`/devices/${id}/history`).expect(200))
+        .body;
+      expect(page.events.map((e: any) => e.to)).to.deep.equal(['DISCONNECTED']);
+    });
+
+    it('refuses a bad query', async () => {
+      await registry.reconcile(NODE, [reported('a')]);
+      const id = await idOf('a');
+      const app = asOrg(ORG);
+      for (const q of ['kind=other', 'limit=0', 'limit=501', 'limit=x', 'cursor=abc']) {
+        await request(app).get(`/devices/${id}/history?${q}`).expect(400);
+      }
     });
   });
 });

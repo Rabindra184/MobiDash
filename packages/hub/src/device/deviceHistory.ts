@@ -53,3 +53,77 @@ export async function deviceCauseTx(tx: CauseTx, cause: DeviceCause): Promise<vo
   });
   await tx.$queryRawUnsafe(`SELECT set_config('xenon.device_cause', $1, true)`, value);
 }
+
+/** One row of a device's history, as the API returns it. */
+export interface DeviceHistoryEvent {
+  /** Monotonic; pass the last one back as `cursor` for the next (older) page. */
+  id: string;
+  at: string;
+  kind: 'lifecycle' | 'connection';
+  from: string | null;
+  to: string;
+  event: string | null;
+  cause: string | null;
+  actor: { type: string; id: string } | null;
+  ref: string | null;
+  reason: string | null;
+}
+
+export interface DeviceHistoryPage {
+  events: DeviceHistoryEvent[];
+  /** Cursor for the next page, or null when this is the last. */
+  next: string | null;
+}
+
+export const HISTORY_LIMIT_DEFAULT = 100;
+export const HISTORY_LIMIT_MAX = 500;
+
+/**
+ * Reads `device_events` (DEV-010). Organisation-scoped twice over: the device must belong to
+ * `orgId` now, and only rows written while it belonged to `orgId` are returned, so a device moved
+ * between organisations never shows the new owner what happened under the old one.
+ */
+export class DeviceHistoryService {
+  constructor(private readonly db: any) {}
+
+  /** Newest first. Null when the device is unknown or another organisation's. */
+  async list(
+    orgId: string,
+    deviceId: string,
+    options: { limit?: number; before?: string; kind?: 'lifecycle' | 'connection' } = {},
+  ): Promise<DeviceHistoryPage | null> {
+    const device = await this.db.device.findFirst({
+      where: { id: deviceId, organizationId: orgId },
+      select: { id: true },
+    });
+    if (!device) return null;
+    const limit = Math.min(options.limit ?? HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX);
+    const rows: any[] = await this.db.deviceStateEvent.findMany({
+      where: {
+        deviceId,
+        organizationId: orgId,
+        ...(options.kind ? { kind: options.kind } : {}),
+        ...(options.before ? { id: { lt: BigInt(options.before) } } : {}),
+      },
+      orderBy: { id: 'desc' },
+      // One more than asked, to know whether there is a next page.
+      take: limit + 1,
+    });
+    const more = rows.length > limit;
+    const events = rows.slice(0, limit).map(
+      (r): DeviceHistoryEvent => ({
+        id: String(r.id),
+        at: r.occurredAt.toISOString(),
+        kind: r.kind,
+        from: r.fromState,
+        to: r.toState,
+        event: r.event,
+        cause: r.cause,
+        actor: r.actorType ? { type: r.actorType, id: r.actorId } : null,
+        ref: r.ref,
+        reason: r.reason,
+      }),
+    );
+    return { events, next: more ? events[events.length - 1].id : null };
+  }
+}

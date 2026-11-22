@@ -26,7 +26,7 @@ capability matrix, never faked.
 | DEV-007 | Capability detection                       | P0  | ⬜     | capability matrix per device                                |
 | DEV-008 | Tags, labels, custom metadata              | P0  | 🟡     | tags; metadata ⬜                                           |
 | DEV-009 | Groups and pools                           | P0  | ⬜     |                                                             |
-| DEV-010 | History and state transitions              | P1  | 🟡     | `device_events` (XEN-101); no read API yet                  |
+| DEV-010 | History and state transitions              | P1  | ✅     | `device_events`; `GET /v1/devices/:id/history` (XEN-101)    |
 | DEV-011 | Maintenance mode                           | P0  | ✅     |                                                             |
 | DEV-012 | Quarantine and recovery                    | P0  | ✅     | auto after 3 failed grants                                  |
 | DEV-013 | Duplicate / conflicting identity detection | P0  | ⬜     | same UDID on two Nodes                                      |

@@ -233,6 +233,26 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/devices/:id/history`,
+        kind: 'by-id',
+        check: async () => {
+          const idOf = async (orgId: string) =>
+            (await db.device.findFirst({ where: { udid: 'shared', organizationId: orgId } })).id;
+          const ofA = await idOf(ORG_A);
+          await expectHiddenFromB('get', (x) => `${V1}/devices/${x}/history`, ofA);
+          const devicesIn = async (h: Headers, id: string) =>
+            new Set(
+              (await call('get', `${V1}/devices/${id}/history`, h).expect(200)).body.events.map(
+                (e: any) => e.ref,
+              ),
+            );
+          // Each organisation reads its own device with the shared udid, written by its own Node.
+          expect([...(await devicesIn(asA, ofA))]).to.deep.equal([nodeA.nodeId]);
+          expect([...(await devicesIn(asB, await idOf(ORG_B)))]).to.deep.equal([nodeB.nodeId]);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/nodes`,
         kind: 'collection',
         check: async () => {
