@@ -15,6 +15,7 @@ pub mod mp4;
 pub mod native;
 pub mod recording;
 pub mod scrcpy;
+pub mod screenshot;
 pub mod state;
 pub mod stream;
 pub mod tls;

@@ -1,0 +1,249 @@
+//! `device.screenshot`: capture the screen as PNG and store it as a screenshot artifact of the
+//! session that holds the device (docs/adr/0012 says how a Node-made file reaches storage).
+//!
+//! Android uses `adb exec-out screencap -p`, which needs nothing on the device. iOS answers
+//! `unsupported` for now: without WebDriverAgent or a mounted developer disk image there is no
+//! still-capture path yet (see docs/spec/streaming-design.md).
+
+use crate::artifacts::{UploadError, UploadSpec, Uploads};
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::process::Command as Process;
+use tokio::time::timeout;
+use tracing::{info, warn};
+use xenon_proto::{ArtifactKind, Command, CommandResult, Platform};
+
+/// `screencap` on a large phone takes about a second; allow for a busy one.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
+/// No phone screen comes near this; anything larger is not a screenshot.
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// Width and height from a PNG's header, or `None` when the bytes are not a PNG.
+pub fn png_size(data: &[u8]) -> Option<(u32, u32)> {
+    // Signature, then the IHDR chunk: length (4), type (4), width (4), height (4).
+    if data.len() < 24 || !data.starts_with(PNG_SIGNATURE) || &data[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(data[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(data[20..24].try_into().ok()?);
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+pub struct Screenshots {
+    adb: String,
+    uploads: Arc<Uploads>,
+}
+
+/// A temporary file removed when dropped, on every path.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl Screenshots {
+    pub fn new(adb: String, uploads: Arc<Uploads>) -> Self {
+        Screenshots { adb, uploads }
+    }
+
+    pub async fn run(&self, command: &Command, platform: Option<Platform>) -> CommandResult {
+        let id = &command.command_id;
+        let udid = &command.device_udid;
+        let Some(session_id) = command
+            .params
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return CommandResult::error(id, "invalid_params", "session_id is required");
+        };
+        let png = match platform {
+            Some(Platform::Android) => match self.capture_android(udid).await {
+                Ok(png) => png,
+                Err(message) => {
+                    warn!(device = udid, error = message, "screenshot failed");
+                    return CommandResult::error(id, "screenshot_failed", message);
+                }
+            },
+            Some(Platform::Ios) => {
+                return CommandResult::error(
+                    id,
+                    "unsupported",
+                    "screenshots of iOS devices are not supported by this Node yet",
+                )
+            }
+            None => {
+                return CommandResult::error(id, "device_unreachable", "the device is not attached")
+            }
+        };
+        let Some((width, height)) = png_size(&png) else {
+            return CommandResult::error(id, "screenshot_failed", "the capture is not a PNG");
+        };
+
+        let file = TempFile(std::env::temp_dir().join(format!(
+            "xenon-screenshot-{}.png",
+            id.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .take(64)
+                .collect::<String>()
+        )));
+        if let Err(e) = tokio::fs::write(&file.0, &png).await {
+            return CommandResult::error(id, "screenshot_failed", format!("writing it: {e}"));
+        }
+        let taken = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+        let spec = UploadSpec {
+            // From the command id: a replayed command stores the same artifact, not a second one.
+            request_id: format!("screenshot:{id}"),
+            device_udid: udid.clone(),
+            session_id: Some(session_id.to_string()),
+            kind: ArtifactKind::Screenshot,
+            content_type: "image/png".into(),
+            name: Some(format!("screenshot-{taken}.png")),
+            path: file.0.clone(),
+        };
+        match self.uploads.upload(&spec).await {
+            Ok(artifact_id) => {
+                info!(
+                    device = udid,
+                    session = session_id,
+                    artifact = artifact_id,
+                    width,
+                    height,
+                    "screenshot stored"
+                );
+                CommandResult::ok(
+                    id,
+                    object(json!({
+                        "artifact_id": artifact_id,
+                        "width": width,
+                        "height": height,
+                        "size_bytes": png.len(),
+                    })),
+                )
+            }
+            Err(UploadError::Refused { code, message }) => {
+                CommandResult::error(id, "upload_refused", format!("{code}: {message}"))
+            }
+            Err(e) => CommandResult::error(id, "upload_failed", e.to_string()),
+        }
+    }
+
+    async fn capture_android(&self, udid: &str) -> Result<Vec<u8>, String> {
+        let output = timeout(
+            CAPTURE_TIMEOUT,
+            Process::new(&self.adb)
+                .args(["-s", udid, "exec-out", "screencap", "-p"])
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| "screencap timed out".to_string())?
+        .map_err(|e| format!("running adb: {e}"))?;
+        // adb writes some failures to stdout with a zero exit, so the bytes are checked too.
+        if !output.status.success() || !output.stdout.starts_with(PNG_SIGNATURE) {
+            let mut said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if said.is_empty() {
+                said = String::from_utf8_lossy(&output.stdout[..output.stdout.len().min(200)])
+                    .trim()
+                    .to_string();
+            }
+            return Err(format!("screencap failed: {said}"));
+        }
+        if output.stdout.len() > MAX_BYTES {
+            return Err("screencap returned an implausibly large image".into());
+        }
+        Ok(output.stdout)
+    }
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut data = PNG_SIGNATURE.to_vec();
+        data.extend(13u32.to_be_bytes());
+        data.extend(b"IHDR");
+        data.extend(width.to_be_bytes());
+        data.extend(height.to_be_bytes());
+        data.extend([8, 6, 0, 0, 0]);
+        data
+    }
+
+    #[test]
+    fn reads_the_size_of_a_png() {
+        assert_eq!(png_size(&png_header(1008, 2244)), Some((1008, 2244)));
+        assert_eq!(png_size(b"error: device offline"), None);
+        assert_eq!(png_size(&png_header(0, 10)), None);
+        let mut not_ihdr = png_header(1, 1);
+        not_ihdr[12..16].copy_from_slice(b"IDAT");
+        assert_eq!(png_size(&not_ihdr), None);
+    }
+
+    fn command(params: Value) -> Command {
+        Command {
+            command_id: "c1".into(),
+            command_type: xenon_proto::CommandType::DeviceScreenshot,
+            device_udid: "SER".into(),
+            fencing_token: "5".into(),
+            deadline: "2999-01-01T00:00:00Z".into(),
+            params: params.as_object().unwrap().clone(),
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_without_a_session_and_on_ios() {
+        let shots = Screenshots::new("adb".into(), Arc::new(Uploads::new().unwrap()));
+        let missing = shots
+            .run(&command(json!({})), Some(Platform::Android))
+            .await;
+        assert_eq!(missing.error.unwrap().code, "invalid_params");
+        let ios = shots
+            .run(&command(json!({ "session_id": "s" })), Some(Platform::Ios))
+            .await;
+        assert_eq!(ios.error.unwrap().code, "unsupported");
+        let gone = shots
+            .run(&command(json!({ "session_id": "s" })), None)
+            .await;
+        assert_eq!(gone.error.unwrap().code, "device_unreachable");
+    }
+
+    /// A fake adb whose screencap prints an error on stdout and exits 0, as adb can.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_capture_that_is_not_a_png_fails_cleanly() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let adb = dir.path().join("adb");
+        std::fs::write(
+            &adb,
+            "#!/bin/sh\necho 'error: no devices/emulators found'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shots = Screenshots::new(adb.display().to_string(), Arc::new(Uploads::new().unwrap()));
+        let result = shots
+            .run(
+                &command(json!({ "session_id": "s" })),
+                Some(Platform::Android),
+            )
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "screenshot_failed");
+        assert!(error.message.contains("no devices"), "{}", error.message);
+    }
+}

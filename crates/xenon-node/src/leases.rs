@@ -130,7 +130,8 @@ impl LeaseBook {
             | CommandType::AppInstall
             | CommandType::AppUninstall
             | CommandType::AppLaunch
-            | CommandType::AppTerminate => {}
+            | CommandType::AppTerminate
+            | CommandType::DeviceScreenshot => {}
         }
         changed
     }
@@ -292,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn app_commands_run_only_under_the_current_lease_and_never_move_the_token() {
+    fn app_and_screenshot_commands_run_only_under_the_current_lease_and_never_move_the_token() {
         let mut book = LeaseBook::default();
         book.apply(&command("g1", CommandType::LeaseGrant, 5, LATER));
         for kind in [
@@ -300,6 +301,7 @@ mod tests {
             CommandType::AppUninstall,
             CommandType::AppLaunch,
             CommandType::AppTerminate,
+            CommandType::DeviceScreenshot,
         ] {
             let app = |id: &str, token| command(id, kind, token, LATER);
             assert_eq!(book.check(&app("x5", 5), Utc::now(), true), Verdict::Run);

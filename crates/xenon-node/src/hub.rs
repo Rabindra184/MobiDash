@@ -9,6 +9,7 @@ use crate::cleanup::Cleaner;
 use crate::config::Config;
 use crate::leases::{LeaseBook, Verdict};
 use crate::recording::{self, Recorder};
+use crate::screenshot::Screenshots;
 use crate::state::State;
 use crate::stream::Streams;
 use anyhow::{anyhow, bail, Result};
@@ -43,6 +44,7 @@ pub struct Agent {
     cleaner: Arc<Cleaner>,
     uploads: Arc<Uploads>,
     recorder: Arc<Recorder>,
+    screenshots: Arc<Screenshots>,
     apps: Arc<Apps>,
     locks: Arc<DeviceLocks>,
 }
@@ -76,6 +78,7 @@ impl Agent {
         ));
         let uploads = Arc::new(Uploads::new()?);
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
+        let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
         let locks: Arc<DeviceLocks> = Arc::default();
         let apps = Arc::new(Apps::new(
             config.adb.clone(),
@@ -95,6 +98,7 @@ impl Agent {
             cleaner,
             uploads,
             recorder,
+            screenshots,
             apps,
             locks,
         })
@@ -381,6 +385,7 @@ impl Agent {
                 let apps = self.apps.clone();
                 let locks = self.locks.clone();
                 let recorder = self.recorder.clone();
+                let screenshots = self.screenshots.clone();
                 tokio::spawn(async move {
                     let result = match command.command_type {
                         CommandType::StreamOpen => streams.open(&command).await,
@@ -391,6 +396,8 @@ impl Agent {
                         | CommandType::AppUninstall
                         | CommandType::AppLaunch
                         | CommandType::AppTerminate => apps.run(&command, platform).await,
+                        // No device lock: a screenshot changes nothing on the device.
+                        CommandType::DeviceScreenshot => screenshots.run(&command, platform).await,
                         CommandType::DeviceCleanup => {
                             // After any app command of the ended lease, so what it installed is
                             // listed and removed (see apps.rs).
@@ -483,10 +490,11 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         | CommandType::AppInstall
         | CommandType::AppUninstall
         | CommandType::AppLaunch
-        | CommandType::AppTerminate => CommandResult::error(
+        | CommandType::AppTerminate
+        | CommandType::DeviceScreenshot => CommandResult::error(
             id,
             "internal_error",
-            "stream, automation, cleanup and app commands have their own handlers",
+            "stream, automation, cleanup, app and screenshot commands have their own handlers",
         ),
     }
 }
