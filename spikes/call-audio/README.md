@@ -50,10 +50,10 @@ shell uid); the opt-out test under a separate uid is in "Capture opt-outs" below
 
 **iOS**: the CoreMediaIO device used for video carries audio (48 kHz stereo s16) once a video
 output is attached too (audio-only: 0 buffers). Safari media playback: bit-exact (chirp corr 1.0,
-WER 0, DTMF ok). **In a WebRTC call: inconclusive** — Safari pauses the call's `<audio>` when
-capture starts (route moves to the Mac), and WebDriverAgent's connection reset during capture,
-so it could not be resumed. Two-way/CallKit calls on iOS not tested (getUserMedia needs HTTPS;
-no second Apple device).
+WER 0, DTMF ok). **Receive-only Safari WebRTC call: heard 3/3 if capture starts first** (chirp
+0.66–0.99, DTMF each time, WER 0.09/0.18/0.09). Starting capture mid-call instead makes Safari
+pause the call's `<audio>` (route moves to the Mac), so those 5 runs were silent. Two-way calls,
+CallKit and FaceTime not tested (getUserMedia needs HTTPS; no second Apple device).
 
 **Injection**: app-side source + callee tap, Galaxy→Pixel over Wi-Fi, 16 runs: all heard, DTMF
 15/16, whisper at its ceiling in 15/16; app-inject to app-tap 104–267 ms, median 125 ms (15 timed

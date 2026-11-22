@@ -1,8 +1,9 @@
 # ADR-0016: Spike S4 result — validating speech in app-to-app calls
 
 Status: proposed, 2026-11-22. Android capture during a call is proven on one phone, and app
-capture opt-outs did not block it there; iOS capture during a call and wired injection are not
-proven (see "Not measured").
+capture opt-outs did not block it there. iOS capture works for a receive-only Safari WebRTC call
+if capture starts before the call; two-way, CallKit and FaceTime calls and wired injection are
+not proven (see "Not measured").
 Code: `spikes/call-audio/` (throwaway, constitution §18).
 
 ## Question
@@ -109,10 +110,17 @@ only, so a later release or another OEM may close it.
   0 buffers arrived in 8 s.
 - Safari media playback was captured bit-exact: chirp correlation 1.0, WER 0 (earlier phrase),
   DTMF decoded. While captured, the phone's audio is routed to the Mac.
-- **WebRTC call (Pixel or Galaxy calling Safari): inconclusive.** 5 captures were all digitally
-  silent while WebRTC stats showed the iPhone decoding audio, but Safari's `<audio>` element was
-  **paused**: it stops when capture starts and the route moves to the Mac. Resuming needs a user
-  gesture, and WebDriverAgent's connection reset during capture, so no resumed run was possible.
+- **WebRTC call, capture started mid-call: silent, because playback stopped.** 5 captures were
+  digitally silent while WebRTC stats showed the iPhone decoding audio, but Safari's `<audio>`
+  element was **paused**: it stops when capture starts and the route moves to the Mac. Resuming
+  needs a user gesture; WebDriverAgent's connection reset during those captures.
+- **WebRTC call, capture started first: heard 3/3.** The probe started, then (9 s later) a WDA tap
+  started the call in Safari (receive-only, `calleemic=0`), with the Pixel calling. The `<audio>`
+  element stayed playing (`paused: false`, time advancing) and every play was captured: chirp
+  correlation 0.66–0.99, DTMF `159#` each time, peak −1.5 dBFS, whisper WER 0.09/0.18/0.09
+  (ceiling 0.09). One 86 s capture, scored per play (`results/ios/call-capturefirst*.json`).
+  The call was receive-only because Safari's microphone needs HTTPS, so iOS was not in its
+  voice-processing (two-way call) audio mode.
 
 ### Injection and end-to-end checks (Galaxy S9+ caller → Pixel callee, Wi-Fi)
 
@@ -138,9 +146,10 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
    `mic`.
 2. **Capture is clean enough for speech checks.** Transcripts of captured call audio matched the
    clean reference exactly.
-3. **iOS call capture is unproven.** The capture path carries audio, but it interferes with the
-   call app's playback, and the one in-call test could not separate "not captured" from "not
-   playing".
+3. **iOS call capture works if it starts first.** The same capture path heard a receive-only
+   Safari WebRTC call at full quality, provided capture was running before the call began.
+   Starting capture mid-call moves the audio route, and Safari paused its playback. A two-way
+   (voice-processing) call, CallKit and FaceTime are still unmeasured.
 4. **The app-side debug source is the only injection path that worked reliably.** Acoustic
    injection depends on placement and on the caller's voice processing; wired loopback is
    untested.
@@ -155,7 +164,8 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
 
 1. **Capability matrix.** Each device reports `audio.capture` with the sources that work, probed
    at connect time and not assumed by OS version (Android ≥ 11 with scrcpy ≥ 3.2; iOS:
-   `media-only` until in-call capture is proven), and `audio.inject` as `app-hook`, `wired`,
+   `media-and-webrtc`, with the capture opened before the call and kept open for the whole test,
+   until two-way and CallKit calls are measured), and `audio.inject` as `app-hook`, `wired`,
    `acoustic` or none. Unsupported checks fail with `unsupported`, never faked (constitution).
    An opt-out is set per app and per track, so it is not a device capability. When a `listen`
    window is silent while `dumpsys audio` shows the target app playing with
@@ -188,9 +198,9 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
 
 ## Not measured
 
-- iOS capture during a call (Safari WebRTC, CallKit, FaceTime). This needs an HTTPS test page
-  trusted by the phone, or a native test app, and a way to keep its playback running while
-  captured.
+- iOS capture during a two-way call in voice-processing mode, CallKit or FaceTime. A receive-only
+  Safari WebRTC call was captured; a two-way one needs an HTTPS test page trusted by the phone or
+  a native test app.
 - Capture opt-outs in real VoIP apps (WhatsApp, Signal, banking, Teams). The test APK set every
   opt-out and none blocked capture, but no real app was installed. Also not measured: apps on a
   Telecom self-managed `ConnectionService`, opt-outs on other OEMs and Android versions, and a
