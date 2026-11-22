@@ -3,6 +3,7 @@ export type Role = 'platform_admin' | 'org_admin' | 'engineer' | 'viewer';
 export type Permission =
   | 'devices:read'
   | 'streams:view'
+  | 'artifacts:read'
   | 'sessions:create'
   | 'devices:control'
   | 'reservations:own'
@@ -36,7 +37,7 @@ export const BOOTSTRAP_PRINCIPAL: Principal = {
   via: 'bootstrap',
 };
 
-const VIEWER: Permission[] = ['devices:read', 'streams:view'];
+const VIEWER: Permission[] = ['devices:read', 'streams:view', 'artifacts:read'];
 const ENGINEER: Permission[] = [
   ...VIEWER,
   'sessions:create',

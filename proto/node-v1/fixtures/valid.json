@@ -178,5 +178,63 @@
         "platform": "android"
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 7,
+    "type": "artifact.upload_request",
+    "payload": {
+      "request_id": "shot-0007",
+      "device_udid": "R5CT1234ABC",
+      "session_id": "3f1c2a9e-5b7d-4e21-9a0f-6c8d7e5b4a31",
+      "kind": "screenshot",
+      "content_type": "image/png",
+      "size_bytes": 48213,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "name": "failure-step-3.png"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 8,
+    "type": "artifact.upload_complete",
+    "payload": {
+      "request_id": "shot-0007",
+      "artifact_id": "0b6e4f7a-2d3c-4b1e-8f9a-1c2d3e4f5a6b"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 5,
+    "type": "hub.artifact",
+    "payload": {
+      "request_id": "shot-0007",
+      "status": "ok",
+      "artifact_id": "0b6e4f7a-2d3c-4b1e-8f9a-1c2d3e4f5a6b",
+      "state": "pending",
+      "upload": {
+        "url": "https://objects.example.com/xenon-artifacts/orgs/org_default/artifacts/0b6e4f7a-2d3c-4b1e-8f9a-1c2d3e4f5a6b?X-Amz-Signature=redacted",
+        "method": "PUT",
+        "headers": {
+          "content-type": "image/png",
+          "x-amz-server-side-encryption": "AES256",
+          "x-amz-checksum-sha256": "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="
+        },
+        "expires_at": "2026-11-22T10:15:00Z"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 6,
+    "type": "hub.artifact",
+    "payload": {
+      "request_id": "shot-0007",
+      "status": "error",
+      "error": {
+        "code": "unknown_device",
+        "message": "device R5CT1234ABC is not attached to this Node"
+      }
+    }
   }
 ]

@@ -186,6 +186,25 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
     async function endSession(id: string, headers = asA) {
       await call('delete', `${V1}/sessions/${id}`, headers);
     }
+    /** An available artifact of `orgId`, written straight to the table (the matrix runs no store). */
+    async function artifactOf(orgId: string) {
+      const id = randomUUID();
+      return db.artifact.create({
+        data: {
+          id,
+          organizationId: orgId,
+          kind: 'screenshot',
+          status: 'AVAILABLE',
+          objectKey: `orgs/${orgId}/artifacts/${id}`,
+          contentType: 'image/png',
+          sizeBytes: BigInt(4),
+          sha256: '0'.repeat(64),
+          createdByType: 'node',
+          createdById: 'test',
+          completedAt: new Date(),
+        },
+      });
+    }
     async function invite(orgId: string, email: string) {
       const res = await call('post', `${V1}/members/invite`, orgId === ORG_A ? asA : asB, {
         email,
@@ -276,6 +295,55 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
             'ALLOCATED',
           );
           await call('delete', `${V1}/sessions/${id}`, asA).expect(204);
+        },
+      },
+
+      // ── artifacts (bytes in object storage; the matrix signs URLs offline) ───
+      {
+        method: 'get',
+        path: `${V1}/artifacts`,
+        kind: 'collection',
+        check: async () => {
+          const a = await artifactOf(ORG_A);
+          const b = await artifactOf(ORG_B);
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/artifacts?limit=200`, h).expect(200)).body.items.map(
+              (x: any) => x.id,
+            );
+          const ofB = await ids(asB);
+          expect(ofB).to.include(b.id).and.not.include(a.id);
+          const ofA = await ids(asA);
+          expect(ofA).to.include(a.id).and.not.include(b.id);
+          // Paging from A's artifact as a cursor reveals nothing to B.
+          expect(
+            (await call('get', `${V1}/artifacts?after=${a.id}`, asB).expect(200)).body.items,
+          ).to.deep.equal([]);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/artifacts/:artifactId`,
+        kind: 'by-id',
+        check: async () => {
+          const a = await artifactOf(ORG_A);
+          await expectHiddenFromB('get', (x) => `${V1}/artifacts/${x}`, a.id);
+          expect((await call('get', `${V1}/artifacts/${a.id}`, asA).expect(200)).body.id).to.equal(
+            a.id,
+          );
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/artifacts/:artifactId/download`,
+        kind: 'by-id',
+        check: async () => {
+          const a = await artifactOf(ORG_A);
+          await expectHiddenFromB('get', (x) => `${V1}/artifacts/${x}/download`, a.id);
+          const url: string = (
+            await call('get', `${V1}/artifacts/${a.id}/download`, asA).expect(200)
+          ).body.url;
+          expect(url).to.include(`/orgs/${ORG_A}/artifacts/${a.id}?`);
+          expect(url).to.not.match(/xk_/);
         },
       },
 
@@ -775,6 +843,20 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           allowedOrigins: [],
           isMultiNode: true,
           devMode: false,
+          // Presigning is offline, so a store nobody listens on is enough for the download row.
+          artifacts: {
+            bucket: 'matrix',
+            region: 'us-east-1',
+            endpoint: 'http://127.0.0.1:9',
+            accessKeyId: 'matrix',
+            secretAccessKey: 'matrix-secret',
+            forcePathStyle: true,
+            sse: 'AES256',
+            uploadTtlSeconds: 60,
+            downloadTtlSeconds: 60,
+            maxBytes: 1024,
+            createBucket: false,
+          },
         });
       } finally {
         (http as any).createServer = createServer;
@@ -1051,6 +1133,7 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           userTokens: await db.userToken.count({ where }),
           userSessions: await db.userSession.count({ where }),
           devices: await db.device.count({ where }),
+          artifacts: await db.artifact.count({ where }),
         };
         expect(counts).to.deep.equal({
           sessionRequests: 0,
@@ -1063,6 +1146,7 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           userTokens: 0,
           userSessions: 0,
           devices: 0,
+          artifacts: 0,
         });
         expect(await db.sessionRequest.count(), 'the matrix did create v1 rows').to.be.greaterThan(
           0,

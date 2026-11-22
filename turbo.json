@@ -8,12 +8,24 @@
     "test": {
       "dependsOn": ["^build"],
       "cache": false,
-      "env": ["XENON_TEST_DATABASE_URL"]
+      "env": [
+        "XENON_TEST_DATABASE_URL",
+        "XENON_TEST_S3_ENDPOINT",
+        "XENON_TEST_S3_ACCESS_KEY_ID",
+        "XENON_TEST_S3_SECRET_ACCESS_KEY"
+      ]
     },
     "test:integration": {
       "dependsOn": ["^build"],
       "cache": false,
-      "env": ["DATABASE_URL", "NODE_ENV", "XENON_TEST_DATABASE_URL"]
+      "env": [
+        "DATABASE_URL",
+        "NODE_ENV",
+        "XENON_TEST_DATABASE_URL",
+        "XENON_TEST_S3_ENDPOINT",
+        "XENON_TEST_S3_ACCESS_KEY_ID",
+        "XENON_TEST_S3_SECRET_ACCESS_KEY"
+      ]
     },
     "lint": {
       "cache": false

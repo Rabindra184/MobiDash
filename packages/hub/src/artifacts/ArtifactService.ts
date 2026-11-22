@@ -1,0 +1,339 @@
+import { randomUUID } from 'crypto';
+import { createLogger, type nodeProtocol } from '@xenon/core';
+import type { ArtifactStore } from './ArtifactStore';
+import { hexToBase64 } from './checksum';
+import type { ArtifactStorageConfig } from './config';
+
+const log = createLogger('ArtifactService');
+
+type UploadRequest = nodeProtocol.ArtifactUploadRequestPayload;
+type UploadComplete = nodeProtocol.ArtifactUploadCompletePayload;
+type HubArtifactPayload = nodeProtocol.HubArtifactPayload;
+
+export type ArtifactKind = UploadRequest['kind'];
+export const ARTIFACT_KINDS: readonly ArtifactKind[] = [
+  'screenshot',
+  'video',
+  'device_log',
+  'other',
+];
+
+/** A media type without line breaks or other header-breaking characters (RFC 6838 tokens). */
+const TOKEN = '[A-Za-z0-9!#$&^_.+-]+';
+const CONTENT_TYPE = new RegExp(`^${TOKEN}/${TOKEN}(\\s*;\\s*${TOKEN}=(${TOKEN}|"[^"\\r\\n]*"))*$`);
+
+/** Bucket key for an artifact: built from the row only, never from anything a client sent. */
+export function objectKeyFor(organizationId: string, artifactId: string): string {
+  return `orgs/${organizationId}/artifacts/${artifactId}`;
+}
+
+/** The last path segment, without control characters: a name to show, never a path. */
+export function displayName(raw: string | undefined): string | null {
+  if (!raw) return null;
+  const base = raw.split(/[/\\]/).pop() ?? '';
+  // eslint-disable-next-line no-control-regex
+  const clean = base.replace(/[\x00-\x1f\x7f]/g, '').trim();
+  return clean === '' || clean === '.' || clean === '..' ? null : clean.slice(0, 255);
+}
+
+export interface ArtifactView {
+  id: string;
+  kind: string;
+  name: string | null;
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  sessionId: string | null;
+  deviceId: string | null;
+  nodeId: string | null;
+  createdAt: string;
+  completedAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface ListFilter {
+  sessionId?: string;
+  deviceId?: string;
+  kind?: string;
+  limit?: number;
+  /** Id of the last artifact of the previous page. */
+  after?: string;
+}
+
+export class ArtifactStorageUnavailable extends Error {
+  constructor() {
+    super('artifact storage is not configured');
+    this.name = 'ArtifactStorageUnavailable';
+  }
+}
+
+/**
+ * Artifacts: rows in `artifacts`, bytes in the bucket (docs/adr/0012-artifact-storage.md). Every
+ * read takes the organisation; Node uploads take the organisation from the Node's row.
+ */
+export class ArtifactService {
+  constructor(
+    private readonly db: any,
+    private readonly store: ArtifactStore | null,
+    private readonly config: Pick<ArtifactStorageConfig, 'maxBytes' | 'sse'> | null,
+  ) {}
+
+  get storageConfigured(): boolean {
+    return this.store !== null;
+  }
+
+  // ── Node uploads (protocol messages artifact.upload_request / artifact.upload_complete) ───
+
+  async requestUpload(nodeId: string, req: UploadRequest): Promise<HubArtifactPayload> {
+    const refuse = (code: string, message: string): HubArtifactPayload => ({
+      request_id: req.request_id,
+      status: 'error',
+      error: { code, message },
+    });
+    if (!this.store || !this.config) {
+      return refuse('storage_unavailable', 'the Hub has no artifact storage configured');
+    }
+    if (req.size_bytes > this.config.maxBytes) {
+      return refuse('too_large', `artifacts are limited to ${this.config.maxBytes} bytes`);
+    }
+    if (!CONTENT_TYPE.test(req.content_type)) {
+      return refuse('invalid_request', 'content_type is not a media type');
+    }
+
+    const node = await this.db.node.findUnique({
+      where: { id: nodeId },
+      select: { organizationId: true },
+    });
+    if (!node) return refuse('unknown_device', 'unknown Node');
+    const organizationId: string = node.organizationId;
+    const device = await this.db.device.findFirst({
+      where: { nodeId, udid: req.device_udid, organizationId },
+      select: { id: true },
+    });
+    if (!device) {
+      return refuse('unknown_device', `device ${req.device_udid} is not attached to this Node`);
+    }
+    if (req.session_id !== undefined) {
+      // Any lease state: a recording finishes after its session's lease has ended. Read only.
+      const lease = await this.db.deviceLease.findFirst({
+        where: {
+          organizationId,
+          deviceId: device.id,
+          ownerType: 'session',
+          ownerId: req.session_id,
+        },
+        select: { id: true },
+      });
+      if (!lease) {
+        return refuse('unknown_session', `session ${req.session_id} did not run on this device`);
+      }
+    }
+
+    const existing = await this.db.artifact.findUnique({
+      where: { nodeId_nodeRequestId: { nodeId, nodeRequestId: req.request_id } },
+    });
+    const row = existing ?? (await this.create(nodeId, organizationId, device.id, req));
+    if (
+      row.sha256 !== req.sha256 ||
+      Number(row.sizeBytes) !== req.size_bytes ||
+      row.contentType !== req.content_type
+    ) {
+      return refuse('invalid_request', 'request_id was already used for different content');
+    }
+    return this.answer(req.request_id, row);
+  }
+
+  async completeUpload(nodeId: string, done: UploadComplete): Promise<HubArtifactPayload> {
+    const refuse = (code: string, message: string): HubArtifactPayload => ({
+      request_id: done.request_id,
+      status: 'error',
+      artifact_id: done.artifact_id,
+      error: { code, message },
+    });
+    if (!this.store || !this.config) {
+      return refuse('storage_unavailable', 'the Hub has no artifact storage configured');
+    }
+    const row = await this.db.artifact.findFirst({
+      where: { id: done.artifact_id, nodeId, nodeRequestId: done.request_id },
+    });
+    if (!row) return refuse('unknown_artifact', 'no such upload from this Node');
+    if (row.status !== 'PENDING') return this.answer(done.request_id, row);
+
+    const stored = await this.store.head(row.objectKey);
+    if (!stored) return refuse('not_uploaded', 'the object is not in storage yet');
+    const problem =
+      stored.size !== Number(row.sizeBytes)
+        ? 'size differs from the declared size'
+        : stored.serverSideEncryption !== this.config.sse
+          ? 'object is not encrypted at rest as required'
+          : stored.sha256Base64 !== hexToBase64(row.sha256)
+            ? 'stored checksum missing or different from the declared SHA-256'
+            : null;
+    if (problem) {
+      // Never serve an object that does not match its row; the Node may request a new upload.
+      await this.store.delete(row.objectKey).catch((err) => {
+        log.warn(`could not delete rejected artifact ${row.id}: ${err?.message ?? err}`);
+      });
+      await this.db.artifact.updateMany({
+        where: { id: row.id, status: 'PENDING' },
+        data: { status: 'FAILED', failureReason: problem, completedAt: new Date() },
+      });
+      log.warn(`artifact ${row.id} rejected: ${problem}`);
+      return refuse('verification_failed', problem);
+    }
+    await this.db.artifact.updateMany({
+      where: { id: row.id, status: 'PENDING' },
+      data: { status: 'AVAILABLE', completedAt: new Date() },
+    });
+    const now = await this.db.artifact.findUnique({ where: { id: row.id } });
+    log.info(
+      `artifact ${row.id} (${row.kind}, ${row.sizeBytes} bytes) stored for ${row.organizationId}`,
+    );
+    return this.answer(done.request_id, now);
+  }
+
+  // ── Reads, always within one organisation ───
+
+  async list(organizationId: string, filter: ListFilter = {}): Promise<ArtifactView[]> {
+    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
+    const where: Record<string, unknown> = { organizationId, status: 'AVAILABLE' };
+    if (filter.sessionId) where.sessionId = filter.sessionId;
+    if (filter.deviceId) where.deviceId = filter.deviceId;
+    if (filter.kind) where.kind = filter.kind;
+    let cursor: { createdAt: Date; id: string } | null = null;
+    if (filter.after) {
+      cursor = await this.db.artifact.findFirst({
+        where: { id: filter.after, organizationId },
+        select: { createdAt: true, id: true },
+      });
+      // An unknown or foreign cursor is an empty page, not an error that confirms it exists.
+      if (!cursor) return [];
+    }
+    const rows = await this.db.artifact.findMany({
+      where: cursor
+        ? {
+            ...where,
+            OR: [
+              { createdAt: { lt: cursor.createdAt } },
+              { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+            ],
+          }
+        : where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+    });
+    return rows.map(view);
+  }
+
+  async get(organizationId: string, id: string): Promise<ArtifactView | null> {
+    const row = await this.find(organizationId, id);
+    return row ? view(row) : null;
+  }
+
+  /** A short-lived signed GET for an artifact of this organisation; null when there is none. */
+  async downloadUrl(
+    organizationId: string,
+    id: string,
+  ): Promise<{ url: string; expiresAt: Date } | null> {
+    const row = await this.find(organizationId, id);
+    if (!row) return null;
+    if (!this.store) throw new ArtifactStorageUnavailable();
+    return this.store.presignDownload({
+      key: row.objectKey,
+      contentType: row.contentType,
+      fileName: row.name ?? `${row.kind}-${row.id}`,
+    });
+  }
+
+  private find(organizationId: string, id: string): Promise<any | null> {
+    return this.db.artifact.findFirst({ where: { id, organizationId, status: 'AVAILABLE' } });
+  }
+
+  private async create(
+    nodeId: string,
+    organizationId: string,
+    deviceId: string,
+    req: UploadRequest,
+  ): Promise<any> {
+    const id = randomUUID();
+    try {
+      return await this.db.artifact.create({
+        data: {
+          id,
+          organizationId,
+          kind: req.kind,
+          objectKey: objectKeyFor(organizationId, id),
+          contentType: req.content_type,
+          sizeBytes: BigInt(req.size_bytes),
+          sha256: req.sha256,
+          name: displayName(req.name),
+          sessionId: req.session_id ?? null,
+          deviceId,
+          nodeId,
+          nodeRequestId: req.request_id,
+          createdByType: 'node',
+          createdById: nodeId,
+        },
+      });
+    } catch (err: any) {
+      // The same request_id raced in twice: the first row wins.
+      if (err?.code !== 'P2002') throw err;
+      return this.db.artifact.findUnique({
+        where: { nodeId_nodeRequestId: { nodeId, nodeRequestId: req.request_id } },
+      });
+    }
+  }
+
+  private async answer(requestId: string, row: any): Promise<HubArtifactPayload> {
+    if (row.status === 'AVAILABLE') {
+      return { request_id: requestId, status: 'ok', artifact_id: row.id, state: 'available' };
+    }
+    if (row.status === 'FAILED') {
+      return {
+        request_id: requestId,
+        status: 'error',
+        artifact_id: row.id,
+        state: 'failed',
+        error: {
+          code: 'verification_failed',
+          message: `${row.failureReason ?? 'upload rejected'}; send a new request_id`,
+        },
+      };
+    }
+    const target = await this.store!.presignUpload({
+      key: row.objectKey,
+      contentType: row.contentType,
+      size: Number(row.sizeBytes),
+      sha256Hex: row.sha256,
+    });
+    return {
+      request_id: requestId,
+      status: 'ok',
+      artifact_id: row.id,
+      state: 'pending',
+      upload: {
+        url: target.url,
+        method: 'PUT',
+        headers: target.headers,
+        expires_at: target.expiresAt.toISOString(),
+      },
+    };
+  }
+}
+
+function view(row: any): ArtifactView {
+  return {
+    id: row.id,
+    kind: row.kind,
+    name: row.name,
+    contentType: row.contentType,
+    sizeBytes: Number(row.sizeBytes),
+    sha256: row.sha256,
+    sessionId: row.sessionId,
+    deviceId: row.deviceId,
+    nodeId: row.nodeId,
+    createdAt: row.createdAt.toISOString(),
+    completedAt: row.completedAt?.toISOString() ?? null,
+    expiresAt: row.expiresAt?.toISOString() ?? null,
+  };
+}

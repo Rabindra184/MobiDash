@@ -396,6 +396,36 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── REST API ───
   mountRouters(app, { nodeRegistry, sessionRouter, buildService });
 
+  // ── Artifacts: rows in Postgres, bytes in S3/MinIO (docs/adr/0012) ───
+  // Mounted whether or not storage is configured: reads answer from the database, downloads 503.
+  let artifactService: import('./artifacts/ArtifactService').ArtifactService | undefined;
+  try {
+    const { ArtifactService } = await import('./artifacts/ArtifactService');
+    const { makeV1ArtifactRouter } = await import('./routers/v1-artifact.router');
+    let store: import('./artifacts/ArtifactStore').ArtifactStore | null = null;
+    if (config.artifacts) {
+      const { ArtifactStore } = await import('./artifacts/ArtifactStore');
+      const storage = config.artifacts;
+      const opened = new ArtifactStore(storage);
+      store = opened;
+      closers.push(() => opened.close());
+      // Not awaited: an unreachable store must not stop the Hub from starting.
+      opened
+        .checkBucket()
+        .then((ok) => {
+          if (ok) log.info(`Artifact storage ready (bucket ${storage.bucket})`);
+          else log.warn(`Artifact bucket ${storage.bucket} does not exist; uploads will fail`);
+        })
+        .catch((err) => log.warn(`Artifact storage not reachable: ${err?.message ?? err}`));
+    } else {
+      log.info('Artifact storage not configured (XENON_S3_BUCKET unset); downloads answer 503');
+    }
+    artifactService = new ArtifactService(lazyDb, store, config.artifacts ?? null);
+    app.use('/xenon/api/v1/artifacts', makeV1ArtifactRouter(artifactService));
+  } catch (err: any) {
+    log.warn('Artifact routes not mounted: ' + err.message);
+  }
+
   // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
   // Runs beside the Socket.io /nodes namespace until the Rust Node replaces the TypeScript one.
   if (config.isMultiNode) {
@@ -414,7 +444,11 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
       const db = getDbClient();
       const leases = new LeaseService(db as any);
-      const gateway = new NodeGateway({ db, enrollmentToken: config.nodeToken });
+      const gateway = new NodeGateway({
+        db,
+        enrollmentToken: config.nodeToken,
+        artifacts: artifactService,
+      });
       gateway.attach(server);
       leases.startSweep();
       const sessions = new LeasedSessionService({

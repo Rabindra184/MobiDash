@@ -138,6 +138,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         '/xenon/api/control',
         '/xenon/api/reservation',
         '/xenon/api/webhooks',
+        '/xenon/api/v1/artifacts',
       ]) {
         expect([...mounts], expected).to.include(expected);
       }
@@ -195,6 +196,8 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/control/some-udid/tap' },
         { method: 'get', path: '/xenon/api/v1/devices' },
         { method: 'post', path: '/xenon/api/v1/sessions' },
+        { method: 'get', path: '/xenon/api/v1/artifacts' },
+        { method: 'get', path: '/xenon/api/v1/artifacts/some-id/download' },
         { method: 'get', path: '/xenon/api/no-such-route' },
       ]);
     });
@@ -212,6 +215,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       // Identity, legacy and mutating routes: the query key is not a credential there.
       await request(base).get(`/xenon/api/nodes?apiKey=${KEY}`).expect(401);
       await request(base).get(`/xenon/api/v1/me?apiKey=${KEY}`).expect(401);
+      await request(base).get(`/xenon/api/v1/artifacts/some-id/download?apiKey=${KEY}`).expect(401);
       await request(base)
         .post(`/xenon/api/v1/api-keys?apiKey=${KEY}`)
         .send({ name: 'x', scopes: 'all' })

@@ -1,4 +1,5 @@
 import type { LoginRateLimiter } from './auth/LoginRateLimiter';
+import { parseArtifactStorageConfig, type ArtifactStorageConfig } from './artifacts/config';
 
 export interface HubConfig {
   port: number;
@@ -30,6 +31,8 @@ export interface HubConfig {
   openCheckTtlMs?: number;
   /** How often each /dashboard socket's credential is resolved again (2 s by default). */
   socketRecheckMs?: number;
+  /** Object storage for artifacts (XENON_S3_*); absent when XENON_S3_BUCKET is not set. */
+  artifacts?: ArtifactStorageConfig;
 }
 
 export function parseConfig(env: Record<string, string | undefined> = process.env): HubConfig {
@@ -56,5 +59,6 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     publicUrl: env.XENON_PUBLIC_URL?.trim() || undefined,
     isMultiNode: nodeToken !== null,
     devMode: env.NODE_ENV !== 'production',
+    artifacts: parseArtifactStorageConfig(env),
   };
 }

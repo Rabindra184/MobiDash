@@ -1,15 +1,29 @@
 [
   {
     "why": "wrong protocol version",
-    "message": { "protocol_version": 2, "seq": 0, "type": "node.heartbeat", "payload": {} }
+    "message": {
+      "protocol_version": 2,
+      "seq": 0,
+      "type": "node.heartbeat",
+      "payload": {}
+    }
   },
   {
     "why": "missing seq",
-    "message": { "protocol_version": 1, "type": "node.heartbeat", "payload": {} }
+    "message": {
+      "protocol_version": 1,
+      "type": "node.heartbeat",
+      "payload": {}
+    }
   },
   {
     "why": "unknown type",
-    "message": { "protocol_version": 1, "seq": 0, "type": "node.shell", "payload": {} }
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.shell",
+      "payload": {}
+    }
   },
   {
     "why": "hello without a name",
@@ -17,7 +31,10 @@
       "protocol_version": 1,
       "seq": 0,
       "type": "node.hello",
-      "payload": { "agent_version": "0.1.0", "host_platform": "macos" }
+      "payload": {
+        "agent_version": "0.1.0",
+        "host_platform": "macos"
+      }
     }
   },
   {
@@ -27,7 +44,14 @@
       "seq": 1,
       "type": "node.inventory",
       "payload": {
-        "devices": [{ "udid": "x", "platform": "tizen", "os_version": "1", "ready": true }]
+        "devices": [
+          {
+            "udid": "x",
+            "platform": "tizen",
+            "os_version": "1",
+            "ready": true
+          }
+        ]
       }
     }
   },
@@ -69,7 +93,79 @@
       "protocol_version": 1,
       "seq": 4,
       "type": "command.ack",
-      "payload": { "command_id": "cmd-1" }
+      "payload": {
+        "command_id": "cmd-1"
+      }
+    }
+  },
+  {
+    "why": "artifact.upload_request without sha256",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "artifact.upload_request",
+      "payload": {
+        "request_id": "r1",
+        "device_udid": "u1",
+        "kind": "screenshot",
+        "content_type": "image/png",
+        "size_bytes": 10
+      }
+    }
+  },
+  {
+    "why": "artifact.upload_request with an unknown kind",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "artifact.upload_request",
+      "payload": {
+        "request_id": "r1",
+        "device_udid": "u1",
+        "kind": "core_dump",
+        "content_type": "application/octet-stream",
+        "size_bytes": 10,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      }
+    }
+  },
+  {
+    "why": "artifact.upload_request with a zero size",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "artifact.upload_request",
+      "payload": {
+        "request_id": "r1",
+        "device_udid": "u1",
+        "kind": "video",
+        "content_type": "video/mp4",
+        "size_bytes": 0,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      }
+    }
+  },
+  {
+    "why": "artifact.upload_complete without artifact_id",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "artifact.upload_complete",
+      "payload": {
+        "request_id": "r1"
+      }
+    }
+  },
+  {
+    "why": "hub.artifact with an unknown status",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "hub.artifact",
+      "payload": {
+        "request_id": "r1",
+        "status": "maybe"
+      }
     }
   }
 ]

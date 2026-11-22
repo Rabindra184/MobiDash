@@ -57,6 +57,10 @@ export class FakeNode {
   private seq = 0;
   private readonly results = new Map<string, nodeProtocol.CommandResultPayload>();
   private closed: Promise<void> = Promise.resolve();
+  private readonly artifactAnswers = new Map<
+    string,
+    (answer: nodeProtocol.HubArtifactPayload) => void
+  >();
 
   constructor(private readonly url: string) {}
 
@@ -87,6 +91,10 @@ export class FakeNode {
           resolve(message.payload);
         } else if (message.type === 'hub.error') {
           reject(new HubRefused(message.payload));
+        } else if (message.type === 'hub.artifact') {
+          const waiting = this.artifactAnswers.get(message.payload.request_id);
+          this.artifactAnswers.delete(message.payload.request_id);
+          waiting?.(message.payload);
         } else {
           this.onCommand(message.payload);
         }
@@ -115,6 +123,47 @@ export class FakeNode {
 
   heartbeat(): void {
     this.send('node.heartbeat', {});
+  }
+
+  /** Send artifact.upload_request and wait for the Hub's hub.artifact answer. */
+  requestUpload(
+    request: nodeProtocol.ArtifactUploadRequestPayload,
+  ): Promise<nodeProtocol.HubArtifactPayload> {
+    return this.artifactExchange('artifact.upload_request', request);
+  }
+
+  /** Send artifact.upload_complete and wait for the Hub's answer. */
+  completeUpload(
+    done: nodeProtocol.ArtifactUploadCompletePayload,
+  ): Promise<nodeProtocol.HubArtifactPayload> {
+    return this.artifactExchange('artifact.upload_complete', done);
+  }
+
+  /** PUT a file to the upload target the Hub issued, as a real Node would. */
+  static async putUpload(
+    target: NonNullable<nodeProtocol.HubArtifactPayload['upload']>,
+    body: Buffer,
+    headers: Record<string, string> = target.headers,
+  ): Promise<{ status: number; body: string }> {
+    const res = await fetch(target.url, { method: target.method, headers, body });
+    return { status: res.status, body: await res.text() };
+  }
+
+  private artifactExchange(
+    type: string,
+    payload: { request_id: string },
+  ): Promise<nodeProtocol.HubArtifactPayload> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.artifactAnswers.delete(payload.request_id);
+        reject(new Error(`no hub.artifact for ${payload.request_id}`));
+      }, 10_000);
+      this.artifactAnswers.set(payload.request_id, (answer) => {
+        clearTimeout(timer);
+        resolve(answer);
+      });
+      this.send(type, payload);
+    });
   }
 
   /** Close cleanly and wait until the socket is gone. */
