@@ -21,12 +21,12 @@ capability matrix, never faked.
 | DEV-002 | Automatic Android discovery                | P0  | ✅     | `adb track-devices`                                         |
 | DEV-003 | Registration and unique identity           | P0  | ✅     | `Device.id`; UDID per Node                                  |
 | DEV-004 | Model, manufacturer, OS, build             | P0  | 🟡     | model + OS; manufacturer (Android) in name; build number ⬜ |
-| DEV-005 | Connection status and health               | P0  | 🟡     | presence + readiness; health checks ⬜                      |
+| DEV-005 | Connection status and health               | P0  | 🟡     | `connection_state` (XEN-101); health checks ⬜              |
 | DEV-006 | Battery, storage, memory, temperature      | P1  | ⬜     |                                                             |
 | DEV-007 | Capability detection                       | P0  | ⬜     | capability matrix per device                                |
 | DEV-008 | Tags, labels, custom metadata              | P0  | 🟡     | tags; metadata ⬜                                           |
 | DEV-009 | Groups and pools                           | P0  | ⬜     |                                                             |
-| DEV-010 | History and state transitions              | P1  | ⬜     | `device_events`                                             |
+| DEV-010 | History and state transitions              | P1  | ✅     | `device_events`; `GET /v1/devices/:id/history` (XEN-101)    |
 | DEV-011 | Maintenance mode                           | P0  | ✅     |                                                             |
 | DEV-012 | Quarantine and recovery                    | P0  | ✅     | auto after 3 failed grants                                  |
 | DEV-013 | Duplicate / conflicting identity detection | P0  | ⬜     | same UDID on two Nodes                                      |

@@ -43,7 +43,7 @@ import type { TestDb } from '../support/testDb';
     // Let the Hub finish recording the disconnect before the schema goes away.
     const settled = async () =>
       (await testDb.db.node.count({ where: { status: 'ONLINE' } })) === 0 &&
-      (await testDb.db.device.count({ where: { lifecycleState: { not: 'DISCONNECTED' } } })) === 0;
+      (await testDb.db.device.count({ where: { connectionState: { not: 'DISCONNECTED' } } })) === 0;
     for (let i = 0; i < 50 && !(await settled()); i++) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }

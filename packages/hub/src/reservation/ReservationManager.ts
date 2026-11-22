@@ -136,6 +136,10 @@ export class ReservationManager {
     if (!device) throw new Error(`Device not found: ${udid}`);
     const [winner] = await this.leases.listActive(orgId, 'RESERVATION', udid);
     if (winner) throw alreadyReserved(udid, winner);
+    if (device.connectionState && device.connectionState !== 'CONNECTED') {
+      const word = device.connectionState === 'NOT_READY' ? 'not ready' : 'disconnected';
+      throw new Error(`Device ${udid} is ${word}. Cannot reserve.`);
+    }
     throw new Error(
       `Device ${udid} is busy (${String(device.lifecycleState).toLowerCase()}). Cannot reserve.`,
     );

@@ -53,12 +53,13 @@ import {
 } from '../api';
 import { signOut, useMe } from '../LoginGate';
 import type { DashboardBuild, DashboardDevice, Webhook } from '../types';
-import { deviceState } from './RemoteControl';
+import { connectionState, deviceState } from './RemoteControl';
 import { FilterPill, PageTitle, stickyTh } from './Sessions';
 import type { FilterPillOption } from './Sessions';
 import { Page, sectionStyle } from './Account';
 import { BuildRow } from './Overview';
 import { ReserveDialog, runBulk } from './Reservations';
+import { DeviceHistoryDialog } from './DeviceHistory';
 import type { BulkResult } from './Reservations';
 
 // =============== DEVICES SCREEN ===============
@@ -70,7 +71,7 @@ export const DevicesScreen = () => {
   const [tagFilter, setTagFilter] = useState<string>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [view, setView] = useState<'grid' | 'list'>('grid');
-  const [dialog, setDialog] = useState<'reserve' | 'tag' | null>(null);
+  const [dialog, setDialog] = useState<'reserve' | 'tag' | 'history' | null>(null);
   const [bulk, setBulk] = useState<{ action: string; results: BulkResult[] } | null>(null);
   const [running, setRunning] = useState<string | null>(null);
 
@@ -268,6 +269,19 @@ export const DevicesScreen = () => {
           <span className="tabnum" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
             {selected.size} selected
           </span>
+          <Btn
+            variant="outline"
+            size="sm"
+            disabled={selected.size !== 1}
+            title={
+              selected.size === 1
+                ? 'Every change of this device’s state and connection'
+                : 'Select one device to see its history'
+            }
+            onClick={() => setDialog('history')}
+          >
+            History
+          </Btn>
           {can('reservations:own') && (
             <Btn
               variant="outline"
@@ -324,6 +338,16 @@ export const DevicesScreen = () => {
       )}
 
       {bulk && <BulkResults {...bulk} onDismiss={() => setBulk(null)} />}
+      {dialog === 'history' &&
+        (() => {
+          const one = devices.find((d) => selected.has(d.id));
+          return one ? (
+            <DeviceHistoryDialog
+              device={{ id: one.id, name: one.name, udid: one.udid }}
+              onClose={() => setDialog(null)}
+            />
+          ) : null;
+        })()}
       {dialog === 'reserve' && (
         <ReserveDialog
           devices={targets}
@@ -548,7 +572,7 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
       role="button"
       tabIndex={0}
       aria-pressed={selected}
-      aria-label={`${selected ? 'Deselect' : 'Select'} device ${d.name} · ${d.status}`}
+      aria-label={`${selected ? 'Deselect' : 'Select'} device ${d.name} · ${d.state ? deviceState(d.state).label : d.status}${d.connection ? ` · ${connectionState(d.connection).label}` : ''}`}
       onClick={onToggle}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -583,6 +607,15 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
           <StatusBadge status={d.status} size="sm" />
         )}
       </div>
+      {d.connection && (
+        // What the device is doing (above) and whether its Node can reach it are separate:
+        // a leased phone that is unplugged is still leased (XEN-101).
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Status tone={connectionState(d.connection).tone} size="sm">
+            {connectionState(d.connection).label}
+          </Status>
+        </div>
+      )}
       <div style={{ ...caption, display: 'flex', alignItems: 'center', gap: 6 }}>
         <Platform os={d.platform} size={12} />
         <span>
