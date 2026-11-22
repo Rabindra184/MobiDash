@@ -7,3 +7,7 @@ results/**/*.wav
 results/**/*.pcm
 optout-app/build/
 results/**/*.dumpsys
+ios-call-app/build/
+ios-call-app/CallAudioProbe.xcodeproj/
+ios-call-app/Info.plist
+ios-call-app/Sources/stimulus.wav
