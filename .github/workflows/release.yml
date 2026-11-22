@@ -60,9 +60,9 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          pnpm --filter @xenon/core exec npm version "$VERSION" --no-git-tag-version
-          pnpm --filter @xenon/hub  exec npm version "$VERSION" --no-git-tag-version
-          pnpm --filter @xenon/node exec npm version "$VERSION" --no-git-tag-version
+          pnpm --filter @xenon/core exec npm version "$VERSION" --no-git-tag-version --allow-same-version
+          pnpm --filter @xenon/hub  exec npm version "$VERSION" --no-git-tag-version --allow-same-version
+          pnpm --filter @xenon/node exec npm version "$VERSION" --no-git-tag-version --allow-same-version
 
       - name: Build all packages
         run: pnpm turbo run build
@@ -108,13 +108,34 @@ jobs:
           prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
 
   # Node archives for scripts/install-node.sh (docs/node-install.md). The asset names are the
-  # installer's contract: xenon-node-<platform>.tar.gz plus SHA256SUMS.
+  # installer's contract: xenon-node-<platform>.tar.gz plus SHA256SUMS. They go straight onto the
+  # release (no workflow artifacts, which count against the account's Actions storage quota), so
+  # they ship whether or not the npm side succeeds.
+  node-release:
+    name: Create the GitHub release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the release unless it exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG exists"
+            exit 0
+          fi
+          flags=()
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Release $TAG" --generate-notes "${flags[@]}"
+
   node-archives:
     name: Node archive (${{ matrix.platform }})
+    needs: node-release
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - platform: linux-x86_64
@@ -152,37 +173,28 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
         run: scripts/package-node.sh "${{ matrix.platform }}" dist
 
-      - name: Upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: xenon-node-${{ matrix.platform }}
-          path: dist/xenon-node-${{ matrix.platform }}.tar.gz
-          if-no-files-found: error
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PLATFORM: ${{ matrix.platform }}
+        run: gh release upload "$TAG" "dist/xenon-node-$PLATFORM.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber
 
-  # Waits for the release job, so the two never race to create the release, but does not need it
-  # to succeed: the Node archives ship even when the npm side fails (the action creates the release
-  # if that job did not).
-  node-release-assets:
-    name: Attach Node archives to the release
-    needs: [release, node-archives]
-    if: ${{ !cancelled() && needs.node-archives.result == 'success' }}
+  # Only once every archive is attached, so the installer never sees a partial SHA256SUMS.
+  node-checksums:
+    name: Attach SHA256SUMS
+    needs: node-archives
     runs-on: ubuntu-latest
     steps:
-      - name: Download archives
-        uses: actions/download-artifact@v4
-        with:
-          pattern: xenon-node-*
-          path: dist
-          merge-multiple: true
-
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum xenon-node-*.tar.gz > SHA256SUMS && cat SHA256SUMS
-
-      - name: Attach
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          files: |
-            dist/xenon-node-*.tar.gz
-            dist/SHA256SUMS
+      - name: Checksum the attached archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'xenon-node-*.tar.gz' --dir dist
+          cd dist
+          sha256sum xenon-node-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 3
+          gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
