@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Template: build.sh fills @PKG@ and @ALLOW@ (allowAudioPlaybackCapture) per variant. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="@PKG@">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <application android:label="Xenon opt-out probe" android:allowAudioPlaybackCapture="@ALLOW@">
+        <activity android:name="dev.xenon.spike.optout.CallActivity" android:exported="true"
+            android:screenOrientation="unspecified" />
+    </application>
+</manifest>

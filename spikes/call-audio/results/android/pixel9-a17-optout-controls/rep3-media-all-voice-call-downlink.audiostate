@@ -1,0 +1,4 @@
+- Actual mode = MODE_NORMAL
+AudioPlaybackConfiguration piid:6151 deviceIds:[3] type:android.media.AudioTrack u/pid:10370/3204 state:started attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC flags=0x1E00(FLAG_DEEP_BUFFER+FLAG_NO_MEDIA_PROJECTION+FLAG_MUTE_HAPTIC+FLAG_NO_SYSTEM_CAPTURE)  tags= bundle=null sessionId:8065 mutedState:streamVolume  FormatInfo{isSpatialized=false, channelMask=0x1, sampleRate=48000}
+Active communication device: AudioDeviceAttributes: role:output type:earpiece addr:
+voice_call_volume Current: 1 (earpiece): 15, 2 (speaker): 15, 40000000 (default): 5

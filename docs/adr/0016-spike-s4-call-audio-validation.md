@@ -1,7 +1,8 @@
 # ADR-0016: Spike S4 result — validating speech in app-to-app calls
 
-Status: proposed, 2026-11-22. Android capture during a call is proven on one phone; iOS capture
-during a call, app capture opt-outs and wired injection are not (see "Not measured").
+Status: proposed, 2026-11-22. Android capture during a call is proven on one phone, and app
+capture opt-outs did not block it there; iOS capture during a call and wired injection are not
+proven (see "Not measured").
 Code: `spikes/call-audio/` (throwaway, constitution §18).
 
 ## Question
@@ -63,6 +64,44 @@ call. `playback` captured it bit-exact, and so did `voice-performance` and `mic`
 player and the capturer are both the shell uid, so this says nothing about other apps'
 opt-outs.
 
+### Capture opt-outs (Pixel 9 Pro XL, Android 17)
+
+`optout-app/` is a test APK under its own uid (never shell) that behaves like a VoIP app in a
+call: `MODE_IN_COMMUNICATION`, the mic held with `VOICE_COMMUNICATION`, the stimulus played
+through an `AudioTrack` with `USAGE_VOICE_COMMUNICATION`. It is launched with `am start`, one
+fresh launch per run. Variants: track policy `ALLOW_CAPTURE_BY_ALL`, `_BY_SYSTEM` and `_BY_NONE`,
+and a second package with `android:allowAudioPlaybackCapture="false"` and no track policy.
+3 repeats × 6 scrcpy sources × 4 variants = 72 runs, with the controls interleaved:
+
+| `--audio-source`      | `BY_ALL` | `BY_SYSTEM` | `BY_NONE` | manifest `false` |
+| --------------------- | -------- | ----------- | --------- | ---------------- |
+| `voice-call-downlink` | 3/3      | 2/2         | 3/3       | 1/1              |
+| `voice-call`          | 2/2      | 3/3         | 3/3       | 2/2              |
+| `playback`            | 3/3      | 3/3         | 3/3       | 3/3              |
+| `output`              | 0/3      | 0/3         | 0/3       | 0/3              |
+| `mic`                 | 3/3      | 2/2         | 2/2       | 3/3              |
+| `voice-performance`   | 3/3      | 2/2         | 3/3       | 3/3              |
+
+Cells are heard/recorded. 8 of the 72 captures hung before writing any sample, spread across
+variants, and are left out. `output` is digital silence in a call regardless of policy, as it
+was with Chrome. `playback` was bit-exact (chirp correlation 1.0, −2 dBFS) under every opt-out.
+
+- `dumpsys audio` showed `MODE_IN_COMMUNICATION` and the app's mic record active in every run.
+- The player's flags carried the policy: `FLAG_NO_MEDIA_PROJECTION` for `BY_SYSTEM`, and also
+  `FLAG_NO_SYSTEM_CAPTURE` for `BY_NONE`. The manifest flag does not show in `dumpsys audio`, so
+  its enforcement could not be observed directly.
+- **Controls.** Outside a call (`USAGE_MEDIA`, `MODE_NORMAL`), `BY_NONE` did not block
+  `playback` or `output` either (3/3 each). The app-wide
+  `AudioManager.setAllowedCapturePolicy(BY_NONE)` did not block capture in a call (`playback`
+  3/3, `voice-call-downlink` 3/3, `mic` and `voice-performance` 2/2).
+
+**No opt-out blocked any source.** The likely reason is that scrcpy does not capture through
+MediaProjection, which is the path these opt-outs exist to stop. It registers its own
+`AudioPolicy` mix as the privileged shell user, and the `voice-call*` and mic sources are HAL
+capture sources outside playback capture policy. This is inferred from the server binary and
+the results, not checked against AOSP source. It is a shell privilege measured on one build
+only, so a later release or another OEM may close it.
+
 ### iOS: CoreMediaIO audio (iPhone 17 Pro Max, iOS 27.2.1)
 
 - The muxed capture device used for video (ADR-0006) carries audio: 48 kHz, stereo, 16-bit
@@ -105,7 +144,11 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
 4. **The app-side debug source is the only injection path that worked reliably.** Acoustic
    injection depends on placement and on the caller's voice processing; wired loopback is
    untested.
-5. **A chirp plus DTMF is the robust "was it heard" check.** It survived every working path. VAD
+5. **App capture opt-outs did not block scrcpy** on this Pixel: neither `setAllowedCapturePolicy`
+   (track or app-wide, `BY_SYSTEM` or `BY_NONE`) nor `allowAudioPlaybackCapture="false"`, in a
+   call or out of one. This rests on shell privilege and one build, so it cannot be assumed
+   elsewhere.
+6. **A chirp plus DTMF is the robust "was it heard" check.** It survived every working path. VAD
    gives onsets; whisper adds keyword-level meaning when the path carries speech.
 
 ## Decision (proposed, for XEN-167 and the multi-device runtime)
@@ -114,6 +157,11 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
    at connect time and not assumed by OS version (Android ≥ 11 with scrcpy ≥ 3.2; iOS:
    `media-only` until in-call capture is proven), and `audio.inject` as `app-hook`, `wired`,
    `acoustic` or none. Unsupported checks fail with `unsupported`, never faked (constitution).
+   An opt-out is set per app and per track, so it is not a device capability. When a `listen`
+   window is silent while `dumpsys audio` shows the target app playing with
+   `FLAG_NO_SYSTEM_CAPTURE` or `FLAG_NO_MEDIA_PROJECTION`, that step reports
+   `blocked-by-app`, not "not heard". The flags go into the step's evidence either way. The
+   fallbacks are the app-side hook and wired loopback. On the Pixel this case never occurred.
 2. **Upgrade the Node's scrcpy server** to 3.x or later and choose the source per audio mode:
    `voice-call-downlink` while the device is in `MODE_IN_COMMUNICATION` or `MODE_IN_CALL`,
    `playback` otherwise. Re-probe on mode change.
@@ -143,9 +191,10 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
 - iOS capture during a call (Safari WebRTC, CallKit, FaceTime). This needs an HTTPS test page
   trusted by the phone, or a native test app, and a way to keep its playback running while
   captured.
-- Whether a real app's capture opt-out (`allowAudioPlaybackCapture=false`,
-  `ALLOW_CAPTURE_BY_NONE`) blocks `playback` or `voice-call*`. This needs a test APK under its own
-  uid. No WhatsApp-style app was installed, so Chrome stood in for a VoIP app.
+- Capture opt-outs in real VoIP apps (WhatsApp, Signal, banking, Teams). The test APK set every
+  opt-out and none blocked capture, but no real app was installed. Also not measured: apps on a
+  Telecom self-managed `ConnectionService`, opt-outs on other OEMs and Android versions, and a
+  capturer that is not shell (app MediaProjection).
 - Wired loopback (no TRRS or Lightning adapter) and its hardware list.
 - True mouth-to-ear latency (needs a shared reference mic).
 - Other Android OEMs and versions. Capture results come from one Pixel; the Galaxy is too old to
