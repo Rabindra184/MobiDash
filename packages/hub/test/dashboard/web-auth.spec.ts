@@ -1,12 +1,14 @@
 import { expect } from 'chai';
 import {
   authHeaders,
-  authQuery,
   classifyFailure,
   errorMessage,
+  mediaQuery,
   modeFromMe,
+  needsStreamToken,
   parseLinkRoute,
-  withAuthQuery,
+  parseWatchRoute,
+  withMediaQuery,
   type AuthState,
 } from '../../web/src/auth';
 
@@ -45,17 +47,29 @@ describe('dashboard sign-in helpers (web/src/auth)', () => {
     });
   });
 
-  describe('authQuery / withAuthQuery (stream and media URLs)', () => {
-    it('never puts a secret in the URL of a cookie session', () => {
-      expect(authQuery(cookie, { session: 's1' })).to.equal('session=s1');
-      expect(withAuthQuery('/x/screen', cookie)).to.equal('/x/screen');
+  describe('mediaQuery / withMediaQuery (stream and media URLs)', () => {
+    it('never puts a key in a URL, in any sign-in mode', () => {
+      expect(mediaQuery({ session: 's1' })).to.equal('session=s1');
+      expect(withMediaQuery('/x/screen')).to.equal('/x/screen');
+      expect(withMediaQuery('/x/screen', { session: null, token: 'xst1.a.b' })).to.equal(
+        '/x/screen?token=xst1.a.b',
+      );
     });
 
-    it('adds ?apiKey= only under key sign-in', () => {
-      expect(withAuthQuery('/x/screen', key, { session: null })).to.equal(
-        '/x/screen?apiKey=xk_abcdefgh_secret',
-      );
-      expect(authQuery(key, { session: 's1' })).to.equal('apiKey=xk_abcdefgh_secret&session=s1');
+    it('needs a stream token only under key sign-in', () => {
+      expect(needsStreamToken(key)).to.equal(true);
+      expect(needsStreamToken(cookie)).to.equal(false);
+      expect(needsStreamToken(open)).to.equal(false);
+    });
+  });
+
+  describe('parseWatchRoute', () => {
+    it('reads a share link and nothing else', () => {
+      expect(parseWatchRoute('#/watch/xst1.abc_-.d-e_f')).to.equal('xst1.abc_-.d-e_f');
+      expect(parseWatchRoute('#/watch/xst1.abc.def/')).to.equal('xst1.abc.def');
+      for (const bad of ['#/watch/', '#/watch/xk_abc', '#/watch/xst1.a', '#/invite/abc', '']) {
+        expect(parseWatchRoute(bad), bad).to.equal(null);
+      }
     });
   });
 

@@ -1,9 +1,11 @@
 import type * as http from 'http';
+import type { StreamTarget } from './StreamTokens';
 
 export type KeyCredential = {
   kind: 'key';
   key: string;
-  source: 'header' | 'bearer' | 'basic' | 'query' | 'handshake';
+  /** `message`: sent on an open stream viewer socket (`{type: 'auth'}`, ADR-0015). */
+  source: 'header' | 'bearer' | 'basic' | 'handshake' | 'message';
 };
 
 /**
@@ -14,7 +16,14 @@ export type KeyCredential = {
 export type InvalidCredential = { kind: 'invalid'; source: 'header' | 'authorization' };
 
 /** One credential per request: an explicit key, else the ambient session cookie. */
-export type Credential = { kind: 'cookie'; token: string } | KeyCredential | InvalidCredential;
+export type Credential =
+  | { kind: 'cookie'; token: string }
+  | KeyCredential
+  | InvalidCredential
+  | StreamTokenCredential;
+
+/** A signed stream token (ADR-0015) and the media path it was presented on. */
+export type StreamTokenCredential = { kind: 'stream_token'; token: string; target: StreamTarget };
 
 export const SESSION_COOKIE = 'xenon_session';
 
@@ -40,20 +49,22 @@ function cookieValue(header: string | undefined, name: string): string | undefin
 }
 
 /**
- * The only paths where `?apiKey=` is a credential: what a browser loads by itself and so cannot
- * give a header (the stream viewer WebSocket, the control MJPEG stream an `<img>` shows, a session
- * recording a `<video>` plays). Anchored at both ends and matched on the full raw path (before
- * any dot-segment or percent decoding), method GET only; anywhere else a query key is ignored. Keep it in step with the dashboard's
- * `mediaUrl`/`screenUrl` (web/src/api.ts) and docs/spec/api-contracts.md.
+ * The only paths where a signed stream token (`?token=`, ADR-0015) is a credential: what a
+ * browser loads by itself and so cannot give a header (the stream viewer WebSocket, the control
+ * MJPEG stream an `<img>` shows, a session recording a `<video>` plays), each with the target a
+ * token must name to count there. Anchored at both ends and matched on the full raw path (before
+ * any dot-segment or percent decoding), method GET only; anywhere else `?token=` is ignored. No
+ * API key is ever read from a URL. Keep it in step with the dashboard's `streamTokenUrl`
+ * (web/src/api.ts) and docs/spec/api-contracts.md.
  */
-export const QUERY_KEY_PATHS: readonly RegExp[] = [
-  /^\/xenon\/api\/v1\/devices\/[^/]+\/screen$/,
-  /^\/xenon\/api\/control\/[^/]+\/stream$/,
-  /^\/xenon\/api\/dashboard\/session\/[^/]+\/video$/,
+export const STREAM_TOKEN_PATHS: readonly { re: RegExp; target: StreamTarget['target'] }[] = [
+  { re: /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/, target: 'screen' },
+  { re: /^\/xenon\/api\/control\/([^/]+)\/stream$/, target: 'control' },
+  { re: /^\/xenon\/api\/dashboard\/session\/([^/]+)\/video$/, target: 'video' },
 ];
 
 // GET only: a HEAD goes through the same handlers, and the media paths need nothing else.
-const QUERY_KEY_METHODS = new Set(['GET']);
+const STREAM_TOKEN_METHODS = new Set(['GET']);
 
 /**
  * The request's full URL: Express strips a mount prefix from `req.url` (and keeps the original in
@@ -64,33 +75,42 @@ function fullUrl(req: http.IncomingMessage): string | undefined {
 }
 
 /**
- * The `?apiKey=` value when this request is on an allow-listed media path, else null. The path is
- * matched as the router sees it, raw and undecoded: a normalised path (`URL` collapses `..`,
- * `%2e%2e` and backslashes) could name a media path while Express routes the request elsewhere.
+ * The `?token=` value and the target its path names, when this request is on a media path of
+ * `STREAM_TOKEN_PATHS`; else null. The path is matched as the router sees it, raw and undecoded:
+ * a normalised path (`URL` collapses `..`, `%2e%2e` and backslashes) could name a media path
+ * while Express routes the request elsewhere.
  */
-function queryKey(req: http.IncomingMessage): string | null {
+function queryToken(req: http.IncomingMessage): StreamTokenCredential | null {
   const method = (req.method ?? 'GET').toUpperCase();
   const url = fullUrl(req);
-  if (!url || !QUERY_KEY_METHODS.has(method)) return null;
+  if (!url || !STREAM_TOKEN_METHODS.has(method)) return null;
   // Paths only from the request itself, never a URL with its own host ('//evil/...').
   if (!url.startsWith('/') || url.startsWith('//')) return null;
   const q = url.indexOf('?');
   if (q < 0) return null;
   const rawPath = url.slice(0, q);
-  if (!QUERY_KEY_PATHS.some((re) => re.test(rawPath))) return null;
-  try {
-    return new URLSearchParams(url.slice(q + 1).split('#')[0]).get('apiKey') || null;
-  } catch {
-    // A query that cannot be parsed carries no credential.
-    return null;
+  for (const { re, target } of STREAM_TOKEN_PATHS) {
+    const m = re.exec(rawPath);
+    if (!m) continue;
+    let id: string;
+    let token: string | null;
+    try {
+      id = decodeURIComponent(m[1]);
+      token = new URLSearchParams(url.slice(q + 1).split('#')[0]).get('token');
+    } catch {
+      // A path or query that cannot be decoded carries no credential.
+      return null;
+    }
+    return token ? { kind: 'stream_token', token, target: { target, id } } : null;
   }
+  return null;
 }
 
 /**
  * Finds the credential on a request. An explicit credential wins over the ambient session cookie:
- * `X-Xenon-API-Key`, then Bearer, then the Basic password (the username is ignored), then
- * `?apiKey=` on the media paths of `QUERY_KEY_PATHS` only; only a request carrying none of them (not
- * even a malformed one, which is an `InvalidCredential`) is
+ * `X-Xenon-API-Key`, then Bearer, then the Basic password (the username is ignored), then a
+ * stream token `?token=` on the media paths of `STREAM_TOKEN_PATHS` only; only a request carrying
+ * none of them (not even a malformed one, which is an `InvalidCredential`) is
  * authenticated by the `xenon_session` cookie. The cookie is then not consulted at all, so a key
  * that fails is 401, never the cookie's user.
  */
@@ -101,7 +121,9 @@ export function extractCredential(req: http.IncomingMessage): Credential | null 
   return cookie ? { kind: 'cookie', token: cookie } : null;
 }
 
-function extractKey(req: http.IncomingMessage): KeyCredential | InvalidCredential | null {
+function extractKey(
+  req: http.IncomingMessage,
+): KeyCredential | InvalidCredential | StreamTokenCredential | null {
   const headers = req.headers ?? {};
 
   const rawApiKey = headers['x-xenon-api-key'];
@@ -128,7 +150,5 @@ function extractKey(req: http.IncomingMessage): KeyCredential | InvalidCredentia
     return { kind: 'invalid', source: 'authorization' };
   }
 
-  const q = queryKey(req);
-  if (q) return { kind: 'key', key: q, source: 'query' };
-  return null;
+  return queryToken(req);
 }

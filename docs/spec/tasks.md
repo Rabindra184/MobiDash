@@ -25,7 +25,7 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 | #   | Id             | Task                                                                       | Why now                                                                                            |
 | --- | -------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | 1   | XEN-110 🟡     | Device cleanup and secure reset (built, ADR-0013)                          | left: real-device run; iOS data of kept apps; settings (CFG-020)                                   |
-| 2   | XEN-065        | Signed short-lived stream tokens                                           | closes the rest of security gap 2 (keys in viewer URLs)                                            |
+| —   | XEN-065 ✅     | Signed short-lived stream tokens (done 2026-11-22, ADR-0015)               | —                                                                                                  |
 | 3   | XEN-066        | mTLS for Nodes; single-use, per-organisation enrollment                    | Nodes still join the default organisation and move by database update                              |
 | —   | XEN-064 ✅     | Audit log and export (done 2026-11-22, ADR-0014)                           | left: per-organisation retention (XEN-067), sweep-ended leases and reservations                    |
 | —   | XEN-052 ✅     | Artifact storage (done 2026-11-22, ADR-0012)                               | left: producers (XEN-053, XEN-113, XEN-123), retention (XEN-067)                                   |
@@ -55,7 +55,7 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 | XEN-060 ✅ | Organisations, users, memberships                                               | IAM-001/002, SEC-005          | —          | isolation tests on every surface (done; Nodes move between organisations by database update until XEN-066) |
 | XEN-062 ✅ | Scoped API keys, service accounts, expiry, revocation                           | IAM-010/011                   | XEN-060    | scopes enforced; `xenon:reservedBy` bound to the caller (done)                                             |
 | XEN-063 ✅ | RBAC on leases, streams, control, automation                                    | IAM-003, STR-014              | XEN-060    | viewer cannot control; engineer limited to own sessions (done; policies are XEN-150)                       |
-| XEN-065    | Signed short-lived stream tokens                                                | STR-014, STR-015              | XEN-062    | no API key in viewer URLs; shareable time-limited view links                                               |
+| XEN-065 ✅ | Signed short-lived stream tokens                                                | STR-014, STR-015              | XEN-062    | no API key in viewer URLs; shareable time-limited view links (ADR-0015)                                    |
 | XEN-070    | Retire the legacy path                                                          | —                             | XEN-063    | dashboard and APIs use v1 only                                                                             |
 | XEN-071 ✅ | CI with Postgres and Rust tests                                                 | OPS                           | —          | red PR on any failure (all jobs pass locally; first GitHub run pending)                                    |
 

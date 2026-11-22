@@ -574,7 +574,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const own = { Cookie: cookie, Origin: `http://127.0.0.1:${port}` };
       expect(await open(screen, own)).to.equal(101);
       expect(await open(screen, { ...own, 'X-Xenon-API-Key': BAD_KEY })).to.equal(401);
-      expect(await open(`${screen}?apiKey=${BAD_KEY}`, own)).to.equal(401);
+      // A stream token is an explicit credential too: a bad one is 401, never the cookie.
+      expect(await open(`${screen}?token=xst1.bogus.bogus`, own)).to.equal(401);
+      // `?apiKey=` is no credential at all any more: the cookie authenticates.
+      expect(await open(`${screen}?apiKey=${BAD_KEY}`, own)).to.equal(101);
       // A valid key wins, so the foreign Origin is not checked (key-authenticated).
       expect(
         await open(screen, {

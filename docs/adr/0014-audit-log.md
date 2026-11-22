@@ -28,6 +28,7 @@ One record per action, `success` or `failure`:
 | `device.maintenance_enter`, `device.maintenance_exit`, `device.quarantine`, `device.unquarantine` | `DeviceAdminService` (automatic quarantine after failed grants too, as the `system` actor) |
 | `reservation.create`, `reservation.extend`, `reservation.release`                                 | `ReservationManager`                                                                       |
 | `control.take`, `control.release`                                                                 | `StreamRelay`                                                                              |
+| `stream.share` (a share link minted, ADR-0015; never the token)                                   | `routers/stream-token.router.ts`                                                           |
 | `legacy.access`                                                                                   | `auth/legacyGuard.ts`                                                                      |
 | `permission.denied`                                                                               | `requirePermission` (the one place a 403 is decided)                                       |
 | `audit.export`                                                                                    | `AuditService.export`                                                                      |

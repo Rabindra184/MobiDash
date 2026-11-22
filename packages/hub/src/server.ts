@@ -40,6 +40,8 @@ import {
   trustProxySetting,
 } from './routers/auth.router';
 import { makeIdentityRouter } from './routers/identity.router';
+import { makeStreamTokenRouter } from './routers/stream-token.router';
+import { StreamTokens } from './auth/StreamTokens';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { AuditService } from './audit/AuditService';
 import { bindAuditPrincipal, openAuditContext } from './audit/context';
@@ -138,11 +140,19 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
     },
   });
+  // Signed, view-only stream tokens for what browsers load without headers (ADR-0015).
+  const streamTokens = new StreamTokens(config.streamTokenSecrets ?? null);
   const resolver = new PrincipalResolver({
     bootstrapKey: config.apiKey ?? null,
     devMode: config.devMode,
     keys: apiKeys,
     sessions: userSessions,
+    streamTokens,
+    minters: {
+      keyById: (keyId) => apiKeys.verifyById(keyId),
+      sessionById: (sessionId) => userSessions.verifyById(sessionId),
+      user: (userId, orgId, issuedAt) => userSessions.principalForUser(userId, orgId, issuedAt),
+    },
     // Open dev mode lasts only while nobody could sign in as an admin (a CLI-created one included).
     adminExists:
       config.adminExists ??
@@ -198,8 +208,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     }),
   );
   // Mounted on the whole prefix before any router and outside every try block, so a lazily
-  // imported router that fails to load can never leave a /xenon/api route open. `?apiKey=` is a
-  // credential only on the media paths <img>/<video> load (QUERY_KEY_PATHS in auth/credentials.ts).
+  // imported router that fails to load can never leave a /xenon/api route open. No API key is read
+  // from a URL; a signed stream token (`?token=`) counts only on the media paths a browser loads
+  // without headers (STREAM_TOKEN_PATHS in auth/credentials.ts, ADR-0015).
   const apiAuth = requireAuth(resolver);
   app.use('/xenon/api', apiAuth);
   app.use('/xenon/api', bindAuditPrincipal);
@@ -222,6 +233,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   );
   // The audit trail: read and export only (audit:read), never change.
   app.use('/xenon/api/v1/audit', makeAuditRouter(audit));
+  // Stream tokens, outside the multi-node block: the legacy media targets exist without it.
+  app.use(
+    '/xenon/api/v1/stream-tokens',
+    makeStreamTokenRouter({
+      db: lazyDb,
+      tokens: streamTokens,
+      bootstrapKeySet: !!config.apiKey,
+      publicUrl: config.publicUrl,
+      audit,
+    }),
+  );
 
   // ── Socket.io ───
   const io = new Server(server, { cors: { origin: config.allowedOrigins } });

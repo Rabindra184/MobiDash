@@ -9,14 +9,14 @@ Every request resolves to a **principal** (organisation, actor, role, scopes) th
 credential wins over the ambient session cookie, in this order, on every surface (REST, `/wd/hub`,
 stream viewers, Socket.io):
 
-| Credential       | Where                                                                                                                                                                                                                                                    |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Socket.io        | `auth: { key }` in the handshake, ahead of the upgrade request's own headers and cookie                                                                                                                                                                  |
-| API key (header) | `X-Xenon-API-Key: <key>`, then `Authorization: Bearer <key>`                                                                                                                                                                                             |
-| API key (basic)  | the basic-auth password, username ignored (`http://xenon:<key>@hub/wd/hub`)                                                                                                                                                                              |
-| API key (query)  | `?apiKey=<key>`, only on `GET` of the media paths a browser loads without headers: `/xenon/api/v1/devices/:udid/screen` (WebSocket), `/xenon/api/control/:udid/stream`, `/xenon/api/dashboard/session/:id/video` (security gap 2). Ignored anywhere else |
-| Session cookie   | `xenon_session` (browsers, after `POST /xenon/api/v1/auth/login`); sent to every path (`Path=/`). Used only when the request carries none of the above                                                                                                   |
-| Node channels    | see `node-protocol.md`                                                                                                                                                                                                                                   |
+| Credential       | Where                                                                                                                                                                                                                                                                                                                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Socket.io        | `auth: { key }` in the handshake, ahead of the upgrade request's own headers and cookie                                                                                                                                                                                                                                                        |
+| API key (header) | `X-Xenon-API-Key: <key>`, then `Authorization: Bearer <key>`                                                                                                                                                                                                                                                                                   |
+| API key (basic)  | the basic-auth password, username ignored (`http://xenon:<key>@hub/wd/hub`)                                                                                                                                                                                                                                                                    |
+| Stream token     | `?token=<xst1…>`, only on `GET` of the media paths a browser loads without headers: `/xenon/api/v1/devices/:udid/screen` (WebSocket), `/xenon/api/control/:udid/stream`, `/xenon/api/dashboard/session/:id/video`, and only on the one path it was minted for (ADR-0015). View only. Ignored anywhere else. No API key is ever read from a URL |
+| Session cookie   | `xenon_session` (browsers, after `POST /xenon/api/v1/auth/login`); sent to every path (`Path=/`). Used only when the request carries none of the above                                                                                                                                                                                         |
+| Node channels    | see `node-protocol.md`                                                                                                                                                                                                                                                                                                                         |
 
 When an explicit credential is present the cookie is not consulted: a key that fails is `401`, never
 the cookie's user. So is one present but malformed: an empty `X-Xenon-API-Key`, `Bearer a b`, Basic
@@ -106,7 +106,8 @@ Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password
 `member.invite`, `member.join`, `member.role_change`, `member.remove`, `session.create`,
 `session.end`, `device.maintenance_enter`, `device.maintenance_exit`, `device.quarantine`,
 `device.unquarantine`, `reservation.create`, `reservation.extend`, `reservation.release`,
-`control.take`, `control.release`, `legacy.access`, `permission.denied`, `audit.export`.
+`control.take`, `control.release`, `stream.share`, `legacy.access`, `permission.denied`,
+`audit.export`.
 
 ## v1 sessions — `/xenon/api/v1/sessions` (Built)
 
@@ -192,16 +193,39 @@ session unless org admin or platform admin with `devices:maintain` in scope). `G
 ]
 ```
 
+### Stream tokens — `POST /xenon/api/v1/stream-tokens` (Built, ADR-0015)
+
+Mints a view-only token for one media path, in the caller's organisation. The token is in the body
+only (`Cache-Control: no-store`) and never logged.
+
+| Body                                                            | Needs                           | Result                                                                                      |
+| --------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------- |
+| `{ target: "screen", udid }`                                    | `streams:view`                  | `201 { token, target, share: false, expiresAt }`: 60 s to open one viewer, once             |
+| `{ target: "screen", udid, share: true, ttlSeconds? }`          | `streams:view`, `streams:share` | `201 { …, share: true, url }`: a link `/xenon/#/watch/<token>`, 60–86 400 s (default 3 600) |
+| `{ target: "control", udid }`, `{ target: "video", sessionId }` | `streams:view`, `legacy:access` | `201`; own tokens only (`share` is `400`)                                                   |
+
+`404` for a `screen` device that is unknown or another organisation's; `400` bad body; `403` a
+missing permission (`{ error, permission }`). An own token is checked, and spent, when the viewer opens; a share
+link also while it is open, and may be opened again. No token outlives the key or browser session
+that minted it. Either stops resolving when what it was minted with does: the key
+(revoked, expired, owner disabled), the browser session (own token), or, for a share link minted by
+a signed-in person, their membership and password (signing out does not end it).
+
 ### Live screen — WebSocket `/xenon/api/v1/devices/:udid/screen[?session=…]`
 
-- Authenticated by a key header or `?apiKey=`, else the cookie (with an allowed `Origin`). Needs
+- Authenticated by a key header, a stream token `?token=` (view only: `?session=` is ignored), else
+  the cookie (with an allowed `Origin`). Needs
   `streams:view`. Input needs `devices:control` and, unless org admin or platform admin with `devices:maintain`
   in scope, being the
   creator of `session`.
 - Refused at upgrade: `401` bad credential, `403` no `streams:view` or bad `Origin`, `404` unknown
   device or another organisation's, `409` Node offline, `503` credentials cannot be checked.
-- Closed later with `4401` when the credential is revoked or expires, `4403` when it no longer allows
-  watching (re-checked periodically).
+- Closed later with `4401` when the credential is revoked or expires (a share link at its expiry),
+  `4403` when it no longer allows watching (re-checked every 2 s).
+- Client → server `{type:"auth", key}` (ADR-0015): on a viewer opened with an own stream token, the
+  key of the same organisation and actor replaces the token, so a dashboard signed in with a key can
+  take control without putting the key in a URL. Refused with `4401` on a share-link viewer or for
+  any other key.
 - Server → client text: `{type:"status", state:"starting"|"streaming", control}`,
   `{type:"meta", width, height}`, `{type:"error", message}`, `{type:"ended", reason}`.
 - Server → client binary: 1 byte flags (bit 0 codec config, bit 1 keyframe), 8 bytes big-endian
@@ -275,7 +299,7 @@ organisation's udid answers `404`. The rest of `/xenon/api/devices` is legacy (p
 W3C WebDriver for Appium clients (ADR-0008). Authenticated on every request (a revoked key gets
 `401` on its next command); opening a session and sending commands need `sessions:create`. Errors
 are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-Xenon-CSRF` on
-`POST`/`DELETE`. `?apiKey=` is not accepted here.
+`POST`/`DELETE`. No credential is read from the URL here.
 
 - `GET /status` → `{ value: { ready: true, message } }`.
 - `POST /session` — W3C capabilities (`alwaysMatch` + first `firstMatch`). Matching as for v1

@@ -58,8 +58,8 @@ class Viewer {
   readonly opened: Promise<void>;
   readonly closed: Promise<number>;
 
-  constructor(url: string) {
-    this.socket = new WebSocket(url);
+  constructor(url: string, headers: Record<string, string> = {}) {
+    this.socket = new WebSocket(url, { headers });
     this.opened = new Promise((resolve, reject) => {
       this.socket.once('open', () => resolve());
       this.socket.once('unexpected-response', (_req, res) =>
@@ -101,8 +101,16 @@ class Viewer {
   let base: string;
   const viewers: Viewer[] = [];
 
-  const viewer = (query: string): Viewer => {
-    const v = new Viewer(`${base}/xenon/api/v1/devices/pixel/screen?${query}`);
+  /** `apiKey=` in `query` is sent as the X-Xenon-API-Key header: no key ever goes in a URL. */
+  const viewer = (query: string, udid = 'pixel'): Viewer => {
+    const params = new URLSearchParams(query);
+    const key = params.get('apiKey');
+    params.delete('apiKey');
+    const q = params.toString();
+    const v = new Viewer(
+      `${base}/xenon/api/v1/devices/${udid}/screen${q ? `?${q}` : ''}`,
+      key ? { 'X-Xenon-API-Key': key } : {},
+    );
     viewers.push(v);
     return v;
   };
@@ -163,8 +171,7 @@ class Viewer {
 
   it('refuses viewers without the API key, for unknown devices and offline Nodes', async () => {
     expect(await viewer('apiKey=wrong').opened.catch((e) => e.message)).to.equal('401');
-    const unknown = new Viewer(`${base}/xenon/api/v1/devices/nope/screen?apiKey=${API_KEY}`);
-    viewers.push(unknown);
+    const unknown = viewer(`apiKey=${API_KEY}`, 'nope');
     expect(await unknown.opened.catch((e) => e.message)).to.equal('404');
     const down = once(gateway, 'node:down');
     await node.crash();

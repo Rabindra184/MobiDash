@@ -66,7 +66,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   list `device.cleanup` in `node.hello` `supported_commands` get the device back at once.
 - **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
-  only for the session holding the lease. Device list: `GET /xenon/api/v1/devices`; Node list:
+  only for the session holding the lease. Browser elements that cannot send headers use signed,
+  view-only stream tokens (`POST /xenon/api/v1/stream-tokens`, ADR-0015), also behind share links
+  (`/xenon/#/watch/<token>`). Device list: `GET /xenon/api/v1/devices`; Node list:
   `GET /xenon/api/v1/nodes` (the dashboard's Devices, Nodes and Overview read both).
 - **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes
   macOS drop the capture device, ADR-0006); video from `native/ios-capture`; input from the input
@@ -182,7 +184,9 @@ refuses to start unless an admin key or user exists, and dev mode is open until 
 `NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (Node enrollment, turns on
 the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
 hop: client address for rate limiting, HTTPS for the cookie; default off), `XENON_PUBLIC_URL` (base
-of invite and reset links). Artifact storage (ADR-0012), on when `XENON_S3_BUCKET` is set:
+of invite, reset and share links), `XENON_STREAM_TOKEN_SECRET` (signs stream tokens, comma-separated
+for rotation, each ≥ 32 characters; unset, a random one per process and share links end at
+restart). Artifact storage (ADR-0012), on when `XENON_S3_BUCKET` is set:
 `XENON_S3_ENDPOINT` (the Hub's own address for the store; unset for AWS),
 `XENON_S3_PUBLIC_ENDPOINT` (the address signed into URLs, reached by Nodes and browsers),
 `XENON_S3_REGION`, `XENON_S3_ACCESS_KEY_ID` / `XENON_S3_SECRET_ACCESS_KEY` (else the AWS credential
@@ -239,9 +243,11 @@ real device; say so if you could not do one.
 - **Auth** is mounted once on `/xenon/api` in `createHubServer`, before and outside the lazy-import
   try blocks; don't add per-router key checks. An explicit credential (key header, Bearer, Basic,
   Socket.io `auth.key`) wins over the session cookie everywhere, and a failing one is 401 with no
-  cookie fallback. `?apiKey=` counts only on the media paths in `QUERY_KEY_PATHS`
-  (`auth/credentials.ts`: stream WebSocket, control MJPEG stream, session video; reverse proxies
-  should scrub query strings from logs). Session renew/end, `/wd/hub` commands and stream input are
+  cookie fallback. No API key is ever read from a URL: the media paths in `STREAM_TOKEN_PATHS`
+  (`auth/credentials.ts`: stream WebSocket, control MJPEG stream, session video) take a signed
+  view-only `?token=` bound to that exact path (ADR-0015); never log tokens. A token principal
+  (`via: 'stream_token'`) holds `streams:view` only and the relay never gives it input. Session
+  renew/end, `/wd/hub` commands and stream input are
   bound to the session's creator (`auth/sessionOwnership.ts`). Sign-in rate
   limiting and live-socket revocation are in-process: one Hub only (`docs/spec/security.md` gaps).
 - **Appium plugin handlers** receive `(next, driver, ...payloadFields, sessionId)`: the session id

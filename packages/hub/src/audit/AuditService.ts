@@ -29,6 +29,7 @@ export type AuditAction =
   | 'reservation.release'
   | 'control.take'
   | 'control.release'
+  | 'stream.share'
   | 'legacy.access'
   | 'permission.denied'
   | 'audit.export';
@@ -58,6 +59,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'reservation.release',
   'control.take',
   'control.release',
+  'stream.share',
   'legacy.access',
   'permission.denied',
   'audit.export',
