@@ -73,7 +73,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-004 | Allocate by tags and capabilities  | P0  | 🟡     | tags; capabilities ⬜                 |
 | SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
 | SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
-| SCH-007 | Automatic release and cleanup      | P0  | 🟡     | built (ADR-0013); real device ⬜      |
+| SCH-007 | Automatic release and cleanup      | P0  | ✅     | ADR-0013; real devices 2026-11-22     |
 | SCH-008 | Atomic multi-device allocation     | P1  | ⬜     |                                       |
 | SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                             |
 | SCH-010 | Priority scheduling                | P1  | ✅     |                                       |
