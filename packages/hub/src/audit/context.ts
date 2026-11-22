@@ -6,9 +6,12 @@ import type { Principal } from '../auth/principal';
 import type {} from '../auth/middleware';
 import type { AuditService } from './AuditService';
 
-/** Who acts, as an audit record names them. Never a credential: a key is named by its id. */
+/**
+ * Who acts, as an audit record names them. Never a credential: a key is named by its id. A `node`
+ * is a Node agent acting on its own channel (enrollment, certificate pinning), named by its id.
+ */
 export interface AuditActor {
-  type: 'user' | 'service_account' | 'bootstrap' | 'system' | 'anonymous';
+  type: 'user' | 'service_account' | 'bootstrap' | 'system' | 'anonymous' | 'node';
   id: string;
   keyId?: string | null;
 }

@@ -210,14 +210,21 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       expect(await orgOf('pixel-1')).to.equal(ORG_B);
       expect(await orgOf('pixel-2')).to.equal(ORG_B);
 
-      // Re-enrolling the name does not move the Node back: only a direct update changes it.
+      // The shared token cannot re-enroll the name now that it belongs to another organisation
+      // (ADR-0016): it would take over that organisation's Node.
       await node.disconnect();
       const again = newNode();
-      await again.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
-      await report(again, ['pixel-1']);
+      const refused = await error(
+        again.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN }),
+      );
+      expect(refused).to.be.instanceOf(HubRefused);
+      expect(refused.payload.message).to.include('another organisation');
       expect((await db.node.findUnique({ where: { id: node.nodeId } })).organizationId).to.equal(
         ORG_B,
       );
+      // Its own credential still works, and it stays where it was moved.
+      await again.connect({ name: 'mac-1', nodeId: node.nodeId!, credential: node.credential! });
+      await report(again, ['pixel-1']);
       expect(await orgOf('pixel-1')).to.equal(ORG_B);
     });
 

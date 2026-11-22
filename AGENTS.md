@@ -42,9 +42,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 ## How the current system fits together
 
 - **Nodes** connect outbound to `/ws/nodes` (`packages/hub/src/node-gateway/NodeGateway.ts`), started
-  only when `XENON_NODE_TOKEN` is set; that token is the enrollment secret a Node exchanges for its
-  own credential. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`) are
-  further Node-opened channels.
+  when `XENON_NODE_TOKEN` or the Node TLS listener is set. A Node enrolls once with a single-use
+  organisation token (`xne_…`, `NodeEnrollment.ts`, `POST /xenon/api/v1/node-enrollment-tokens`) and
+  joins that organisation, or with the legacy shared `XENON_NODE_TOKEN` into `org_default`; it gets
+  its own credential. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`)
+  are further Node-opened channels. With `XENON_NODE_TLS_PORT/_CERT/_KEY` all three are served only
+  on a mutual-TLS listener and each Node's self-signed certificate is pinned (`NodeTls.ts`,
+  ADR-0016); every Node-channel upgrade goes through `admitNodeChannel`.
 - **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
   (`packages/core/src/device/`).
   A device has a lifecycle state and, separately, a `connection_state` (`CONNECTED`, `NOT_READY`,
@@ -186,8 +190,10 @@ exists (then it refuses them for the rest of the process).
 
 Hub environment beyond `DATABASE_URL`: `XENON_API_KEY` (bootstrap credential; without it production
 refuses to start unless an admin key or user exists, and dev mode is open until one exists),
-`NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (Node enrollment, turns on
-the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
+`NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (legacy shared Node
+enrollment into the default organisation, turns on the v1 path), `XENON_NODE_TLS_PORT` /
+`XENON_NODE_TLS_CERT` / `XENON_NODE_TLS_KEY` / `XENON_NODE_TLS_HOST` (mutual-TLS Node listener,
+ADR-0016; also turns on the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
 hop: client address for rate limiting, HTTPS for the cookie; default off), `XENON_PUBLIC_URL` (base
 of invite, reset and share links), `XENON_STREAM_TOKEN_SECRET` (signs stream tokens, comma-separated
 for rotation, each ≥ 32 characters; unset, a random one per process and share links end at

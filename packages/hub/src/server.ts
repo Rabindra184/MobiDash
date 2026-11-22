@@ -1,4 +1,5 @@
 import http from 'http';
+import type https from 'https';
 import path from 'path';
 import express from 'express';
 import cors from 'cors';
@@ -52,6 +53,13 @@ import { DEFAULT_ORG_ID } from './auth/principal';
 import { DashboardBroadcaster } from './dashboard/DashboardBroadcaster';
 
 const log = createLogger('HubServer');
+
+/** The mutual-TLS Node listener of each Hub that has one (ADR-0016); tests read its address. */
+const nodeTlsServers = new WeakMap<http.Server, https.Server>();
+
+export function nodeTlsServerOf(server: http.Server): https.Server | undefined {
+  return nodeTlsServers.get(server);
+}
 
 export async function createHubServer(config: HubConfig): Promise<http.Server> {
   const app = express();
@@ -233,6 +241,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   );
   // The audit trail: read and export only (audit:read), never change.
   app.use('/xenon/api/v1/audit', makeAuditRouter(audit));
+  // Single-use Node enrollment tokens of the caller's organisation (nodes:enroll, ADR-0016).
+  try {
+    const { NodeEnrollmentService } = await import('./node-gateway/NodeEnrollment');
+    const { makeNodeEnrollmentTokenRouter } =
+      await import('./routers/node-enrollment-token.router');
+    app.use(
+      '/xenon/api/v1/node-enrollment-tokens',
+      makeNodeEnrollmentTokenRouter(new NodeEnrollmentService(lazyDb, { audit })),
+    );
+  } catch (err: any) {
+    log.warn('Node enrollment token routes not mounted: ' + err.message);
+  }
   // Stream tokens, outside the multi-node block: the legacy media targets exist without it.
   app.use(
     '/xenon/api/v1/stream-tokens',
@@ -465,7 +485,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
   // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
   // Runs beside the Socket.io /nodes namespace until the Rust Node replaces the TypeScript one.
-  if (config.isMultiNode) {
+  // The mutual-TLS Node listener turns the path on by itself: organisation enrollment tokens
+  // need no XENON_NODE_TOKEN.
+  if (config.isMultiNode || config.nodeTls) {
     try {
       const { getDbClient } = await import('@xenon/core');
       const { LeaseService } = await import('./lease/LeaseService');
@@ -483,12 +505,39 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
       const db = getDbClient();
       const leases = new LeaseService(db as any);
+      // Node channels on a mutual-TLS listener of their own (ADR-0016); the main one refuses them.
+      let nodeServer: http.Server | undefined;
+      if (config.nodeTls) {
+        const { createNodeTlsServer } = await import('./node-gateway/NodeTls');
+        const tls = config.nodeTls;
+        const listener = createNodeTlsServer(tls);
+        nodeServer = listener as unknown as http.Server;
+        nodeTlsServers.set(server, listener);
+        server.on('listening', () => {
+          listener.listen(tls.port, tls.host, () =>
+            log.info(`Node channels (mutual TLS) listening on :${tls.port}`),
+          );
+        });
+        // A Hub whose Node listener cannot bind must not run as if it had one.
+        listener.on('error', (err) => server.emit('error', err));
+        closers.push(() => {
+          listener.close();
+          listener.closeAllConnections?.();
+        });
+      } else {
+        log.warn(
+          'Node channels are served without mutual TLS; set XENON_NODE_TLS_PORT, ' +
+            'XENON_NODE_TLS_CERT and XENON_NODE_TLS_KEY (docs/adr/0016-node-mtls-and-enrollment.md)',
+        );
+      }
       const gateway = new NodeGateway({
         db,
         enrollmentToken: config.nodeToken,
         artifacts: artifactService,
+        audit,
+        trustProxy: config.trustProxy === true,
       });
-      gateway.attach(server);
+      gateway.attach(server, nodeServer);
       leases.startSweep();
       // Wipes each device after its lease ends (ADR-0013).
       const cleanup = new DeviceCleanupService({
@@ -520,10 +569,10 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         trustProxy: config.trustProxy === true,
         audit,
       });
-      relay.attach(server);
+      relay.attach(server, nodeServer);
       streamRelay = relay;
       const automation = new AutomationService({ db, gateway, sessions });
-      automation.attach(server);
+      automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
       app.use('/xenon/api/v1/nodes', makeV1NodeRouter(db, gateway));

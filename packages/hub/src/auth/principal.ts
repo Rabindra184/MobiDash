@@ -13,6 +13,7 @@ export type Permission =
   | 'keys:manage'
   | 'members:manage'
   | 'audit:read'
+  | 'nodes:enroll'
   | 'nodes:manage'
   | 'orgs:manage'
   | 'legacy:access';
@@ -75,6 +76,7 @@ const ORG_ADMIN: Permission[] = [
   'keys:manage',
   'members:manage',
   'audit:read',
+  'nodes:enroll',
 ];
 
 /**

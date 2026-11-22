@@ -16,7 +16,6 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -33,6 +32,7 @@ pub struct Streams {
     ios_input_port_base: u16,
     /// e.g. ws://hub:4723/ws/nodes/media/
     media_base: String,
+    tls: crate::tls::HubTls,
     identity: Mutex<Option<(String, String)>>,
     running: Mutex<HashMap<String, AbortHandle>>,
     /// Input runner ports already handed to iOS devices, so each device keeps its own.
@@ -87,6 +87,7 @@ impl Streams {
             ios_input_xctestrun: config.ios_input_xctestrun.clone(),
             ios_input_port_base: config.ios_input_port_base,
             media_base: media_base(&config.hub_url),
+            tls: config.tls.clone(),
             identity: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
             ios_ports: Mutex::new(HashMap::new()),
@@ -234,7 +235,9 @@ impl Streams {
             "x-xenon-node-credential",
             HeaderValue::from_str(&credential)?,
         );
-        let (socket, _) = connect_async(request)
+        let (socket, _) = self
+            .tls
+            .connect(request)
             .await
             .context("opening the media channel")?;
         let (mut sink, mut inbound) = socket.split();
@@ -441,6 +444,7 @@ mod tests {
             hub_url: "ws://hub/ws/nodes".into(),
             name: "test".into(),
             enrollment_token: None,
+            tls: crate::tls::HubTls::plain(),
             state_path: "/tmp/unused.json".into(),
             adb: "adb".into(),
             ios_capture_app: None,
