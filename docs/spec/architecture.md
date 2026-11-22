@@ -31,24 +31,25 @@ viewers and clients never reach a Node.
 
 ## Hub modules (`packages/hub/src`)
 
-| Module                                                                                             | Responsibility                                                                           | Status                          |
-| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------- |
-| `node-gateway/NodeGateway`                                                                         | `/ws/nodes`: enrollment, per-Node credentials, heartbeats, acked commands with deadlines | Built                           |
-| `node-gateway/DeviceRegistry`                                                                      | Applies inventory snapshots to the device state machine                                  | Built                           |
-| `lease/LeaseService`                                                                               | All leases: acquire (LRU, filters), reserve, renew, release, expiry sweep, fencing       | Built                           |
-| `session/SessionQueue`                                                                             | `session_requests`: persisted queue, `SKIP LOCKED` claims, deadlines, crash recovery     | Built                           |
-| `session/LeasedSessionService`                                                                     | Serves the queue: lease → `lease.grant` → session; retries; renew; end                   | Built                           |
-| `session/SessionHistory`                                                                           | Dashboard `Session` rows for v1 sessions                                                 | Built                           |
-| `device/DeviceAdminService`                                                                        | Maintenance, quarantine, automatic quarantine after failed grants                        | Built                           |
-| `reservation/ReservationManager`                                                                   | Reservations as `RESERVATION` leases                                                     | Built                           |
-| `stream/StreamRelay`                                                                               | One stream per device, fan-out to viewers, GOP cache, lease-gated input                  | Built                           |
-| `automation/AutomationService`                                                                     | `/wd/hub`: lease, start Appium on the Node, forward WebDriver over a tunnel              | Built                           |
-| `routers/*`                                                                                        | HTTP surface (`docs/spec/api-contracts.md`)                                              | Built                           |
-| `web/`                                                                                             | React dashboard (Vite, Tailwind)                                                         | Built (remote control; history) |
-| Legacy: `allocation/DeviceAllocator`, `node-registry`, `session/SessionRouter`, Socket.io `/nodes` | Previous in-memory path                                                                  | To be retired                   |
-| `auth/*`, `routers/auth`, `routers/identity`                                                       | Principal resolver, users, sessions, roles, API keys, organisation scoping (ADR-0011)    | Built                           |
-| Audit                                                                                              |                                                                                          | Planned                         |
-| Artifacts (object storage), recordings                                                             |                                                                                          | Planned                         |
+| Module                                                                                             | Responsibility                                                                            | Status                          |
+| -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------- |
+| `node-gateway/NodeGateway`                                                                         | `/ws/nodes`: enrollment, per-Node credentials, heartbeats, acked commands with deadlines  | Built                           |
+| `node-gateway/DeviceRegistry`                                                                      | Applies inventory snapshots to the device state machine                                   | Built                           |
+| `lease/LeaseService`                                                                               | All leases: acquire (LRU, filters), reserve, renew, release, expiry sweep, fencing        | Built                           |
+| `session/SessionQueue`                                                                             | `session_requests`: persisted queue, `SKIP LOCKED` claims, deadlines, crash recovery      | Built                           |
+| `session/LeasedSessionService`                                                                     | Serves the queue: lease → `lease.grant` → session; retries; renew; end                    | Built                           |
+| `session/SessionHistory`                                                                           | Dashboard `Session` rows for v1 sessions                                                  | Built                           |
+| `device/DeviceAdminService`                                                                        | Maintenance, quarantine, automatic quarantine after failed grants                         | Built                           |
+| `reservation/ReservationManager`                                                                   | Reservations as `RESERVATION` leases                                                      | Built                           |
+| `stream/StreamRelay`                                                                               | One stream per device, fan-out to viewers, GOP cache, lease-gated input                   | Built                           |
+| `automation/AutomationService`                                                                     | `/wd/hub`: lease, start Appium on the Node, forward WebDriver over a tunnel               | Built                           |
+| `routers/*`                                                                                        | HTTP surface (`docs/spec/api-contracts.md`)                                               | Built                           |
+| `web/`                                                                                             | React dashboard (Vite, Tailwind)                                                          | Built (remote control; history) |
+| Legacy: `allocation/DeviceAllocator`, `node-registry`, `session/SessionRouter`, Socket.io `/nodes` | Previous in-memory path                                                                   | To be retired                   |
+| `auth/*`, `routers/auth`, `routers/identity`                                                       | Principal resolver, users, sessions, roles, API keys, organisation scoping (ADR-0011)     | Built                           |
+| Audit                                                                                              |                                                                                           | Planned                         |
+| `artifacts/*`, `routers/v1-artifact`                                                               | Artifact rows, presigned uploads for Nodes, verified storage, signed downloads (ADR-0012) | Built (no producer yet)         |
+| Recordings                                                                                         |                                                                                           | Planned                         |
 
 The Hub is a modular monolith. All modules that decide ownership work against Postgres with
 row locks, so several Hub processes can run against one database; HA deployment is still Planned.
@@ -98,9 +99,9 @@ command → `DELETE /session/:id` stops Appium and ends the lease.
 
 ## Deployment
 
-- **Today:** Hub + Postgres via `docker/` compose files; Nodes run on macOS (Android + iOS) or Linux
+- **Today:** Hub + Postgres (+ MinIO for artifacts in `docker-compose.yml`) via `docker/` compose files; Nodes run on macOS (Android + iOS) or Linux
   (Android) hosts with `XENON_HUB_URL` and an enrollment token.
-- **Planned:** object storage (S3/MinIO) for artifacts; HA Hub replicas behind a load balancer;
+- **Planned:** HA Hub replicas behind a load balancer;
   hosted Hub for the hybrid model with tenant isolation.
 
 ## Design decisions

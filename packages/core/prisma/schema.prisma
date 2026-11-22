@@ -401,6 +401,7 @@ model Organization {
   apps            App[]
   builds          Build[]
   webhookConfigs  WebhookConfig[]
+  artifacts       Artifact[]
 
   @@map("organizations")
 }
@@ -516,4 +517,44 @@ model UserToken {
   @@index([userId])
   @@index([organizationId])
   @@map("user_tokens")
+}
+
+// Artifacts in object storage (docs/adr/0012-artifact-storage.md). Bytes live in the bucket under
+// `object_key`; this row says whose they are and whether the upload was verified.
+model Artifact {
+  id             String       @id
+  organizationId String       @map("organization_id")
+  /// screenshot, video, device_log or other.
+  kind           String
+  /// PENDING (upload URL issued), AVAILABLE (verified in the bucket) or FAILED.
+  status         String       @default("PENDING")
+  /// `orgs/<organization_id>/artifacts/<id>`, built by the Hub.
+  objectKey      String       @unique @map("object_key")
+  contentType    String       @map("content_type")
+  sizeBytes      BigInt       @map("size_bytes")
+  /// Hex SHA-256 of the content, declared by the producer and verified by the store.
+  sha256         String
+  /// Display file name; never part of the key.
+  name           String?
+  /// The v1 session (session_requests.id) the artifact belongs to, if any. No FK, like `Session`.
+  sessionId      String?      @map("session_id")
+  /// `Device.id` of the device it came from, if any.
+  deviceId       String?      @map("device_id")
+  nodeId         String?      @map("node_id")
+  /// The Node's own id for the upload request, for idempotent retries.
+  nodeRequestId  String?      @map("node_request_id")
+  /// Who produced it: `node` today; `user` / `service_account` with REST uploads.
+  createdByType  String       @map("created_by_type")
+  createdById    String       @map("created_by_id")
+  failureReason  String?      @map("failure_reason")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  completedAt    DateTime?    @map("completed_at")
+  /// When the artifact may be deleted; set by retention policies (XEN-067), unused until then.
+  expiresAt      DateTime?    @map("expires_at")
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([nodeId, nodeRequestId])
+  @@index([organizationId, createdAt])
+  @@index([organizationId, sessionId])
+  @@map("artifacts")
 }

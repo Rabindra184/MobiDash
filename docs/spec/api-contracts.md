@@ -190,6 +190,40 @@ session unless org admin or platform admin with `devices:maintain` in scope). `G
   `{t:"touch", a:0|1|2, x, y}` (down/up/move, stream pixels), `{t:"key", code}` (Android key code;
   3 Home, 4 Back, 187 Recents/App switcher), `{t:"text", s}` (≤ 300 chars).
 
+## v1 artifacts — `/xenon/api/v1/artifacts` (Built)
+
+Files in object storage (ADR-0012), all needing `artifacts:read` (every role). Only verified
+(`AVAILABLE`) artifacts of the caller's organisation are visible; anything else is `404`. Nodes
+upload through the control channel (`node-protocol.md`), not through REST.
+
+- `GET /[?sessionId=&deviceId=&kind=&limit=&after=]` → `{ "items": [Artifact], "next": id | null }`,
+  newest first, `limit` 1–200 (default 50), `after` = the previous page's `next`. `kind` is
+  `screenshot`, `video`, `device_log` or `other` (else `400`).
+- `GET /:artifactId` → one `Artifact`:
+
+```json
+{
+  "id": "0b6e4f7a-…",
+  "kind": "screenshot",
+  "name": "failure-step-3.png",
+  "contentType": "image/png",
+  "sizeBytes": 48213,
+  "sha256": "9f86d0…",
+  "sessionId": "…",
+  "deviceId": "…",
+  "nodeId": "…",
+  "createdAt": "2026-11-22T10:00:00.000Z",
+  "completedAt": "2026-11-22T10:00:01.000Z",
+  "expiresAt": null
+}
+```
+
+- `GET /:artifactId/download` → `{ "url": "https://…", "expiresAt": "…" }` with
+  `Cache-Control: no-store`: a presigned GET to the object store, valid
+  `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60 s by default), forcing `Content-Disposition: attachment`. It
+  carries no Xenon credential; treat it as a secret until it expires. `503`
+  `{ "error": "artifact_storage_unavailable" }` when the Hub has no storage configured.
+
 ## Reservations — `/xenon/api/reservation` (Built, legacy shape kept)
 
 Organisation-scoped (exempt from the legacy restriction). The owner is the caller's actor (user or
@@ -236,13 +270,13 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
 
 ## Planned
 
-| Endpoint                                                              | Purpose                              |
-| --------------------------------------------------------------------- | ------------------------------------ |
-| `POST /api/v1/executions`, `GET /api/v1/executions/:id`, `/artifacts` | test runs and evidence               |
-| `POST /api/v1/devices/:id/install`, `/reboot`                         | direct device operations             |
-| `GET /api/v1/nodes`, `/nodes/:id/health`                              | Node inventory on the v1 path        |
-| `/api/v1/audit`, OIDC sign-in                                         | enterprise                           |
-| `/ws/events`                                                          | live dashboard events on the v1 path |
+| Endpoint                                                | Purpose                              |
+| ------------------------------------------------------- | ------------------------------------ |
+| `POST /api/v1/executions`, `GET /api/v1/executions/:id` | test runs and their evidence         |
+| `POST /api/v1/devices/:id/install`, `/reboot`           | direct device operations             |
+| `GET /api/v1/nodes`, `/nodes/:id/health`                | Node inventory on the v1 path        |
+| `/api/v1/audit`, OIDC sign-in                           | enterprise                           |
+| `/ws/events`                                            | live dashboard events on the v1 path |
 
 New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a
 breaking change needs `/v2`.

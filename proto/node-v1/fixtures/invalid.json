@@ -99,6 +99,76 @@
     }
   },
   {
+    "why": "artifact.upload_request without sha256",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "artifact.upload_request",
+      "payload": {
+        "request_id": "r1",
+        "device_udid": "u1",
+        "kind": "screenshot",
+        "content_type": "image/png",
+        "size_bytes": 10
+      }
+    }
+  },
+  {
+    "why": "artifact.upload_request with an unknown kind",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "artifact.upload_request",
+      "payload": {
+        "request_id": "r1",
+        "device_udid": "u1",
+        "kind": "core_dump",
+        "content_type": "application/octet-stream",
+        "size_bytes": 10,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      }
+    }
+  },
+  {
+    "why": "artifact.upload_request with a zero size",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "artifact.upload_request",
+      "payload": {
+        "request_id": "r1",
+        "device_udid": "u1",
+        "kind": "video",
+        "content_type": "video/mp4",
+        "size_bytes": 0,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+      }
+    }
+  },
+  {
+    "why": "artifact.upload_complete without artifact_id",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "artifact.upload_complete",
+      "payload": {
+        "request_id": "r1"
+      }
+    }
+  },
+  {
+    "why": "hub.artifact with an unknown status",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "hub.artifact",
+      "payload": {
+        "request_id": "r1",
+        "status": "maybe"
+      }
+    }
+  },
+  {
     "why": "supported_commands is not a list",
     "message": {
       "protocol_version": 1,

@@ -236,6 +236,75 @@ impl Command {
     }
 }
 
+/// Kinds of file a Node may upload (docs/adr/0012-artifact-storage.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Screenshot,
+    Video,
+    DeviceLog,
+    Other,
+}
+
+/// Node asks where to upload a file it produced; the Hub answers with [`HubArtifact`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactUploadRequest {
+    /// Chosen by the Node; repeating it returns the same artifact.
+    pub request_id: String,
+    pub device_udid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub kind: ArtifactKind,
+    pub content_type: String,
+    /// Exact size; the upload URL accepts no other.
+    pub size_bytes: u64,
+    /// Lowercase hex SHA-256 of the content.
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Node reports that its PUT succeeded; the Hub verifies the object and answers again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactUploadComplete {
+    pub request_id: String,
+    pub artifact_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArtifactState {
+    Pending,
+    Available,
+    Failed,
+}
+
+/// Where and how to PUT the file. A bearer secret until `expires_at`: never log it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactUploadTarget {
+    pub url: String,
+    /// Always `PUT`.
+    pub method: String,
+    /// Send exactly these headers; they are part of the signature.
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub expires_at: String,
+}
+
+/// The Hub's answer to an upload request or completion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubArtifact {
+    pub request_id: String,
+    pub status: CommandStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ArtifactState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<ArtifactUploadTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<CommandError>,
+}
+
 /// Media channel path a Node opens per stream; append the stream id.
 pub const NODE_MEDIA_WS_PREFIX: &str = "/ws/nodes/media/";
 /// Tunnel channel path a Node opens per automation session; append the tunnel id.
@@ -326,6 +395,9 @@ pub enum Body {
     HubWelcome(HubWelcome),
     HubError(HubError),
     Command(Command),
+    ArtifactUploadRequest(ArtifactUploadRequest),
+    ArtifactUploadComplete(ArtifactUploadComplete),
+    HubArtifact(HubArtifact),
 }
 
 impl Body {
@@ -339,6 +411,9 @@ impl Body {
             Body::HubWelcome(_) => "hub.welcome",
             Body::HubError(_) => "hub.error",
             Body::Command(_) => "command",
+            Body::ArtifactUploadRequest(_) => "artifact.upload_request",
+            Body::ArtifactUploadComplete(_) => "artifact.upload_complete",
+            Body::HubArtifact(_) => "hub.artifact",
         }
     }
 
@@ -350,6 +425,8 @@ impl Body {
                 | Body::NodeHeartbeat
                 | Body::CommandAck(_)
                 | Body::CommandResult(_)
+                | Body::ArtifactUploadRequest(_)
+                | Body::ArtifactUploadComplete(_)
         )
     }
 
@@ -363,6 +440,9 @@ impl Body {
             Body::HubWelcome(p) => serde_json::to_value(p),
             Body::HubError(p) => serde_json::to_value(p),
             Body::Command(p) => serde_json::to_value(p),
+            Body::ArtifactUploadRequest(p) => serde_json::to_value(p),
+            Body::ArtifactUploadComplete(p) => serde_json::to_value(p),
+            Body::HubArtifact(p) => serde_json::to_value(p),
         };
         value.expect("protocol types always serialize")
     }
@@ -474,6 +554,60 @@ pub fn parse(text: &str) -> Result<Message, ProtocolError> {
                 return Err(invalid("command_id and device_udid must not be empty"));
             }
             Body::Command(command)
+        }
+        "artifact.upload_request" => {
+            let request: ArtifactUploadRequest = from(kind, payload)?;
+            if request.request_id.is_empty()
+                || request.request_id.len() > 128
+                || request.device_udid.is_empty()
+                || request.content_type.is_empty()
+                || request.content_type.len() > 255
+            {
+                return Err(invalid(
+                    "artifact.upload_request needs request_id, device_udid and content_type",
+                ));
+            }
+            if request.size_bytes == 0 {
+                return Err(invalid(
+                    "artifact.upload_request size_bytes must be at least 1",
+                ));
+            }
+            if request.sha256.len() != 64
+                || !request
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(invalid("sha256 must be 64 lowercase hex digits"));
+            }
+            if matches!(&request.session_id, Some(s) if s.is_empty())
+                || matches!(&request.name, Some(n) if n.is_empty() || n.len() > 255)
+            {
+                return Err(invalid("session_id and name must not be empty"));
+            }
+            Body::ArtifactUploadRequest(request)
+        }
+        "artifact.upload_complete" => {
+            let complete: ArtifactUploadComplete = from(kind, payload)?;
+            if complete.request_id.is_empty()
+                || complete.request_id.len() > 128
+                || complete.artifact_id.is_empty()
+            {
+                return Err(invalid(
+                    "artifact.upload_complete needs request_id and artifact_id",
+                ));
+            }
+            Body::ArtifactUploadComplete(complete)
+        }
+        "hub.artifact" => {
+            let answer: HubArtifact = from(kind, payload)?;
+            if answer.request_id.is_empty() {
+                return Err(invalid("hub.artifact request_id must not be empty"));
+            }
+            if matches!(&answer.upload, Some(u) if u.method != "PUT" || u.url.is_empty()) {
+                return Err(invalid("hub.artifact upload must be a PUT with a url"));
+            }
+            Body::HubArtifact(answer)
         }
         other => return Err(invalid(format!("unknown message type {other:?}"))),
     };

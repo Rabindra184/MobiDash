@@ -7,7 +7,7 @@ native automation, test orchestration, debugging, reporting, security, integrati
 administration, for physical iOS and Android devices. Customers can use Xenon-hosted Hubs with their
 own device labs (hybrid), or self-host everything.
 
-The end state is the full **feature catalogue** (`feature-catalogue.md`): 317 features in 18 areas
+The end state is the full **feature catalogue** (`feature-catalogue.md`): 328 features in 18 areas
 plus five epics, each with an id, priority and current status. This document gives the why and the
 shape; the catalogue is the checklist.
 
@@ -65,7 +65,7 @@ The catalogue's 18 areas, with where each is specified:
 | 10  | Diagnostics and debugging                      | to be written with evidence capture    |
 | 11  | Multi-device testing                           | `automation-runtime.md`                |
 | 12  | Performance monitoring                         | to be written                          |
-| 13  | Artifacts and evidence                         | to be written with object storage      |
+| 13  | Artifacts and evidence                         | ADR-0012, `api-contracts.md`           |
 | 14  | CI/CD and integrations                         | `api-contracts.md`                     |
 | 15  | Identity and access                            | `security.md`                          |
 | 16  | Security and compliance                        | `security.md`                          |

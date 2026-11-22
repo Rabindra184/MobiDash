@@ -111,7 +111,7 @@ are marked where they are.
 | Engineer       | reserve, view, control, run automation on devices their policies allow |
 | Viewer         | view devices, streams (read-only), results                             |
 
-Built today (`auth/principal.ts`): viewer `devices:read`, `streams:view`; engineer adds
+Built today (`auth/principal.ts`): viewer `devices:read`, `streams:view`, `artifacts:read`; engineer adds
 `sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`; org admin adds
 `devices:maintain`, `keys:manage`, `members:manage`; platform admin adds `nodes:manage`,
 `orgs:manage`, `legacy:access`. Teams, projects and policies are not built yet (IAM-004/005/015).
@@ -124,11 +124,15 @@ Authorisation is enforced in the Hub at the API, in `LeaseService` (who may leas
 - Every resource row carries `organization_id`; every query filters by it (Built for the v1 path).
 - Devices and Nodes belong to one organisation (Built; assignment by database update until
   XEN-066); shared pools explicitly granted to several (Planned).
-- Artifacts are fetched only through short-lived signed URLs scoped to the requester's organisation
-  (Planned, with artifacts).
+- Artifacts are fetched only through short-lived signed URLs (60 s by default) that the Hub issues
+  after checking the requester's organisation and `artifacts:read`; the URL names one object and
+  carries no Xenon credential (Built, ADR-0012). Objects are encrypted at rest with SSE-S3 or
+  SSE-KMS, signed into every upload and verified before an artifact becomes available (Built).
+  One bucket serves every organisation, keyed `orgs/<organization_id>/…`; only the Hub holds the
+  storage credentials. Presigned URLs cannot be revoked before they expire.
 - Tests: a user of organisation A cannot list, view, stream, control, lease, or read the evidence of
-  organisation B — at every surface (Built: `isolation-matrix.pg.spec.ts`; evidence comes with
-  artifacts).
+  organisation B — at every surface (Built: `isolation-matrix.pg.spec.ts`, artifacts included;
+  `artifacts.pg.spec.ts` against MinIO).
 
 ### Node security
 
