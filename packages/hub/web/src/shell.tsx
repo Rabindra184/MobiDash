@@ -28,11 +28,11 @@ import {
   Building2,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { StatusDot, Btn, Toggle } from './primitives';
-import { getApiKey, setApiKey } from './api';
+import { STATE_COLOR, Status, StatusDot, Btn, Kbd, Toggle } from './primitives';
+import { getApiKey, refreshAll, setApiKey } from './api';
 import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
-import type { Density, Theme, FleetState } from './types';
+import type { Density, FleetState } from './types';
 
 // =============== Route registry ===============
 interface IconComponentProps {
@@ -61,8 +61,15 @@ export const ROUTES: readonly Route[] = [
   { key: 'settings', label: 'Settings', icon: SettingsIcon, group: 'assets' },
 ];
 
+/** Sentence-case names of the navigation groups. */
+export const GROUP_LABEL: Record<string, string> = {
+  monitor: 'Monitor',
+  fleet: 'Fleet',
+  assets: 'Config',
+};
+
 // =============== XENON LOGO ===============
-// Stylized mark: X formed by intersecting lines with central node.
+// Stylized mark: X formed by intersecting lines with central node. Drawn in the text color.
 export interface XenonMarkProps {
   size?: number;
 }
@@ -71,16 +78,15 @@ export const XenonMark = ({ size = 16 }: XenonMarkProps) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
     <path
       d="M2 2L8 8M8 8L14 14M8 8L14 2M8 8L2 14"
-      stroke="#34d399"
+      stroke="currentColor"
       strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
     />
-    <circle cx="8" cy="8" r="2" fill="#34d399" fillOpacity="0.3" />
-    <circle cx="2" cy="2" r="1.5" fill="#34d399" fillOpacity="0.6" />
-    <circle cx="14" cy="2" r="1.5" fill="#34d399" fillOpacity="0.6" />
-    <circle cx="2" cy="14" r="1.5" fill="#34d399" fillOpacity="0.6" />
-    <circle cx="14" cy="14" r="1.5" fill="#34d399" fillOpacity="0.6" />
+    <circle cx="2" cy="2" r="1.5" fill="currentColor" />
+    <circle cx="14" cy="2" r="1.5" fill="currentColor" />
+    <circle cx="2" cy="14" r="1.5" fill="currentColor" />
+    <circle cx="14" cy="14" r="1.5" fill="currentColor" />
   </svg>
 );
 
@@ -94,23 +100,24 @@ export interface SidebarProps {
   counts: Partial<Record<string, number | null>>;
 }
 
+const navItem = (active: boolean) =>
+  `w-full flex items-center gap-2.5 h-8 px-2.5 rounded-control text-sm transition-colors duration-150 ease-out ${
+    active ? 'bg-inset text-ink font-medium' : 'text-text-secondary hover:text-ink hover:bg-inset'
+  }`;
+
 export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: SidebarProps) => {
-  const groups = [
-    { key: 'monitor', label: 'Monitor' },
-    { key: 'fleet', label: 'Fleet' },
-    { key: 'assets', label: 'Config' },
-  ];
+  const groups = ['monitor', 'fleet', 'assets'];
   if (collapsed) {
     return (
-      <aside className="w-14 flex-none bg-card border-r border-border-subtle flex flex-col z-20">
+      <aside className="w-14 flex-none bg-canvas border-r border-line flex flex-col z-20">
         <button
           onClick={() => setCollapsed(false)}
-          className="h-14 flex items-center justify-center border-b border-border-subtle text-text-muted hover:text-text-secondary"
+          className="h-14 flex items-center justify-center border-b border-line text-ink"
           aria-label="Expand sidebar"
         >
           <XenonMark size={18} />
         </button>
-        <nav className="flex-1 py-4 overflow-y-auto">
+        <nav aria-label="Main" className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
           {ROUTES.map((r) => {
             const Ic = r.icon as LucideIcon;
             const active = r.key === route;
@@ -119,11 +126,9 @@ export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: Si
                 key={r.key}
                 onClick={() => setRoute(r.key)}
                 title={r.label}
-                className={`w-full py-2.5 flex items-center justify-center transition-colors duration-150 ${
-                  active
-                    ? 'text-emerald-400 bg-emerald-500/10 border-l-2 border-emerald-400'
-                    : 'text-text-muted hover:text-text-secondary hover:bg-hover'
-                }`}
+                aria-label={r.label}
+                aria-current={active ? 'page' : undefined}
+                className={`${navItem(active)} justify-center !px-0`}
               >
                 <Ic size={16} />
               </button>
@@ -135,38 +140,29 @@ export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: Si
     );
   }
   return (
-    <aside className="w-[240px] flex-none bg-card border-r border-border-subtle flex flex-col z-20">
-      <div className="flex items-center justify-between px-5 h-14 border-b border-border-subtle">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
-            <XenonMark size={16} />
-          </div>
-          <div>
-            <div className="text-sm font-semibold text-text-primary leading-tight tracking-wide">
-              XENON
-            </div>
-            <div className="text-[10px] text-text-muted tracking-[0.15em] uppercase mt-0.5">
-              Orchestrator
-            </div>
-          </div>
+    <aside className="w-[240px] flex-none bg-canvas border-r border-line flex flex-col z-20">
+      <div className="flex items-center justify-between pl-5 pr-3 h-14 border-b border-line">
+        <div className="flex items-center gap-2.5 text-ink">
+          <XenonMark size={16} />
+          <span className="text-[16px] font-semibold tracking-[-0.32px]">Xenon</span>
         </div>
         <button
           onClick={() => setCollapsed(true)}
-          className="p-1.5 rounded-md hover:bg-hover transition-colors duration-150 text-text-muted"
+          className="p-1.5 rounded-control hover:bg-inset transition-colors duration-150 text-text-muted hover:text-ink"
           aria-label="Collapse sidebar"
         >
           <ChevronsLeft size={16} />
         </button>
       </div>
 
-      <nav className="flex-1 py-4 px-3 space-y-6 overflow-y-auto">
+      <nav aria-label="Main" className="flex-1 py-4 px-3 space-y-6 overflow-y-auto">
         {groups.map((g) => (
-          <div key={g.key}>
-            <div className="px-2 mb-2 text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted">
-              {g.label}
+          <div key={g}>
+            <div className="px-2.5 mb-1 text-xs leading-4 font-medium text-text-muted">
+              {GROUP_LABEL[g]}
             </div>
             <div className="space-y-0.5">
-              {ROUTES.filter((r) => r.group === g.key).map((r) => {
+              {ROUTES.filter((r) => r.group === g).map((r) => {
                 const Ic = r.icon as LucideIcon;
                 const active = r.key === route;
                 const n = counts[r.key];
@@ -175,23 +171,13 @@ export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: Si
                   <button
                     key={r.key}
                     onClick={() => setRoute(r.key)}
-                    className={`w-full flex items-center gap-2.5 py-[7px] rounded-lg text-[13px] transition-all duration-150 group ${
-                      active
-                        ? 'bg-emerald-500/10 text-emerald-400 border-l-2 border-emerald-400 pl-2 pr-2.5'
-                        : 'text-text-secondary hover:text-text-primary hover:bg-hover px-2.5'
-                    }`}
+                    aria-current={active ? 'page' : undefined}
+                    className={navItem(active)}
                   >
-                    <Ic
-                      size={16}
-                      className={
-                        active
-                          ? 'text-emerald-400'
-                          : 'text-text-muted group-hover:text-text-secondary'
-                      }
-                    />
-                    <span className="font-medium">{r.label}</span>
+                    <Ic size={16} className={active ? 'text-ink' : 'text-text-muted'} />
+                    <span>{r.label}</span>
                     {showCount && (
-                      <span className="ml-auto text-[11px] text-text-muted bg-hover rounded-md px-1.5 py-0.5 font-medium tabnum">
+                      <span className="ml-auto text-xs text-text-muted font-normal tabnum">
                         {n}
                       </span>
                     )}
@@ -209,23 +195,21 @@ export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: Si
 
 const SidebarFooter = ({ collapsed }: { collapsed: boolean }) => {
   const { connected } = useRealtime();
+  const tone = connected ? 'ok' : 'error';
+  const word = connected ? 'Hub connected' : 'Hub offline';
   if (collapsed) {
     return (
-      <div className="py-3 border-t border-border-subtle flex justify-center">
-        <div
-          className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-400 animate-pulse-dot' : 'bg-red-400'}`}
-        />
+      <div className="py-3 border-t border-line flex justify-center" title={word}>
+        <StatusDot color={STATE_COLOR[tone]} />
+        <span className="sr-only">{word}</span>
       </div>
     );
   }
   return (
-    <div className="px-5 py-3.5 border-t border-border-subtle flex items-center gap-2">
-      <div
-        className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-400 animate-pulse-dot' : 'bg-red-400'}`}
-      />
-      <span className="text-xs text-text-secondary font-medium">
-        {connected ? 'Hub connected' : 'Hub offline'}
-      </span>
+    <div className="px-5 py-3.5 border-t border-line">
+      <Status tone={tone} size="sm">
+        {word}
+      </Status>
     </div>
   );
 };
@@ -241,6 +225,8 @@ export interface TopbarProps {
   onOpenPalette?: () => void;
   active?: number;
   queue?: number;
+  /** Opens where API keys are made (Account); without it the API button is hidden. */
+  onOpenApi?: () => void;
 }
 
 export const Topbar = ({
@@ -253,30 +239,30 @@ export const Topbar = ({
   onOpenPalette,
   active,
   queue,
+  onOpenApi,
 }: TopbarProps) => {
   const { connected } = useRealtime();
   return (
-    <header className="h-14 flex-none border-b border-border-subtle flex items-center justify-between px-6 bg-card/60 backdrop-blur-sm sticky top-0 z-10">
-      <div className="flex items-center gap-2 text-sm min-w-0">
+    <header className="h-14 flex-none border-b border-line flex items-center justify-between px-6 bg-canvas sticky top-0 z-10">
+      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
         {breadcrumbs ? (
           breadcrumbs.map((c, i) => {
             const last = i === breadcrumbs.length - 1;
             const linkable = !last && !!onBreadcrumb && i > 0;
             return (
               <Fragment key={i}>
-                {i > 0 && <span className="text-text-muted">/</span>}
+                {i > 0 && <span className="text-text-faint">/</span>}
                 {linkable ? (
                   <button
                     onClick={() => onBreadcrumb!(i)}
-                    className="text-text-muted hover:text-text-secondary font-medium transition-colors"
+                    className="text-text-muted hover:text-ink transition-colors"
                   >
                     {c}
                   </button>
                 ) : (
                   <span
-                    className={
-                      last ? 'text-text-primary font-medium' : 'text-text-muted font-medium'
-                    }
+                    className={last ? 'text-ink font-medium truncate' : 'text-text-muted'}
+                    aria-current={last ? 'page' : undefined}
                   >
                     {c}
                   </span>
@@ -285,60 +271,62 @@ export const Topbar = ({
             );
           })
         ) : (
-          <span className="text-text-primary font-medium">{title}</span>
+          <span className="text-ink font-medium">{title}</span>
         )}
-      </div>
+      </nav>
 
       <div className="flex-1 max-w-md mx-8">
         <button
           onClick={onOpenPalette}
           aria-label="Open command palette"
-          className="relative w-full h-9 flex items-center pl-9 pr-14 bg-elevated border border-border-subtle rounded-lg text-left text-sm text-text-muted hover:text-text-secondary transition-colors focus:outline-none focus:border-emerald-500/30 focus:ring-1 focus:ring-emerald-500/20"
+          className="relative w-full h-8 flex items-center pl-9 pr-14 bg-raised border border-line rounded-control text-left text-sm text-text-muted hover:border-line-strong transition-colors"
         >
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
-          <span>Jump to anywhere…</span>
-          <kbd className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-text-muted bg-hover border border-border-subtle rounded px-1.5 py-0.5 font-medium">
-            ⌘K
-          </kbd>
+          <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
+          <span className="truncate whitespace-nowrap">Jump to anywhere…</span>
+          <span className="absolute right-2 top-1/2 -translate-y-1/2">
+            <Kbd>⌘K</Kbd>
+          </span>
         </button>
       </div>
 
       <div className="flex items-center gap-3">
-        <div className="flex items-center gap-4 mr-2">
-          <StatusPill label="Active" value={String(active ?? 0)} />
-          <StatusPill label="Queue" value={String(queue ?? 0)} />
-          <div className="flex items-center gap-1.5 text-xs">
-            <div
-              className={`w-2 h-2 rounded-full ${connected ? 'bg-emerald-400 animate-pulse-dot' : 'bg-red-400'}`}
-            />
-            <span
-              className={`font-semibold tracking-wide ${connected ? 'text-emerald-400' : 'text-red-400'}`}
-            >
-              {connected ? 'LIVE' : 'OFFLINE'}
-            </span>
-          </div>
+        <div className="flex items-center gap-4 mr-2 text-sm">
+          <Count label="Active" value={active ?? 0} />
+          <Count label="Queue" value={queue ?? 0} />
+          <Status tone={connected ? 'ok' : 'error'} size="sm">
+            {connected ? 'Live' : 'Offline'}
+          </Status>
         </div>
-        <div className="w-px h-5 bg-border-subtle" />
+        <div className="w-px h-5 bg-line" />
         <div className="flex items-center gap-1">
-          <button
-            aria-label="Refresh"
-            className="p-2 rounded-lg hover:bg-hover transition-colors text-text-muted hover:text-text-secondary"
-          >
-            <RefreshCw size={15} />
-          </button>
+          <Btn
+            variant="ghost"
+            size="md"
+            title="Refresh"
+            onClick={refreshAll}
+            icon={<RefreshCw size={16} />}
+          />
           {tweaksAvailable && (
-            <button
+            <Btn
+              variant="ghost"
+              size="md"
               onClick={onOpenTweaks}
-              className="px-3 py-1.5 rounded-lg hover:bg-hover transition-colors text-text-secondary text-xs font-medium flex items-center gap-1.5"
+              icon={<SlidersHorizontal size={16} />}
             >
-              <SlidersHorizontal size={13} />
               Tweaks
-            </button>
+            </Btn>
           )}
-          <button className="px-3 py-1.5 rounded-lg bg-elevated border border-border-subtle hover:bg-hover transition-colors text-text-secondary text-xs font-medium flex items-center gap-1.5">
-            <Code size={13} />
-            API
-          </button>
+          {onOpenApi && (
+            <Btn
+              variant="secondary"
+              size="md"
+              icon={<Code size={16} />}
+              onClick={onOpenApi}
+              title="API keys for scripts and CI"
+            >
+              API
+            </Btn>
+          )}
         </div>
         {right}
       </div>
@@ -346,50 +334,16 @@ export const Topbar = ({
   );
 };
 
-function StatusPill({ label, value }: { label: string; value: string }) {
+function Count({ label, value }: { label: string; value: number }) {
   return (
-    <div className="flex items-center gap-1.5 text-xs">
-      <span className="text-text-muted font-medium uppercase tracking-wide">{label}</span>
-      <span
-        className="text-text-primary font-semibold bg-elevated rounded-md px-1.5 py-0.5 min-w-[20px] text-center tabnum"
-        aria-live="polite"
-        aria-atomic="true"
-      >
+    <span className="flex items-baseline gap-1.5">
+      <span className="text-text-muted">{label}</span>
+      <span className="text-ink font-medium tabnum" aria-live="polite" aria-atomic="true">
         {value}
       </span>
-    </div>
+    </span>
   );
 }
-
-interface MiniStatProps {
-  label: string;
-  value: ReactNode;
-  color: string;
-}
-
-const MiniStat = ({ label, value, color }: MiniStatProps) => (
-  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-    <span
-      style={{
-        fontSize: 10,
-        color: 'var(--fg-3)',
-        textTransform: 'uppercase',
-        letterSpacing: '.1em',
-      }}
-    >
-      {label}
-    </span>
-    <span
-      className="tabnum"
-      aria-live="polite"
-      aria-atomic="true"
-      aria-label={`${label}: ${value}`}
-      style={{ fontSize: 12.5, color, fontWeight: 500 }}
-    >
-      {value}
-    </span>
-  </div>
-);
 
 // Small component that "drifts" a number to simulate live updates
 export interface LiveCounterProps {
@@ -414,7 +368,6 @@ export const LiveCounter = ({ base, range = 2, ms = 3200 }: LiveCounterProps) =>
 // =============== Tweaks Panel ===============
 export interface Tweaks {
   density: Density;
-  theme: Theme;
   fleetState: FleetState;
   sidebarCollapsed: boolean;
   live: boolean;
@@ -436,39 +389,35 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
         position: 'fixed',
         right: 16,
         bottom: 16,
-        width: 268,
-        background: 'var(--bg-1)',
-        border: '1px solid var(--line-2)',
-        borderRadius: 8,
-        boxShadow: 'var(--shadow-2)',
+        width: 288,
+        background: 'var(--surface-raised)',
+        border: '1px solid var(--line-menu)',
+        borderRadius: 12,
+        boxShadow: 'var(--shadow-menu)',
         zIndex: 100,
-        fontSize: 11.5,
+        fontSize: 14,
       }}
     >
       <div
         style={{
-          padding: '10px 12px',
-          borderBottom: '1px solid var(--line-1)',
+          padding: '12px 16px',
+          borderBottom: '1px solid var(--line)',
           display: 'flex',
           alignItems: 'center',
         }}
       >
-        <span
-          style={{
-            flex: 1,
-            fontWeight: 500,
-            textTransform: 'uppercase',
-            letterSpacing: '.08em',
-            fontSize: 11,
-          }}
-        >
+        <span style={{ flex: 1, fontWeight: 600, fontSize: 16, letterSpacing: '-0.32px' }}>
           Tweaks
         </span>
-        <button onClick={onClose} aria-label="Close tweaks panel" style={{ color: 'var(--fg-2)' }}>
-          <X size={13} />
+        <button
+          onClick={onClose}
+          aria-label="Close tweaks panel"
+          style={{ color: 'var(--text-muted)', display: 'inline-flex' }}
+        >
+          <X size={16} />
         </button>
       </div>
-      <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 16 }}>
         <TweakRow label="Density">
           <SegGroup<Density>
             value={state.density}
@@ -478,16 +427,6 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
               ['comfortable', 'Roomy'],
             ]}
             onChange={(v) => setState({ ...state, density: v })}
-          />
-        </TweakRow>
-        <TweakRow label="Theme">
-          <SegGroup<Theme>
-            value={state.theme}
-            options={[
-              ['dark', 'Dark'],
-              ['light', 'Light'],
-            ]}
-            onChange={(v) => setState({ ...state, theme: v })}
           />
         </TweakRow>
         <TweakRow label="Fleet state">
@@ -540,13 +479,14 @@ const ApiKeyField = () => {
         placeholder="X-Xenon-API-Key"
         style={{
           flex: 1,
-          height: 26,
-          padding: '0 8px',
-          background: 'var(--bg-2-solid)',
-          border: '1px solid var(--line-1)',
-          borderRadius: 4,
-          color: 'var(--fg-0)',
-          fontSize: 11,
+          minWidth: 0,
+          height: 32,
+          padding: '0 10px',
+          background: 'var(--surface-raised)',
+          border: '1px solid var(--line)',
+          borderRadius: 6,
+          color: 'var(--text-primary)',
+          fontSize: 13,
           fontFamily: 'var(--font-mono)',
         }}
       />
@@ -564,14 +504,7 @@ interface TweakRowProps {
 
 const TweakRow = ({ label, children }: TweakRowProps) => (
   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-    <span
-      style={{
-        color: 'var(--fg-2)',
-        fontSize: 10.5,
-        textTransform: 'uppercase',
-        letterSpacing: '.08em',
-      }}
-    >
+    <span style={{ color: 'var(--text-muted)', fontSize: 12, lineHeight: '16px', fontWeight: 500 }}>
       {label}
     </span>
     <div>{children}</div>
@@ -588,9 +521,9 @@ const SegGroup = <T extends string>({ value, options, onChange }: SegGroupProps<
   <div
     style={{
       display: 'inline-flex',
-      background: 'var(--bg-2-solid)',
-      border: '1px solid var(--line-1)',
-      borderRadius: 5,
+      background: 'var(--surface-inset)',
+      border: '1px solid var(--line)',
+      borderRadius: 6,
       padding: 2,
     }}
   >
@@ -598,12 +531,15 @@ const SegGroup = <T extends string>({ value, options, onChange }: SegGroupProps<
       <button
         key={k}
         onClick={() => onChange(k)}
+        aria-pressed={value === k}
         style={{
-          padding: '4px 10px',
-          fontSize: 11,
-          color: value === k ? 'var(--fg-0)' : 'var(--fg-2)',
-          background: value === k ? 'var(--bg-3)' : 'transparent',
-          borderRadius: 3,
+          padding: '2px 10px',
+          fontSize: 13,
+          fontWeight: 500,
+          color: value === k ? 'var(--text-primary)' : 'var(--text-muted)',
+          background: value === k ? 'var(--surface-raised)' : 'transparent',
+          boxShadow: value === k ? '0 0 0 1px var(--line)' : 'none',
+          borderRadius: 4,
         }}
       >
         {l}
@@ -671,7 +607,7 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
   };
 
   const item =
-    'w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-text-secondary hover:bg-hover hover:text-text-primary transition-colors';
+    'w-full flex items-center gap-2 px-3 h-8 text-left text-sm text-text-secondary hover:bg-inset hover:text-ink transition-colors disabled:cursor-default';
 
   return (
     <div ref={ref} className="relative">
@@ -679,27 +615,28 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-lg hover:bg-hover transition-colors text-left"
+        className="flex items-center gap-2 pl-1.5 pr-1.5 py-1 rounded-control hover:bg-inset transition-colors text-left"
       >
-        <div className="w-7 h-7 rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-          <UserRound size={14} />
+        <div className="w-7 h-7 rounded-full bg-inset border border-line flex items-center justify-center text-ink flex-none">
+          <UserRound size={16} />
         </div>
-        <div className="leading-tight max-w-[160px]">
-          <div className="text-xs text-text-primary font-medium truncate">{who}</div>
-          <div className="text-[10px] text-text-muted truncate">
+        <div className="max-w-[180px]">
+          <div className="text-sm leading-5 text-ink font-medium truncate">{who}</div>
+          <div className="text-xs leading-4 text-text-muted truncate">
             {orgName} · {roleLabel(me.role)}
           </div>
         </div>
-        <ChevronDown size={13} className="text-text-muted" />
+        <ChevronDown size={16} className="text-text-muted" />
       </button>
       {open && (
         <div
           role="menu"
-          className="absolute right-0 mt-2 w-64 bg-elevated border border-border-subtle rounded-lg shadow-xl overflow-hidden z-50"
+          className="absolute right-0 mt-2 w-72 bg-raised border border-line-menu rounded-card overflow-hidden z-50"
+          style={{ boxShadow: 'var(--shadow-menu)' }}
         >
-          <div className="px-3 py-2.5 border-b border-border-subtle">
-            <div className="text-xs text-text-primary font-medium truncate">{who}</div>
-            <div className="text-[10px] text-text-muted mt-0.5">
+          <div className="px-3 py-3 border-b border-line">
+            <div className="text-sm text-ink font-medium truncate">{who}</div>
+            <div className="text-xs leading-4 text-text-muted mt-0.5">
               {mode === 'cookie'
                 ? 'Signed in with password'
                 : mode === 'key'
@@ -708,8 +645,8 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
             </div>
           </div>
           {canSwitch && (
-            <div className="py-1 border-b border-border-subtle">
-              <div className="px-3 pt-1 pb-1 text-[10px] uppercase tracking-[0.1em] text-text-muted">
+            <div className="py-1 border-b border-line">
+              <div className="px-3 pt-1.5 pb-1 text-xs leading-4 font-medium text-text-muted">
                 Organisation
               </div>
               {me.organizations.map((o) => {
@@ -722,15 +659,15 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
                     disabled={current}
                     onClick={() => void switchTo(o.id)}
                   >
-                    <span className="w-3.5 flex-none">
-                      {current && <Check size={13} className="text-emerald-400" />}
+                    <span className="w-4 flex-none">
+                      {current && <Check size={16} className="text-ink" />}
                     </span>
-                    <span className="flex-1 truncate">{o.name}</span>
-                    <span className="text-[10px] text-text-muted">{roleLabel(o.role)}</span>
+                    <span className={`flex-1 truncate ${current ? 'text-ink' : ''}`}>{o.name}</span>
+                    <span className="text-xs text-text-muted">{roleLabel(o.role)}</span>
                   </button>
                 );
               })}
-              {error && <div className="px-3 py-1 text-[11px] text-red-400">{error}</div>}
+              {error && <div className="px-3 py-1 text-xs text-state-error">{error}</div>}
             </div>
           )}
           <div className="py-1">
@@ -742,7 +679,7 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
                 onNav('account');
               }}
             >
-              <UserRound size={13} /> Account
+              <UserRound size={16} /> Account
             </button>
             {showOrg && (
               <button
@@ -753,11 +690,11 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
                   onNav('organization');
                 }}
               >
-                <Building2 size={13} /> Organisation
+                <Building2 size={16} /> Organisation
               </button>
             )}
             <button role="menuitem" className={item} onClick={() => void signOut(mode)}>
-              <LogOut size={13} /> {mode === 'open' ? 'Sign in' : 'Sign out'}
+              <LogOut size={16} /> {mode === 'open' ? 'Sign in' : 'Sign out'}
             </button>
           </div>
         </div>

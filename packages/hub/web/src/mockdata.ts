@@ -34,11 +34,11 @@ export const FAILURE_CATEGORIES: string[] = [
 ];
 
 export const HEALING_TIERS: HealingTier[] = [
-  { tier: 1, name: 'Native', color: 'var(--tier-1)', desc: 'Native selector retry' },
-  { tier: 2, name: 'Fuzzy XML', color: 'var(--tier-2)', desc: 'XML fuzzy match' },
-  { tier: 3, name: 'OCR', color: 'var(--tier-3)', desc: 'Text from screenshot' },
-  { tier: 4, name: 'Visual AI', color: 'var(--tier-4)', desc: 'Visual match' },
-  { tier: 5, name: 'LLM Reasoning', color: 'var(--tier-5)', desc: 'Model picks element' },
+  { tier: 1, name: 'Native', color: 'var(--chart-4)', desc: 'Native selector retry' },
+  { tier: 2, name: 'Fuzzy XML', color: 'var(--chart-1)', desc: 'XML fuzzy match' },
+  { tier: 3, name: 'OCR', color: 'var(--chart-5)', desc: 'Text from screenshot' },
+  { tier: 4, name: 'Visual AI', color: 'var(--chart-3)', desc: 'Visual match' },
+  { tier: 5, name: 'LLM Reasoning', color: 'var(--chart-2)', desc: 'Model picks element' },
 ];
 
 // ============ Deterministic-ish RNG ============
@@ -594,6 +594,7 @@ export const MOCK_WEBHOOKS: Webhook[] = [
   {
     id: 'wh_1',
     url: 'https://hooks.slack.com/…/T0A/B1C/xxxx',
+    type: 'generic',
     events: ['session_stopped', 'healing_success'],
     active: true,
     ok_24h: 142,
@@ -602,6 +603,7 @@ export const MOCK_WEBHOOKS: Webhook[] = [
   {
     id: 'wh_2',
     url: 'https://ci.acme.corp/xenon/callback',
+    type: 'generic',
     events: ['build_completed'],
     active: true,
     ok_24h: 87,
@@ -610,6 +612,7 @@ export const MOCK_WEBHOOKS: Webhook[] = [
   {
     id: 'wh_3',
     url: 'https://eng.acme.corp/pagerduty',
+    type: 'generic',
     events: ['node_disconnected', 'session_stopped'],
     active: true,
     ok_24h: 18,
@@ -618,6 +621,7 @@ export const MOCK_WEBHOOKS: Webhook[] = [
   {
     id: 'wh_4',
     url: 'https://datadog.acme.corp/events',
+    type: 'generic',
     events: ['*'],
     active: false,
     ok_24h: 0,

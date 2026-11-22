@@ -1,12 +1,15 @@
-// Overview screen: fleet KPIs, sparklines, activity feed, alerts.
+// Overview screen: fleet KPIs, device and node health, session durations, builds, alerts and
+// the live activity feed. Presentation follows docs/spec/design-system.md: ink and grey chrome,
+// state color only as a dot beside a word, still (no entrance or streaming animation).
 
 import type { ComponentType } from 'react';
 import { useMemo } from 'react';
 
 import {
+  STATE_COLOR,
+  Status,
   StatusBadge,
   StatusDot,
-  Tag,
   Btn,
   Panel,
   LiveDot,
@@ -23,7 +26,7 @@ import {
   IconReserve,
   IconBolt,
 } from '../primitives';
-import type { IconProps } from '../primitives';
+import type { IconProps, StateTone } from '../primitives';
 import { fetchDevices, fetchNodes, fetchSessions, fetchBuilds, useResource } from '../api';
 import type {
   Alert,
@@ -39,9 +42,20 @@ import { useEventStream, DashboardEvents, type DashboardEnvelope } from '../real
 interface OverviewScreenProps {
   fleetState: FleetState;
   onNav?: (routeKey: string) => void;
+  /** Opens the sessions of one build; without it, build rows have no open control. */
+  onOpenBuild?: (build: DashboardBuild) => void;
 }
 
-export const OverviewScreen = ({ fleetState: _fleetState, onNav }: OverviewScreenProps) => {
+/** Panel and rail section heading: subhead role, 16/24 600. */
+const HEADING = 'm-0 text-[16px] leading-6 font-semibold tracking-[-0.32px] text-ink';
+/** Sentence-case group label inside a panel: 12/16 500 muted. */
+const GROUP_LABEL = 'text-xs leading-4 font-medium text-text-muted';
+
+export const OverviewScreen = ({
+  fleetState: _fleetState,
+  onNav,
+  onOpenBuild,
+}: OverviewScreenProps) => {
   void _fleetState;
 
   const { data: devices, loading: devLoad } = useResource(fetchDevices);
@@ -64,7 +78,7 @@ export const OverviewScreen = ({ fleetState: _fleetState, onNav }: OverviewScree
       label: 'Active sessions',
       value: counts.running,
       unit: '',
-      color: 'var(--run)',
+      color: STATE_COLOR.busy,
       deltaGood: true,
       sub: `${sessions.length} total in DB`,
     },
@@ -72,15 +86,15 @@ export const OverviewScreen = ({ fleetState: _fleetState, onNav }: OverviewScree
       label: 'Queue depth',
       value: counts.pending,
       unit: '',
-      color: 'var(--warn)',
+      color: STATE_COLOR.warn,
       deltaGood: counts.pending === 0,
-      sub: counts.pending > 0 ? 'Awaiting capacity' : 'queue clear',
+      sub: counts.pending > 0 ? 'Awaiting capacity' : 'Queue clear',
     },
     {
       label: 'Pass rate',
       value: completed > 0 ? passRate : '—',
       unit: completed > 0 ? '%' : '',
-      color: 'var(--ok)',
+      color: STATE_COLOR.ok,
       deltaGood: passRate >= 90,
       sub: `${counts.success} / ${completed} sessions`,
     },
@@ -88,19 +102,26 @@ export const OverviewScreen = ({ fleetState: _fleetState, onNav }: OverviewScree
       label: 'Healing rate',
       value: '—',
       unit: '',
-      color: 'var(--heal)',
+      color: STATE_COLOR.held,
       deltaGood: true,
-      sub: 'no heals captured yet',
+      sub: 'No heals captured yet',
     },
   ];
 
   const countBy = (pred: (d: (typeof devices)[number]) => boolean) => devices.filter(pred).length;
+  // Tones match StatusBadge: blocking puts a device in maintenance, a warning state.
+  const statusCount = (label: string, status: string, tone: StateTone): DeviceStatusCount => ({
+    label,
+    count: countBy((d) => d.status === status),
+    tone,
+    color: STATE_COLOR[tone],
+  });
   const devicesByStatus = [
-    { label: 'Free', count: countBy((d) => d.status === 'free'), color: 'var(--ok)' },
-    { label: 'Busy', count: countBy((d) => d.status === 'busy'), color: 'var(--run)' },
-    { label: 'Reserved', count: countBy((d) => d.status === 'reserved'), color: 'var(--heal)' },
-    { label: 'Blocked', count: countBy((d) => d.status === 'blocked'), color: 'var(--fail)' },
-    { label: 'Offline', count: countBy((d) => d.status === 'offline'), color: 'var(--off)' },
+    statusCount('Free', 'free', 'ok'),
+    statusCount('Busy', 'busy', 'busy'),
+    statusCount('Reserved', 'reserved', 'held'),
+    statusCount('Blocked', 'blocked', 'warn'),
+    statusCount('Offline', 'offline', 'off'),
   ];
   const totalDevices = Math.max(
     1,
@@ -165,7 +186,11 @@ export const OverviewScreen = ({ fleetState: _fleetState, onNav }: OverviewScree
   return (
     <div className="flex flex-1 min-h-0">
       <div className="flex-1 flex flex-col min-w-0">
-        <main className="flex-1 p-6 space-y-5 overflow-y-auto">
+        <main className="flex-1 p-6 space-y-6 overflow-y-auto">
+          <h1 className="m-0 text-[24px] leading-8 font-semibold tracking-[-0.96px] text-ink">
+            Overview
+          </h1>
+
           {/* KPI row */}
           <div className="grid grid-cols-4 gap-4">
             {kpis.map((k, i) => (
@@ -191,7 +216,11 @@ export const OverviewScreen = ({ fleetState: _fleetState, onNav }: OverviewScree
             />
           </div>
 
-          <RecentBuildsPanel builds={builds} onViewAll={() => onNav?.('builds')} />
+          <RecentBuildsPanel
+            builds={builds}
+            onViewAll={() => onNav?.('builds')}
+            onOpenBuild={onOpenBuild}
+          />
         </main>
       </div>
       <HealthAndActivityRail alerts={alerts} />
@@ -204,57 +233,37 @@ export interface KpiCardProps {
   label: string;
   value: number | string;
   unit: string;
+  /** Unused: KPIs are plain numbers in ink. Kept for callers. */
   color: string;
+  /** Unused, kept for callers. */
   deltaGood: boolean;
   sub: string;
   loading?: boolean;
+  /** Unused since the entrance animation went; kept for callers. */
   index?: number;
 }
 
-export const KpiCard = ({ label, value, unit, sub, loading, index = 0 }: KpiCardProps) => {
-  const isZero = value === 0 || value === '0';
-  const isDash = value === '—';
-  return (
-    <div
-      style={{
-        animation: `kpi-enter 0.4s ${index * 0.08}s cubic-bezier(0.25, 0.46, 0.45, 0.94) both`,
-      }}
-      className="bg-card border border-border-subtle rounded-xl p-5 transition-all duration-300 hover:border-emerald-500/20 hover:shadow-[0_0_20px_rgba(16,185,129,0.04)] group min-h-[108px] flex flex-col"
-    >
-      <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted mb-3">
-        {label}
-      </div>
-      <div aria-live="polite" aria-atomic="true" className="flex items-center gap-2 min-h-[34px]">
-        {loading ? (
-          <Skeleton width={60} height={28} />
-        ) : (
-          <>
-            <div className="text-3xl font-semibold text-text-primary leading-none tabnum">
-              {value}
-            </div>
-            {unit && <div className="text-sm text-text-muted mt-1">{unit}</div>}
-            {isZero && (
-              <div className="w-1.5 h-1.5 rounded-full bg-emerald-400/60 animate-pulse-dot mt-1" />
-            )}
-          </>
-        )}
-      </div>
-      {isDash && !loading && (
-        <div className="flex items-center gap-1 mt-2.5 mb-1">
-          <div className="h-[3px] w-5  rounded-full bg-elevated" />
-          <div className="h-[3px] w-8  rounded-full bg-elevated" />
-          <div className="h-[3px] w-4  rounded-full bg-elevated" />
-          <div className="h-[3px] w-6  rounded-full bg-elevated" />
-          <div className="h-[3px] w-3  rounded-full bg-elevated" />
-        </div>
+/** A label, a plain number and a caption on a raised card. No color, no animation. */
+export const KpiCard = ({ label, value, unit, sub, loading }: KpiCardProps) => (
+  <div className="bg-raised border border-line rounded-card p-5 min-h-[108px] flex flex-col">
+    <div className="text-sm leading-5 font-medium text-text-secondary">{label}</div>
+    <div aria-live="polite" aria-atomic="true" className="flex items-baseline gap-1 mt-2 min-h-8">
+      {loading ? (
+        <Skeleton width={60} height={28} />
+      ) : (
+        <>
+          <span className="text-[24px] leading-8 font-semibold tracking-[-0.96px] text-ink tabnum">
+            {value}
+          </span>
+          {unit && <span className="text-sm leading-5 text-text-muted">{unit}</span>}
+        </>
       )}
-      {!isDash && <div className="h-[3px] mt-2.5 mb-1" />}
-      <div className="text-xs text-text-muted mt-auto">
-        {loading ? <Skeleton width={110} height={10} /> : sub}
-      </div>
     </div>
-  );
-};
+    <div className="text-xs leading-4 text-text-muted mt-auto pt-3">
+      {loading ? <Skeleton width={110} height={10} /> : sub}
+    </div>
+  </div>
+);
 
 function sessionDurationSubtitle(sessions: Session[]): string {
   if (sessions.length === 0) return 'No sessions recorded yet';
@@ -267,6 +276,8 @@ function sessionDurationSubtitle(sessions: Session[]): string {
 }
 
 // ====== DURATION HISTOGRAM ======
+// Buckets past five minutes are flagged slow (warn) and past twelve very slow (error); the
+// legend under the chart names both, so color is never the only cue.
 const DURATION_BUCKETS: Array<{ label: string; max: number; status: 'ok' | 'warn' | 'fail' }> = [
   { label: '<30s', max: 30_000, status: 'ok' },
   { label: '30s-1m', max: 60_000, status: 'ok' },
@@ -277,6 +288,12 @@ const DURATION_BUCKETS: Array<{ label: string; max: number; status: 'ok' | 'warn
   { label: '8-12m', max: 720_000, status: 'warn' },
   { label: '>12m', max: Infinity, status: 'fail' },
 ];
+
+const BUCKET_COLOR: Record<'ok' | 'warn' | 'fail', string> = {
+  ok: 'var(--chart-1)',
+  warn: STATE_COLOR.warn,
+  fail: STATE_COLOR.error,
+};
 
 export const DurationHistogram = ({ sessions }: { sessions: Session[] }) => {
   const bins = useMemo(() => {
@@ -290,50 +307,42 @@ export const DurationHistogram = ({ sessions }: { sessions: Session[] }) => {
 
   if (sessions.length === 0) {
     return (
-      <div style={{ height: 138, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <span style={{ fontSize: 11, color: 'var(--fg-3)' }}>No session history yet</span>
+      <div className="h-[138px] flex items-center justify-center">
+        <span className="text-xs leading-4 text-text-muted">No session history yet</span>
       </div>
     );
   }
 
   const max = Math.max(...bins.map((b) => b.v), 1);
-  const colors: Record<'ok' | 'warn' | 'fail', string> = {
-    ok: 'var(--run)',
-    warn: 'var(--warn)',
-    fail: 'var(--fail)',
-  };
   return (
-    <div style={{ height: 138, display: 'flex', alignItems: 'flex-end', gap: 4, paddingTop: 6 }}>
-      {bins.map((b) => {
-        const h = (b.v / max) * 100;
-        return (
-          <div
-            key={b.l}
-            style={{
-              flex: 1,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 4,
-            }}
-          >
-            <span className="tabnum" style={{ fontSize: 10, color: 'var(--fg-3)' }}>
-              {b.v}
-            </span>
-            <div
-              style={{
-                width: '100%',
-                height: `${h}%`,
-                background: `linear-gradient(180deg, ${colors[b.status]}, ${colors[b.status]}aa)`,
-                borderRadius: '2px 2px 0 0',
-                minHeight: 3,
-                boxShadow: `inset 0 0 0 1px ${colors[b.status]}66`,
-              }}
-            />
-            <span style={{ fontSize: 10, color: 'var(--fg-2)' }}>{b.l}</span>
+    <div>
+      <div
+        role="img"
+        aria-label={bins.map((b) => `${b.l}: ${b.v}`).join(', ')}
+        className="h-[138px] flex gap-1 pt-1.5"
+      >
+        {bins.map((b) => (
+          <div key={b.l} className="flex-1 min-w-0 flex flex-col items-center gap-1">
+            <span className="text-xs leading-4 text-text-muted tabnum">{b.v}</span>
+            {/* Bars stand on a shared zero baseline; an empty bucket draws no bar. */}
+            <div className="w-full flex-1 flex items-end border-b border-line-strong">
+              <div
+                className="w-full rounded-t-[2px]"
+                style={{ height: `${(b.v / max) * 100}%`, background: BUCKET_COLOR[b.status] }}
+              />
+            </div>
+            <span className="text-xs leading-4 text-text-secondary whitespace-nowrap">{b.l}</span>
           </div>
-        );
-      })}
+        ))}
+      </div>
+      <div className="flex items-center gap-4 mt-3">
+        <Status tone="warn" size="sm">
+          Slow, 5–12 min
+        </Status>
+        <Status tone="error" size="sm">
+          Very slow, over 12 min
+        </Status>
+      </div>
     </div>
   );
 };
@@ -344,60 +353,31 @@ interface NodeHealthGridProps {
 }
 
 export const NodeHealthGrid = ({ nodes = [] }: NodeHealthGridProps) => (
-  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
+  <div className="grid grid-cols-4 gap-2">
     {nodes.length === 0 && (
-      <div
-        style={{
-          gridColumn: '1 / -1',
-          padding: 18,
-          fontSize: 11,
-          color: 'var(--fg-3)',
-          textAlign: 'center',
-        }}
-      >
+      <div className="col-span-full p-4 text-xs leading-4 text-text-muted text-center">
         No nodes connected
       </div>
     )}
-    {nodes.map((n) => {
-      const color =
-        n.status === 'healthy'
-          ? 'var(--ok)'
-          : n.status === 'degraded'
-            ? 'var(--warn)'
-            : 'var(--fail)';
-      return (
-        <div
-          key={n.id}
-          title={n.host}
-          style={{
-            padding: 6,
-            background: 'var(--bg-2-solid)',
-            border: `1px solid ${color}33`,
-            borderLeft: `2px solid ${color}`,
-            borderRadius: 3,
-          }}
-        >
-          <div
-            style={{
-              fontSize: 10,
-              color: 'var(--fg-1)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            {n.host.split('.')[0]}
-          </div>
-          <div className="tabnum" style={{ fontSize: 10, color: 'var(--fg-3)' }}>
+    {nodes.map((n) => (
+      <div
+        key={n.id}
+        title={n.host}
+        className="bg-raised border border-line rounded-control px-2 py-1.5 min-w-0"
+      >
+        <div className="mono text-xs leading-4 text-ink truncate">{n.host.split('.')[0]}</div>
+        <div className="flex items-center justify-between gap-2 mt-1">
+          <StatusBadge status={n.status} size="sm" />
+          <span className="text-xs leading-4 text-text-muted tabnum">
             {n.status === 'offline'
               ? '—'
               : n.devices_busy != null
                 ? `${n.devices_busy}/${n.device_count}`
                 : `${n.device_count}`}
-          </div>
+          </span>
         </div>
-      );
-    })}
+      </div>
+    ))}
   </div>
 );
 
@@ -405,22 +385,21 @@ export const NodeHealthGrid = ({ nodes = [] }: NodeHealthGridProps) => (
 interface BuildRowProps {
   build: DashboardBuild;
   last: boolean;
+  /** Opens the build's sessions. Without it the row has no open control. */
+  onOpen?: () => void;
 }
 
-export const BuildRow = ({ build, last }: BuildRowProps) => {
+/** One build as a grid row (also used by the Builds screen). */
+export const BuildRow = ({ build, last, onOpen }: BuildRowProps) => {
   const rate = build.pass_rate;
-  const rateColor = rate >= 95 ? 'var(--ok)' : rate >= 85 ? 'var(--warn)' : 'var(--fail)';
   return (
+    // The row click is a mouse shortcut; the chevron button is the keyboard control.
     <div
-      style={{
-        display: 'grid',
-        gridTemplateColumns: '120px 1fr 90px 140px 90px auto',
-        alignItems: 'center',
-        gap: 12,
-        padding: '10px 14px',
-        borderBottom: last ? 'none' : '1px solid var(--line-1)',
-        fontSize: 12,
-      }}
+      onClick={onOpen}
+      className={`grid items-center gap-3 px-4 py-[var(--row-py)] text-sm hover:bg-inset ${
+        last ? '' : 'border-b border-line'
+      } ${onOpen ? 'cursor-pointer' : ''}`}
+      style={{ gridTemplateColumns: '120px 1fr 90px 140px 90px auto' }}
     >
       <StatusBadge
         status={
@@ -428,55 +407,48 @@ export const BuildRow = ({ build, last }: BuildRowProps) => {
         }
         size="sm"
       />
-      <div style={{ minWidth: 0 }}>
-        <div
-          style={{
-            color: 'var(--fg-0)',
-            fontSize: 12.5,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {build.name}
-        </div>
-        <div style={{ fontSize: 10.5, color: 'var(--fg-3)' }}>
-          {build.commit ?? '—'} · @{build.author ?? '—'} ·{' '}
+      <div className="min-w-0">
+        <div className="text-sm leading-5 text-ink truncate">{build.name}</div>
+        <div className="text-xs leading-4 text-text-muted truncate">
+          <span className="mono">{build.commit ?? '—'}</span> · @{build.author ?? '—'} ·{' '}
           {build.started_at != null ? relTime(build.started_at) : '—'}
         </div>
       </div>
-      <div className="tabnum" style={{ fontSize: 11.5 }}>
-        <span style={{ color: 'var(--ok)' }}>{build.passed}</span>
-        <span style={{ color: 'var(--fg-3)' }}>/</span>
-        <span style={{ color: 'var(--fg-1)' }}>{build.total}</span>
+      <div className="text-sm text-text-secondary tabnum">
+        <span className="text-ink">{build.passed}</span>
+        <span className="text-text-muted">/</span>
+        {build.total}
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <div
-          style={{
-            flex: 1,
-            height: 4,
-            background: 'var(--bg-3)',
-            borderRadius: 2,
-            overflow: 'hidden',
-            display: 'flex',
-          }}
-        >
-          <div style={{ width: `${rate}%`, background: rateColor }} />
-          <div style={{ width: `${100 - rate}%`, background: 'var(--fail)', opacity: 0.4 }} />
+      {/* Pass rate: passed share in ok, failed share in error, with the number beside it. */}
+      <div className="flex items-center gap-2">
+        <div aria-hidden="true" className="flex-1 h-1 rounded-sm bg-inset overflow-hidden flex">
+          <div style={{ width: `${rate}%`, background: STATE_COLOR.ok }} />
+          <div style={{ width: `${100 - rate}%`, background: STATE_COLOR.error }} />
         </div>
-        <span
-          className="tabnum"
-          style={{ fontSize: 11, color: rateColor, width: 40, textAlign: 'right' }}
-        >
+        <span className="text-xs leading-4 text-text-secondary tabnum w-10 text-right">
           {rate}%
         </span>
       </div>
-      <span className="tabnum" style={{ fontSize: 11, color: 'var(--fg-2)' }}>
+      <span className="text-xs leading-4 text-text-secondary tabnum">
         {build.duration_ms != null ? formatDur(build.duration_ms) : '—'}
       </span>
-      <button style={{ color: 'var(--fg-3)' }}>
-        <IconChevRight size={13} />
-      </button>
+      {onOpen ? (
+        <button
+          type="button"
+          aria-label={`Open sessions of build ${build.name}`}
+          title="Open this build's sessions"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpen();
+          }}
+          className="inline-flex items-center justify-center w-6 h-6 rounded-control text-text-muted hover:text-ink"
+        >
+          <IconChevRight size={16} />
+        </button>
+      ) : (
+        // Keeps the last grid column as wide as it is with the chevron.
+        <span aria-hidden="true" className="w-6 h-6" />
+      )}
     </div>
   );
 };
@@ -487,47 +459,29 @@ interface AlertRowProps {
   last: boolean;
 }
 
-export const AlertRow = ({ alert, last }: AlertRowProps) => {
-  const colors: Record<Alert['level'], string> = {
-    error: 'var(--fail)',
-    warn: 'var(--warn)',
-    info: 'var(--run)',
-  };
-  const c = colors[alert.level];
-  return (
-    <div
-      style={{
-        padding: 10,
-        borderBottom: last ? 'none' : '1px solid var(--line-1)',
-        display: 'flex',
-        gap: 10,
-      }}
-    >
-      <div
-        style={{
-          width: 2,
-          background: c,
-          borderRadius: 2,
-          flex: 'none',
-        }}
-      />
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
-          <span style={{ fontSize: 11.5, color: 'var(--fg-0)', fontWeight: 500 }}>
-            {alert.title}
-          </span>
-          <span
-            style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--fg-3)' }}
-            className="tabnum"
-          >
-            {relTime(Date.now() - alert.age * 1000)}
-          </span>
-        </div>
-        <div style={{ fontSize: 10.5, color: 'var(--fg-2)', marginTop: 2 }}>{alert.sub}</div>
-      </div>
-    </div>
-  );
+const ALERT_TONE: Record<Alert['level'], StateTone> = {
+  error: 'error',
+  warn: 'warn',
+  info: 'busy',
 };
+
+export const AlertRow = ({ alert, last }: AlertRowProps) => (
+  <div className={`py-2.5 flex gap-2.5 ${last ? '' : 'border-b border-line'}`}>
+    {/* The dot sits beside the alert's own title, which names the problem. */}
+    <span className="flex items-center h-5 flex-none">
+      <StatusDot color={STATE_COLOR[ALERT_TONE[alert.level]]} />
+    </span>
+    <div className="flex-1 min-w-0">
+      <div className="flex gap-2 items-baseline">
+        <span className="text-sm leading-5 font-medium text-ink">{alert.title}</span>
+        <span className="ml-auto text-xs leading-4 text-text-muted tabnum flex-none">
+          {relTime(Date.now() - alert.age * 1000)}
+        </span>
+      </div>
+      <div className="text-xs leading-4 text-text-secondary mt-0.5">{alert.sub}</div>
+    </div>
+  </div>
+);
 
 // ====== LIVE ACTIVITY PANEL ======
 function eventToActivity(env: DashboardEnvelope): ActivityItem {
@@ -603,6 +557,16 @@ function eventToActivity(env: DashboardEnvelope): ActivityItem {
   }
 }
 
+/** Socket state as dot + word: the still Live marker, or Offline. */
+const SocketState = ({ connected }: { connected: boolean }) =>
+  connected ? (
+    <LiveDot />
+  ) : (
+    <Status tone="off" size="sm">
+      Offline
+    </Status>
+  );
+
 export const LiveActivityPanel = () => {
   const { events, connected } = useEventStream(80);
   const items: ActivityItem[] = events.map(eventToActivity);
@@ -616,7 +580,7 @@ export const LiveActivityPanel = () => {
             ? `${items.length} recent events`
             : 'Listening for events'
       }
-      right={connected ? <LiveDot label="LIVE" /> : <Tag tone="muted">offline</Tag>}
+      right={<SocketState connected={connected} />}
       noPad
       style={{ flex: 1 }}
     >
@@ -647,47 +611,29 @@ interface ActivityRowProps {
   a: ActivityItem;
 }
 
+const ACTIVITY_ICON: Record<ActivityItem['kind'], ComponentType<IconProps>> = {
+  fail: IconAlert,
+  pass: IconCheck,
+  heal: IconHeal,
+  start: IconPlay,
+  node: IconNodes,
+  device: IconDevices,
+  reserve: IconReserve,
+};
+
+/** One event: a 16px icon in the text color, the message, and its age. Still, no slide-in. */
 export const ActivityRow = ({ a }: ActivityRowProps) => {
-  const iconMap: Record<ActivityItem['kind'], [ComponentType<IconProps>, string]> = {
-    fail: [IconAlert, 'var(--fail)'],
-    pass: [IconCheck, 'var(--ok)'],
-    heal: [IconHeal, 'var(--heal)'],
-    start: [IconPlay, 'var(--run)'],
-    node: [IconNodes, 'var(--warn)'],
-    device: [IconDevices, 'var(--fg-1)'],
-    reserve: [IconReserve, 'var(--heal)'],
-  };
-  const [Ic, color] = iconMap[a.kind] || [IconBolt, 'var(--fg-1)'];
+  const Ic = ACTIVITY_ICON[a.kind] || IconBolt;
   return (
-    <div
-      style={{
-        padding: '8px 12px',
-        borderBottom: '1px solid var(--line-1)',
-        display: 'flex',
-        gap: 10,
-        animation: 'stream-in 0.2s ease',
-      }}
-    >
-      <div
-        style={{
-          width: 22,
-          height: 22,
-          flex: 'none',
-          borderRadius: 4,
-          background: `${color}1a`,
-          color,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <Ic size={12} />
+    <div className="px-3 py-2 border-b border-line flex gap-2.5">
+      <span className="flex items-center h-5 flex-none text-text-muted">
+        <Ic size={16} />
+      </span>
+      <div className="flex-1 min-w-0">
+        <div className="text-sm leading-5 text-ink">{a.msg}</div>
+        {a.sub && <div className="text-xs leading-4 text-text-muted mt-0.5 truncate">{a.sub}</div>}
       </div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 11.5, color: 'var(--fg-0)' }}>{a.msg}</div>
-        <div style={{ fontSize: 10.5, color: 'var(--fg-3)', marginTop: 1 }}>{a.sub}</div>
-      </div>
-      <span className="tabnum" style={{ fontSize: 10, color: 'var(--fg-3)', flex: 'none' }}>
+      <span className="text-xs leading-5 text-text-muted tabnum flex-none">
         {a.at < 60
           ? `${a.at}s`
           : a.at < 3600
@@ -705,27 +651,16 @@ interface SegSmallProps {
 }
 
 export const SegSmall = ({ options, value, onChange }: SegSmallProps) => (
-  <div
-    style={{
-      display: 'inline-flex',
-      gap: 1,
-      background: 'var(--bg-2-solid)',
-      border: '1px solid var(--line-1)',
-      borderRadius: 4,
-      padding: 1,
-    }}
-  >
+  <div className="inline-flex gap-px p-px bg-raised border border-line rounded-control">
     {options.map((o) => (
       <button
         key={o}
+        type="button"
+        aria-pressed={value === o}
         onClick={() => onChange?.(o)}
-        style={{
-          padding: '2px 8px',
-          fontSize: 10.5,
-          color: value === o ? 'var(--fg-0)' : 'var(--fg-3)',
-          background: value === o ? 'var(--bg-3)' : 'transparent',
-          borderRadius: 3,
-        }}
+        className={`h-6 px-2 text-xs rounded-[4px] transition-colors duration-150 ease-out ${
+          value === o ? 'bg-inset text-ink' : 'text-text-muted hover:text-ink'
+        }`}
       >
         {o}
       </button>
@@ -733,23 +668,22 @@ export const SegSmall = ({ options, value, onChange }: SegSmallProps) => (
   </div>
 );
 
-// ====== FLEET DEVICES PANEL (Magic Patterns reference) ======
+// ====== FLEET DEVICES PANEL ======
+
+interface DeviceStatusCount {
+  label: string;
+  count: number;
+  tone: StateTone;
+  color: string;
+}
 
 interface FleetDevicesPanelProps {
   devices: any[];
   totalDevices: number;
   nodesCount: number;
-  devicesByStatus: { label: string; count: number; color: string }[];
+  devicesByStatus: DeviceStatusCount[];
   byPlatform: { os: 'android' | 'ios'; free: number; busy: number; total: number }[];
 }
-
-const STATUS_DOT_CLASS: Record<string, string> = {
-  Free: 'bg-emerald-400',
-  Busy: 'bg-amber-400',
-  Reserved: 'bg-blue-400',
-  Blocked: 'bg-red-400',
-  Offline: 'bg-gray-500',
-};
 
 const FleetDevicesPanel = ({
   devices,
@@ -758,50 +692,34 @@ const FleetDevicesPanel = ({
   devicesByStatus,
   byPlatform,
 }: FleetDevicesPanelProps) => (
-  <div className="bg-card border border-border-subtle rounded-xl p-5">
-    <div className="flex items-center justify-between mb-5">
-      <div>
-        <h2 className="text-sm font-semibold text-text-primary">Fleet · Devices</h2>
-        <p className="text-xs text-text-muted mt-0.5">
-          {devices.length} total across {nodesCount} {nodesCount === 1 ? 'node' : 'nodes'}
-        </p>
-      </div>
-      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20">
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse-dot" />
-        <span className="text-[11px] font-medium text-emerald-400">Live</span>
-      </span>
-    </div>
-
-    <div className="flex gap-0">
+  <Panel
+    title="Devices"
+    subtitle={`${devices.length} total across ${nodesCount} ${nodesCount === 1 ? 'node' : 'nodes'}`}
+    right={<LiveDot />}
+  >
+    <div className="flex">
       {/* By status */}
       <div className="flex-1 pr-6">
-        <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted mb-3">
-          By Status
-        </div>
-        {/* stacked bar */}
-        <div className="h-1.5 rounded-full bg-elevated overflow-hidden mb-4 flex">
+        <div className={`${GROUP_LABEL} mb-3`}>By status</div>
+        <div aria-hidden="true" className="h-1.5 rounded-sm bg-inset overflow-hidden mb-4 flex">
           {devicesByStatus
             .filter((d) => d.count > 0)
             .map((d) => (
               <div
                 key={d.label}
                 title={`${d.label}: ${d.count}`}
-                className={STATUS_DOT_CLASS[d.label] ?? 'bg-text-muted'}
-                style={{ flex: d.count }}
+                style={{ flex: d.count, background: d.color }}
               />
             ))}
         </div>
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {devicesByStatus.map((d) => (
-            <div key={d.label} className="flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2">
-                <div
-                  className={`w-2 h-2 rounded-full ${STATUS_DOT_CLASS[d.label] ?? 'bg-text-muted'}`}
-                />
-                <span className="text-text-secondary">{d.label}</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="text-text-primary font-medium tabnum">{d.count}</span>
+            <div key={d.label} className="flex items-center justify-between">
+              <Status tone={d.tone} size="sm">
+                {d.label}
+              </Status>
+              <div className="flex items-center gap-3 text-xs leading-4">
+                <span className="text-ink font-medium tabnum">{d.count}</span>
                 <span className="text-text-muted w-8 text-right tabnum">
                   {totalDevices > 0 ? Math.round((d.count / totalDevices) * 100) : 0}%
                 </span>
@@ -811,104 +729,70 @@ const FleetDevicesPanel = ({
         </div>
       </div>
 
-      <div className="w-px bg-border-subtle mx-1" />
+      <div className="w-px bg-line" />
 
       {/* By platform */}
       <div className="flex-1 pl-6">
-        <div className="bg-elevated/30 rounded-lg p-4 -m-1">
-          <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted mb-3">
-            By Platform
-          </div>
-          <div className="space-y-4">
-            {byPlatform.map((p) => {
-              const barPct = p.total > 0 ? Math.round((p.free / p.total) * 100) : 0;
-              return (
-                <div key={p.os}>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <div className="flex items-center gap-2">
-                      <div
-                        className={`w-3 h-3 rounded ${p.total > 0 ? 'bg-emerald-400/20' : 'bg-amber-400/20'} flex items-center justify-center`}
-                      >
-                        <div
-                          className={`w-1.5 h-1.5 rounded-sm ${p.total > 0 ? 'bg-emerald-400' : 'bg-amber-400'}`}
-                        />
-                      </div>
-                      <span className="text-xs font-medium text-text-primary uppercase tracking-wide">
-                        {p.os}
-                      </span>
-                    </div>
-                    <span className="text-xs text-text-secondary tabnum">
-                      <span className="text-emerald-400">{p.free}</span>
-                      <span className="text-text-muted"> / </span>
-                      <span className="text-amber-400">{p.busy}</span>
-                      <span className="text-text-muted"> / </span>
-                      <span className="text-text-primary">{p.total}</span>
-                    </span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-base overflow-hidden">
-                    {barPct > 0 && (
-                      <div
-                        className="h-full rounded-full bg-emerald-400"
-                        style={{ width: `${barPct}%` }}
-                      />
-                    )}
-                  </div>
+        <div className={`${GROUP_LABEL} mb-3`}>By platform</div>
+        <div className="space-y-4">
+          {byPlatform.map((p) => {
+            const freePct = p.total > 0 ? (p.free / p.total) * 100 : 0;
+            const busyPct = p.total > 0 ? (p.busy / p.total) * 100 : 0;
+            return (
+              <div key={p.os}>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="inline-flex items-center gap-2 text-sm leading-5 font-medium text-ink">
+                    <Platform os={p.os} size={14} />
+                    {p.os === 'android' ? 'Android' : 'iOS'}
+                  </span>
+                  <span className="text-xs leading-4 text-text-muted tabnum">
+                    <span className="text-ink">{p.free}</span> free ·{' '}
+                    <span className="text-ink">{p.busy}</span> busy ·{' '}
+                    <span className="text-ink">{p.total}</span> total
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-          <div className="flex items-center gap-4 mt-4">
-            <div className="flex items-center gap-1.5">
-              <div className="w-2.5 h-2.5 rounded-sm bg-emerald-400" />
-              <span className="text-[10px] text-text-muted">Free</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <div className="w-2.5 h-2.5 rounded-sm bg-amber-400" />
-              <span className="text-[10px] text-text-muted">Busy</span>
-            </div>
-          </div>
+                <div aria-hidden="true" className="h-1.5 rounded-sm bg-inset overflow-hidden flex">
+                  <div style={{ width: `${freePct}%`, background: STATE_COLOR.ok }} />
+                  <div style={{ width: `${busyPct}%`, background: STATE_COLOR.busy }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-4 mt-4">
+          <Status tone="ok" size="sm">
+            Free
+          </Status>
+          <Status tone="busy" size="sm">
+            Busy
+          </Status>
         </div>
       </div>
     </div>
-  </div>
+  </Panel>
 );
 
-// ====== SESSION DURATION (empty state variant) ======
+// ====== SESSION DURATION ======
 
 const SessionDurationPanel = ({ sessions }: { sessions: Session[] }) => {
   const subtitle = sessionDurationSubtitle(sessions);
   return (
-    <div className="bg-card border border-border-subtle rounded-xl p-5 flex flex-col">
-      <div>
-        <h2 className="text-sm font-semibold text-text-primary">Session Duration</h2>
-        <p className="text-xs text-text-muted mt-0.5">{subtitle}</p>
-      </div>
+    <Panel title="Session duration" subtitle={subtitle}>
       {sessions.length === 0 ? (
-        <div className="flex-1 flex flex-col items-center justify-center pt-6 pb-2">
-          <div className="flex items-end gap-2.5 h-24 w-full max-w-[220px] mb-4">
-            {[35, 60, 45, 80, 55, 70, 40].map((h, i) => (
-              <div
-                key={i}
-                className="flex-1 rounded-t-sm bg-elevated border border-border-subtle"
-                style={{ height: `${h}%` }}
-              />
-            ))}
-          </div>
-          <div className="flex gap-2.5 w-full max-w-[220px] mb-3">
-            {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
-              <span key={i} className="flex-1 text-center text-[9px] text-text-muted/40">
-                {d}
-              </span>
-            ))}
-          </div>
-          <p className="text-xs text-text-muted mt-1">Charts will appear once sessions run</p>
-        </div>
+        <EmptyState
+          compact
+          title="No sessions yet"
+          note="The duration chart appears once sessions run."
+        />
       ) : (
-        <div className="mt-3">
+        <>
           <DurationHistogram sessions={sessions} />
-        </div>
+          <p className="m-0 mt-3 text-xs leading-4 text-text-muted">
+            Sessions counted by how long they ran. Does not show whether they passed.
+          </p>
+        </>
       )}
-    </div>
+    </Panel>
   );
 };
 
@@ -925,60 +809,50 @@ const NodesListPanel = ({
   degraded: number;
   offline: number;
 }) => (
-  <div className="bg-card border border-border-subtle rounded-xl p-5 flex flex-col">
-    <div>
-      <h2 className="text-sm font-semibold text-text-primary">Nodes</h2>
-      <p className="text-xs text-text-muted mt-0.5">
-        <span className={alive > 0 ? 'text-emerald-400' : ''}>{alive} healthy</span>
-        <span className="mx-1">·</span>
-        <span>{degraded} degraded</span>
-        <span className="mx-1">·</span>
-        <span>{offline} offline</span>
-      </p>
-    </div>
-    <div className="mt-4 space-y-2">
-      {nodes.length === 0 ? (
-        <div className="bg-elevated/30 border border-border-subtle rounded-lg p-4 text-center text-xs text-text-muted">
-          No nodes connected. Set <code className="mono">XENON_HUB_URL</code> on a Node to register.
-        </div>
-      ) : (
-        nodes.map((n) => (
-          <div
-            key={n.id}
-            className="bg-elevated border border-border-subtle rounded-lg overflow-hidden hover:border-emerald-500/20 transition-colors"
-          >
-            <div
-              className={`h-[3px] w-full ${n.status === 'healthy' ? 'bg-emerald-400/80' : n.status === 'degraded' ? 'bg-amber-400/80' : 'bg-red-400/80'}`}
-            />
-            <div className="px-4 py-3 flex items-center justify-between">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className={`w-1 h-8 rounded-full ${n.status === 'healthy' ? 'bg-emerald-400' : n.status === 'degraded' ? 'bg-amber-400' : 'bg-red-400'}`}
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-text-primary truncate">{n.host}</div>
-                  <div className="text-[11px] text-text-muted tabnum mt-0.5">
-                    {n.device_count} devices · {n.heartbeat_age}s heartbeat
-                  </div>
-                </div>
-              </div>
-              <span
-                className={`text-[10px] font-medium uppercase tracking-wide px-2 py-0.5 rounded-md ${
-                  n.status === 'healthy'
-                    ? 'bg-emerald-500/10 text-emerald-400'
-                    : n.status === 'degraded'
-                      ? 'bg-amber-500/10 text-amber-400'
-                      : 'bg-red-500/10 text-red-400'
-                }`}
-              >
-                {n.status}
-              </span>
-            </div>
-          </div>
-        ))
-      )}
-    </div>
-  </div>
+  <Panel
+    title="Nodes"
+    subtitle={
+      <span className="tabnum">
+        {alive} healthy · {degraded} degraded · {offline} offline
+      </span>
+    }
+    noPad
+  >
+    {nodes.length === 0 ? (
+      <div className="m-5 p-4 bg-inset rounded-control text-center text-sm leading-5 text-text-secondary">
+        No nodes connected. Set <code className="mono">XENON_HUB_URL</code> on a Node to register.
+      </div>
+    ) : (
+      <table className="ds-table">
+        <thead>
+          <tr>
+            <th scope="col">Host</th>
+            <th scope="col" className="num">
+              Devices
+            </th>
+            <th scope="col" className="num">
+              Heartbeat
+            </th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {nodes.map((n) => (
+            <tr key={n.id}>
+              <td className="primary">
+                <span className="mono">{n.host}</span>
+              </td>
+              <td className="num">{n.device_count}</td>
+              <td className="num">{n.heartbeat_age}s</td>
+              <td>
+                <StatusBadge status={n.status} size="sm" />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    )}
+  </Panel>
 );
 
 // ====== RECENT BUILDS PANEL ======
@@ -986,37 +860,47 @@ const NodesListPanel = ({
 const RecentBuildsPanel = ({
   builds,
   onViewAll,
+  onOpenBuild,
 }: {
   builds: DashboardBuild[];
   onViewAll: () => void;
+  onOpenBuild?: (build: DashboardBuild) => void;
 }) => (
-  <div className="bg-card border border-border-subtle rounded-xl p-5">
-    <div className="flex items-center justify-between mb-4">
-      <h2 className="text-sm font-semibold text-text-primary">Recent Builds</h2>
-      <button
+  <Panel
+    title="Recent builds"
+    right={
+      <Btn
+        type="button"
+        variant="ghost"
+        size="sm"
         onClick={onViewAll}
-        className="flex items-center gap-1 text-xs text-text-muted hover:text-text-secondary transition-colors"
+        iconRight={<IconChevRight size={16} />}
       >
         View all
-        <IconChevRight size={12} />
-      </button>
-    </div>
+      </Btn>
+    }
+    noPad
+  >
     {builds.length === 0 ? (
-      <div className="flex flex-col items-center justify-center py-6">
-        <div className="w-10 h-10 rounded-xl bg-elevated border border-border-subtle flex items-center justify-center mb-3">
-          <IconBolt size={18} />
-        </div>
-        <p className="text-sm text-text-muted">No builds yet</p>
-        <p className="text-xs text-text-muted/60 mt-1">Build artifacts will appear here</p>
-      </div>
+      <EmptyState
+        compact
+        icon={IconBolt}
+        title="No builds yet"
+        note="Builds your CI pipeline registers will appear here."
+      />
     ) : (
-      <div className="-mx-5 mt-1 border-t border-border-subtle">
-        {builds.slice(0, 5).map((b, i) => (
-          <BuildRow key={b.id} build={b} last={i === Math.min(4, builds.length - 1)} />
-        ))}
-      </div>
+      builds
+        .slice(0, 5)
+        .map((b, i) => (
+          <BuildRow
+            key={b.id}
+            build={b}
+            last={i === Math.min(4, builds.length - 1)}
+            onOpen={onOpenBuild && (() => onOpenBuild(b))}
+          />
+        ))
     )}
-  </div>
+  </Panel>
 );
 
 // ====== HEALTH + ACTIVITY RIGHT RAIL ======
@@ -1025,66 +909,46 @@ const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
   const { events, connected } = useEventStream(80);
   const items: ActivityItem[] = events.map(eventToActivity);
   return (
-    <aside className="w-[300px] border-l border-border-subtle bg-card/40 flex flex-col overflow-y-auto">
-      <div className="p-5 border-b border-border-subtle">
-        <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted mb-1">
-          Health Alerts
-        </div>
-        <p className="text-xs text-text-muted mb-4">
+    <aside className="w-[300px] border-l border-line bg-raised flex flex-col overflow-y-auto">
+      <section className="p-5 border-b border-line">
+        <h2 className={HEADING}>Health alerts</h2>
+        <p className="m-0 mt-0.5 mb-4 text-xs leading-4 text-text-muted">
           {alerts.length === 0 ? 'All systems healthy' : `${alerts.length} active`}
         </p>
         {alerts.length === 0 ? (
-          <div className="flex flex-col items-center py-3">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mb-3">
-              <IconCheck size={22} style={{ color: 'var(--ok)' }} />
-            </div>
-            <p className="text-sm font-medium text-text-primary">All systems healthy</p>
-            <p className="text-xs text-text-muted mt-1 text-center leading-relaxed">
+          <div className="py-1">
+            <Status tone="ok">All systems healthy</Status>
+            <p className="m-0 mt-1 text-xs leading-4 text-text-muted">
               Hub, nodes, and the queue look normal.
             </p>
           </div>
         ) : (
-          <div className="space-y-1 -mx-1">
+          <div>
             {alerts.map((a, i) => (
               <AlertRow key={a.id} alert={a} last={i === alerts.length - 1} />
             ))}
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="p-5 flex-1 min-h-0 flex flex-col">
-        <div className="flex items-center justify-between mb-1">
-          <div className="text-[10px] font-medium tracking-[0.1em] uppercase text-text-muted">
-            Activity
-          </div>
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${
-              connected
-                ? 'bg-emerald-500/10 border-emerald-500/20'
-                : 'bg-red-500/10 border-red-500/20'
-            }`}
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${connected ? 'bg-emerald-400 animate-pulse-dot' : 'bg-red-400'}`}
-            />
-            <span
-              className={`text-[10px] font-medium ${connected ? 'text-emerald-400' : 'text-red-400'}`}
-            >
-              {connected ? 'LIVE' : 'OFFLINE'}
-            </span>
-          </span>
+      <section className="p-5 flex-1 min-h-0 flex flex-col">
+        <div className="flex items-center justify-between">
+          <h2 className={HEADING}>Activity</h2>
+          <SocketState connected={connected} />
         </div>
-        <p className="text-xs text-text-muted mb-4">
+        <p className="m-0 mt-0.5 mb-4 text-xs leading-4 text-text-muted">
           {items.length > 0 ? `${items.length} recent events` : 'Listening for events'}
         </p>
-        <div className="flex-1 overflow-y-auto -mx-2">
+        <div className="flex-1 overflow-y-auto -mx-3">
           {items.length === 0 ? (
-            <p className="text-[11px] text-text-muted/50 mt-6 text-center">No recent activity</p>
+            <p className="m-0 mt-6 text-xs leading-4 text-text-muted text-center">
+              No recent activity
+            </p>
           ) : (
             items.map((a, i) => <ActivityRow key={i} a={a} />)
           )}
         </div>
-      </div>
+      </section>
     </aside>
   );
 };

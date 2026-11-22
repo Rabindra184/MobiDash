@@ -3,27 +3,43 @@ import { fileURLToPath } from 'url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
+// Colors resolve to the CSS variables in src/tokens.css, which switch with the operating
+// system's light or dark setting. color-mix keeps opacity modifiers (`bg-inset/30`) working.
+const v = (name) => `color-mix(in srgb, var(--${name}) calc(<alpha-value> * 100%), transparent)`;
+
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: [
-    path.join(here, 'index.html'),
-    path.join(here, 'src/**/*.{ts,tsx,js,jsx}'),
-  ],
+  content: [path.join(here, 'index.html'), path.join(here, 'src/**/*.{ts,tsx,js,jsx}')],
   theme: {
     extend: {
       colors: {
-        base:            '#0c0e14',
-        card:            '#12141c',
-        elevated:        '#181b25',
-        hover:           '#1e2130',
-        'border-subtle': 'rgba(255, 255, 255, 0.06)',
-        'border-medium': 'rgba(255, 255, 255, 0.1)',
-        'text-primary':   '#e8eaf0',
-        'text-secondary': '#8b8fa3',
-        'text-muted':     '#555872',
+        // Design-system names (docs/spec/design-system.md).
+        canvas: v('surface-canvas'),
+        raised: v('surface-raised'),
+        inset: v('surface-inset'),
+        line: v('line'),
+        'line-strong': v('line-strong'),
+        'line-menu': v('line-menu'),
+        ink: v('text-primary'),
+        'on-primary': v('on-primary'),
+        'text-secondary': v('text-secondary'),
+        'text-muted': v('text-muted'),
+        'text-faint': v('text-faint'),
+        focus: v('focus'),
+        'state-ok': v('state-ok'),
+        'state-busy': v('state-busy'),
+        'state-held': v('state-held'),
+        'state-warn': v('state-warn'),
+        'state-error': v('state-error'),
+        'state-off': v('state-off'),
       },
       fontFamily: {
-        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        sans: ['Geist', 'Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        mono: ['"Geist Mono"', 'ui-monospace', '"SF Mono"', 'Menlo', 'monospace'],
+      },
+      borderRadius: {
+        control: '6px',
+        card: '12px',
       },
     },
   },

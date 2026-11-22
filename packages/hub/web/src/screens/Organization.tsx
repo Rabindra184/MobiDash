@@ -3,7 +3,18 @@
 
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Btn, EmptyState, IconAlert, IconPlus, LoadError, Panel, Tag } from '../primitives';
+import {
+  Btn,
+  EmptyState,
+  FieldError,
+  IconAlert,
+  IconPlus,
+  IconX,
+  LoadError,
+  Panel,
+  Status,
+} from '../primitives';
+import type { StateTone } from '../primitives';
 import {
   changeMemberRole,
   createServiceAccount,
@@ -28,33 +39,49 @@ import {
   KeyTable,
   Labeled,
   NEW_KEY_NOTE,
+  Page,
   RevealOnce,
-  cell,
+  compactFieldStyle,
   errText,
-  errorLine,
   fieldStyle,
   fmtDate,
-  headCell,
+  formArea,
+  sectionStyle,
 } from './Account';
 
 /** Membership roles; platform admin is a user flag, never handed out here. */
 const ROLES = ['org_admin', 'engineer', 'viewer'] as const;
 
+/** Account status → state color and word. */
+const accountStatus = (status: string): { tone: StateTone; label: string } =>
+  status === 'active'
+    ? { tone: 'ok', label: 'Active' }
+    : status === 'disabled'
+      ? { tone: 'off', label: 'Disabled' }
+      : { tone: 'warn', label: status.charAt(0).toUpperCase() + status.slice(1) };
+
 function RoleSelect({
   value,
   onChange,
   disabled,
+  compact,
+  label,
 }: {
   value: string;
   onChange: (role: string) => void;
   disabled?: boolean;
+  /** 32px, for table rows. */
+  compact?: boolean;
+  /** Accessible name when there is no visible label (table rows). */
+  label?: string;
 }) {
   return (
     <select
       value={value}
       disabled={disabled}
+      aria-label={label}
       onChange={(e) => onChange(e.target.value)}
-      style={fieldStyle}
+      style={compact ? compactFieldStyle : fieldStyle}
     >
       {ROLES.map((r) => (
         <option key={r} value={r}>
@@ -85,23 +112,14 @@ export const OrganizationScreen = () => {
     );
   }
   return (
-    <div
-      style={{
-        flex: 1,
-        overflow: 'auto',
-        padding: 16,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 16,
-      }}
+    <Page
+      title="Organisation"
+      subtitle={`Members, service accounts and API keys of ${me.organization?.name ?? 'this organisation'}`}
     >
-      <div style={{ fontSize: 12, color: 'var(--fg-2)' }}>
-        Organisation <b style={{ color: 'var(--fg-0)' }}>{me.organization?.name}</b>
-      </div>
       {members && <MembersPanel selfId={me.actor.id} />}
       {members && <ServiceAccountsPanel canKeys={allKeys} />}
       {allKeys && <AllKeysPanel />}
-    </div>
+    </Page>
   );
 };
 
@@ -158,8 +176,13 @@ function MembersPanel({ selfId }: { selfId: string }) {
   };
 
   return (
-    <Panel title="Members" subtitle={loading ? 'Loading…' : `${data.length} people`} noPad>
-      <div style={{ padding: 16, borderBottom: '1px solid var(--line-1)' }}>
+    <Panel
+      title="Members"
+      subtitle={loading ? 'Loading…' : `${data.length} ${data.length === 1 ? 'person' : 'people'}`}
+      style={sectionStyle}
+      noPad
+    >
+      <div style={formArea}>
         {link && (
           <RevealOnce
             title={link.title}
@@ -168,14 +191,17 @@ function MembersPanel({ selfId }: { selfId: string }) {
             onDone={() => setLink(null)}
           />
         )}
-        <form onSubmit={invite} style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
+        <form
+          onSubmit={invite}
+          style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}
+        >
           <Labeled label="Invite by email">
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="name@example.com"
-              style={{ ...fieldStyle, width: 260 }}
+              style={{ ...fieldStyle, width: 280 }}
             />
           </Labeled>
           <Labeled label="Role">
@@ -183,72 +209,81 @@ function MembersPanel({ selfId }: { selfId: string }) {
           </Labeled>
           <Btn
             variant="primary"
-            size="md"
-            icon={<IconPlus size={12} />}
+            size="lg"
+            icon={<IconPlus size={16} />}
             disabled={busy === 'invite' || !email.trim()}
           >
             {busy === 'invite' ? 'Inviting…' : 'Create invite link'}
           </Btn>
         </form>
-        {actionErr && <div style={{ ...errorLine, marginTop: 8 }}>{actionErr}</div>}
+        {actionErr && <FieldError>{actionErr}</FieldError>}
       </div>
       {error ? (
         <LoadError error={error} />
       ) : (
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <table className="ds-table">
           <thead>
             <tr>
-              <th style={headCell}>Email</th>
-              <th style={headCell}>Name</th>
-              <th style={headCell}>Role</th>
-              <th style={headCell}>Status</th>
-              <th style={headCell}>Last sign-in</th>
-              <th style={{ ...headCell, width: 200 }} />
+              <th scope="col">Email</th>
+              <th scope="col">Name</th>
+              <th scope="col">Role</th>
+              <th scope="col">Status</th>
+              <th scope="col">Last sign-in</th>
+              <th scope="col" style={{ width: 200 }}>
+                <span className="sr-only">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
-            {data.map((m) => (
-              <tr key={m.id}>
-                <td style={{ ...cell, color: 'var(--fg-0)' }}>
-                  {m.email}
-                  {m.id === selfId && (
-                    <Tag tone="muted" style={{ marginLeft: 6 }}>
-                      you
-                    </Tag>
-                  )}
-                </td>
-                <td style={cell}>{m.name ?? '—'}</td>
-                <td style={cell}>
-                  <RoleSelect
-                    value={m.role}
-                    disabled={busy === m.id}
-                    onChange={(r) => void changeRole(m, r)}
-                  />
-                </td>
-                <td style={cell}>
-                  <Tag tone={m.status === 'active' ? 'accent' : 'muted'}>{m.status}</Tag>
-                </td>
-                <td style={cell}>{fmtDate(m.lastLoginAt)}</td>
-                <td style={{ ...cell, textAlign: 'right', whiteSpace: 'nowrap' }}>
-                  <Btn
-                    variant="outline"
-                    size="sm"
-                    disabled={busy === m.id}
-                    onClick={() => void resetLink(m)}
-                  >
-                    Reset link
-                  </Btn>{' '}
-                  <Btn
-                    variant="danger"
-                    size="sm"
-                    disabled={busy === m.id}
-                    onClick={() => remove(m)}
-                  >
-                    Remove
-                  </Btn>
-                </td>
-              </tr>
-            ))}
+            {data.map((m) => {
+              const st = accountStatus(m.status);
+              return (
+                <tr key={m.id}>
+                  <td className="primary" style={{ whiteSpace: 'nowrap' }}>
+                    {m.email}
+                    {m.id === selfId && (
+                      <span style={{ marginLeft: 6, color: 'var(--text-muted)' }}>(you)</span>
+                    )}
+                  </td>
+                  <td>{m.name ?? '—'}</td>
+                  <td>
+                    <RoleSelect
+                      compact
+                      label={`Role of ${m.email}`}
+                      value={m.role}
+                      disabled={busy === m.id}
+                      onChange={(r) => void changeRole(m, r)}
+                    />
+                  </td>
+                  <td>
+                    <Status tone={st.tone}>{st.label}</Status>
+                  </td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(m.lastLoginAt)}</td>
+                  <td className="actions">
+                    <span style={{ display: 'inline-flex', gap: 8 }}>
+                      <Btn
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={busy === m.id}
+                        onClick={() => void resetLink(m)}
+                      >
+                        Reset link
+                      </Btn>
+                      <Btn
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        disabled={busy === m.id}
+                        onClick={() => remove(m)}
+                      >
+                        Remove
+                      </Btn>
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}
@@ -299,9 +334,10 @@ function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
     <Panel
       title="Service accounts"
       subtitle={loading ? 'Loading…' : 'Non-human identities for CI; they sign in with API keys'}
+      style={sectionStyle}
       noPad
     >
-      <div style={{ padding: 16, borderBottom: '1px solid var(--line-1)' }}>
+      <div style={formArea}>
         {created && (
           <RevealOnce
             title={`New key "${created.record.name}"`}
@@ -313,23 +349,29 @@ function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
         {keyFor && (
           <div
             style={{
-              marginBottom: 12,
-              padding: 12,
-              border: '1px solid var(--line-2)',
-              borderRadius: 8,
+              padding: 16,
+              background: 'var(--surface-inset)',
+              borderRadius: 6,
             }}
           >
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                marginBottom: 8,
-                fontSize: 12,
-                color: 'var(--fg-0)',
+                marginBottom: 12,
+                fontSize: 14,
+                fontWeight: 500,
+                color: 'var(--text-primary)',
               }}
             >
               <span style={{ flex: 1 }}>New key for {keyFor.name}</span>
-              <Btn variant="ghost" size="sm" onClick={() => setKeyFor(null)}>
+              <Btn
+                type="button"
+                variant="ghost"
+                size="sm"
+                icon={<IconX size={14} />}
+                onClick={() => setKeyFor(null)}
+              >
                 Cancel
               </Btn>
             </div>
@@ -343,13 +385,16 @@ function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
             />
           </div>
         )}
-        <form onSubmit={create} style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
+        <form
+          onSubmit={create}
+          style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}
+        >
           <Labeled label="New service account">
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. nightly-ci"
-              style={{ ...fieldStyle, width: 260 }}
+              style={{ ...fieldStyle, width: 280 }}
             />
           </Labeled>
           <Labeled label="Role">
@@ -357,63 +402,75 @@ function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
           </Labeled>
           <Btn
             variant="primary"
-            size="md"
-            icon={<IconPlus size={12} />}
+            size="lg"
+            icon={<IconPlus size={16} />}
             disabled={busy === 'create' || !name.trim()}
           >
             Create
           </Btn>
         </form>
-        {actionErr && <div style={{ ...errorLine, marginTop: 8 }}>{actionErr}</div>}
+        {actionErr && <FieldError>{actionErr}</FieldError>}
       </div>
       {error ? (
         <LoadError error={error} />
       ) : data.length === 0 ? (
-        <div style={{ padding: 16, fontSize: 12, color: 'var(--fg-3)' }}>No service accounts.</div>
+        <div style={{ padding: 20, fontSize: 14, color: 'var(--text-muted)' }}>
+          No service accounts yet.
+        </div>
       ) : (
-        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <table className="ds-table">
           <thead>
             <tr>
-              <th style={headCell}>Name</th>
-              <th style={headCell}>Role</th>
-              <th style={headCell}>Status</th>
-              <th style={headCell}>Created</th>
-              <th style={{ ...headCell, width: 200 }} />
+              <th scope="col">Name</th>
+              <th scope="col">Role</th>
+              <th scope="col">Status</th>
+              <th scope="col">Created</th>
+              <th scope="col" style={{ width: 200 }}>
+                <span className="sr-only">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {data.map((sa) => (
               <tr key={sa.id}>
-                <td style={{ ...cell, color: 'var(--fg-0)' }}>{sa.name}</td>
-                <td style={cell}>
+                <td className="primary">{sa.name}</td>
+                <td>
                   <RoleSelect
+                    compact
+                    label={`Role of ${sa.name}`}
                     value={sa.role}
                     disabled={busy === sa.id}
                     onChange={(r) => void update(sa, { role: r })}
                   />
                 </td>
-                <td style={cell}>
-                  <Tag tone={sa.disabledAt ? 'muted' : 'accent'}>
-                    {sa.disabledAt ? 'disabled' : 'active'}
-                  </Tag>
+                <td>
+                  <Status tone={sa.disabledAt ? 'off' : 'ok'}>
+                    {sa.disabledAt ? 'Disabled' : 'Active'}
+                  </Status>
                 </td>
-                <td style={cell}>{fmtDate(sa.createdAt)}</td>
-                <td style={{ ...cell, textAlign: 'right', whiteSpace: 'nowrap' }}>
-                  {canKeys && !sa.disabledAt && (
-                    <>
-                      <Btn variant="outline" size="sm" onClick={() => setKeyFor(sa)}>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(sa.createdAt)}</td>
+                <td className="actions">
+                  <span style={{ display: 'inline-flex', gap: 8 }}>
+                    {canKeys && !sa.disabledAt && (
+                      <Btn
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setKeyFor(sa)}
+                      >
                         New key
-                      </Btn>{' '}
-                    </>
-                  )}
-                  <Btn
-                    variant={sa.disabledAt ? 'outline' : 'danger'}
-                    size="sm"
-                    disabled={busy === sa.id}
-                    onClick={() => void update(sa, { disabled: !sa.disabledAt })}
-                  >
-                    {sa.disabledAt ? 'Enable' : 'Disable'}
-                  </Btn>
+                      </Btn>
+                    )}
+                    <Btn
+                      type="button"
+                      variant={sa.disabledAt ? 'secondary' : 'danger'}
+                      size="sm"
+                      disabled={busy === sa.id}
+                      onClick={() => void update(sa, { disabled: !sa.disabledAt })}
+                    >
+                      {sa.disabledAt ? 'Enable' : 'Disable'}
+                    </Btn>
+                  </span>
                 </td>
               </tr>
             ))}
@@ -448,10 +505,11 @@ function AllKeysPanel() {
       title="All API keys"
       subtitle={loading ? 'Loading…' : `${data.length} keys in this organisation`}
       right={
-        <Btn variant="outline" size="sm" onClick={refetch}>
+        <Btn type="button" variant="secondary" size="md" onClick={refetch}>
           Refresh
         </Btn>
       }
+      style={sectionStyle}
       noPad
     >
       {error ? (

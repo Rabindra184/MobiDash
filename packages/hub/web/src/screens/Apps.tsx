@@ -8,7 +8,11 @@ import {
   IconDownload,
   IconPlus,
   LoadError,
+  FieldError,
+  EmptyState,
+  Skeleton,
 } from '../primitives';
+import { Page, sectionStyle } from './Account';
 import { fetchApps, deleteApp, uploadApp, useResource, hubFetch } from '../api';
 import type { AppRecord } from '../types';
 
@@ -64,10 +68,12 @@ export const AppsScreen = () => {
   };
 
   return (
-    <div style={{ flex: 1, overflow: 'auto', padding: 16 }}>
+    <Page title="Apps">
       <Panel
-        title="Apps"
+        title="Uploaded apps"
         subtitle={loading ? 'Loading…' : `${apps.length} uploaded`}
+        style={sectionStyle}
+        noPad
         right={
           <>
             <input
@@ -80,7 +86,7 @@ export const AppsScreen = () => {
             <Btn
               variant="primary"
               size="sm"
-              icon={<IconPlus size={12} />}
+              icon={<IconPlus size={16} />}
               disabled={uploadBusy}
               onClick={() => fileRef.current?.click()}
             >
@@ -91,27 +97,31 @@ export const AppsScreen = () => {
       >
         {error && <LoadError error={error} />}
         {actionErr && (
-          <div style={{ padding: '6px 16px', color: 'var(--fail)', fontSize: 12 }}>{actionErr}</div>
+          <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--line)' }}>
+            <FieldError>{actionErr}</FieldError>
+          </div>
+        )}
+        {loading && apps.length === 0 && (
+          <div
+            aria-busy="true"
+            aria-label="Loading apps"
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
+          >
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} height={20} />
+            ))}
+          </div>
         )}
         {!loading && apps.length === 0 && (
-          <div
-            style={{
-              padding: 24,
-              color: 'var(--fg-3)',
-              fontSize: 12,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 10,
-            }}
-          >
-            <IconApps size={24} />
-            <div>No apps uploaded yet.</div>
-          </div>
+          <EmptyState
+            icon={IconApps}
+            title="No apps uploaded yet"
+            note="Upload an APK or IPA so sessions can install it."
+          />
         )}
         {apps.length > 0 && <AppTable rows={apps} busyId={busyId} onDelete={onDelete} />}
       </Panel>
-    </div>
+    </Page>
   );
 };
 
@@ -124,21 +134,6 @@ function AppTable({
   busyId: string | null;
   onDelete: (id: string) => void;
 }) {
-  const cell: React.CSSProperties = {
-    padding: '8px 12px',
-    borderBottom: '1px solid var(--line-1)',
-    fontSize: 12,
-    color: 'var(--fg-1)',
-    verticalAlign: 'middle',
-  };
-  const header: React.CSSProperties = {
-    ...cell,
-    color: 'var(--fg-3)',
-    fontWeight: 500,
-    background: 'var(--bg-1)',
-    position: 'sticky',
-    top: 0,
-  };
   const download = (id: string) => {
     // fetch+blob so the request carries the current credential (cookie, or the key header).
     hubFetch(`/apps/${encodeURIComponent(id)}/download`)
@@ -158,45 +153,45 @@ function AppTable({
   };
 
   return (
-    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+    <table className="ds-table">
       <thead>
         <tr>
-          <th style={{ ...header, textAlign: 'left' }}>App</th>
-          <th style={{ ...header, textAlign: 'left' }}>Package</th>
-          <th style={{ ...header, textAlign: 'left' }}>Version</th>
-          <th style={{ ...header, textAlign: 'right' }}>Size</th>
-          <th style={{ ...header, textAlign: 'left' }}>Uploaded</th>
-          <th style={{ ...header, textAlign: 'right', width: 170 }}></th>
+          <th scope="col">App</th>
+          <th scope="col">Package</th>
+          <th scope="col">Version</th>
+          <th scope="col" className="num">
+            Size
+          </th>
+          <th scope="col">Uploaded</th>
+          <th scope="col" style={{ width: 200 }}>
+            <span className="sr-only">Actions</span>
+          </th>
         </tr>
       </thead>
       <tbody>
         {rows.map((a) => (
           <tr key={a.id}>
-            <td style={cell}>
+            <td>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {a.platform && <PlatformBadge os={a.platform} />}
-                <span style={{ color: 'var(--fg-0)' }}>{a.name}</span>
-                {a.md5 && (
-                  <Tag tone="muted" style={{ fontFamily: 'var(--font-mono)' }}>
-                    {a.md5.slice(0, 8)}
-                  </Tag>
-                )}
+                {a.platform && <PlatformBadge os={a.platform} size={14} />}
+                <span className="primary" style={{ color: 'var(--text-primary)' }}>
+                  {a.name}
+                </span>
+                {a.md5 && <Tag style={{ fontFamily: 'var(--font-mono)' }}>{a.md5.slice(0, 8)}</Tag>}
               </div>
             </td>
-            <td style={{ ...cell, fontFamily: 'var(--font-mono)', color: 'var(--fg-2)' }}>
-              {a.packageName ?? '—'}
+            <td className="mono">{a.packageName ?? '—'}</td>
+            <td className="mono">{a.version ?? '—'}</td>
+            <td className="num">{formatSize(a.size)}</td>
+            <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
+              {formatAge(a.createdAt)}
             </td>
-            <td style={{ ...cell, color: 'var(--fg-2)' }}>{a.version ?? '—'}</td>
-            <td style={{ ...cell, textAlign: 'right', color: 'var(--fg-2)' }}>
-              {formatSize(a.size)}
-            </td>
-            <td style={{ ...cell, color: 'var(--fg-2)' }}>{formatAge(a.createdAt)}</td>
-            <td style={{ ...cell, textAlign: 'right' }}>
-              <div style={{ display: 'inline-flex', gap: 6 }}>
+            <td className="actions">
+              <div style={{ display: 'inline-flex', gap: 8 }}>
                 <Btn
                   variant="outline"
                   size="sm"
-                  icon={<IconDownload size={12} />}
+                  icon={<IconDownload size={16} />}
                   onClick={() => download(a.id)}
                 >
                   Download

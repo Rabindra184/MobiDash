@@ -1,11 +1,11 @@
 // Devices grid, Nodes table, and stub screens for the rest.
 
 import { useState, useMemo } from 'react';
-import type { ComponentType } from 'react';
+import type { ComponentType, FormEvent } from 'react';
 
 import {
+  Status,
   StatusBadge,
-  StatusDot,
   Tag,
   Btn,
   Input,
@@ -15,7 +15,7 @@ import {
   Heartbeat,
   EmptyState,
   ErrorBanner,
-  LoadingBar,
+  Skeleton,
   IconSearch,
   IconGrid,
   IconList,
@@ -26,38 +26,81 @@ import {
   IconExternal,
   IconPlus,
   IconMore,
-  IconApps,
+  Dialog,
+  Menu,
+  Field,
+  FieldError,
+  controlStyle,
 } from '../primitives';
+import type { StateTone } from '../primitives';
 import {
   fetchDevices,
   fetchNodes,
   fetchBuilds,
   fetchWebhooks,
   useResource,
+  blockDevice,
+  unblockDevice,
+  fetchDeviceTags,
+  setDeviceTags,
+  WEBHOOK_EVENTS,
+  createWebhook,
+  deleteWebhook,
+  testWebhook,
   getApiKey,
   setApiKey,
 } from '../api';
 import { signOut, useMe } from '../LoginGate';
-import type { DashboardDevice } from '../types';
-import { FilterPill } from './Sessions';
+import type { DashboardBuild, DashboardDevice, Webhook } from '../types';
+import { deviceState } from './RemoteControl';
+import { FilterPill, PageTitle, stickyTh } from './Sessions';
+import type { FilterPillOption } from './Sessions';
+import { Page, sectionStyle } from './Account';
 import { BuildRow } from './Overview';
+import { ReserveDialog, runBulk } from './Reservations';
+import type { BulkResult } from './Reservations';
 
 // =============== DEVICES SCREEN ===============
 export const DevicesScreen = () => {
   const [platformFilter, setPlatform] = useState<string>('all');
   const [statusFilter, setStatus] = useState<string>('all');
   const [q, setQ] = useState<string>('');
+  const [nodeFilter, setNode] = useState<string>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [view, setView] = useState<'grid' | 'list'>('grid');
+  const [dialog, setDialog] = useState<'reserve' | 'tag' | null>(null);
+  const [bulk, setBulk] = useState<{ action: string; results: BulkResult[] } | null>(null);
+  const [running, setRunning] = useState<string | null>(null);
 
   const { data: devices, loading, error, refetch } = useResource(fetchDevices);
   const { can } = useMe();
+
+  const nodeOptions = useMemo(() => {
+    const hosts = new Map<string, string>();
+    let unassigned = false;
+    for (const d of devices) {
+      if (d.node_id) hosts.set(d.node_id, d.node_host ?? d.node_id);
+      else unassigned = true;
+    }
+    const opts: FilterPillOption[] = [...hosts.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    if (unassigned) opts.push([NO_NODE, 'No Node']);
+    return [['all', 'All Nodes'] as FilterPillOption, ...opts];
+  }, [devices]);
+
+  const tagOptions = useMemo(() => {
+    const tags = [...new Set(devices.flatMap((d) => d.tags ?? []))].sort();
+    return [['all', 'Any tag'] as FilterPillOption, ...tags.map((t): FilterPillOption => [t, t])];
+  }, [devices]);
 
   const filtered = useMemo(
     () =>
       devices.filter((d) => {
         if (platformFilter !== 'all' && d.platform !== platformFilter) return false;
         if (statusFilter !== 'all' && d.status !== statusFilter) return false;
+        if (nodeFilter === NO_NODE ? d.node_id : nodeFilter !== 'all' && d.node_id !== nodeFilter)
+          return false;
+        if (tagFilter !== 'all' && !(d.tags ?? []).includes(tagFilter)) return false;
         if (
           q &&
           !`${d.name} ${d.udid} ${d.node_host ?? ''}`.toLowerCase().includes(q.toLowerCase())
@@ -65,7 +108,7 @@ export const DevicesScreen = () => {
           return false;
         return true;
       }),
-    [devices, platformFilter, statusFilter, q],
+    [devices, platformFilter, statusFilter, nodeFilter, tagFilter, q],
   );
 
   const counts = {
@@ -84,12 +127,47 @@ export const DevicesScreen = () => {
     setSelected(n);
   };
 
+  // Selection holds tile ids; the Hub routes take a udid, and one udid can sit on two hosts.
+  const targets = useMemo(() => {
+    const byUdid = new Map<string, { udid: string; name: string }>();
+    for (const d of devices) {
+      if (selected.has(d.id) && !byUdid.has(d.udid))
+        byUdid.set(d.udid, { udid: d.udid, name: d.name });
+    }
+    return [...byUdid.values()];
+  }, [devices, selected]);
+
+  const finish = (action: string, results: BulkResult[]) => {
+    setBulk({ action, results });
+    refetch();
+  };
+
+  const runAction = async (action: 'Block' | 'Unblock') => {
+    setRunning(action);
+    setBulk(null);
+    const results = await runBulk(
+      targets,
+      (t) => t.name,
+      (t) => (action === 'Block' ? blockDevice(t.udid) : unblockDevice(t.udid)),
+    );
+    setRunning(null);
+    finish(action, results);
+  };
+
+  const clearFilters = () => {
+    setPlatform('all');
+    setStatus('all');
+    setNode('all');
+    setTagFilter('all');
+    setQ('');
+  };
+
   return (
-    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
-      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
+    <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
+      <div className="flex items-center gap-2 flex-wrap flex-none">
         <Input
-          placeholder="Search name, UDID, node…"
-          icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
+          placeholder="Search name, UDID, Node…"
+          icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           style={{ width: 260 }}
@@ -110,119 +188,188 @@ export const DevicesScreen = () => {
           setValue={setStatus}
           options={[
             ['all', `All · ${counts.all}`],
-            ['free', `Free · ${counts.free}`],
+            ['free', `Available · ${counts.free}`],
             ['busy', `Busy · ${counts.busy}`],
             ['offline', `Offline · ${counts.offline}`],
             ['reserved', `Reserved · ${counts.reserved}`],
             ['blocked', `Blocked · ${counts.blocked}`],
           ]}
         />
-        <FilterPill label="node" value="all" options={[['all', 'All nodes']]} />
-        <FilterPill label="tags" value="all" options={[['all', 'Any tag']]} />
+        <FilterPill label="Node" value={nodeFilter} setValue={setNode} options={nodeOptions} />
+        <FilterPill
+          label="tags"
+          value={tagFilter}
+          setValue={setTagFilter}
+          options={tagOptions}
+          disabled={tagOptions.length === 1}
+          title={tagOptions.length === 1 ? 'No device has a tag yet' : undefined}
+        />
 
         <div className="ml-auto flex gap-2 items-center">
-          <span className="text-xs text-text-muted tabnum">
-            {filtered.length} / {devices.length}
+          <span className="text-sm text-text-muted tabnum">
+            {filtered.length} of {devices.length}
           </span>
           <div
+            role="group"
+            aria-label="Layout"
             style={{
               display: 'inline-flex',
-              background: 'var(--bg-2-solid)',
-              border: '1px solid var(--line-1)',
-              borderRadius: 4,
+              background: 'var(--surface-inset)',
+              border: '1px solid var(--line)',
+              borderRadius: 6,
+              padding: 2,
             }}
           >
-            <button
-              onClick={() => setView('grid')}
-              style={{
-                padding: 4,
-                color: view === 'grid' ? 'var(--fg-0)' : 'var(--fg-3)',
-                background: view === 'grid' ? 'var(--bg-3)' : 'transparent',
-                borderRadius: 3,
-              }}
-            >
-              <IconGrid size={12} />
-            </button>
-            <button
-              onClick={() => setView('list')}
-              style={{
-                padding: 4,
-                color: view === 'list' ? 'var(--fg-0)' : 'var(--fg-3)',
-                background: view === 'list' ? 'var(--bg-3)' : 'transparent',
-                borderRadius: 3,
-              }}
-            >
-              <IconList size={12} />
-            </button>
+            {(
+              [
+                ['grid', 'Grid view', IconGrid],
+                ['list', 'List view', IconList],
+              ] as const
+            ).map(([key, label, Ic]) => (
+              <button
+                key={key}
+                onClick={() => setView(key)}
+                aria-label={label}
+                title={label}
+                aria-pressed={view === key}
+                style={{
+                  display: 'inline-flex',
+                  padding: 6,
+                  color: view === key ? 'var(--text-primary)' : 'var(--text-muted)',
+                  background: view === key ? 'var(--surface-raised)' : 'transparent',
+                  boxShadow: view === key ? '0 0 0 1px var(--line)' : 'none',
+                  borderRadius: 4,
+                }}
+              >
+                <Ic size={16} />
+              </button>
+            ))}
           </div>
         </div>
       </div>
 
       {selected.size > 0 && (
         <div
+          role="region"
+          aria-label="Selection"
           style={{
-            padding: '6px 16px',
-            background: 'var(--acc-900)44',
-            borderBottom: '1px solid var(--acc-600)44',
+            padding: '6px 6px 6px 12px',
+            background: 'var(--surface-inset)',
+            border: '1px solid var(--line)',
+            borderRadius: 6,
             display: 'flex',
-            gap: 10,
+            gap: 8,
             alignItems: 'center',
-            fontSize: 11.5,
+            fontSize: 14,
+            flex: 'none',
           }}
         >
-          <span className="tabnum" style={{ color: 'var(--acc-400)' }}>
+          <span className="tabnum" style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
             {selected.size} selected
           </span>
           {can('reservations:own') && (
-            <Btn variant="outline" size="sm" icon={<IconReserve size={11} />}>
+            <Btn
+              variant="outline"
+              size="sm"
+              icon={<IconReserve size={14} />}
+              disabled={!!running}
+              onClick={() => {
+                setBulk(null);
+                setDialog('reserve');
+              }}
+            >
               Reserve
             </Btn>
           )}
           {can('devices:maintain') && (
             <>
-              <Btn variant="outline" size="sm">
+              <Btn
+                variant="outline"
+                size="sm"
+                disabled={!!running}
+                onClick={() => {
+                  setBulk(null);
+                  setDialog('tag');
+                }}
+              >
                 Tag
               </Btn>
-              <Btn variant="outline" size="sm">
-                Block
+              <Btn
+                variant="outline"
+                size="sm"
+                disabled={!!running}
+                onClick={() => void runAction('Block')}
+                title="Put the selected devices into maintenance"
+              >
+                {running === 'Block' ? 'Blocking…' : 'Block'}
               </Btn>
-              <Btn variant="outline" size="sm">
-                Unblock
+              <Btn
+                variant="outline"
+                size="sm"
+                disabled={!!running}
+                onClick={() => void runAction('Unblock')}
+                title="Return the selected devices from maintenance"
+              >
+                {running === 'Unblock' ? 'Unblocking…' : 'Unblock'}
               </Btn>
             </>
           )}
-          <button
-            onClick={() => setSelected(new Set())}
-            style={{ marginLeft: 'auto', color: 'var(--fg-2)', fontSize: 11 }}
-          >
-            Clear
-          </button>
+          <span style={{ marginLeft: 'auto' }}>
+            <Btn variant="ghost" size="sm" onClick={() => setSelected(new Set())}>
+              Clear selection
+            </Btn>
+          </span>
         </div>
       )}
 
-      <LoadingBar active={loading} />
+      {bulk && <BulkResults {...bulk} onDismiss={() => setBulk(null)} />}
+      {dialog === 'reserve' && (
+        <ReserveDialog
+          devices={targets}
+          onClose={() => setDialog(null)}
+          onResults={(r) => finish('Reserve', r)}
+          onReserved={() => setDialog(null)}
+        />
+      )}
+      {dialog === 'tag' && (
+        <TagDialog
+          devices={targets}
+          onClose={() => setDialog(null)}
+          onDone={(r) => {
+            setDialog(null);
+            finish('Tag', r);
+          }}
+        />
+      )}
+
       {error && <ErrorBanner error={error} onRetry={refetch} />}
       <div className="flex-1 overflow-auto">
-        {!loading && filtered.length === 0 ? (
+        {loading && devices.length === 0 ? (
+          <div
+            aria-busy="true"
+            aria-label="Loading devices"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+              gap: 16,
+            }}
+          >
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} height={160} style={{ borderRadius: 12 }} />
+            ))}
+          </div>
+        ) : !loading && filtered.length === 0 ? (
           <EmptyState
             icon={IconGrid}
             title={devices.length === 0 ? 'No devices attached' : 'No devices match this filter'}
             note={
               devices.length === 0
-                ? 'Start a Node (@xenon/node) and attach Android / iOS devices or simulators.'
-                : 'Try clearing filters or adjusting the search.'
+                ? 'Start a Node and attach Android or iOS devices or simulators.'
+                : 'Clear the filters or change the search.'
             }
             action={
               devices.length > 0 && (
-                <Btn
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setPlatform('all');
-                    setStatus('all');
-                    setQ('');
-                  }}
-                >
+                <Btn variant="outline" size="sm" onClick={clearFilters}>
                   Clear filters
                 </Btn>
               )
@@ -232,8 +379,8 @@ export const DevicesScreen = () => {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-              gap: 10,
+              gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+              gap: 16,
             }}
           >
             {filtered.map((d) => (
@@ -251,6 +398,126 @@ export const DevicesScreen = () => {
   );
 };
 
+const NO_NODE = '__none__';
+
+const PAST: Record<string, string> = {
+  Reserve: 'Reserved',
+  Tag: 'Tagged',
+  Block: 'Blocked',
+  Unblock: 'Unblocked',
+};
+
+/** What a bulk action did: one ok line for the successes, one error line per refused device. */
+const BulkResults = ({
+  action,
+  results,
+  onDismiss,
+}: {
+  action: string;
+  results: BulkResult[];
+  onDismiss: () => void;
+}) => {
+  const ok = results.filter((r) => r.ok);
+  const failed = results.filter((r) => !r.ok);
+  return (
+    <div
+      role="status"
+      style={{
+        padding: '8px 6px 8px 12px',
+        border: '1px solid var(--line)',
+        borderRadius: 6,
+        display: 'flex',
+        gap: 12,
+        alignItems: 'flex-start',
+        flex: 'none',
+      }}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minWidth: 0 }}>
+        {ok.length > 0 && (
+          <Status tone="ok" size="sm">
+            {PAST[action] ?? action} {ok.length} of {results.length}{' '}
+            {results.length === 1 ? 'device' : 'devices'}
+            {ok.length <= 3 ? `: ${ok.map((r) => r.label).join(', ')}` : ''}
+          </Status>
+        )}
+        {failed.map((r, i) => (
+          <FieldError key={`${r.label}-${i}`}>
+            {r.label}: {r.message}
+          </FieldError>
+        ))}
+      </div>
+      <Btn variant="ghost" size="sm" onClick={onDismiss}>
+        Dismiss
+      </Btn>
+    </div>
+  );
+};
+
+/** Adds tags to each device, keeping the tags it already has (the Hub's route replaces them). */
+const TagDialog = ({
+  devices,
+  onClose,
+  onDone,
+}: {
+  devices: { udid: string; name: string }[];
+  onClose: () => void;
+  onDone: (results: BulkResult[]) => void;
+}) => {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const tags = [
+    ...new Set(
+      text
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+    ),
+  ];
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (tags.length === 0) return;
+    setBusy(true);
+    const results = await runBulk(
+      devices,
+      (d) => d.name,
+      async (d) => {
+        const current = await fetchDeviceTags(d.udid);
+        await setDeviceTags(d.udid, [...new Set([...current, ...tags])]);
+      },
+    );
+    onDone(results);
+  };
+
+  return (
+    <Dialog
+      title={`Tag ${devices.length === 1 ? devices[0].name : `${devices.length} devices`}`}
+      onClose={onClose}
+      busy={busy}
+      onSubmit={submit}
+      actions={
+        <>
+          <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
+            Cancel
+          </Btn>
+          <Btn type="submit" variant="primary" size="lg" disabled={busy || tags.length === 0}>
+            {busy ? 'Adding…' : 'Add tags'}
+          </Btn>
+        </>
+      }
+    >
+      <Field label="Tags" help="Comma-separated. Added to each device; its existing tags stay.">
+        <input
+          value={text}
+          placeholder="e.g. smoke, lab-2"
+          onChange={(e) => setText(e.target.value)}
+          style={{ ...controlStyle, width: '100%' }}
+        />
+      </Field>
+    </Dialog>
+  );
+};
+
 interface DeviceCardProps {
   d: DashboardDevice;
   selected: boolean;
@@ -258,18 +525,22 @@ interface DeviceCardProps {
 }
 
 export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
-  const statusFgMap: Record<DashboardDevice['status'], string> = {
-    free: 'var(--ok)',
-    busy: 'var(--run)',
-    offline: 'var(--off)',
-    reserved: 'var(--heal)',
-    blocked: 'var(--fail)',
-  };
-  const statusFg = statusFgMap[d.status];
   const battery = d.battery ?? 0;
-  const batteryColor = battery < 25 ? 'var(--fail)' : battery < 50 ? 'var(--warn)' : 'var(--ok)';
+  const batteryColor =
+    d.battery == null
+      ? 'var(--text-muted)'
+      : battery < 25
+        ? 'var(--state-error)'
+        : battery < 50
+          ? 'var(--state-warn)'
+          : 'var(--text-muted)';
   const thermalColor =
-    d.thermal === 'serious' ? 'var(--fail)' : d.thermal === 'fair' ? 'var(--warn)' : 'var(--ok)';
+    d.thermal === 'serious'
+      ? 'var(--state-error)'
+      : d.thermal === 'fair'
+        ? 'var(--state-warn)'
+        : 'var(--text-muted)';
+  const caption = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' } as const;
 
   return (
     <div
@@ -284,234 +555,321 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
           onToggle();
         }
       }}
-      className={`bg-card rounded-xl p-3 cursor-pointer flex flex-col gap-1.5 transition-all duration-150 hover:bg-elevated ${
-        selected ? 'border border-emerald-500' : 'border border-border-subtle'
+      className={`rounded-card p-4 cursor-pointer flex flex-col gap-2 border transition-colors duration-150 ease-out ${
+        selected ? 'bg-inset border-ink' : 'bg-raised border-line hover:border-line-strong'
       }`}
-      style={{ borderLeft: `2px solid ${statusFg}` }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Platform os={d.platform} size={12} />
-        <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--fg-0)' }}>{d.name}</span>
-        <span style={{ fontSize: 10.5, color: 'var(--fg-3)' }}>{d.version}</span>
-        <span style={{ marginLeft: 'auto' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+        <span
+          style={{
+            flex: 1,
+            minWidth: 0,
+            fontSize: 14,
+            fontWeight: 500,
+            color: 'var(--text-primary)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {d.name}
+        </span>
+        {d.state ? (
+          <Status tone={deviceState(d.state).tone} size="sm">
+            {deviceState(d.state).label}
+          </Status>
+        ) : (
           <StatusBadge status={d.status} size="sm" />
+        )}
+      </div>
+      <div style={{ ...caption, display: 'flex', alignItems: 'center', gap: 6 }}>
+        <Platform os={d.platform} size={12} />
+        <span>
+          {d.platform === 'ios' ? 'iOS' : 'Android'} {d.version}
+        </span>
+        <span>·</span>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {d.node_host ? d.node_host.split('.')[0] : 'no Node'}
         </span>
       </div>
       <div
-        style={{
-          fontSize: 10,
-          color: 'var(--fg-3)',
-          fontFamily: 'var(--font-mono)',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-        }}
+        className="mono"
+        title={d.udid}
+        style={{ ...caption, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
       >
-        {d.udid.slice(0, 28)}…
+        {d.udid}
       </div>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 10.5 }}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: batteryColor }}>
-          <IconBattery size={11} /> {d.battery != null ? `${d.battery}%` : '—'}
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', fontSize: 12 }}>
+        <span
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+          title="Battery"
+          className="tabnum"
+        >
+          <span style={{ color: batteryColor, display: 'inline-flex' }}>
+            <IconBattery size={14} />
+          </span>
+          <span style={{ color: 'var(--text-secondary)' }}>
+            {d.battery != null ? `${d.battery}%` : '—'}
+          </span>
         </span>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: thermalColor }}>
-          <IconThermal size={11} /> {d.thermal ?? '—'}
-        </span>
-        <span style={{ marginLeft: 'auto', color: 'var(--fg-3)' }}>
-          {d.node_host ? d.node_host.split('.')[0] : '—'}
+        <span
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+          title="Thermal state"
+        >
+          <span style={{ color: thermalColor, display: 'inline-flex' }}>
+            <IconThermal size={14} />
+          </span>
+          <span style={{ color: 'var(--text-secondary)' }}>{d.thermal ?? '—'}</span>
         </span>
       </div>
       {d.current_session && (
-        <div
-          style={{
-            padding: '3px 6px',
-            background: 'var(--run-bg)',
-            borderRadius: 3,
-            fontSize: 10,
-            color: 'var(--run)',
-            display: 'flex',
-            gap: 5,
-            alignItems: 'center',
-          }}
-        >
-          <StatusDot color="var(--run)" pulse size={5} />
-          <span style={{ fontFamily: 'var(--font-mono)' }}>
-            sess_{d.current_session.slice(5, 15)}
+        <div style={{ ...caption, display: 'flex', gap: 6, alignItems: 'center' }}>
+          <span>Session</span>
+          <span
+            className="mono"
+            title={d.current_session}
+            style={{ color: 'var(--text-secondary)' }}
+          >
+            {d.current_session.slice(0, 8)}
           </span>
-          <IconExternal size={9} style={{ marginLeft: 'auto' }} />
         </div>
       )}
       {d.reserved_by && (
-        <div
-          style={{
-            padding: '3px 6px',
-            background: 'var(--heal-bg)',
-            borderRadius: 3,
-            fontSize: 10,
-            color: 'var(--heal)',
-          }}
-        >
-          reserved by {d.reserved_by}
+        <div style={caption}>
+          Reserved by <span style={{ color: 'var(--text-secondary)' }}>{d.reserved_by}</span>
+          {d.reserved_until && (
+            <>
+              {' '}
+              until{' '}
+              <span className="tabnum" style={{ color: 'var(--text-secondary)' }}>
+                {new Date(d.reserved_until).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            </>
+          )}
         </div>
       )}
-      <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
-        {(d.tags ?? []).map((t) => (
-          <Tag key={t} tone="muted">
-            {t}
-          </Tag>
-        ))}
-      </div>
+      {(d.tags ?? []).length > 0 && (
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          {(d.tags ?? []).map((t) => (
+            <Tag key={t}>{t}</Tag>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
-
 // =============== NODES SCREEN ===============
+const NODE_COLUMNS: { label: string; num?: boolean }[] = [
+  { label: 'Status' },
+  { label: 'Host' },
+  { label: 'Region' },
+  { label: 'Heartbeat' },
+  { label: 'Devices', num: true },
+  { label: 'CPU', num: true },
+  { label: 'Memory', num: true },
+  { label: 'Uptime', num: true },
+  { label: 'Version' },
+];
+
+const dash = <span style={{ color: 'var(--text-faint)' }}>—</span>;
+
+const NO_REGION = '__none__';
+
 export const NodesScreen = () => {
   const { data: nodes, loading, error, refetch } = useResource(fetchNodes);
+  const [q, setQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [regionFilter, setRegionFilter] = useState('all');
+
+  const statusOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const n of nodes) counts.set(n.status, (counts.get(n.status) ?? 0) + 1);
+    return [
+      ['all', `All · ${nodes.length}`] as FilterPillOption,
+      ...[...counts.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([k, c]): FilterPillOption => [k, `${k.charAt(0).toUpperCase()}${k.slice(1)} · ${c}`]),
+    ];
+  }, [nodes]);
+
+  const regionOptions = useMemo(() => {
+    const regions = [...new Set(nodes.map((n) => n.region).filter((r): r is string => !!r))].sort();
+    const opts: FilterPillOption[] = regions.map((r) => [r, r]);
+    if (nodes.some((n) => !n.region)) opts.push([NO_REGION, 'No region']);
+    return [['all', 'All regions'] as FilterPillOption, ...opts];
+  }, [nodes]);
+
+  const shown = useMemo(
+    () =>
+      nodes.filter((n) => {
+        if (statusFilter !== 'all' && n.status !== statusFilter) return false;
+        if (
+          regionFilter === NO_REGION
+            ? n.region
+            : regionFilter !== 'all' && n.region !== regionFilter
+        )
+          return false;
+        if (
+          q &&
+          !`${n.host} ${n.region ?? ''} ${n.version ?? ''} ${n.id}`
+            .toLowerCase()
+            .includes(q.toLowerCase())
+        )
+          return false;
+        return true;
+      }),
+    [nodes, statusFilter, regionFilter, q],
+  );
+
   return (
-    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
-      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
+    <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
+      <PageTitle>Nodes</PageTitle>
+      <div className="flex items-center gap-2 flex-wrap flex-none">
         <Input
           placeholder="Filter nodes…"
-          icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
+          icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
           style={{ width: 260 }}
         />
-        <FilterPill label="status" value="all" options={[['all', 'All']]} />
-        <FilterPill label="region" value="all" options={[['all', 'All regions']]} />
-        <span className="ml-auto text-xs text-text-muted tabnum">{nodes.length} nodes</span>
+        <FilterPill
+          label="status"
+          value={statusFilter}
+          setValue={setStatusFilter}
+          options={statusOptions}
+        />
+        <FilterPill
+          label="region"
+          value={regionFilter}
+          setValue={setRegionFilter}
+          options={regionOptions}
+        />
+        <span className="ml-auto text-sm text-text-muted tabnum">
+          {shown.length === nodes.length
+            ? `${nodes.length} nodes`
+            : `${shown.length} of ${nodes.length} nodes`}
+        </span>
       </div>
-      <LoadingBar active={loading} />
       {error && <ErrorBanner error={error} onRetry={refetch} />}
-      <div className="bg-card border border-border-subtle rounded-xl flex-1 min-h-0 overflow-auto">
-        {!loading && nodes.length === 0 ? (
+      <div className="bg-raised border border-line rounded-card flex-1 min-h-0 overflow-auto">
+        {loading && nodes.length === 0 ? (
+          <div
+            aria-busy="true"
+            aria-label="Loading nodes"
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
+          >
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} height={20} />
+            ))}
+          </div>
+        ) : !loading && nodes.length === 0 ? (
           <EmptyState
             icon={IconExternal}
             title="No nodes connected"
             note="Set XENON_HUB_URL and XENON_NODE_TOKEN on a @xenon/node process to register it here."
           />
-        ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11.5 }}>
-            <thead>
-              <tr
-                style={{
-                  position: 'sticky',
-                  top: 0,
-                  background: 'var(--bg-0)',
-                  borderBottom: '1px solid var(--line-2)',
+        ) : shown.length === 0 ? (
+          <EmptyState
+            icon={IconSearch}
+            title="No nodes match this filter"
+            note="Clear the filters or change the search."
+            action={
+              <Btn
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setQ('');
+                  setStatusFilter('all');
+                  setRegionFilter('all');
                 }}
               >
-                {[
-                  'Status',
-                  'Host',
-                  'Region',
-                  'Heartbeat',
-                  'Devices',
-                  'CPU',
-                  'Memory',
-                  'Uptime',
-                  'Version',
-                ].map((h) => (
+                Clear filters
+              </Btn>
+            }
+          />
+        ) : (
+          <table className="ds-table">
+            <thead>
+              <tr>
+                {NODE_COLUMNS.map((c) => (
                   <th
-                    key={h}
-                    style={{
-                      textAlign: 'left',
-                      padding: '8px 12px',
-                      fontSize: 10,
-                      color: 'var(--fg-3)',
-                      textTransform: 'uppercase',
-                      letterSpacing: '.08em',
-                    }}
+                    key={c.label}
+                    scope="col"
+                    className={c.num ? 'num' : undefined}
+                    style={stickyTh}
                   >
-                    {h}
+                    {c.label}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {nodes.map((n) => (
-                <tr
-                  key={n.id}
-                  style={{
-                    borderBottom: '1px solid var(--line-1)',
-                    cursor: 'pointer',
-                    background: n.status === 'offline' ? 'var(--fail-bg)44' : 'transparent',
-                  }}
-                >
-                  <td style={{ padding: '8px 12px' }}>
+              {shown.map((n) => (
+                <tr key={n.id}>
+                  <td>
                     <StatusBadge status={n.status} size="sm" />
                   </td>
-                  <td
-                    style={{
-                      padding: '8px 12px',
-                      fontFamily: 'var(--font-mono)',
-                      color: 'var(--fg-0)',
-                    }}
-                  >
-                    {n.host}
-                  </td>
-                  <td
-                    style={{
-                      padding: '8px 12px',
-                      color: 'var(--fg-2)',
-                      textTransform: 'uppercase',
-                      fontSize: 10,
-                    }}
-                  >
-                    {n.region ?? '—'}
-                  </td>
-                  <td style={{ padding: '8px 12px' }}>
+                  <td className="mono primary">{n.host}</td>
+                  <td className="mono">{n.region ?? '—'}</td>
+                  <td>
                     {n.status === 'offline' ? (
-                      <span style={{ color: 'var(--fail)', fontSize: 11 }}>
-                        {n.heartbeat_age}s lost
-                      </span>
+                      <Status tone="error" size="sm">
+                        <span className="tabnum">{n.heartbeat_age}s lost</span>
+                      </Status>
                     ) : (
                       <Heartbeat age={n.heartbeat_age} />
                     )}
                   </td>
-                  <td style={{ padding: '8px 12px' }}>
-                    <span className="tabnum" style={{ color: 'var(--fg-0)' }}>
-                      {n.status === 'offline' ? (
-                        '—'
-                      ) : n.devices_busy != null ? (
-                        <>
-                          <span style={{ color: 'var(--run)' }}>{n.devices_busy}</span> /{' '}
-                          {n.device_count}
-                        </>
-                      ) : (
-                        n.device_count
-                      )}
-                    </span>
+                  <td className="num">
+                    {n.status === 'offline' ? (
+                      dash
+                    ) : n.devices_busy != null ? (
+                      <>
+                        <span style={{ color: 'var(--text-primary)' }}>{n.devices_busy}</span>
+                        {' / '}
+                        {n.device_count}
+                      </>
+                    ) : (
+                      n.device_count
+                    )}
                   </td>
-                  <td style={{ padding: '8px 12px' }}>
+                  <td className="num">
                     {n.status !== 'offline' && n.cpu != null ? (
                       <Bar
                         pct={n.cpu}
                         color={
-                          n.cpu > 80 ? 'var(--fail)' : n.cpu > 60 ? 'var(--warn)' : 'var(--ok)'
+                          n.cpu > 80
+                            ? 'var(--state-error)'
+                            : n.cpu > 60
+                              ? 'var(--state-warn)'
+                              : 'var(--text-muted)'
                         }
                       />
                     ) : (
-                      <span style={{ color: 'var(--fg-3)' }}>—</span>
+                      dash
                     )}
                   </td>
-                  <td style={{ padding: '8px 12px' }}>
+                  <td className="num">
                     {n.status !== 'offline' && n.mem != null ? (
-                      <Bar pct={n.mem} color={n.mem > 80 ? 'var(--fail)' : 'var(--run)'} />
+                      <Bar
+                        pct={n.mem}
+                        color={n.mem > 80 ? 'var(--state-error)' : 'var(--text-muted)'}
+                      />
                     ) : (
-                      <span style={{ color: 'var(--fg-3)' }}>—</span>
+                      dash
                     )}
                   </td>
-                  <td style={{ padding: '8px 12px' }} className="tabnum">
-                    {n.status === 'offline' || n.uptime_hr == null ? (
-                      <span style={{ color: 'var(--fg-3)' }}>—</span>
-                    ) : n.uptime_hr < 24 ? (
-                      `${n.uptime_hr}h`
-                    ) : (
-                      `${(n.uptime_hr / 24).toFixed(1)}d`
-                    )}
+                  <td className="num">
+                    {n.status === 'offline' || n.uptime_hr == null
+                      ? dash
+                      : n.uptime_hr < 24
+                        ? `${n.uptime_hr}h`
+                        : `${(n.uptime_hr / 24).toFixed(1)}d`}
                   </td>
-                  <td style={{ padding: '8px 12px', color: 'var(--fg-2)' }} className="tabnum">
-                    {n.version ?? '—'}
-                  </td>
+                  <td className="mono">{n.version ?? '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -527,16 +885,30 @@ interface BarProps {
   color: string;
 }
 
+/** A usage meter from zero with its number beside it; the fill color only marks a threshold. */
 export const Bar = ({ pct, color }: BarProps) => (
-  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 100 }}>
+  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 100 }}>
     <div
-      style={{ flex: 1, height: 4, background: 'var(--bg-3)', borderRadius: 2, overflow: 'hidden' }}
+      aria-hidden="true"
+      style={{
+        flex: 1,
+        height: 4,
+        background: 'var(--surface-inset)',
+        borderRadius: 2,
+        overflow: 'hidden',
+      }}
     >
       <div style={{ width: `${pct}%`, height: '100%', background: color }} />
     </div>
     <span
       className="tabnum"
-      style={{ fontSize: 10.5, color: 'var(--fg-1)', width: 30, textAlign: 'right' }}
+      style={{
+        fontSize: 12,
+        lineHeight: '16px',
+        color: 'var(--text-secondary)',
+        width: 32,
+        textAlign: 'right',
+      }}
     >
       {pct}%
     </span>
@@ -548,65 +920,50 @@ interface StubScreenProps {
   icon: ComponentType<{ size?: number }>;
   title: string;
   note: string;
+  /** Returns to the Overview; without it the button is not shown. */
+  onBack?: () => void;
 }
 
-export const StubScreen = ({ icon: Ic, title, note }: StubScreenProps) => (
-  <div
-    style={{
-      flex: 1,
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexDirection: 'column',
-      gap: 14,
-      padding: 40,
-      color: 'var(--fg-2)',
-    }}
-  >
-    <div
-      style={{
-        width: 64,
-        height: 64,
-        borderRadius: 12,
-        background: 'var(--bg-1)',
-        border: '1px solid var(--line-2)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        color: 'var(--acc-500)',
-      }}
-    >
-      <Ic size={28} />
-    </div>
-    <div style={{ textAlign: 'center' }}>
-      <div style={{ fontSize: 14, color: 'var(--fg-0)', fontWeight: 500 }}>{title}</div>
-      <div style={{ fontSize: 11, color: 'var(--fg-3)', marginTop: 4 }}>{note}</div>
-    </div>
-    <Btn
-      variant="outline"
-      size="sm"
-      icon={<IconChevRight size={12} style={{ transform: 'rotate(180deg)' }} />}
-    >
-      Back to Overview
-    </Btn>
+export const StubScreen = ({ icon, title, note, onBack }: StubScreenProps) => (
+  <div style={{ flex: 1, display: 'grid', placeItems: 'center', padding: 40 }}>
+    <EmptyState
+      icon={icon}
+      title={title}
+      note={note}
+      action={
+        onBack && (
+          <Btn
+            variant="outline"
+            size="sm"
+            onClick={onBack}
+            icon={<IconChevRight size={16} style={{ transform: 'rotate(180deg)' }} />}
+          >
+            Back to Overview
+          </Btn>
+        )
+      }
+    />
   </div>
 );
 
 // =============== SETTINGS SCREEN ===============
+const bodyText = { fontSize: 14, lineHeight: '20px', color: 'var(--text-secondary)' } as const;
+const captionText = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' } as const;
+
 export const SettingsScreen = () => {
   const { me, mode } = useMe();
   // The stored-key panel is for key sign-in only: a cookie session keeps no secret here.
   if (mode !== 'key') {
     return (
-      <div style={{ flex: 1, overflow: 'auto', padding: 24 }}>
-        <Panel title="Sign-in" subtitle="How this browser talks to the Hub">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}>
-            <div style={{ fontSize: 12.5, color: 'var(--fg-1)' }}>
+      <Page title="Settings">
+        <Panel title="Sign-in" subtitle="How this browser talks to the Hub" style={sectionStyle}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={bodyText}>
               {mode === 'cookie'
                 ? `Signed in as ${me.email ?? me.actor.id} with a password. The session cookie is HttpOnly; nothing secret is kept in this browser's storage.`
                 : 'This Hub has no XENON_API_KEY and runs in open development mode: every request acts as the administrator.'}
             </div>
-            <div style={{ fontSize: 11, color: 'var(--fg-3)' }}>
+            <div style={captionText}>
               API keys for scripts and CI are managed under Account (yours) and Organisation (all
               keys, for administrators).
             </div>
@@ -617,7 +974,7 @@ export const SettingsScreen = () => {
             </div>
           </div>
         </Panel>
-      </div>
+      </Page>
     );
   }
   return <StoredKeySettings />;
@@ -640,20 +997,27 @@ const StoredKeySettings = () => {
   };
 
   return (
-    <div style={{ flex: 1, overflow: 'auto', padding: 24 }}>
-      <Panel title="API key" subtitle="Used for /xenon/api requests and Socket.io handshake">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+    <Page title="Settings">
+      <Panel
+        title="API key"
+        subtitle="Used for /xenon/api requests and Socket.io handshake"
+        style={sectionStyle}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <code
+              className="mono"
               style={{
                 flex: 1,
-                padding: '8px 10px',
-                background: 'var(--bg-2-solid)',
-                border: '1px solid var(--line-1)',
-                borderRadius: 5,
-                color: 'var(--fg-0)',
-                fontSize: 12,
-                fontFamily: 'var(--font-mono)',
+                minWidth: 0,
+                height: 32,
+                lineHeight: '30px',
+                padding: '0 12px',
+                background: 'var(--surface-inset)',
+                border: '1px solid var(--line)',
+                borderRadius: 6,
+                color: 'var(--text-primary)',
+                fontSize: 13,
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -673,47 +1037,152 @@ const StoredKeySettings = () => {
               Logout
             </Btn>
           </div>
-          <div style={{ fontSize: 11, color: 'var(--fg-3)' }}>
-            The key is stored in browser localStorage under <code>xenon.apiKey</code>. Hub rejects
-            requests with <code>401</code> when it mismatches the server&rsquo;s{' '}
-            <code>XENON_API_KEY</code>.
+          <div style={captionText}>
+            The key is stored in browser localStorage under{' '}
+            <code className="mono">xenon.apiKey</code>. Hub rejects requests with{' '}
+            <code className="mono">401</code> when it mismatches the server&rsquo;s{' '}
+            <code className="mono">XENON_API_KEY</code>.
           </div>
         </div>
       </Panel>
-    </div>
+    </Page>
   );
 };
 
-export const BuildsScreen = () => {
+export interface BuildsScreenProps {
+  /** Opens the sessions of one build; without it, rows have no open control. */
+  onOpenBuild?: (build: DashboardBuild) => void;
+}
+
+export const BuildsScreen = ({ onOpenBuild }: BuildsScreenProps = {}) => {
   const { data: builds, loading, error, refetch } = useResource(fetchBuilds);
+  const [q, setQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+
+  const statusOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const b of builds) counts.set(b.status, (counts.get(b.status) ?? 0) + 1);
+    return [
+      ['all', `All · ${builds.length}`] as FilterPillOption,
+      ...[...counts.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([k, c]): FilterPillOption => [k, `${k.charAt(0).toUpperCase()}${k.slice(1)} · ${c}`]),
+    ];
+  }, [builds]);
+
+  const shown = useMemo(
+    () =>
+      builds.filter((b) => {
+        if (statusFilter !== 'all' && b.status !== statusFilter) return false;
+        if (q && !`${b.name} ${b.id}`.toLowerCase().includes(q.toLowerCase())) return false;
+        return true;
+      }),
+    [builds, statusFilter, q],
+  );
+
   return (
-    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
-      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
+    <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
+      <PageTitle>Builds</PageTitle>
+      <div className="flex items-center gap-2 flex-wrap flex-none">
         <Input
           placeholder="Filter builds…"
-          icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
+          icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
           style={{ width: 260 }}
         />
-        <FilterPill label="status" value="all" options={[['all', 'All']]} />
-        <FilterPill label="app" value="all" options={[['all', 'All apps']]} />
-        <span className="ml-auto text-xs text-text-muted tabnum">{builds.length} builds</span>
+        <FilterPill
+          label="status"
+          value={statusFilter}
+          setValue={setStatusFilter}
+          options={statusOptions}
+        />
+        <FilterPill
+          label="app"
+          value="all"
+          options={[['all', 'All apps']]}
+          disabled
+          title="Not available: the Hub's build records carry no app, only a name"
+        />
+        <span className="ml-auto text-sm text-text-muted tabnum">
+          {shown.length === builds.length
+            ? `${builds.length} builds`
+            : `${shown.length} of ${builds.length} builds`}
+        </span>
       </div>
-      <LoadingBar active={loading} />
       {error && <ErrorBanner error={error} onRetry={refetch} />}
-      <div className="bg-card border border-border-subtle rounded-xl flex-1 min-h-0 overflow-auto">
-        {!loading && builds.length === 0 ? (
+      <div className="bg-raised border border-line rounded-card flex-1 min-h-0 overflow-auto">
+        {loading && builds.length === 0 ? (
+          <div
+            aria-busy="true"
+            aria-label="Loading builds"
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
+          >
+            {[0, 1, 2, 3].map((i) => (
+              <Skeleton key={i} height={36} />
+            ))}
+          </div>
+        ) : !loading && builds.length === 0 ? (
           <EmptyState
             icon={IconPlus}
             title="No builds yet"
             note="Builds are created by your CI pipeline. Call POST /xenon/api/builds to register one."
           />
         ) : (
-          builds.map((b, i) => <BuildRow key={b.id} build={b} last={i === builds.length - 1} />)
+          <>
+            {shown.length === 0 && (
+              <EmptyState
+                icon={IconSearch}
+                title="No builds match this filter"
+                note="Clear the filter or change the search."
+                action={
+                  <Btn
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setQ('');
+                      setStatusFilter('all');
+                    }}
+                  >
+                    Clear filters
+                  </Btn>
+                }
+              />
+            )}
+            {shown.map((b, i) => (
+              <BuildRow
+                key={b.id}
+                build={b}
+                last={i === shown.length - 1}
+                onOpen={onOpenBuild && (() => onOpenBuild(b))}
+              />
+            ))}
+          </>
         )}
       </div>
     </div>
   );
 };
+
+/** A delivery count; the state dot only appears once there is something to count. */
+const DeliveryCount = ({
+  n,
+  tone,
+  word,
+}: {
+  n: number | null | undefined;
+  tone: StateTone;
+  word: string;
+}) =>
+  n ? (
+    <Status tone={tone} size="sm">
+      {n} {word}
+    </Status>
+  ) : (
+    <span style={captionText}>
+      {n ?? 0} {word}
+    </span>
+  );
 
 interface WebhookDelivery {
   ok: boolean;
@@ -724,8 +1193,25 @@ interface WebhookDelivery {
   code: number;
 }
 
+type Notice = { tone: 'ok' | 'error'; text: string } | null;
+
 export const WebhooksScreen = () => {
   const { data: webhooks, loading, error, refetch } = useResource(fetchWebhooks);
+  const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState<Webhook | null>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+
+  const sendTest = async (w: Webhook) => {
+    setNotice(null);
+    try {
+      // The list does not return a webhook's type, so the test goes out as a generic payload.
+      await testWebhook(w.url, w.type);
+      setNotice({ tone: 'ok', text: `Test event delivered to ${w.url}` });
+    } catch (err: any) {
+      setNotice({ tone: 'error', text: `Test to ${w.url} failed: ${err?.message ?? 'error'}` });
+    }
+  };
+
   const totalDeliveries = webhooks.reduce((n, w) => n + (w.ok_24h ?? 0) + (w.fail_24h ?? 0), 0);
   const deliveries: WebhookDelivery[] = [
     { ok: true, ev: 'session_stopped', url: 'hooks.slack.com', ts: '2s', dur: 124, code: 200 },
@@ -736,138 +1222,369 @@ export const WebhooksScreen = () => {
   ];
 
   return (
-    <div className="scroll" style={{ flex: 1, overflow: 'auto', padding: 16 }}>
-      <div style={{ display: 'flex', alignItems: 'center', marginBottom: 14 }}>
-        <div>
-          <div style={{ fontSize: 13, color: 'var(--fg-0)', fontWeight: 500 }}>Webhooks</div>
-          <div style={{ fontSize: 11, color: 'var(--fg-3)' }}>
-            {webhooks.length} configured · {totalDeliveries.toLocaleString()} deliveries in last 24h
-          </div>
-        </div>
-        <Btn
-          variant="primary"
-          size="sm"
-          icon={<IconPlus size={12} />}
-          style={{ marginLeft: 'auto' }}
-        >
-          New webhook
-        </Btn>
-      </div>
-
-      <LoadingBar active={loading} />
+    <Page
+      title="Webhooks"
+      subtitle={`${webhooks.length} configured · ${totalDeliveries.toLocaleString()} deliveries in last 24h`}
+    >
       {error && <ErrorBanner error={error} onRetry={refetch} />}
-      {!loading && webhooks.length === 0 ? (
-        <div
-          style={{
-            background: 'var(--bg-1)',
-            border: '1px solid var(--line-1)',
-            borderRadius: 6,
-          }}
-        >
+      <Panel
+        title="Endpoints"
+        style={sectionStyle}
+        noPad
+        right={
+          <Btn
+            variant="primary"
+            size="sm"
+            icon={<IconPlus size={16} />}
+            onClick={() => {
+              setNotice(null);
+              setCreating(true);
+            }}
+          >
+            New webhook
+          </Btn>
+        }
+      >
+        {notice && (
+          <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--line)' }}>
+            {notice.tone === 'ok' ? (
+              <Status tone="ok" size="sm">
+                {notice.text}
+              </Status>
+            ) : (
+              <FieldError>{notice.text}</FieldError>
+            )}
+          </div>
+        )}
+        {loading && webhooks.length === 0 ? (
+          <div
+            aria-busy="true"
+            aria-label="Loading webhooks"
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
+          >
+            {[0, 1].map((i) => (
+              <Skeleton key={i} height={40} />
+            ))}
+          </div>
+        ) : !loading && webhooks.length === 0 ? (
           <EmptyState
             icon={IconPlus}
             title="No webhooks configured"
-            note="Register a webhook via POST /xenon/api/webhooks to receive session, node, and healing events."
+            note="Add a webhook to receive session, device and node events."
+            action={
+              <Btn variant="outline" size="sm" onClick={() => setCreating(true)}>
+                New webhook
+              </Btn>
+            }
           />
-        </div>
-      ) : (
-        <div
-          style={{
-            background: 'var(--bg-1)',
-            border: '1px solid var(--line-1)',
-            borderRadius: 6,
-            overflow: 'hidden',
-          }}
-        >
-          {webhooks.map((w, i) => (
+        ) : (
+          webhooks.map((w, i) => (
             <div
               key={w.id}
               style={{
-                padding: 12,
-                borderBottom: i === webhooks.length - 1 ? 'none' : '1px solid var(--line-1)',
+                padding: '12px 20px',
+                borderBottom: i === webhooks.length - 1 ? 'none' : '1px solid var(--line)',
                 display: 'grid',
                 gridTemplateColumns: '1fr auto auto auto',
                 gap: 16,
                 alignItems: 'center',
               }}
             >
-              <div>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
-                  <StatusDot
-                    color={w.active ? 'var(--ok)' : 'var(--off)'}
-                    size={6}
-                    pulse={w.active}
-                  />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: 6 }}>
                   <span
-                    style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: 'var(--fg-0)' }}
+                    className="mono"
+                    style={{
+                      fontSize: 13,
+                      lineHeight: '20px',
+                      color: 'var(--text-primary)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
                   >
                     {w.url}
                   </span>
+                  <Status tone={w.active ? 'ok' : 'off'} size="sm">
+                    {w.active ? 'Active' : 'Paused'}
+                  </Status>
                 </div>
                 <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                   {w.events.map((e) => (
-                    <Tag key={e} tone={e === '*' ? 'accent' : 'default'}>
+                    <Tag key={e} style={{ fontFamily: 'var(--font-mono)' }}>
                       {e}
                     </Tag>
                   ))}
                 </div>
               </div>
-              <div style={{ fontSize: 10.5, color: 'var(--fg-2)', textAlign: 'right' }}>
-                <div>
-                  <span style={{ color: 'var(--ok)' }}>{w.ok_24h}</span> ok
-                </div>
-                <div>
-                  <span style={{ color: 'var(--fail)' }}>{w.fail_24h}</span> fail
-                </div>
+              <div
+                className="tabnum"
+                style={{ display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-end' }}
+              >
+                <DeliveryCount n={w.ok_24h} tone="ok" word="ok" />
+                <DeliveryCount n={w.fail_24h} tone="error" word="failed" />
               </div>
-              <Toggle checked={w.active} onChange={() => {}} />
-              <button style={{ color: 'var(--fg-3)' }} aria-label="More actions">
-                <IconMore size={14} />
-              </button>
+              {/* A disabled control shows no tooltip of its own, so the reason sits on the wrapper. */}
+              <span title={NO_PAUSE} style={{ display: 'inline-flex' }}>
+                <Toggle
+                  checked={w.active}
+                  onChange={() => {}}
+                  disabled
+                  title={NO_PAUSE}
+                  label={<span className="sr-only">Active</span>}
+                />
+              </span>
+              <Menu
+                label={`More actions for ${w.url}`}
+                icon={<IconMore size={16} />}
+                items={[
+                  { label: 'Send test', onSelect: () => void sendTest(w) },
+                  {
+                    label: 'Delete',
+                    danger: true,
+                    onSelect: () => {
+                      setNotice(null);
+                      setDeleting(w);
+                    },
+                  },
+                ]}
+              />
             </div>
-          ))}
-        </div>
+          ))
+        )}
+      </Panel>
+
+      {creating && (
+        <NewWebhookDialog
+          onClose={() => setCreating(false)}
+          onCreated={(url) => {
+            setCreating(false);
+            setNotice({ tone: 'ok', text: `Webhook added for ${url}` });
+            refetch();
+          }}
+        />
+      )}
+      {deleting && (
+        <DeleteWebhookDialog
+          webhook={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            setNotice({ tone: 'ok', text: `Webhook for ${deleting.url} deleted` });
+            setDeleting(null);
+            refetch();
+          }}
+        />
       )}
 
-      {/* Recent deliveries */}
-      <div style={{ marginTop: 18 }}>
-        <Panel title="Recent deliveries" noPad>
-          {deliveries.map((d, i) => (
-            <div
-              key={i}
-              style={{
-                padding: '8px 12px',
-                borderBottom: i === deliveries.length - 1 ? 'none' : '1px solid var(--line-1)',
-                display: 'grid',
-                gridTemplateColumns: 'auto 160px 1fr auto auto auto',
-                gap: 12,
-                alignItems: 'center',
-                fontSize: 11,
-                fontFamily: 'var(--font-mono)',
-              }}
-            >
-              <StatusDot color={d.ok ? 'var(--ok)' : 'var(--fail)'} size={6} />
-              <span style={{ color: 'var(--acc-400)' }}>{d.ev}</span>
-              <span style={{ color: 'var(--fg-1)' }}>→ {d.url}</span>
-              <span className="tabnum" style={{ color: d.ok ? 'var(--ok)' : 'var(--fail)' }}>
-                {d.code}
-              </span>
-              <span
-                className="tabnum"
-                style={{ color: 'var(--fg-3)', width: 50, textAlign: 'right' }}
-              >
-                {d.dur}ms
-              </span>
-              <span
-                className="tabnum"
-                style={{ color: 'var(--fg-3)', width: 40, textAlign: 'right' }}
-              >
-                {d.ts}
-              </span>
-            </div>
-          ))}
-        </Panel>
+      <Panel title="Recent deliveries" style={sectionStyle} noPad>
+        <table className="ds-table">
+          <thead>
+            <tr>
+              <th scope="col">Result</th>
+              <th scope="col">Event</th>
+              <th scope="col">Target</th>
+              <th scope="col" className="num">
+                Duration
+              </th>
+              <th scope="col" className="num">
+                When
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {deliveries.map((d, i) => (
+              <tr key={i}>
+                <td>
+                  <Status tone={d.ok ? 'ok' : 'error'} size="sm">
+                    <span className="tabnum">{d.code}</span> {d.ok ? 'Delivered' : 'Failed'}
+                  </Status>
+                </td>
+                <td className="mono primary">{d.ev}</td>
+                <td className="mono">{d.url}</td>
+                <td className="num">{d.dur}ms</td>
+                <td className="num">{d.ts}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Panel>
+    </Page>
+  );
+};
+
+const NO_PAUSE = 'Not available: the Hub has no route to pause or resume a webhook';
+
+const NewWebhookDialog = ({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (url: string) => void;
+}) => {
+  const [url, setUrl] = useState('');
+  const [type, setType] = useState<'generic' | 'slack'>('generic');
+  const [events, setEvents] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const validUrl = /^https?:\/\/\S+$/i.test(url.trim());
+  const ready = validUrl && events.size > 0;
+
+  const toggle = (ev: string) => {
+    const next = new Set(events);
+    if (next.has(ev)) next.delete(ev);
+    else next.add(ev);
+    setEvents(next);
+  };
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await createWebhook({ url: url.trim(), type, events: [...events] });
+      onCreated(url.trim());
+    } catch (e2: any) {
+      setErr(e2?.message ?? 'Could not add the webhook');
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog
+      title="New webhook"
+      width={440}
+      onClose={onClose}
+      busy={busy}
+      onSubmit={submit}
+      actions={
+        <>
+          <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
+            Cancel
+          </Btn>
+          <Btn type="submit" variant="primary" size="lg" disabled={busy || !ready}>
+            {busy ? 'Adding…' : 'Add webhook'}
+          </Btn>
+        </>
+      }
+    >
+      <Field
+        label="URL"
+        error={url.trim() && !validUrl ? 'Enter an http:// or https:// URL' : undefined}
+      >
+        <input
+          className="mono"
+          value={url}
+          placeholder="https://hooks.example.com/xenon"
+          onChange={(e) => setUrl(e.target.value)}
+          style={{ ...controlStyle, width: '100%' }}
+        />
+      </Field>
+      <Field label="Payload">
+        <select
+          value={type}
+          onChange={(e) => setType(e.target.value as 'generic' | 'slack')}
+          style={{ ...controlStyle, width: '100%' }}
+        >
+          <option value="generic">Generic JSON</option>
+          <option value="slack">Slack message</option>
+        </select>
+      </Field>
+      <fieldset
+        style={{
+          border: 0,
+          margin: 0,
+          padding: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}
+      >
+        <legend
+          style={{
+            fontSize: 14,
+            lineHeight: '20px',
+            fontWeight: 500,
+            color: 'var(--text-primary)',
+            marginBottom: 6,
+          }}
+        >
+          Events
+        </legend>
+        {WEBHOOK_EVENTS.map((ev) => (
+          <label
+            key={ev}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 14,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <input type="checkbox" checked={events.has(ev)} onChange={() => toggle(ev)} />
+            <span className="mono">{ev}</span>
+          </label>
+        ))}
+        {events.size === 0 && <span style={captionText}>Choose at least one event.</span>}
+      </fieldset>
+      {err && <FieldError>{err}</FieldError>}
+    </Dialog>
+  );
+};
+
+const DeleteWebhookDialog = ({
+  webhook,
+  onClose,
+  onDeleted,
+}: {
+  webhook: Webhook;
+  onClose: () => void;
+  onDeleted: () => void;
+}) => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const confirm = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await deleteWebhook(webhook.id);
+      onDeleted();
+    } catch (e: any) {
+      setErr(e?.message ?? 'Delete failed');
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title="Delete webhook?"
+      onClose={onClose}
+      busy={busy}
+      actions={
+        <>
+          <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
+            Cancel
+          </Btn>
+          <Btn
+            type="button"
+            variant="destructive"
+            size="lg"
+            onClick={() => void confirm()}
+            disabled={busy}
+          >
+            {busy ? 'Deleting…' : 'Delete webhook'}
+          </Btn>
+        </>
+      }
+    >
+      <div style={bodyText}>
+        Events stop going to{' '}
+        <span className="mono" style={{ color: 'var(--text-primary)', wordBreak: 'break-all' }}>
+          {webhook.url}
+        </span>
+        . This cannot be undone.
       </div>
-    </div>
+      {err && <FieldError>{err}</FieldError>}
+    </Dialog>
   );
 };

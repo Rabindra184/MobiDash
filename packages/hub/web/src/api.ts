@@ -358,49 +358,64 @@ function adaptNode(raw: RawNode): DashboardNode {
   };
 }
 
-interface RawDevice {
+/** One device from GET /v1/devices (the v1 path; legacy Socket.io nodes are not listed). */
+interface RawV1Device {
+  id: string;
   udid: string;
-  nodeId?: string | null;
   name?: string | null;
   platform?: string | null;
-  version?: string | null;
-  status?: string | null;
-  nodeHost?: string | null;
-  host?: string | null;
+  osVersion?: string | null;
+  state: string;
+  nodeId?: string | null;
+  nodeName?: string | null;
+  nodeOnline?: boolean;
+  tags?: string[] | null;
   batteryLevel?: number | null;
   thermalStatus?: string | null;
-  tags?: string | string[] | null;
   sessionId?: string | null;
   reservedBy?: string | null;
+  reservedUntil?: string | null;
 }
 
-function adaptDevice(raw: RawDevice): DashboardDevice {
+/** Buckets a lifecycle state into the five statuses the filters and counts use. */
+function statusOfState(state: string, nodeOnline: boolean): DashboardDevice['status'] {
+  if (!nodeOnline) return 'offline';
+  switch (state) {
+    case 'AVAILABLE':
+      return 'free';
+    case 'LEASED':
+    case 'EXECUTING':
+    case 'CLEANUP':
+      return 'busy';
+    case 'RESERVED':
+      return 'reserved';
+    case 'MAINTENANCE':
+    case 'QUARANTINED':
+      return 'blocked';
+    default:
+      return 'offline';
+  }
+}
+
+function adaptV1Device(raw: RawV1Device): DashboardDevice {
   const platform = String(raw.platform ?? '').toLowerCase();
-  const statusStr = String(raw.status ?? 'free').toLowerCase();
-  const status = statusStr as DashboardDevice['status'];
-  const tags: string[] =
-    typeof raw.tags === 'string'
-      ? raw.tags
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean)
-      : Array.isArray(raw.tags)
-        ? raw.tags
-        : [];
+  const nodeOnline = raw.nodeOnline !== false;
   return {
-    id: `${raw.udid}_${raw.nodeId ?? ''}`,
+    id: raw.id,
     udid: raw.udid,
-    name: raw.name ?? raw.udid,
+    name: raw.name || raw.udid,
     platform: (platform === 'ios' ? 'ios' : 'android') as Platform,
-    version: raw.version ?? '',
-    status,
+    version: raw.osVersion && raw.osVersion !== 'unknown' ? raw.osVersion : '',
+    status: statusOfState(raw.state, nodeOnline),
+    state: nodeOnline ? raw.state : 'DISCONNECTED',
     node_id: raw.nodeId ?? null,
-    node_host: raw.nodeHost ?? raw.host ?? null,
+    node_host: raw.nodeName ?? null,
     battery: raw.batteryLevel ?? null,
     thermal: raw.thermalStatus ?? null,
-    tags,
+    tags: raw.tags ?? [],
     current_session: raw.sessionId ?? null,
     reserved_by: raw.reservedBy ?? null,
+    reserved_until: raw.reservedUntil ?? null,
   };
 }
 
@@ -497,6 +512,7 @@ function adaptBuild(raw: RawBuild): DashboardBuild {
 interface RawWebhook {
   id: string;
   url: string;
+  type?: string | null;
   events?: string[] | string | null;
   active?: boolean | null;
   ok_24h?: number | null;
@@ -512,6 +528,7 @@ function adaptWebhook(raw: RawWebhook): Webhook {
   return {
     id: raw.id,
     url: raw.url,
+    type: raw.type || 'generic',
     events,
     active: !!raw.active,
     ok_24h: raw.ok_24h ?? 0,
@@ -589,7 +606,7 @@ function adaptApp(raw: RawAppRecord): AppRecord {
 export const fetchNodes = (): Promise<DashboardNode[]> =>
   apiFetch<RawNode[]>('/nodes').then((r) => r.map(adaptNode));
 export const fetchDevices = (): Promise<DashboardDevice[]> =>
-  apiFetch<RawDevice[]>('/devices').then((r) => r.map(adaptDevice));
+  apiFetch<RawV1Device[]>('/v1/devices').then((r) => r.map(adaptV1Device));
 export const fetchSessions = (): Promise<Session[]> =>
   apiFetch<RawSession[]>('/dashboard/session').then((r) => r.map(adaptSession));
 export const fetchBuilds = (): Promise<DashboardBuild[]> =>
@@ -709,9 +726,11 @@ export function useSidebarCounts(pollMs = POLL_INTERVAL_MS, enabled = true): Sid
       if (!cancelled) setCounts({ sessions, builds, devices, nodes, reservations, apps, webhooks });
     };
     load();
+    window.addEventListener(REFRESH_EVENT, load);
     const t = pollMs > 0 ? setInterval(load, pollMs) : null;
     return () => {
       cancelled = true;
+      window.removeEventListener(REFRESH_EVENT, load);
       if (t) clearInterval(t);
     };
   }, [pollMs, enabled]);
@@ -734,6 +753,60 @@ export const releaseReservation = (udid: string): Promise<void> =>
   apiFetch(`/reservation/${encodeURIComponent(udid)}/release`, {
     method: 'POST',
   }).then(() => undefined);
+
+/** Maintenance (legacy device routes). 409 while the device is leased or reserved. */
+export const blockDevice = (udid: string, reason?: string): Promise<void> =>
+  apiFetch(`/devices/${encodeURIComponent(udid)}/block`, jsonBody('POST', { reason })).then(
+    () => undefined,
+  );
+
+export const unblockDevice = (udid: string): Promise<void> =>
+  apiFetch(`/devices/${encodeURIComponent(udid)}/unblock`, jsonBody('POST', {})).then(
+    () => undefined,
+  );
+
+export const fetchDeviceTags = (udid: string): Promise<string[]> =>
+  apiFetch<{ tags: string[] }>(`/devices/${encodeURIComponent(udid)}/tags`).then(
+    (r) => r.tags ?? [],
+  );
+
+/** Replaces the device's tags with `tags` (the route does not merge). */
+export const setDeviceTags = (udid: string, tags: string[]): Promise<void> =>
+  apiFetch(`/devices/${encodeURIComponent(udid)}/tags`, jsonBody('POST', { tags })).then(
+    () => undefined,
+  );
+
+export const WEBHOOK_EVENTS = [
+  'session.start',
+  'session.end',
+  'session.fail',
+  'device.online',
+  'device.offline',
+  'node.register',
+  'node.dead',
+] as const;
+
+export const createWebhook = (body: {
+  url: string;
+  events: string[];
+  type?: 'generic' | 'slack';
+}): Promise<unknown> => apiFetch('/webhooks', jsonBody('POST', body));
+
+export const deleteWebhook = (id: string): Promise<void> =>
+  apiFetch(`/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => undefined);
+
+export const testWebhook = (url: string, type?: string): Promise<void> =>
+  apiFetch('/webhooks/test', jsonBody('POST', { url, type })).then(() => undefined);
+
+/**
+ * Ends a running v1 session and records it as failed. Only its creator (or an organisation admin)
+ * may: another actor's session is 403, an unknown one 404.
+ */
+export const terminateSession = (id: string): Promise<void> =>
+  apiFetch(
+    `/v1/sessions/${encodeURIComponent(id)}?result=failed&reason=terminated_from_dashboard`,
+    { method: 'DELETE' },
+  ).then(() => undefined);
 
 export const deleteApp = (id: string): Promise<void> =>
   apiFetch(`/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => undefined);
@@ -771,6 +844,12 @@ export interface UseResourceResult<T> {
   refetch: () => void;
 }
 
+/** Window event that makes every `useResource` reload now (the top bar's Refresh button). */
+export const REFRESH_EVENT = 'xenon:refresh';
+export const refreshAll = (): void => {
+  window.dispatchEvent(new Event(REFRESH_EVENT));
+};
+
 export function useResource<T>(
   fn: () => Promise<T[]>,
   { pollMs = POLL_INTERVAL_MS, enabled = true, initial = [] as T[] }: UseResourceOptions<T> = {},
@@ -797,11 +876,12 @@ export function useResource<T>(
   useEffect(() => {
     if (!enabled) return;
     load();
-    if (pollMs > 0) {
-      const t = setInterval(load, pollMs);
-      return () => clearInterval(t);
-    }
-    return undefined;
+    window.addEventListener(REFRESH_EVENT, load);
+    const t = pollMs > 0 ? setInterval(load, pollMs) : undefined;
+    return () => {
+      window.removeEventListener(REFRESH_EVENT, load);
+      if (t) clearInterval(t);
+    };
   }, [load, pollMs, enabled]);
 
   return { data, loading, error, refetch: load };

@@ -5,7 +5,7 @@ import { App } from './App';
 import { LoginGate } from './LoginGate';
 
 const style = document.createElement('style');
-style.textContent = `.btn-hover:hover:not(:disabled) { background: var(--hover-bg, var(--bg-3)) !important; }`;
+style.textContent = `.btn-hover:hover:not(:disabled) { background: var(--hover-bg, var(--surface-inset)) !important; }`;
 document.head.appendChild(style);
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

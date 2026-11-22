@@ -1,21 +1,21 @@
 // Sessions list screen with filters, sortable columns, and search.
 
 import { useState, useMemo } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 import {
+  Status,
   StatusBadge,
-  Tag,
   Btn,
   Input,
   Platform,
   EmptyState,
   ErrorBanner,
-  LoadingBar,
+  Skeleton,
   IconSearch,
   IconChevDown,
   IconChevRight,
   IconDownload,
-  IconHeal,
   IconBolt,
 } from '../primitives';
 import { fetchSessions, useResource } from '../api';
@@ -23,16 +23,90 @@ import { FEATURED_SESSION } from '../mockdata';
 import type { Session } from '../types';
 import { formatDur, relTime } from '../format';
 
-void Tag;
+/**
+ * The page title (24/32, 600) for screens whose body is a bounded, inner-scrolling list, where
+ * Account's scrolling `Page` wrapper does not fit.
+ */
+export const PageTitle = ({ children }: { children: ReactNode }) => (
+  <h1
+    style={{
+      margin: 0,
+      flex: 'none',
+      fontSize: 24,
+      lineHeight: '32px',
+      fontWeight: 600,
+      letterSpacing: '-0.96px',
+      color: 'var(--text-primary)',
+    }}
+  >
+    {children}
+  </h1>
+);
+
+/** A sticky header cell needs its own surface, or rows scroll visibly beneath it. */
+export const stickyTh: CSSProperties = {
+  position: 'sticky',
+  top: 0,
+  zIndex: 1,
+  background: 'var(--surface-raised)',
+  // Collapsed borders scroll away with a sticky cell, so the header rule is drawn inside it.
+  borderBottom: 0,
+  boxShadow: 'inset 0 -1px 0 var(--line)',
+};
 
 interface SessionsScreenProps {
   onOpenSession: (session: Session) => void;
+  /** Seeds the search box and the build filter (a build id or name), e.g. from a build row. */
+  initialFilter?: { q?: string; build?: string };
 }
 
-export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
+const RANGE_MS: Record<string, number> = {
+  '1h': 3600_000,
+  '24h': 24 * 3600_000,
+  '7d': 7 * 24 * 3600_000,
+};
+
+const matchesBuild = (s: Session, build: string) =>
+  build === 'all' || s.build_id === build || s.build_name === build;
+
+/** One CSV field: always quoted, inner quotes doubled, formula-leading values defused. */
+export const csvCell = (v: unknown): string => {
+  let t = v == null ? '' : String(v);
+  if (/^[=+\-@]/.test(t)) t = `'${t}`;
+  return `"${t.replace(/"/g, '""')}"`;
+};
+
+/** Saves rows as a CSV file through a Blob URL (nothing leaves the browser). */
+export const downloadCsv = (filename: string, header: string[], rows: unknown[][]) => {
+  const text = [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+};
+
+const COLUMNS: { label: string; num?: boolean }[] = [
+  { label: 'Status' },
+  { label: 'Session' },
+  { label: 'Build' },
+  { label: 'Device' },
+  { label: 'Duration', num: true },
+  { label: 'Heals', num: true },
+  { label: 'Failure' },
+  { label: 'Started' },
+];
+
+export const SessionsScreen = ({ onOpenSession, initialFilter }: SessionsScreenProps) => {
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [platformFilter, setPlatformFilter] = useState<string>('all');
-  const [q, setQ] = useState<string>('');
+  const [buildFilter, setBuildFilter] = useState<string>(initialFilter?.build || 'all');
+  // "Any time" by default: a build opened from another screen may be older than any range.
+  const [rangeFilter, setRangeFilter] = useState<string>('all');
+  const [q, setQ] = useState<string>(initialFilter?.q ?? '');
 
   const { data: sessions, loading, error, refetch } = useResource(fetchSessions);
 
@@ -41,17 +115,74 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
       sessions.filter((s) => {
         if (statusFilter !== 'all' && s.status !== statusFilter) return false;
         if (platformFilter !== 'all' && s.device_platform !== platformFilter) return false;
+        if (!matchesBuild(s, buildFilter)) return false;
+        if (rangeFilter !== 'all' && s.started_at < Date.now() - RANGE_MS[rangeFilter])
+          return false;
         if (
           q &&
-          !`${s.title} ${s.build_name ?? ''} ${s.device_name}`
+          !`${s.title} ${s.build_name ?? ''} ${s.device_name} ${s.failure_category ?? ''}`
             .toLowerCase()
             .includes(q.toLowerCase())
         )
           return false;
         return true;
       }),
-    [sessions, statusFilter, platformFilter, q],
+    [sessions, statusFilter, platformFilter, buildFilter, rangeFilter, q],
   );
+
+  const buildOptions = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const s of sessions) {
+      if (s.build_id) byKey.set(s.build_id, s.build_name ?? s.build_id);
+      else if (s.build_name) byKey.set(s.build_name, s.build_name);
+    }
+    // A seeded build stays visible as the current value even before (or without) matching rows.
+    if (buildFilter !== 'all' && !byKey.has(buildFilter)) {
+      const named = sessions.find((s) => matchesBuild(s, buildFilter));
+      byKey.set(buildFilter, named?.build_name ?? buildFilter);
+    }
+    const opts: FilterPillOption[] = [...byKey.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+    return [['all', 'All builds'] as FilterPillOption, ...opts];
+  }, [sessions, buildFilter]);
+
+  const clearFilters = () => {
+    setStatusFilter('all');
+    setPlatformFilter('all');
+    setBuildFilter('all');
+    setRangeFilter('all');
+    setQ('');
+  };
+
+  const exportCsv = () =>
+    downloadCsv(
+      `xenon-sessions-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`,
+      [
+        'Status',
+        'Session',
+        'Session ID',
+        'Build',
+        'Device',
+        'Platform',
+        'OS version',
+        'Duration (s)',
+        'Heals',
+        'Failure',
+        'Started',
+      ],
+      filtered.map((s) => [
+        s.status,
+        s.title,
+        s.id,
+        s.build_name ?? '',
+        s.device_name,
+        s.device_platform,
+        s.device_version,
+        Math.floor(s.duration_ms / 1000),
+        s.healing_count,
+        s.failure_category ?? '',
+        new Date(s.started_at).toISOString(),
+      ]),
+    );
 
   const counts = useMemo(
     () => ({
@@ -65,11 +196,12 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
   );
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 p-6 space-y-4">
-      <div className="bg-card border border-border-subtle rounded-xl p-4 flex items-center gap-3 flex-wrap">
+    <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
+      <PageTitle>Sessions</PageTitle>
+      <div className="flex items-center gap-2 flex-wrap flex-none">
         <Input
           placeholder="Filter sessions…"
-          icon={<IconSearch size={12} style={{ color: 'var(--fg-3)' }} />}
+          icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
           value={q}
           onChange={(e) => setQ(e.target.value)}
           style={{ width: 260 }}
@@ -97,32 +229,58 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
             ['ios', 'iOS'],
           ]}
         />
-        <FilterPill label="build" value="all" options={[['all', 'All builds']]} />
+        <FilterPill
+          label="build"
+          value={buildFilter}
+          setValue={setBuildFilter}
+          options={buildOptions}
+        />
         <FilterPill
           label="range"
-          value="24h"
+          value={rangeFilter}
+          setValue={setRangeFilter}
           options={[
-            ['24h', 'Last 24h'],
+            ['all', 'Any time'],
             ['1h', 'Last 1h'],
+            ['24h', 'Last 24h'],
             ['7d', 'Last 7d'],
           ]}
         />
 
         <div className="ml-auto flex gap-2 items-center">
-          <span className="text-xs text-text-muted tabnum">
+          <span className="text-sm text-text-muted tabnum">
             {filtered.length} of {sessions.length}
           </span>
-          <Btn variant="outline" size="sm" icon={<IconDownload size={11} />}>
-            Export
-          </Btn>
+          {/* A disabled Btn takes no pointer events, so the reason sits on the wrapper. */}
+          <span title={filtered.length === 0 ? 'Nothing to export: no sessions match' : undefined}>
+            <Btn
+              variant="outline"
+              size="sm"
+              icon={<IconDownload size={16} />}
+              onClick={exportCsv}
+              disabled={filtered.length === 0}
+              title={`Download the ${filtered.length} sessions shown as CSV`}
+            >
+              Export
+            </Btn>
+          </span>
         </div>
       </div>
 
-      <LoadingBar active={loading} />
       {error && <ErrorBanner error={error} onRetry={refetch} />}
 
-      <div className="bg-card border border-border-subtle rounded-xl flex-1 min-h-0 overflow-auto">
-        {!loading && filtered.length === 0 ? (
+      <div className="bg-raised border border-line rounded-card flex-1 min-h-0 overflow-auto">
+        {loading && sessions.length === 0 ? (
+          <div
+            aria-busy="true"
+            aria-label="Loading sessions"
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
+          >
+            {[0, 1, 2, 3, 4].map((i) => (
+              <Skeleton key={i} height={20} />
+            ))}
+          </div>
+        ) : !loading && filtered.length === 0 ? (
           <EmptyState
             icon={IconBolt}
             title={sessions.length === 0 ? 'No sessions yet' : 'No sessions match this filter'}
@@ -133,74 +291,32 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
             }
             action={
               sessions.length > 0 && (
-                <Btn
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setStatusFilter('all');
-                    setPlatformFilter('all');
-                    setQ('');
-                  }}
-                >
+                <Btn variant="outline" size="sm" onClick={clearFilters}>
                   Clear filters
                 </Btn>
               )
             }
           />
         ) : (
-          <table
-            style={{
-              width: '100%',
-              borderCollapse: 'collapse',
-              fontSize: 11.5,
-            }}
-          >
+          <table className="ds-table">
             <thead>
-              <tr
-                style={{
-                  position: 'sticky',
-                  top: 0,
-                  zIndex: 1,
-                  background: 'var(--bg-0)',
-                  borderBottom: '1px solid var(--line-2)',
-                }}
-              >
-                {[
-                  'Status',
-                  'Session',
-                  'Build',
-                  'Device',
-                  'Duration',
-                  'Heals',
-                  'Failure',
-                  'Started',
-                ].map((h, i) => (
+              <tr>
+                {COLUMNS.map((c, i) => (
                   <th
-                    key={h}
-                    style={{
-                      textAlign: 'left',
-                      padding: '8px 12px',
-                      fontSize: 10,
-                      color: 'var(--fg-3)',
-                      textTransform: 'uppercase',
-                      letterSpacing: '.08em',
-                      fontWeight: 500,
-                    }}
+                    key={c.label}
+                    scope="col"
+                    className={c.num ? 'num' : undefined}
+                    style={stickyTh}
                   >
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {h}
-                      {i === 7 && <IconChevDown size={10} />}
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {c.label}
+                      {i === 7 && <IconChevDown size={14} />}
                     </span>
                   </th>
                 ))}
-                <th style={{ width: 36 }} />
+                <th scope="col" style={{ ...stickyTh, width: 36 }}>
+                  <span className="sr-only">Open</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -219,86 +335,48 @@ export const SessionsScreen = ({ onOpenSession }: SessionsScreenProps) => {
                         onOpenSession(s);
                       }
                     }}
-                    style={{
-                      borderBottom: '1px solid var(--line-1)',
-                      cursor: 'pointer',
-                      background: featured ? 'var(--acc-900)22' : 'transparent',
-                    }}
-                    onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--bg-3)')}
-                    onMouseLeave={(e) =>
-                      (e.currentTarget.style.background = featured
-                        ? 'var(--acc-900)22'
-                        : 'transparent')
-                    }
+                    className={featured ? 'bg-inset cursor-pointer' : 'cursor-pointer'}
                   >
-                    <td style={{ padding: '6px 12px' }}>
+                    <td>
                       <StatusBadge status={s.status} size="sm" />
                     </td>
-                    <td style={{ padding: '6px 12px', maxWidth: 320 }}>
-                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <span style={{ color: 'var(--fg-0)', fontFamily: 'var(--font-mono)' }}>
+                    <td style={{ maxWidth: 320 }}>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
+                        <span className="primary" style={{ color: 'var(--text-primary)' }}>
                           {s.title}
                         </span>
                         {s.healing_count > 0 && (
-                          <span
-                            title={`${s.healing_count} healing events`}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 3,
-                              fontSize: 10,
-                              padding: '1px 4px',
-                              borderRadius: 2,
-                              background: 'var(--heal-bg)',
-                              color: 'var(--heal)',
-                              border: '1px solid var(--heal)33',
-                            }}
-                          >
-                            <IconHeal size={9} /> {s.healing_count}
+                          <span title={`${s.healing_count} healing events`}>
+                            <Status tone="held" size="sm">
+                              {s.healing_count} healed
+                            </Status>
                           </span>
                         )}
                       </div>
                       <div
-                        style={{
-                          fontSize: 10,
-                          color: 'var(--fg-3)',
-                          fontFamily: 'var(--font-mono)',
-                        }}
+                        className="mono"
+                        style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}
                       >
                         sess_{s.id.slice(5, 17)}
                       </div>
                     </td>
-                    <td style={{ padding: '6px 12px', color: 'var(--fg-1)' }}>
-                      {s.build_name ?? '—'}
-                    </td>
-                    <td style={{ padding: '6px 12px' }}>
+                    <td>{s.build_name ?? '—'}</td>
+                    <td>
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                        <Platform os={s.device_platform} size={11} />
-                        <span style={{ color: 'var(--fg-0)' }}>{s.device_name}</span>
-                        <span style={{ color: 'var(--fg-3)' }}>·</span>
-                        <span style={{ color: 'var(--fg-2)' }}>{s.device_version}</span>
+                        <Platform os={s.device_platform} size={14} />
+                        <span style={{ color: 'var(--text-primary)' }}>{s.device_name}</span>
+                        <span style={{ color: 'var(--text-faint)' }}>·</span>
+                        <span>{s.device_version}</span>
                       </div>
                     </td>
-                    <td className="tabnum" style={{ padding: '6px 12px', color: 'var(--fg-1)' }}>
-                      {formatDur(s.duration_ms)}
-                    </td>
-                    <td
-                      className="tabnum"
-                      style={{
-                        padding: '6px 12px',
-                        color: s.healing_count > 0 ? 'var(--heal)' : 'var(--fg-3)',
-                      }}
-                    >
-                      {s.healing_count || '—'}
-                    </td>
-                    <td style={{ padding: '6px 12px', color: 'var(--fail)', fontSize: 10.5 }}>
-                      {s.failure_category || <span style={{ color: 'var(--fg-3)' }}>—</span>}
-                    </td>
-                    <td className="tabnum" style={{ padding: '6px 12px', color: 'var(--fg-2)' }}>
+                    <td className="num">{formatDur(s.duration_ms)}</td>
+                    <td className="num">{s.healing_count || '—'}</td>
+                    <td>{s.failure_category || '—'}</td>
+                    <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
                       {relTime(s.started_at)}
                     </td>
-                    <td style={{ padding: '6px 8px', color: 'var(--fg-3)' }}>
-                      <IconChevRight size={13} />
+                    <td style={{ color: 'var(--text-muted)', paddingLeft: 8, paddingRight: 8 }}>
+                      <IconChevRight size={16} />
                     </td>
                   </tr>
                 );
@@ -318,56 +396,68 @@ export interface FilterPillProps {
   value: string;
   setValue?: (v: string) => void;
   options: FilterPillOption[];
+  disabled?: boolean;
+  /** Tooltip; with `disabled`, say why the filter is unavailable. */
+  title?: string;
 }
 
-export const FilterPill = ({ label, value, setValue, options }: FilterPillProps) => {
+export const FilterPill = ({
+  label,
+  value,
+  setValue,
+  options,
+  disabled,
+  title,
+}: FilterPillProps) => {
   const [open, setOpen] = useState(false);
   const current = options.find((o) => o[0] === value) || options[0];
+  // The first option is the unfiltered one; anything else is drawn as an active filter.
+  const neutral = value === options[0]?.[0];
   return (
-    <div style={{ position: 'relative' }}>
+    <div style={{ position: 'relative' }} title={title}>
       <button
+        type="button"
         onClick={() => setOpen(!open)}
+        disabled={disabled}
         style={{
+          opacity: disabled ? 0.4 : undefined,
+          cursor: disabled ? 'not-allowed' : undefined,
           display: 'inline-flex',
           alignItems: 'center',
           gap: 6,
-          height: 26,
+          height: 32,
           padding: '0 10px',
-          borderRadius: 4,
-          background: value === 'all' || value === '24h' ? 'var(--bg-2-solid)' : 'var(--bg-3)',
-          border: `1px solid ${value !== 'all' && value !== '24h' ? 'var(--acc-600)44' : 'var(--line-1)'}`,
-          color: 'var(--fg-1)',
-          fontSize: 11,
+          borderRadius: 6,
+          background: neutral ? 'var(--surface-raised)' : 'var(--surface-inset)',
+          border: `1px solid ${neutral ? 'var(--line)' : 'var(--line-strong)'}`,
+          color: 'var(--text-secondary)',
+          fontSize: 14,
         }}
+        aria-haspopup="listbox"
+        aria-expanded={open}
       >
-        <span
-          style={{
-            color: 'var(--fg-3)',
-            textTransform: 'uppercase',
-            letterSpacing: '.06em',
-            fontSize: 10,
-          }}
-        >
-          {label}
+        <span style={{ color: 'var(--text-muted)' }}>
+          {label.charAt(0).toUpperCase() + label.slice(1)}
         </span>
-        <span style={{ color: 'var(--fg-0)' }}>{current?.[1]}</span>
-        <IconChevDown size={10} style={{ color: 'var(--fg-3)' }} />
+        <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{current?.[1]}</span>
+        <IconChevDown size={14} style={{ color: 'var(--text-muted)' }} />
       </button>
-      {open && setValue && (
+      {open && setValue && !disabled && (
         <div
+          role="listbox"
           onMouseLeave={() => setOpen(false)}
           style={{
             position: 'absolute',
             top: '100%',
             left: 0,
             marginTop: 4,
-            background: 'var(--bg-1)',
-            border: '1px solid var(--line-2)',
-            borderRadius: 5,
+            background: 'var(--surface-raised)',
+            border: '1px solid var(--line-menu)',
+            borderRadius: 12,
             padding: 4,
-            minWidth: 160,
+            minWidth: 180,
             zIndex: 10,
-            boxShadow: 'var(--shadow-2)',
+            boxShadow: 'var(--shadow-menu)',
           }}
         >
           {options.map(([k, lbl]) => (
@@ -377,15 +467,18 @@ export const FilterPill = ({ label, value, setValue, options }: FilterPillProps)
                 setValue(k);
                 setOpen(false);
               }}
+              aria-selected={value === k}
+              role="option"
               style={{
                 display: 'block',
                 width: '100%',
                 textAlign: 'left',
-                padding: '5px 8px',
-                fontSize: 11,
-                borderRadius: 3,
-                color: value === k ? 'var(--acc-400)' : 'var(--fg-1)',
-                background: value === k ? 'var(--acc-900)55' : 'transparent',
+                padding: '6px 8px',
+                fontSize: 14,
+                borderRadius: 6,
+                color: value === k ? 'var(--text-primary)' : 'var(--text-secondary)',
+                fontWeight: value === k ? 500 : 400,
+                background: value === k ? 'var(--surface-inset)' : 'transparent',
               }}
             >
               {lbl}
