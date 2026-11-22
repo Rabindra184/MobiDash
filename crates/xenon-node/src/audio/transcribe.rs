@@ -1,4 +1,4 @@
-//! Local speech-to-text through whisper.cpp's `whisper-cli` (ADR-0016: local first).
+//! Local speech-to-text through whisper.cpp's `whisper-cli` (ADR-0017: local first).
 //!
 //! Environment:
 //!   XENON_WHISPER_MODEL  path to a ggml model, e.g. ggml-base.en.bin (required for transcripts)

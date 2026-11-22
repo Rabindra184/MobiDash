@@ -68,6 +68,12 @@ changes nothing. A device only reaches `AVAILABLE` from a round on a definite `o
 
 ### No way back to the pool around cleanup
 
+> Amended by XEN-101 (`docs/spec/device-lifecycle.md`): `DISCONNECTED` and `RECOVERING` are now a
+> connection state, not lifecycle states. An unplugged device stays in `CLEANUP` (no command is sent
+> until it is `CONNECTED` again, and its return starts a new round); `CLEANUP_REQUIRED` is
+> `AVAILABLE → CLEANUP`, applied when leaving maintenance or quarantine. The text below describes the
+> original design.
+
 A device can leave `CLEANUP` before its round finishes: it is unplugged (`DISCONNECTED`), its Node
 dies, an operator quarantines it, or it was already disconnected when the lease ended. It then
 comes back through `RECOVERING`. New event **`CLEANUP_REQUIRED`: `RECOVERING → CLEANUP`**: where
@@ -135,12 +141,57 @@ definite `cleanup_timeout` rather than a silent `timeout`.
   stays partial.
 - Old Nodes are not secure-reset until upgraded. The Hub logs it on every release.
 
+## Real-device run (2026-11-22)
+
+Hub and Rust Node from `main` (6ac9470) on one Mac, sessions through `POST /xenon/api/v1/sessions`.
+Devices: Samsung SM-G965F (Android 10), Pixel 9 Pro XL (Android 17), iPhone18,2 (iOS 27.2.1,
+`ideviceinstaller` 1.1.1-40). The phones carry real apps, so every app already on them was listed
+in `XENON_CLEANUP_KEEP` except one debuggable demo app; cleanup acted on that app only.
+
+Android, every round `CLEANUP → AVAILABLE` in 1–3 s. On both phones:
+
+- Data of a baseline app is wiped: a marker file written into the app's data directory during the
+  session is gone afterwards (`cleared=1`).
+- An app installed during the session is uninstalled and verified gone (`uninstalled=1`).
+- The launcher is in front afterwards; an `adb forward` and an `adb reverse` made during the session
+  are removed.
+
+On one phone each:
+
+- Samsung: a lease that expires (the client never ends it) is cleaned too. The demo app, by then
+  outside the baseline, was uninstalled, the forward removed and the launcher in front.
+- Pixel: a viewer stream running through a cleanup keeps its scrcpy forward and stays open.
+
+iOS:
+
+- Listing apps and recording a baseline work (111 user apps). A round with nothing to remove
+  succeeds in about 1 s (`uninstalled=0`, `cleared=0` in the Node and Hub logs; the per-step
+  statuses were not captured).
+- An app installed during the session (a development-signed sample) is uninstalled and verified
+  gone (`uninstalled=1`), about 1 s from the session's end to `AVAILABLE`. The iPhone is signed with
+  a free developer team, which allows three such apps on a device; a first attempt was refused
+  (`0xe8008021`) until one of the three was removed. A farm on a free team hits the same limit when a
+  session installs a development build.
+- `ideviceinstaller` does **not** block while the capture helper streams the screen (0.3 s to list
+  apps), and a cleanup round during a 60 fps viewer stream succeeds without interrupting it. The
+  concern that viewing an iPhone would time cleanup out and quarantine it did not materialise on
+  this device and iOS version.
+
+Found during the run:
+
+- `adb reverse --remove-all` also removes reverse tunnels that are not Xenon's. On the Samsung it
+  dropped a `localabstract:scrcpy_… → tcp:27183` reverse that some other tool had left (probably
+  stale: no scrcpy was running on the Mac). The Node's own streams use a forward and are
+  unaffected; a tool that relies on a reverse tunnel to a farm device would lose it at each cleanup.
+- An app installed outside a session after the baseline was recorded (an operator adding one by
+  hand) is removed by the next cleanup. Today the only ways to keep it are `XENON_CLEANUP_KEEP` or
+  deleting the device's entry from `<state>.cleanup.json` while the Node is stopped.
+
 ## Not verified
 
-- No cleanup has run on a real device yet. The Android path is tested against a fake `adb`; the
-  iOS path not at all.
-- First thing to check on an iPhone: `ideviceinfo` blocks while a screen capture runs (see
-  `ios.rs`), and `ideviceinstaller` uses the same lockdown service. If it blocks too, cleaning an
-  iPhone that someone is viewing times out and quarantines it, because cleanup leaves viewer
-  streams running. Recording a baseline at a grant is off the grant's reply path and capped at
-  10 s for the same reason.
+- iOS Home through the input runner (no runner was configured).
+- A cleanup without the keep-list, wiping every third-party app's data.
+- Failure paths on a real device: a failing step quarantining it, an unplug in the middle of a
+  round, a Node that dies mid-cleanup. `device-cleanup.pg.spec.ts` covers failure and unplug against
+  `FakeNode`; nothing was unplugged or made to fail in this run.
+- Stopping a running Appium session as the first cleanup step.

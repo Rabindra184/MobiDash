@@ -5,6 +5,7 @@ export type Permission =
   | 'streams:view'
   | 'artifacts:read'
   | 'streams:share'
+  | 'apps:manage'
   | 'sessions:create'
   | 'devices:control'
   | 'reservations:own'
@@ -13,6 +14,7 @@ export type Permission =
   | 'keys:manage'
   | 'members:manage'
   | 'audit:read'
+  | 'nodes:enroll'
   | 'nodes:manage'
   | 'orgs:manage'
   | 'legacy:access';
@@ -68,6 +70,7 @@ const ENGINEER: Permission[] = [
   'reservations:own',
   'keys:manage_own',
   'streams:share',
+  'apps:manage',
 ];
 const ORG_ADMIN: Permission[] = [
   ...ENGINEER,
@@ -75,6 +78,7 @@ const ORG_ADMIN: Permission[] = [
   'keys:manage',
   'members:manage',
   'audit:read',
+  'nodes:enroll',
 ];
 
 /**

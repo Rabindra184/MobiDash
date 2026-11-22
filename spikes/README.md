@@ -27,7 +27,7 @@ code: no tests, not part of the pnpm workspace, not linted. Results are written 
 - **S4**: Android call audio is capturable on Android 11+ through scrcpy 3.x (`voice-call-downlink`
   in a call, `playback` otherwise); iOS capture hears media and receive-only WebRTC but not voice-chat or
   CallKit calls, which an app-side tap over USB does hear; only an app-side audio source injected reliably. Results in
-  `docs/adr/0016-spike-s4-call-audio-validation.md`.
+  `docs/adr/0017-spike-s4-call-audio-validation.md`.
 
 ## Running
 

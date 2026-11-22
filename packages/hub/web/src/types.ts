@@ -48,6 +48,8 @@ export interface DashboardDevice {
   reserved_until?: string | null;
   /** Lifecycle state from the v1 path (AVAILABLE, LEASED, MAINTENANCE, …); `status` buckets it. */
   state?: string | null;
+  /** Whether the Node can reach and use the device: CONNECTED, NOT_READY or DISCONNECTED. */
+  connection?: string | null;
 }
 
 export interface Session {
@@ -169,15 +171,31 @@ export interface Reservation {
 
 export interface AppRecord {
   id: string;
+  /** The uploaded file's name. */
   name: string;
-  filename: string;
   platform: Platform | null;
+  /** Android package or iOS bundle id, read from the file. */
+  packageId: string;
   version: string | null;
-  packageName: string | null;
+  buildNumber: string | null;
   size: number;
-  md5: string | null;
+  sha256: string;
+  /** How the file is signed (XEN-112); null for apps uploaded before it was recorded. */
+  signing: AppSigning | null;
   createdAt: number;
 }
+
+export type AppSigning =
+  | { platform: 'android'; schemes: string[] }
+  | {
+      platform: 'ios';
+      profile: {
+        name: string | null;
+        kind: 'development' | 'ad_hoc' | 'enterprise' | 'app_store';
+        expiresAt: string;
+        devices: string[] | 'all';
+      };
+    };
 
 export interface KpiSeries {
   active_sessions: number[];

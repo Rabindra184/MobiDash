@@ -21,12 +21,12 @@ capability matrix, never faked.
 | DEV-002 | Automatic Android discovery                | P0  | ✅     | `adb track-devices`                                         |
 | DEV-003 | Registration and unique identity           | P0  | ✅     | `Device.id`; UDID per Node                                  |
 | DEV-004 | Model, manufacturer, OS, build             | P0  | 🟡     | model + OS; manufacturer (Android) in name; build number ⬜ |
-| DEV-005 | Connection status and health               | P0  | 🟡     | presence + readiness; health checks ⬜                      |
+| DEV-005 | Connection status and health               | P0  | 🟡     | `connection_state` (XEN-101); health checks ⬜              |
 | DEV-006 | Battery, storage, memory, temperature      | P1  | ⬜     |                                                             |
 | DEV-007 | Capability detection                       | P0  | ⬜     | capability matrix per device                                |
 | DEV-008 | Tags, labels, custom metadata              | P0  | 🟡     | tags; metadata ⬜                                           |
 | DEV-009 | Groups and pools                           | P0  | ⬜     |                                                             |
-| DEV-010 | History and state transitions              | P1  | ⬜     | `device_events`                                             |
+| DEV-010 | History and state transitions              | P1  | ✅     | `device_events`; `GET /v1/devices/:id/history` (XEN-101)    |
 | DEV-011 | Maintenance mode                           | P0  | ✅     |                                                             |
 | DEV-012 | Quarantine and recovery                    | P0  | ✅     | auto after 3 failed grants                                  |
 | DEV-013 | Duplicate / conflicting identity detection | P0  | ⬜     | same UDID on two Nodes                                      |
@@ -46,7 +46,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | ------- | --------------------------------- | --- | ------ | ---------------------------------------------- |
 | NOD-001 | Installable Node agent            | P0  | 🟡     | `scripts/install-node.sh`; reboot untested ⬜  |
 | NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential         |
-| NOD-003 | mTLS authentication               | P0  | ⬜     | credential over TLS today                      |
+| NOD-003 | mTLS authentication               | P0  | ✅     | pinned self-signed Node certificates, ADR-0016 |
 | NOD-004 | Discovery on each Node            | P0  | ✅     |                                                |
 | NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health ⬜                      |
 | NOD-006 | Online / offline / degraded       | P0  | 🟡     | degraded ⬜                                    |
@@ -73,7 +73,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-004 | Allocate by tags and capabilities  | P0  | 🟡     | tags; capabilities ⬜                 |
 | SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
 | SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
-| SCH-007 | Automatic release and cleanup      | P0  | 🟡     | built (ADR-0013); real device ⬜      |
+| SCH-007 | Automatic release and cleanup      | P0  | ✅     | ADR-0013; real devices 2026-11-22     |
 | SCH-008 | Atomic multi-device allocation     | P1  | ⬜     |                                       |
 | SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                             |
 | SCH-010 | Priority scheduling                | P1  | ✅     |                                       |
@@ -102,7 +102,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-010 | Session recording                 | P0  | ⬜     |                                                                                                                  |
 | STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                               |
 | STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                 |
-| STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks; no audio in the browser stream; iOS not built |
+| STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built |
 | STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015) |
 | STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                  |
 | STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                  |
@@ -174,25 +174,25 @@ engine or WDA screenshots.
 
 ## 7. App management
 
-| Id      | Feature                             | Pri | Status | Notes                                                          |
-| ------- | ----------------------------------- | --- | ------ | -------------------------------------------------------------- |
-| APP-001 | Upload APK                          | P0  | 🟡     | legacy app library                                             |
-| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                |
-| APP-003 | Upload IPA                          | P0  | 🟡     | legacy app library                                             |
-| APP-004 | Install                             | P0  | 🟡     | via Appium capabilities / legacy path; Node install command ⬜ |
-| APP-005 | Uninstall                           | P0  | ⬜     |                                                                |
-| APP-006 | Launch and terminate                | P0  | 🟡     | via Appium                                                     |
-| APP-007 | Version management                  | P1  | ⬜     |                                                                |
-| APP-008 | Application library                 | P0  | 🟡     | legacy                                                         |
-| APP-009 | Installation history                | P1  | ⬜     |                                                                |
-| APP-010 | Install several apps                | P1  | ⬜     |                                                                |
-| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                |
-| APP-012 | Clear app data                      | P1  | ⬜     |                                                                |
-| APP-013 | App permissions                     | P1  | ⬜     |                                                                |
-| APP-014 | Signing and provisioning validation | P0  | ⬜     |                                                                |
-| APP-015 | Private distribution                | P1  | ⬜     |                                                                |
-| APP-016 | Build metadata and SHA verification | P1  | 🟡     | md5 in legacy library                                          |
-| APP-017 | App access permissions              | P1  | ⬜     |                                                                |
+| Id      | Feature                             | Pri | Status | Notes                                                                                                                  |
+| ------- | ----------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest                                                |
+| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                                                                        |
+| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist                                                          |
+| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111); also via Appium                                                       |
+| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                         |
+| APP-006 | Launch and terminate                | P0  | 🟡     | Node `app.launch` / `app.terminate` on Android; iOS answers unsupported                                                |
+| APP-007 | Version management                  | P1  | ⬜     |                                                                                                                        |
+| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                    |
+| APP-009 | Installation history                | P1  | ⬜     |                                                                                                                        |
+| APP-010 | Install several apps                | P1  | ⬜     |                                                                                                                        |
+| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                                                                        |
+| APP-012 | Clear app data                      | P1  | ⬜     |                                                                                                                        |
+| APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                        |
+| APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices |
+| APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                        |
+| APP-016 | Build metadata and SHA verification | P1  | 🟡     | md5 in legacy library                                                                                                  |
+| APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                        |
 
 ## 8. Device configuration and real-world conditions
 
@@ -228,7 +228,7 @@ CFG-020 so far: after every lease the Node removes session-installed apps, clear
 (Android), returns to the home screen and drops port forwards (ADR-0013). Settings a session changed
 (animation scales, locale, Wi-Fi, appearance) are not reset yet.
 
-CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0016) found
+CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0017) found
 an app-side debug audio source the only reliable route; acoustic playback is placement-dependent
 and wired headset-jack loopback is untested.
 
@@ -312,7 +312,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 
 MLT-015: one role says or plays audio into a call and another must hear it (`say`, `play`,
 `listen`, `expect heard`, with barriers), checked by marker tone, DTMF, VAD and local speech to
-text; needs STR-013 capture and a CFG-013 injection route (ADR-0016).
+text; needs STR-013 capture and a CFG-013 injection route (ADR-0017).
 
 Partial (🟡) today: `xenon-node run-test` runs roles as concurrent lanes on devices assigned by hand
 (MLT-003), with barriers (MLT-004), a failing lane stopping the others and teardown on every lane
@@ -406,7 +406,7 @@ evidence uploaded as artifacts. See `automation-runtime.md`.
 | Id      | Feature                              | Pri | Status | Notes                                                                                                                  |
 | ------- | ------------------------------------ | --- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
 | SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                                                                       |
-| SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                                                                        |
+| SEC-002 | mTLS Hub ↔ Node                      | P0  | ✅     |                                                                                                                        |
 | SEC-003 | Encrypted artifact storage           | P0  | ✅     | SSE-S3 (or SSE-KMS) signed into every upload and verified before an artifact is available (ADR-0012)                   |
 | SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                               |
 | SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only     |

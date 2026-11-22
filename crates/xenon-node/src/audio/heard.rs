@@ -1,4 +1,4 @@
-//! Scoring a recording against what should have been heard (`expectHeard`, ADR-0016): the
+//! Scoring a recording against what should have been heard (`expectHeard`, ADR-0017): the
 //! marker and DTMF decide whether audio arrived; transcription adds keywords and WER.
 
 use super::analysis::{self, MarkerMatch, Vad};

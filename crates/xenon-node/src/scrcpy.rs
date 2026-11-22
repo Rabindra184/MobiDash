@@ -1,5 +1,5 @@
 //! scrcpy-server sessions on an Android device: H.264 video out and touch/key/text in for
-//! streams, and audio-only sessions for call-audio checks (ADR-0016). Speaks the scrcpy 5.0.1
+//! streams, and audio-only sessions for call-audio checks (ADR-0017). Speaks the scrcpy 5.0.1
 //! socket protocol; the server jar is embedded (see vendor/README.md).
 
 use anyhow::{bail, Context, Result};
@@ -241,7 +241,7 @@ pub enum AudioStart {
 }
 
 /// Start an audio-only capture of `source` (a scrcpy `--audio-source` name). Fails when the
-/// server does not answer within `wait`: scrcpy sometimes hangs at start (ADR-0016), which is
+/// server does not answer within `wait`: scrcpy sometimes hangs at start (ADR-0017), which is
 /// neither "refused" nor "live", so callers retry.
 pub async fn start_audio(
     adb_path: &str,

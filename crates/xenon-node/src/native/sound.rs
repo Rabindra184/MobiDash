@@ -1,4 +1,4 @@
-//! The runtime's call-audio steps (ADR-0016) and `openUrl`: they talk to the device through adb
+//! The runtime's call-audio steps (ADR-0017) and `openUrl`: they talk to the device through adb
 //! and scrcpy, not the agent. Waiting and matching live here; the device only records.
 
 use super::runner::{coded, safe, Lane, StepRecord};
@@ -61,7 +61,7 @@ pub async fn listen(
     if lane.role.platform != Platform::Android {
         return Err(coded(
             "unsupported",
-            "listening is built for Android only; iOS calls need an app-side downlink tap (ADR-0016)",
+            "listening is built for Android only; iOS calls need an app-side downlink tap (ADR-0017)",
         ));
     }
     if lane.recordings.contains_key(name) {
@@ -159,7 +159,7 @@ pub async fn expect_heard(
         }
         failures.extend(heard::speech_failures(&score, &expect));
     }
-    // An app that opts out of capture can make a working call look silent (ADR-0016).
+    // An app that opts out of capture can make a working call look silent (ADR-0017).
     let players = if score.silent {
         android::audio_state(&lane.adb, &lane.udid)
             .await
@@ -202,7 +202,7 @@ pub async fn expect_heard(
     Ok(())
 }
 
-/// Plays `file` through the role's app-side audio hook (ADR-0016: the only injection route that
+/// Plays `file` through the role's app-side audio hook (ADR-0017: the only injection route that
 /// proved reliable). Devices without one have no way to speak.
 pub async fn play(role: &Role, file: &str, timeout: Duration) -> Result<()> {
     let Some(hook) = &role.audio_hook else {

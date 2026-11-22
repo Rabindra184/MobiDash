@@ -3,7 +3,7 @@
 `scrcpy-server-5.0.1.jar` is the device-side server of [scrcpy](https://github.com/Genymobile/scrcpy)
 v5.0.1, unmodified, licensed under the Apache License 2.0 (copyright Genymobile and Romain Vimont).
 The Node embeds it and pushes it to Android devices to capture the screen, inject input and, for
-call-audio checks (ADR-0016), capture audio.
+call-audio checks (ADR-0017), capture audio.
 
 - Source: https://github.com/Genymobile/scrcpy/releases/download/v5.0.1/scrcpy-server-v5.0.1
 - SHA-256: 764eb6f79811d5211fe9df341120882ba9994c7a61b897d7bf3fb662e53bc536 (the release asset's

@@ -42,11 +42,19 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 ## How the current system fits together
 
 - **Nodes** connect outbound to `/ws/nodes` (`packages/hub/src/node-gateway/NodeGateway.ts`), started
-  only when `XENON_NODE_TOKEN` is set; that token is the enrollment secret a Node exchanges for its
-  own credential. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`) are
-  further Node-opened channels.
+  when `XENON_NODE_TOKEN` or the Node TLS listener is set. A Node enrolls once with a single-use
+  organisation token (`xne_…`, `NodeEnrollment.ts`, `POST /xenon/api/v1/node-enrollment-tokens`) and
+  joins that organisation, or with the legacy shared `XENON_NODE_TOKEN` into `org_default`; it gets
+  its own credential. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`)
+  are further Node-opened channels. With `XENON_NODE_TLS_PORT/_CERT/_KEY` all three are served only
+  on a mutual-TLS listener and each Node's self-signed certificate is pinned (`NodeTls.ts`,
+  ADR-0016); every Node-channel upgrade goes through `admitNodeChannel`.
 - **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
   (`packages/core/src/device/`).
+  A device has a lifecycle state and, separately, a `connection_state` (`CONNECTED`, `NOT_READY`,
+  `DISCONNECTED`) driven by Node reports; it is leasable only when `CONNECTED` and `AVAILABLE` (or
+  `RESERVED` for its owner). Every change of either is a `device_events` row, written by a trigger;
+  name the cause with `deviceCauseTx` (`packages/hub/src/device/deviceHistory.ts`).
 - **Ownership** is a Postgres lease with a fencing token (`LeaseService`): kind `OWNERSHIP` for a
   running session, `RESERVATION` for a reservation (`/xenon/api/reservation`), separate from each
   other. A reserved device sits in `RESERVED`; only the reserving actor's sessions can take it
@@ -68,7 +76,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
   only for the session holding the lease. Browser elements that cannot send headers use signed,
   view-only stream tokens (`POST /xenon/api/v1/stream-tokens`, ADR-0015), also behind share links
-  (`/xenon/#/watch/<token>`). Device list: `GET /xenon/api/v1/devices`; Node list:
+  (`/xenon/#/watch/<token>`). Device list: `GET /xenon/api/v1/devices`, one device's state history
+  `GET /xenon/api/v1/devices/:id/history`; Node list:
   `GET /xenon/api/v1/nodes` (the dashboard's Devices, Nodes and Overview read both).
 - **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes
   macOS drop the capture device, ADR-0006); video from `native/ios-capture`; input from the input
@@ -80,7 +89,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
   wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub. Tests may
   have several roles (one lane each, `--device role=udid`, `barrier`, `teardown` after all lanes).
-- **Call audio** (ADR-0016, Android 11+): the Node probes capture sources on attach
+- **Call audio** (ADR-0017, Android 11+): the Node probes capture sources on attach
   (`ReportedDevice.audio`); the runtime's `listen` / `expectHeard` / `play` record a role through an
   audio-only scrcpy-server 5.0.1 session (`voice-call-downlink` in a call, `playback` otherwise),
   match marker, DTMF and whisper.cpp words (`crates/xenon-node/src/audio`), and inject only through
@@ -106,6 +115,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `AVAILABLE`. People read through `/xenon/api/v1/artifacts` (`artifacts:read`); downloads are 60 s
   presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases. The
   Rust Node uploads through `artifacts::Uploads` (`crates/xenon-node/src/artifacts.rs`).
+- **App library** (XEN-111, `packages/hub/src/apps/AppLibraryService.ts`): `/xenon/api/v1/apps`.
+  Uploads are `app` artifacts (presigned PUT, then `complete`); the Hub reads package/bundle id and
+  version from the stored file with ranged reads (`apps/appIdentity.ts`), never from the name,
+  and refuses builds no test device can install (`apps/appSigning.ts`, XEN-112).
+  `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
+  the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs`. The legacy `App`
+  table and `/xenon/api/apps` stay for the legacy path.
 - **Audit** (ADR-0014, `packages/hub/src/audit/`): services call `audit.record(...)` (or the
   `audited(...)` helper) next to the change they make, never routers; the actor and address come
   from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and
@@ -187,8 +203,10 @@ exists (then it refuses them for the rest of the process).
 
 Hub environment beyond `DATABASE_URL`: `XENON_API_KEY` (bootstrap credential; without it production
 refuses to start unless an admin key or user exists, and dev mode is open until one exists),
-`NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (Node enrollment, turns on
-the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
+`NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (legacy shared Node
+enrollment into the default organisation, turns on the v1 path), `XENON_NODE_TLS_PORT` /
+`XENON_NODE_TLS_CERT` / `XENON_NODE_TLS_KEY` / `XENON_NODE_TLS_HOST` (mutual-TLS Node listener,
+ADR-0016; also turns on the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
 hop: client address for rate limiting, HTTPS for the cookie; default off), `XENON_PUBLIC_URL` (base
 of invite, reset and share links), `XENON_STREAM_TOKEN_SECRET` (signs stream tokens, comma-separated
 for rotation, each ≥ 32 characters; unset, a random one per process and share links end at

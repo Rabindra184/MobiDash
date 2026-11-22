@@ -47,6 +47,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         platform: 'android',
         sdk: '14',
         lifecycleState: DeviceState.AVAILABLE,
+        connectionState: 'CONNECTED',
       },
     });
     return device.id;
@@ -260,7 +261,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const registry = new DeviceRegistry(db);
     const node = { id: 'node-1', name: 'mac-1' };
     await registry.reconcile(node, []);
-    expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);
+    expect(await stateOf('a')).to.equal(DeviceState.RESERVED);
+    expect((await db.device.findFirst({ where: { udid: 'a' } })).connectionState).to.equal(
+      'DISCONNECTED',
+    );
     await registry.reconcile(node, [
       { udid: 'a', platform: 'android', os_version: '14', ready: true },
     ]);

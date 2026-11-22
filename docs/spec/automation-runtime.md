@@ -50,7 +50,7 @@ format. WebDriver (`/wd/hub`) is a separate compatibility adapter (ADR-0008).
   is `failed` if any step failed, else `unsupported` if any step was, else `passed`.
 - Examples: `examples/xenon-tests/` (`call-audio/` is the two-phone call-audio test).
 
-### Call-audio steps (ADR-0016; Android only)
+### Call-audio steps (ADR-0017; Android only)
 
 | Step          | Fields                                                                                                                               | What it does                                                                                                                                                                                                                                                         |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

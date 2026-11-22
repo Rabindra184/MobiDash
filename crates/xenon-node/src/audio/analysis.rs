@@ -1,4 +1,4 @@
-//! "Was it heard?" checks on captured call audio (ADR-0016, ported from the spike's analyzer):
+//! "Was it heard?" checks on captured call audio (ADR-0017, ported from the spike's analyzer):
 //! level, an energy VAD, marker cross-correlation and DTMF decoding. All work on mono f32
 //! samples at 48 kHz in [-1, 1]. Speech-to-text is in `transcribe.rs`.
 
@@ -6,7 +6,7 @@ use rustfft::{num_complex::Complex32, FftPlanner};
 use serde::Serialize;
 
 pub const SAMPLE_RATE: f64 = 48_000.0;
-/// Normalised correlation above which the marker counts as found (ADR-0016).
+/// Normalised correlation above which the marker counts as found (ADR-0017).
 pub const MARKER_THRESHOLD: f64 = 0.3;
 /// Peak level below which a recording is digital silence.
 pub const SILENCE_DBFS: f64 = -60.0;

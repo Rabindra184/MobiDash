@@ -93,7 +93,7 @@ pub async fn is_ready(adb_path: &str, serial: &str) -> bool {
     adb(adb_path, &["-s", serial, "get-state"]).await.as_deref() == Some("device")
 }
 
-/// Audio capabilities probed per attached device (ADR-0016), and the probes still running.
+/// Audio capabilities probed per attached device (ADR-0017), and the probes still running.
 #[derive(Default)]
 struct AudioProbes {
     done: HashMap<String, AudioCapability>,

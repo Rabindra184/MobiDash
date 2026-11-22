@@ -4,7 +4,10 @@ import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
 import { DeviceRegistry } from './DeviceRegistry';
-import { DEFAULT_ORG_ID } from '../auth/principal';
+import { NodeEnrollmentService, nodeActor } from './NodeEnrollment';
+import { admitNodeChannel, type NodeChannelMode } from './NodeTls';
+import type { AuditSink } from '../audit/AuditService';
+import { upgradeIp } from '../audit/context';
 import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';
 
 const log = createLogger('NodeGateway');
@@ -18,8 +21,14 @@ const log = createLogger('NodeGateway');
 export interface NodeGatewayOptions {
   /** Prisma client. */
   db: any;
-  /** Bootstrap secret a new Node presents once to obtain its own credential. */
+  /**
+   * XENON_NODE_TOKEN: the legacy, reusable bootstrap secret; Nodes enrolled with it join the
+   * default organisation. Organisation tokens (ADR-0016) work with or without it.
+   */
   enrollmentToken: string | null;
+  audit?: AuditSink;
+  /** Believe X-Forwarded-For on the plain listener (never on the Node TLS listener). */
+  trustProxy?: boolean;
   heartbeatIntervalMs?: number;
   deadAfterMs?: number;
   /** How long a Node may take to acknowledge a command. */
@@ -72,6 +81,8 @@ export class CommandError extends Error {
   constructor(
     readonly code: CommandErrorCode,
     message: string,
+    /** The Node's own error code from command.result (`failed` only), e.g. `install_failed`. */
+    readonly nodeCode?: string,
   ) {
     super(message);
     this.name = 'CommandError';
@@ -103,6 +114,9 @@ interface Connection {
   /** Command types the Node said it runs; a Node that does not know one would ignore it. */
   supported: Set<string>;
   artifactRequests: number;
+  /** SHA-256 of the client certificate presented on this connection; null without mutual TLS. */
+  certificateSha256: string | null;
+  ip: string | null;
 }
 
 interface PendingCommand {
@@ -119,7 +133,11 @@ export const hashCredential = sha256Hex;
 export class NodeGateway extends EventEmitter {
   readonly registry: DeviceRegistry;
   private readonly db: any;
-  private readonly enrollmentToken: string | null;
+  private readonly enrollment: NodeEnrollmentService;
+  private readonly audit: AuditSink | undefined;
+  private readonly trustProxy: boolean;
+  /** True once a Node TLS listener is attached: every Node must present a certificate. */
+  private mtls = false;
   private readonly heartbeatIntervalMs: number;
   private readonly deadAfterMs: number;
   private readonly ackTimeoutMs: number;
@@ -131,17 +149,30 @@ export class NodeGateway extends EventEmitter {
   private readonly sockets = new Set<Connection>();
   private readonly pending = new Map<string, PendingCommand>();
   private livenessTimer: NodeJS.Timeout | null = null;
-  private server: http.Server | null = null;
-  private readonly onUpgrade = (req: http.IncomingMessage, socket: any, head: Buffer) => {
-    const pathname = (req.url ?? '').split('?')[0];
-    if (pathname !== nodeProtocol.NODE_WS_PATH) return; // leave Socket.io's upgrades alone
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws));
-  };
+  private readonly upgradeListeners: Array<[http.Server, (...args: any[]) => void]> = [];
+
+  private upgradeHandler(mode: NodeChannelMode) {
+    return (req: http.IncomingMessage, socket: any, head: Buffer) => {
+      const pathname = (req.url ?? '').split('?')[0];
+      if (pathname !== nodeProtocol.NODE_WS_PATH) return; // leave Socket.io's upgrades alone
+      const admitted = admitNodeChannel(req, socket, mode);
+      if (!admitted) return;
+      const ip = upgradeIp(req, mode === 'plain' && this.trustProxy);
+      this.wss.handleUpgrade(req, socket, head, (ws) =>
+        this.accept(ws, admitted.certificateSha256, ip),
+      );
+    };
+  }
 
   constructor(options: NodeGatewayOptions) {
     super();
     this.db = options.db;
-    this.enrollmentToken = options.enrollmentToken;
+    this.audit = options.audit;
+    this.trustProxy = options.trustProxy === true;
+    this.enrollment = new NodeEnrollmentService(options.db, {
+      legacyToken: options.enrollmentToken,
+      audit: options.audit,
+    });
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 5_000;
     this.deadAfterMs = options.deadAfterMs ?? 15_000;
     this.ackTimeoutMs = options.ackTimeoutMs ?? 3_000;
@@ -150,9 +181,14 @@ export class NodeGateway extends EventEmitter {
     this.registry = new DeviceRegistry(options.db);
   }
 
-  attach(server: http.Server): void {
-    this.server = server;
-    server.on('upgrade', this.onUpgrade);
+  /**
+   * Serve /ws/nodes on `server`; with `nodeServer` (the mutual-TLS Node listener, ADR-0016) serve
+   * it there only, to Nodes with a certificate, and refuse it on `server`.
+   */
+  attach(server: http.Server, nodeServer?: http.Server): void {
+    this.mtls = nodeServer !== undefined;
+    this.listen(server, nodeServer ? 'closed' : 'plain');
+    if (nodeServer) this.listen(nodeServer, 'mtls');
     this.livenessTimer = setInterval(
       () => this.dropSilentNodes(),
       Math.max(50, Math.floor(this.deadAfterMs / 3)),
@@ -160,10 +196,16 @@ export class NodeGateway extends EventEmitter {
     this.livenessTimer.unref();
   }
 
+  private listen(server: http.Server, mode: NodeChannelMode): void {
+    const handler = this.upgradeHandler(mode);
+    server.on('upgrade', handler);
+    this.upgradeListeners.push([server, handler]);
+  }
+
   async close(): Promise<void> {
     if (this.livenessTimer) clearInterval(this.livenessTimer);
     this.livenessTimer = null;
-    this.server?.off('upgrade', this.onUpgrade);
+    for (const [server, handler] of this.upgradeListeners.splice(0)) server.off('upgrade', handler);
     const open = [...this.sockets];
     await Promise.all(
       open.map(
@@ -254,8 +296,10 @@ export class NodeGateway extends EventEmitter {
     this.pending.delete(commandId);
   }
 
-  private accept(ws: WebSocket): void {
+  private accept(ws: WebSocket, certificateSha256: string | null, ip: string | null): void {
     const connection: Connection = {
+      certificateSha256,
+      ip,
       ws,
       nodeId: null,
       name: null,
@@ -367,7 +411,11 @@ export class NodeGateway extends EventEmitter {
         else {
           const error = message.payload.error;
           pending.reject(
-            new CommandError('failed', error ? `${error.code}: ${error.message}` : 'failed'),
+            new CommandError(
+              'failed',
+              error ? `${error.code}: ${error.message}` : 'failed',
+              error?.code,
+            ),
           );
         }
         break;
@@ -430,20 +478,21 @@ export class NodeGateway extends EventEmitter {
     let issuedCredential: string | undefined;
 
     if (hello.enrollment_token !== undefined) {
-      if (!this.enrollmentToken || !safeEqual(hello.enrollment_token, this.enrollmentToken)) {
-        this.refuse(connection, 'unauthorized', 'enrollment token rejected');
-        return;
-      }
       // Enrolling an existing name replaces its credential: the old holder is locked out.
       issuedCredential = randomToken();
-      const credentialHash = hashCredential(issuedCredential);
-      node = await this.db.node.upsert({
-        where: { name: hello.name },
-        // Nodes enrolled with the global token join the default organisation. Only a direct
-        // database update moves a Node to another one (per-organisation enrollment: XEN-066).
-        create: { name: hello.name, credentialHash, organizationId: DEFAULT_ORG_ID, ...facts },
-        update: { credentialHash, ...facts },
+      const enrolled = await this.enrollment.enroll({
+        token: hello.enrollment_token,
+        name: hello.name,
+        certificateSha256: connection.certificateSha256,
+        facts,
+        credentialHash: hashCredential(issuedCredential),
+        ip: connection.ip,
       });
+      if (!enrolled.ok) {
+        this.refuse(connection, 'unauthorized', enrolled.reason);
+        return;
+      }
+      node = enrolled.node;
     } else {
       const found =
         hello.node_id && hello.credential
@@ -456,7 +505,44 @@ export class NodeGateway extends EventEmitter {
         this.refuse(connection, 'unauthorized', 'unknown node or bad credential');
         return;
       }
-      node = await this.db.node.update({ where: { id: found.id }, data: facts });
+      const presented = connection.certificateSha256;
+      if (found.certificateSha256) {
+        // A pinned Node presents exactly its certificate, on any listener.
+        if (!presented || !safeEqual(presented, found.certificateSha256)) {
+          await this.audit?.record({
+            orgId: found.organizationId,
+            action: 'node.certificate_mismatch',
+            outcome: 'failure',
+            actor: nodeActor(found.id),
+            ip: connection.ip,
+            target: { type: 'node', id: found.id },
+            reason: presented ? 'a different client certificate' : 'no client certificate',
+            detail: { name: found.name },
+          });
+          this.refuse(connection, 'unauthorized', 'client certificate does not match this Node');
+          return;
+        }
+      }
+      // A Node enrolled before mutual TLS pins the certificate it first connects with, on the
+      // strength of its credential (trust on first use, ADR-0016).
+      const pin = !found.certificateSha256 && presented !== null;
+      node = await this.db.node.update({
+        where: { id: found.id },
+        data: {
+          ...facts,
+          ...(pin ? { certificateSha256: presented, certificatePinnedAt: new Date() } : {}),
+        },
+      });
+      if (pin) {
+        await this.audit?.record({
+          orgId: found.organizationId,
+          action: 'node.certificate_pin',
+          actor: nodeActor(found.id),
+          ip: connection.ip,
+          target: { type: 'node', id: found.id },
+          detail: { name: found.name, certificateSha256: presented },
+        });
+      }
     }
 
     if (connection.helloTimer) clearTimeout(connection.helloTimer);

@@ -16,22 +16,25 @@ product, and it must respect tenancy exactly like every other v1 resource.
 
 One record per action, `success` or `failure`:
 
-| Action                                                                                            | Emitted by                                                                                 |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `auth.sign_in` (success; failure for a known account)                                             | `UserSessionService.create`, `UserService.verifyCredentials`                               |
-| `auth.sign_out`, `auth.password_change`, `auth.password_reset`                                    | `UserSessionService.revoke`, `UserService.setPassword`                                     |
-| `auth.reset_link` (an admin or the CLI handing out a reset link)                                  | `UserTokenService.createReset`                                                             |
-| `api_key.create`, `api_key.revoke`                                                                | `ApiKeyService`                                                                            |
-| `service_account.create`, `service_account.update`                                                | `UserService`                                                                              |
-| `member.invite`, `member.join`, `member.role_change`, `member.remove`                             | `UserTokenService.createInvite`, `UserService`                                             |
-| `session.create`, `session.end`                                                                   | `LeasedSessionService` (covers v1 and `/wd/hub`)                                           |
-| `device.maintenance_enter`, `device.maintenance_exit`, `device.quarantine`, `device.unquarantine` | `DeviceAdminService` (automatic quarantine after failed grants too, as the `system` actor) |
-| `reservation.create`, `reservation.extend`, `reservation.release`                                 | `ReservationManager`                                                                       |
-| `control.take`, `control.release`                                                                 | `StreamRelay`                                                                              |
-| `stream.share` (a share link minted, ADR-0015; never the token)                                   | `routers/stream-token.router.ts`                                                           |
-| `legacy.access`                                                                                   | `auth/legacyGuard.ts`                                                                      |
-| `permission.denied`                                                                               | `requirePermission` (the one place a 403 is decided)                                       |
-| `audit.export`                                                                                    | `AuditService.export`                                                                      |
+| Action                                                                                                                    | Emitted by                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `auth.sign_in` (success; failure for a known account)                                                                     | `UserSessionService.create`, `UserService.verifyCredentials`                               |
+| `auth.sign_out`, `auth.password_change`, `auth.password_reset`                                                            | `UserSessionService.revoke`, `UserService.setPassword`                                     |
+| `auth.reset_link` (an admin or the CLI handing out a reset link)                                                          | `UserTokenService.createReset`                                                             |
+| `api_key.create`, `api_key.revoke`                                                                                        | `ApiKeyService`                                                                            |
+| `service_account.create`, `service_account.update`                                                                        | `UserService`                                                                              |
+| `member.invite`, `member.join`, `member.role_change`, `member.remove`                                                     | `UserTokenService.createInvite`, `UserService`                                             |
+| `session.create`, `session.end`                                                                                           | `LeasedSessionService` (covers v1 and `/wd/hub`)                                           |
+| `device.maintenance_enter`, `device.maintenance_exit`, `device.quarantine`, `device.unquarantine`                         | `DeviceAdminService` (automatic quarantine after failed grants too, as the `system` actor) |
+| `reservation.create`, `reservation.extend`, `reservation.release`                                                         | `ReservationManager`                                                                       |
+| `control.take`, `control.release`                                                                                         | `StreamRelay`                                                                              |
+| `stream.share` (a share link minted, ADR-0015; never the token)                                                           | `routers/stream-token.router.ts`                                                           |
+| `app.upload`, `app.delete`, `app.install`, `app.uninstall`, `app.launch`, `app.terminate` (XEN-111; never the signed URL) | `AppLibraryService`                                                                        |
+| `legacy.access`                                                                                                           | `auth/legacyGuard.ts`                                                                      |
+| `permission.denied`                                                                                                       | `requirePermission` (the one place a 403 is decided)                                       |
+| `audit.export`                                                                                                            | `AuditService.export`                                                                      |
+| `node_enrollment_token.create`, `node_enrollment_token.revoke`, `node.enroll` (ADR-0016)                                  | `NodeEnrollmentService`                                                                    |
+| `node.certificate_pin`, `node.certificate_mismatch` (actor `node`, ADR-0016)                                              | `NodeGateway`                                                                              |
 
 Failures are the refusals a service decides: a wrong password for an existing account, a device
 in the wrong state, a reservation held by someone else, a missing permission. A failed sign-in for

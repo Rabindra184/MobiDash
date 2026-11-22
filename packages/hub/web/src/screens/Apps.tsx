@@ -2,7 +2,6 @@ import { useRef, useState } from 'react';
 import {
   Btn,
   Panel,
-  Tag,
   Platform as PlatformBadge,
   IconApps,
   IconDownload,
@@ -13,8 +12,8 @@ import {
   Skeleton,
 } from '../primitives';
 import { Page, sectionStyle } from './Account';
-import { fetchApps, deleteApp, uploadApp, useResource, hubFetch } from '../api';
-import type { AppRecord } from '../types';
+import { fetchApps, deleteApp, uploadApp, useResource, appDownloadUrl } from '../api';
+import type { AppRecord, AppSigning } from '../types';
 
 function formatSize(bytes: number): string {
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + ' GB';
@@ -29,6 +28,38 @@ function formatAge(ts: number): string {
   if (s < 3600) return Math.floor(s / 60) + 'm ago';
   if (s < 86_400) return Math.floor(s / 3600) + 'h ago';
   return Math.floor(s / 86_400) + 'd ago';
+}
+
+const PROFILE_KIND: Record<string, string> = {
+  development: 'Development',
+  ad_hoc: 'Ad hoc',
+  enterprise: 'Enterprise',
+  app_store: 'App Store',
+};
+
+/** One line on how the app is signed; an expired iOS profile is called out in words and color. */
+function SigningCell({ signing }: { signing: AppSigning | null }) {
+  if (!signing) return <span style={{ color: 'var(--text-muted)' }}>—</span>;
+  if (signing.platform === 'android') {
+    return <span className="mono">{signing.schemes.join(', ')}</span>;
+  }
+  const { profile } = signing;
+  const expired = Date.parse(profile.expiresAt) <= Date.now();
+  const devices =
+    profile.devices === 'all'
+      ? 'any device'
+      : `${profile.devices.length} device${profile.devices.length === 1 ? '' : 's'}`;
+  const until = new Date(profile.expiresAt).toLocaleDateString();
+  return (
+    <span title={profile.name ?? undefined} style={{ whiteSpace: 'nowrap' }}>
+      {PROFILE_KIND[profile.kind] ?? profile.kind} · {devices} ·{' '}
+      {expired ? (
+        <span style={{ color: 'var(--state-error)' }}>expired {until}</span>
+      ) : (
+        <span className="tabnum">until {until}</span>
+      )}
+    </span>
+  );
 }
 
 export const AppsScreen = () => {
@@ -116,7 +147,7 @@ export const AppsScreen = () => {
           <EmptyState
             icon={IconApps}
             title="No apps uploaded yet"
-            note="Upload an APK or IPA so sessions can install it."
+            note="Upload an APK or IPA once; install it on any device your session holds."
           />
         )}
         {apps.length > 0 && <AppTable rows={apps} busyId={busyId} onDelete={onDelete} />}
@@ -135,80 +166,91 @@ function AppTable({
   onDelete: (id: string) => void;
 }) {
   const download = (id: string) => {
-    // fetch+blob so the request carries the current credential (cookie, or the key header).
-    hubFetch(`/apps/${encodeURIComponent(id)}/download`)
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`${r.status}`))))
-      .then((blob) => {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        const row = rows.find((x) => x.id === id);
-        a.download = row?.filename ?? id;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+    // A 60-second signed link straight to storage; the browser saves it (Content-Disposition).
+    appDownloadUrl(id)
+      .then((url) => {
+        window.location.href = url;
       })
       .catch((err) => alert(`Download failed: ${err.message}`));
   };
 
   return (
-    <table className="ds-table">
-      <thead>
-        <tr>
-          <th scope="col">App</th>
-          <th scope="col">Package</th>
-          <th scope="col">Version</th>
-          <th scope="col" className="num">
-            Size
-          </th>
-          <th scope="col">Uploaded</th>
-          <th scope="col" style={{ width: 200 }}>
-            <span className="sr-only">Actions</span>
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((a) => (
-          <tr key={a.id}>
-            <td>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {a.platform && <PlatformBadge os={a.platform} size={14} />}
-                <span className="primary" style={{ color: 'var(--text-primary)' }}>
-                  {a.name}
-                </span>
-                {a.md5 && <Tag style={{ fontFamily: 'var(--font-mono)' }}>{a.md5.slice(0, 8)}</Tag>}
-              </div>
-            </td>
-            <td className="mono">{a.packageName ?? '—'}</td>
-            <td className="mono">{a.version ?? '—'}</td>
-            <td className="num">{formatSize(a.size)}</td>
-            <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
-              {formatAge(a.createdAt)}
-            </td>
-            <td className="actions">
-              <div style={{ display: 'inline-flex', gap: 8 }}>
-                <Btn
-                  variant="outline"
-                  size="sm"
-                  icon={<IconDownload size={16} />}
-                  onClick={() => download(a.id)}
-                >
-                  Download
-                </Btn>
-                <Btn
-                  variant="danger"
-                  size="sm"
-                  disabled={busyId === a.id}
-                  onClick={() => onDelete(a.id)}
-                >
-                  {busyId === a.id ? '…' : 'Delete'}
-                </Btn>
-              </div>
-            </td>
+    <div style={{ overflowX: 'auto' }}>
+      <table className="ds-table">
+        <thead>
+          <tr>
+            <th scope="col">App</th>
+            <th scope="col">Package</th>
+            <th scope="col">Version</th>
+            <th scope="col">Signing</th>
+            <th scope="col" className="num">
+              Size
+            </th>
+            <th scope="col">Uploaded</th>
+            <th scope="col" style={{ width: 200 }}>
+              <span className="sr-only">Actions</span>
+            </th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((a) => (
+            <tr key={a.id}>
+              <td>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {a.platform && <PlatformBadge os={a.platform} size={14} />}
+                  <span
+                    className="primary"
+                    style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}
+                  >
+                    {a.name}
+                  </span>
+                  <span
+                    className="mono"
+                    title={`SHA-256 ${a.sha256}`}
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {a.sha256.slice(0, 8)}
+                  </span>
+                </div>
+              </td>
+              <td className="mono">{a.packageId}</td>
+              <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                {a.version ?? '—'}
+                {a.buildNumber && a.buildNumber !== a.version ? ` (${a.buildNumber})` : ''}
+              </td>
+              <td>
+                <SigningCell signing={a.signing} />
+              </td>
+              <td className="num" style={{ whiteSpace: 'nowrap' }}>
+                {formatSize(a.size)}
+              </td>
+              <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
+                {formatAge(a.createdAt)}
+              </td>
+              <td className="actions">
+                <div style={{ display: 'inline-flex', gap: 8 }}>
+                  <Btn
+                    variant="outline"
+                    size="sm"
+                    icon={<IconDownload size={16} />}
+                    onClick={() => download(a.id)}
+                  >
+                    Download
+                  </Btn>
+                  <Btn
+                    variant="danger"
+                    size="sm"
+                    disabled={busyId === a.id}
+                    onClick={() => onDelete(a.id)}
+                  >
+                    {busyId === a.id ? '…' : 'Delete'}
+                  </Btn>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

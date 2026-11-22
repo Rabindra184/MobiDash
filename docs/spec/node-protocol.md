@@ -16,6 +16,13 @@ Every channel is a WebSocket the **Node opens** to the Hub.
 
 The Hub accepts a media or tunnel connection only for an id it issued, to the Node it issued it to.
 
+With the Hub's Node TLS listener on (ADR-0016), all three channels are served only there, over TLS
+with a client certificate, and refused (403) on the main listener. The Hub pins the SHA-256 of the
+certificate a Node presented at enrollment and refuses (401) any channel without a certificate,
+with an expired one, or with a certificate other than that Node's pin. A pinned Node is held to its
+pin on any listener. Nothing changes on the wire: `enrollment_token` is an organisation's single-use
+`xne_…` token or the legacy `XENON_NODE_TOKEN`.
+
 ## Envelope (control channel)
 
 ```json
@@ -43,7 +50,7 @@ The Hub accepts a media or tunnel connection only for an id it issued, to the No
 | `artifact.upload_complete` | N→H             | `request_id`, `artifact_id`                                                                                         |
 | `hub.artifact`             | H→N             | `request_id`, `status` `ok`/`error`, `artifact_id?`, `state?` (`pending`/`available`/`failed`), `upload?`, `error?` |
 
-`audio` (ADR-0016) is what the Node can capture from the device: `{ capture: [sources], reason? }`.
+`audio` (ADR-0017) is what the Node can capture from the device: `{ capture: [sources], reason? }`.
 The Android Node probes it once per attach, in the background, by briefly opening each of its two
 capture sources (`voice-call-downlink`, `playback`) with scrcpy; a source counts when scrcpy reports
 it open. It then sends a new snapshot with the field filled. Android below 11 reports
@@ -69,7 +76,7 @@ shows nothing of it yet.
 1. **Ack fast.** Decide and send `command.ack` immediately; send `command.result` when done.
 2. **Refuse** with a reason: `stale_fencing_token`, `deadline_passed`, `invalid_deadline`,
    `unknown_device` (grant / stream / automation / cleanup on a device that is not attached and ready),
-   `lease_not_current` (automation), `node_storage_error`.
+   `lease_not_current` (automation and app commands), `node_storage_error`.
 3. **Persist the newest token** per device before acknowledging a lease command, so a restart cannot
    accept a superseded lease.
 4. **Run a `command_id` once.** A repeated id gets the stored ack and result again (last 1000 kept).
@@ -85,6 +92,20 @@ shows nothing of it yet.
    removes port forwards, except a live viewer stream's. Result `ok` with
    `{ steps[], uninstalled[], cleared[] }`, or `error` `device_unreachable`, `cleanup_failed`,
    `cleanup_timeout`, `cleanup_tool_missing`. Finish before the deadline so the Hub gets an answer.
+10. **App commands** (`app.install`, `app.uninstall`, `app.launch`, `app.terminate`, XEN-111) run
+    only under the device's current lease and never move its token. Re-check the package id
+    (`[A-Za-z0-9._-]`, an Android package or iOS bundle id). Install fetches `download.url` (a bearer
+    secret: never log it, strip it from errors), refuses more than `size_bytes`, checks size and
+    `sha256`, installs (`adb install -r`, `ideviceinstaller install`) and deletes the file. Uninstall
+    never touches the farm's own helpers (`dev.xenon.*`, `io.appium.*`, WDA, `XENON_CLEANUP_KEEP`)
+    and answers `{uninstalled: false}` for an app that is not there. App commands, the grant's
+    baseline listing and cleanup take one lock per device, and app commands check the lease again
+    under it: an install still running when its lease ends lands before cleanup lists the apps (and
+    is removed), and one that was waiting does not start. Errors: `invalid_params`,
+    `platform_mismatch`, `download_failed`, `checksum_mismatch`, `install_failed`,
+    `uninstall_failed`, `not_installed`, `not_launchable`, `protected_app`, `lease_not_current`,
+    `tool_missing`, `unsupported` (iOS launch and terminate: `idevicedebug` needs a developer disk
+    image and does not work from iOS 17, `devicectl` drops the capture device per ADR-0006).
 
 ## Hub rules
 

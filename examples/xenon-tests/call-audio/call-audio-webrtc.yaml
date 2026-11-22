@@ -1,4 +1,4 @@
-# One phone says a phrase in a call; the other must hear it (ADR-0016, XEN-167).
+# One phone says a phrase in a call; the other must hear it (ADR-0017, XEN-167).
 # The call is a WebRTC call between the phones' Chrome (fixtures/call.html), standing in for a
 # VoIP app. Run it with run.sh, which serves the fixtures and sets up adb reverse:
 #   examples/xenon-tests/call-audio/run.sh <caller-serial> <callee-serial>

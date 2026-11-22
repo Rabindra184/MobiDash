@@ -80,7 +80,7 @@ export interface ReportedDevice {
   [k: string]: unknown;
 }
 /**
- * What the Node can do with the device's audio (ADR-0016), probed when the device attaches. Absent: not probed (yet), or a Node that does not probe.
+ * What the Node can do with the device's audio (ADR-0017), probed when the device attaches. Absent: not probed (yet), or a Node that does not probe.
  */
 export interface AudioCapability {
   /**
@@ -179,7 +179,7 @@ export interface HubErrorPayload {
   [k: string]: unknown;
 }
 /**
- * An instruction from the Hub about one device. For lease commands and device.cleanup the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token "0"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.
+ * An instruction from the Hub about one device. For lease commands and device.cleanup the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token "0"; input sent over a stream is fenced instead (see MediaInput). automation.start and the app commands must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.
  */
 export interface Command {
   protocol_version: ProtocolVersion;
@@ -200,7 +200,11 @@ export interface CommandPayload {
     | 'stream.close'
     | 'automation.start'
     | 'automation.stop'
-    | 'device.cleanup';
+    | 'device.cleanup'
+    | 'app.install'
+    | 'app.uninstall'
+    | 'app.launch'
+    | 'app.terminate';
   device_udid: string;
   fencing_token: FencingToken;
   /**
@@ -208,7 +212,7 @@ export interface CommandPayload {
    */
   deadline: string;
   /**
-   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands.
+   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands.
    */
   params: {
     [k: string]: unknown;
@@ -491,7 +495,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     "AudioCapability": {
       "title": "AudioCapability",
-      "description": "What the Node can do with the device's audio (ADR-0016), probed when the device attaches. Absent: not probed (yet), or a Node that does not probe.",
+      "description": "What the Node can do with the device's audio (ADR-0017), probed when the device attaches. Absent: not probed (yet), or a Node that does not probe.",
       "type": "object",
       "required": [
         "capture"
@@ -845,7 +849,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     "Command": {
       "title": "Command",
-      "description": "An instruction from the Hub about one device. For lease commands and device.cleanup the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token \"0\"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.",
+      "description": "An instruction from the Hub about one device. For lease commands and device.cleanup the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token \"0\"; input sent over a stream is fenced instead (see MediaInput). automation.start and the app commands must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.",
       "type": "object",
       "required": [
         "protocol_version",
@@ -890,7 +894,11 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
                 "stream.close",
                 "automation.start",
                 "automation.stop",
-                "device.cleanup"
+                "device.cleanup",
+                "app.install",
+                "app.uninstall",
+                "app.launch",
+                "app.terminate"
               ]
             },
             "device_udid": {
@@ -906,7 +914,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
             },
             "params": {
               "type": "object",
-              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands."
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands."
             }
           }
         }

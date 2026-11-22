@@ -1,5 +1,7 @@
+use crate::tls::{identity_paths, load_or_create_identity, HubTls};
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
+use tracing::info;
 
 /// Node settings, all from environment variables.
 #[derive(Debug, Clone)]
@@ -7,8 +9,12 @@ pub struct Config {
     /// WebSocket URL of the Hub's Node endpoint.
     pub hub_url: String,
     pub name: String,
-    /// Bootstrap secret, needed only until this Node has its own credential.
+    /// Bootstrap secret, needed only until this Node has its own credential: an organisation's
+    /// single-use `xne_…` token, or the Hub's shared XENON_NODE_TOKEN (legacy).
     pub enrollment_token: Option<String>,
+    /// How channels to the Hub are opened; for `wss://`, TLS with this Node's client certificate
+    /// (`<state>.cert.pem` / `<state>.key.pem`, made on first start; docs/adr/0016).
+    pub tls: HubTls,
     /// Where the credential and fencing state are kept between runs.
     pub state_path: PathBuf,
     pub adb: String,
@@ -45,8 +51,18 @@ impl Config {
                     .join(format!("node-{name}.json"))
             }
         };
+        let hub_url = node_endpoint(&hub)?;
+        let tls = if hub_url.starts_with("wss://") {
+            let (cert, key) = identity_paths(&state_path);
+            let identity = load_or_create_identity(&cert, &key, &name)?;
+            info!(certificate_sha256 = identity.sha256(), path = %cert.display(), "Node client certificate");
+            HubTls::new(identity, path_var("XENON_HUB_CA_FILE").as_deref())?
+        } else {
+            HubTls::plain()
+        };
         Ok(Config {
-            hub_url: node_endpoint(&hub)?,
+            hub_url,
+            tls,
             name,
             enrollment_token: std::env::var("XENON_ENROLLMENT_TOKEN")
                 .ok()

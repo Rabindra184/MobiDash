@@ -3,9 +3,12 @@
 //!
 //! Environment:
 //!   XENON_HUB_URL            Hub URL, e.g. http://hub:4723 (required)
-//!   XENON_ENROLLMENT_TOKEN   bootstrap secret for the first connection (the Hub's XENON_NODE_TOKEN)
+//!   XENON_ENROLLMENT_TOKEN   bootstrap secret for the first connection: an organisation's single-use
+//!                            xne_… token, or the Hub's shared XENON_NODE_TOKEN (legacy)
+//!   XENON_HUB_CA_FILE        PEM CA(s) to trust for a wss:// Hub, besides the system roots
 //!   XENON_NODE_NAME          defaults to the host name
-//!   XENON_NODE_STATE         credential and fencing state file, default ~/.xenon/node-<name>.json
+//!   XENON_NODE_STATE         credential and fencing state file, default ~/.xenon/node-<name>.json;
+//!                            the client certificate and key live beside it (<state>.cert.pem/.key.pem)
 //!   XENON_ADB                adb binary, default "adb"
 //!   XENON_IDEVICEINSTALLER   ideviceinstaller binary for iOS cleanup, default "ideviceinstaller"
 //!   XENON_CLEANUP_KEEP       comma-separated package/bundle ids cleanup never touches (`id*` = prefix)
@@ -46,7 +49,7 @@ async fn main() -> Result<()> {
 
     // Android devices from adb and, on macOS, iOS devices from devicectl, merged into one list.
     let (android_tx, android_rx) = watch::channel(Vec::new());
-    // XENON_AUDIO_PROBE=0 turns off the audio capture probe on attach (ADR-0016).
+    // XENON_AUDIO_PROBE=0 turns off the audio capture probe on attach (ADR-0017).
     let probe_audio = std::env::var("XENON_AUDIO_PROBE").map_or(true, |v| v != "0");
     tokio::spawn(adb::discover(config.adb.clone(), android_tx, probe_audio));
     let (ios_tx, ios_rx) = watch::channel(Vec::new());

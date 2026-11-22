@@ -1,4 +1,4 @@
-//! A bounded recording of a device's audio for one listen window (ADR-0016).
+//! A bounded recording of a device's audio for one listen window (ADR-0017).
 
 use super::android::{self, AudioState};
 use crate::scrcpy::{self, AudioStart, Packet, AUDIO_CHANNELS, AUDIO_SAMPLE_RATE};
@@ -37,7 +37,7 @@ pub struct Recording {
     pub state: Option<AudioState>,
     pub started: Instant,
     pub window: Duration,
-    /// Start attempts it took (scrcpy sometimes hangs at start; ADR-0016).
+    /// Start attempts it took (scrcpy sometimes hangs at start; ADR-0017).
     pub attempts: u32,
     buffer: Arc<Mutex<Buffer>>,
     task: JoinHandle<()>,

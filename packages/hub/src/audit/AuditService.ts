@@ -30,6 +30,17 @@ export type AuditAction =
   | 'control.take'
   | 'control.release'
   | 'stream.share'
+  | 'app.upload'
+  | 'app.delete'
+  | 'app.install'
+  | 'app.uninstall'
+  | 'app.launch'
+  | 'app.terminate'
+  | 'node_enrollment_token.create'
+  | 'node_enrollment_token.revoke'
+  | 'node.enroll'
+  | 'node.certificate_pin'
+  | 'node.certificate_mismatch'
   | 'legacy.access'
   | 'permission.denied'
   | 'audit.export';
@@ -60,6 +71,17 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'control.take',
   'control.release',
   'stream.share',
+  'app.upload',
+  'app.delete',
+  'app.install',
+  'app.uninstall',
+  'app.launch',
+  'app.terminate',
+  'node_enrollment_token.create',
+  'node_enrollment_token.revoke',
+  'node.enroll',
+  'node.certificate_pin',
+  'node.certificate_mismatch',
   'legacy.access',
   'permission.denied',
   'audit.export',

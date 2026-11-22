@@ -34,6 +34,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         platform: 'android',
         sdk: '14',
         lifecycleState: DeviceState.AVAILABLE,
+        connectionState: 'CONNECTED',
         ...fields,
       },
     });
@@ -110,10 +111,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(android!.device.udid).to.equal('and-1');
   });
 
-  it('never leases a device that is not AVAILABLE', async () => {
+  it('never leases a device that is not AVAILABLE and CONNECTED', async () => {
     await addDevice('q', { lifecycleState: DeviceState.QUARANTINED });
     await addDevice('m', { lifecycleState: DeviceState.MAINTENANCE });
-    await addDevice('x', { lifecycleState: DeviceState.DISCONNECTED });
+    await addDevice('x', { connectionState: 'DISCONNECTED' });
+    await addDevice('n', { connectionState: 'NOT_READY' });
     expect(
       await leases.acquire({ organizationId: ORG, owner: owner('s'), ttlMs: 60_000 }),
     ).to.equal(null);
@@ -142,9 +144,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     release();
     await holder;
     const reserved = await reserving;
-    expect(reserved, 'a momentarily locked device must not be reported as busy').to.not.equal(
-      null,
-    );
+    expect(reserved, 'a momentarily locked device must not be reported as busy').to.not.equal(null);
     expect(await stateOf(id)).to.equal(DeviceState.RESERVED);
   });
 
@@ -217,16 +217,22 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(expired.state).to.equal('EXPIRED');
   });
 
-  it('leaves a device that was unplugged during its lease in DISCONNECTED', async () => {
+  it('frees a device unplugged during its lease, but never grants it while unplugged', async () => {
     const id = await addDevice('d1');
     const { lease } = (await leases.acquire({
       organizationId: ORG,
       owner: owner('s1'),
       ttlMs: 60_000,
     }))!;
-    await db.device.update({ where: { id }, data: { lifecycleState: DeviceState.DISCONNECTED } });
+    await db.device.update({ where: { id }, data: { connectionState: 'DISCONNECTED' } });
     await leases.release(lease.id, lease.fencingToken);
-    expect(await stateOf(id)).to.equal(DeviceState.DISCONNECTED);
+    expect(await stateOf(id)).to.equal(DeviceState.AVAILABLE);
+    expect(
+      await leases.acquire({ organizationId: ORG, owner: owner('s2'), ttlMs: 60_000 }),
+    ).to.equal(null);
+    expect(
+      await leases.reserve({ organizationId: ORG, udid: 'd1', reservedBy: 'alice', ttlMs: 60_000 }),
+    ).to.equal(null);
   });
 
   it("leases only the requesting organisation's devices and stamps the lease with it", async () => {

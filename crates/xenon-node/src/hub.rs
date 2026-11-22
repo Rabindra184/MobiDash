@@ -2,6 +2,7 @@
 //! commands. Reconnects forever with jittered backoff.
 
 use crate::adb;
+use crate::apps::{Apps, DeviceLocks};
 use crate::artifacts::Uploads;
 use crate::automation::Automation;
 use crate::cleanup::Cleaner;
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tracing::{error, info, warn};
 use xenon_proto::{
     encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandStatus,
@@ -40,6 +41,8 @@ pub struct Agent {
     automation: Arc<Automation>,
     cleaner: Arc<Cleaner>,
     uploads: Arc<Uploads>,
+    apps: Arc<Apps>,
+    locks: Arc<DeviceLocks>,
 }
 
 /// Why a connection ended, and whether retrying can help.
@@ -61,6 +64,7 @@ impl Agent {
             config.appium.clone(),
             config.appium_args.clone(),
             &config.hub_url,
+            config.tls.clone(),
         ));
         let cleaner = Arc::new(Cleaner::new(
             config.adb.clone(),
@@ -69,6 +73,15 @@ impl Agent {
             Cleaner::baseline_path(&config.state_path),
         ));
         let uploads = Arc::new(Uploads::new()?);
+        let locks: Arc<DeviceLocks> = Arc::default();
+        let apps = Arc::new(Apps::new(
+            config.adb.clone(),
+            config.ideviceinstaller.clone(),
+            config.cleanup_keep.clone(),
+            config.state_path.with_extension("apps"),
+            book.clone(),
+            locks.clone(),
+        )?);
         Ok(Agent {
             config,
             state,
@@ -78,6 +91,8 @@ impl Agent {
             automation,
             cleaner,
             uploads,
+            apps,
+            locks,
         })
     }
 
@@ -122,7 +137,7 @@ impl Agent {
 
     async fn session(&mut self) -> Ended {
         let using_credential = self.state.credential.is_some();
-        let (socket, _) = match connect_async(&self.config.hub_url).await {
+        let (socket, _) = match self.config.tls.connect(self.config.hub_url.as_str()).await {
             Ok(connected) => connected,
             Err(e) => return Ended::Retry(anyhow!("cannot reach {}: {e}", self.config.hub_url)),
         };
@@ -185,6 +200,14 @@ impl Agent {
                         self.state.forget_credential();
                         let _ = self.state.save();
                         return Ended::Retry(anyhow!("credential rejected"));
+                    }
+                    if !using_credential {
+                        // Organisation tokens are single-use: retrying the same one cannot help.
+                        return Ended::Fatal(anyhow!(
+                            "Hub refused the enrollment: {}; issue a new enrollment token for \
+                             this Node's organisation and set XENON_ENROLLMENT_TOKEN",
+                            refusal.message
+                        ));
                     }
                     return Ended::Fatal(anyhow!("Hub refused this Node: {}", refusal.message));
                 }
@@ -342,25 +365,39 @@ impl Agent {
                 let streams = self.streams.clone();
                 let automation = self.automation.clone();
                 let cleaner = self.cleaner.clone();
+                let apps = self.apps.clone();
+                let locks = self.locks.clone();
                 tokio::spawn(async move {
                     let result = match command.command_type {
                         CommandType::StreamOpen => streams.open(&command).await,
                         CommandType::StreamClose => streams.close(&command),
                         CommandType::AutomationStart => automation.start(&command).await,
                         CommandType::AutomationStop => automation.stop(&command),
+                        CommandType::AppInstall
+                        | CommandType::AppUninstall
+                        | CommandType::AppLaunch
+                        | CommandType::AppTerminate => apps.run(&command, platform).await,
                         CommandType::DeviceCleanup => {
+                            // After any app command of the ended lease, so what it installed is
+                            // listed and removed (see apps.rs).
+                            let _device = locks.lock(&command.device_udid).await;
                             let stopped = automation.stop_device(&command.device_udid);
                             let runner = streams.ios_runner(&command.device_udid);
                             cleaner.run(&command, platform, stopped, runner).await
                         }
                         CommandType::LeaseGrant => {
+                            // Held from before the grant is answered until the baseline is
+                            // listed, so no app command of this lease can install first and have
+                            // its app counted as the farm's.
+                            let device = locks.lock(&command.device_udid).await;
                             let result = execute(&adb_path, platform, &command).await;
                             if result.status == CommandStatus::Ok {
                                 // Off the reply path: listing apps can be slow (an iPhone with a
                                 // live capture), and the Hub is waiting for this grant.
                                 let udid = command.device_udid.clone();
                                 tokio::spawn(async move {
-                                    cleaner.remember_baseline(platform, &udid).await
+                                    cleaner.remember_baseline(platform, &udid).await;
+                                    drop(device);
                                 });
                             }
                             result
@@ -415,10 +452,14 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         | CommandType::StreamClose
         | CommandType::AutomationStart
         | CommandType::AutomationStop
-        | CommandType::DeviceCleanup => CommandResult::error(
+        | CommandType::DeviceCleanup
+        | CommandType::AppInstall
+        | CommandType::AppUninstall
+        | CommandType::AppLaunch
+        | CommandType::AppTerminate => CommandResult::error(
             id,
             "internal_error",
-            "stream, automation and cleanup commands have their own handlers",
+            "stream, automation, cleanup and app commands have their own handlers",
         ),
     }
 }

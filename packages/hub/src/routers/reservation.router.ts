@@ -67,7 +67,7 @@ export function createReservationRouter(manager: ReservationManager): Router {
       log.error(`Failed to reserve device ${udid}: ${err.message}`);
       const status = err.message.includes('not found')
         ? 404
-        : err.message.includes('already reserved') || err.message.includes('busy')
+        : err.message.includes('already reserved') || err.message.includes('Cannot reserve')
           ? 409
           : err.message.includes('Invalid duration')
             ? 400

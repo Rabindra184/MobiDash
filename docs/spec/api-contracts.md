@@ -99,15 +99,18 @@ another organisation's records never appear. There is no route that changes or d
 
 A record: `{ id, orgId, occurredAt, actor: { type, id, keyId }, action, target: { type, id } | null,
 outcome: "success" | "failure", reason, ip, detail }`. `actor.type` is `user`, `service_account`,
-`bootstrap`, `system` (`hub`, or `cli` for the admin CLI) or `anonymous` (a failed sign-in).
+`bootstrap`, `system` (`hub`, or `cli` for the admin CLI), `anonymous` (a failed sign-in or Node
+enrollment) or `node` (a Node acting on its own channel, by id).
 Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password_reset`,
 `auth.reset_link`,
 `api_key.create`, `api_key.revoke`, `service_account.create`, `service_account.update`,
 `member.invite`, `member.join`, `member.role_change`, `member.remove`, `session.create`,
 `session.end`, `device.maintenance_enter`, `device.maintenance_exit`, `device.quarantine`,
 `device.unquarantine`, `reservation.create`, `reservation.extend`, `reservation.release`,
-`control.take`, `control.release`, `stream.share`, `legacy.access`, `permission.denied`,
-`audit.export`.
+`control.take`, `control.release`, `stream.share`, `node_enrollment_token.create`,
+`node_enrollment_token.revoke`, `node.enroll`, `node.certificate_pin`, `node.certificate_mismatch`,
+`app.upload`, `app.delete`, `app.install`, `app.uninstall`, `app.launch`, `app.terminate`,
+`legacy.access`, `permission.denied`, `audit.export`.
 
 ## v1 sessions — `/xenon/api/v1/sessions` (Built)
 
@@ -244,7 +247,7 @@ upload through the control channel (`node-protocol.md`), not through REST.
 
 - `GET /[?sessionId=&deviceId=&kind=&limit=&after=]` → `{ "items": [Artifact], "next": id | null }`,
   newest first, `limit` 1–200 (default 50), `after` = the previous page's `next`. `kind` is
-  `screenshot`, `video`, `device_log` or `other` (else `400`).
+  `screenshot`, `video`, `device_log`, `other` or `app` (an app library file) (else `400`).
 - `GET /:artifactId` → one `Artifact`:
 
 ```json
@@ -269,6 +272,65 @@ upload through the control channel (`node-protocol.md`), not through REST.
   `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60 s by default), forcing `Content-Disposition: attachment`. It
   carries no Xenon credential; treat it as a secret until it expires. `503`
   `{ "error": "artifact_storage_unavailable" }` when the Hub has no storage configured.
+
+## v1 app library — `/xenon/api/v1/apps` (Built, XEN-111)
+
+APKs and IPAs uploaded once per organisation and installed on devices a session holds. The file is
+an `app` artifact (ADR-0012); its identity (platform, package or bundle id, version, build) is read
+by the Hub from the stored file (`AndroidManifest.xml`, or the app's own `Payload/*.app/Info.plist`),
+never from the file name or the client. Reading needs `artifacts:read`, uploading and deleting
+`apps:manage` (engineer and up), device actions `devices:control`. Another organisation's app,
+upload or session is `404`.
+
+- `GET /[?platform=android|ios&packageId=&limit=&after=]` → `{ "items": [App], "next" }`, newest
+  first. `GET /:appId` → one App:
+
+```json
+{
+  "id": "…",
+  "platform": "android",
+  "packageId": "com.example.shop",
+  "version": "1.2.3",
+  "buildNumber": "42",
+  "name": "shop.apk",
+  "sizeBytes": 18239748,
+  "sha256": "9f86d0…",
+  "artifactId": "…",
+  "signing": { "platform": "android", "schemes": ["v2", "v3"] },
+  "createdBy": { "type": "user", "id": "…" },
+  "createdAt": "…"
+}
+```
+
+- `POST /uploads` `{ fileName (.apk|.ipa), sizeBytes, sha256 (hex) }` → `201 { uploadId, upload:
+{ url, method: "PUT", headers, expiresAt } }`; PUT the file to `url` with exactly `headers` (size,
+  type, checksum and encryption are signed). The same bytes already in the library answer
+  `200 { app, upload: null }`. `400` invalid request, `413` over `XENON_ARTIFACT_MAX_BYTES`, `503`
+  without storage. A browser upload needs the bucket's CORS rules to allow the dashboard's origin
+  (PUT with `content-type`, `x-amz-checksum-sha256`, `x-amz-server-side-encryption`).
+- Signing (XEN-112), read from the file at upload: an APK's `schemes` (`v1`, `v2`, `v3`, `v3.1`);
+  an IPA's `profile` `{ name, uuid, teamId, kind: development | ad_hoc | enterprise, expiresAt,
+devices: [udid] | "all" }`. `null` for apps uploaded before XEN-112. The profile's CMS signature
+  is not verified by the Hub (iOS does that on install).
+- `POST /uploads/:uploadId/complete` → `201 { app }` (`200` if already completed). `409
+not_uploaded` before the PUT; `422 verification_failed` (size, checksum or encryption differ) or
+  `422 invalid_app` (not an APK or IPA, or no valid id), or a signing refusal with a reason that
+  says what to do: `unsigned` (APK without a signature, IPA without `_CodeSignature`), `no_profile`
+  (no `embedded.mobileprovision`: a simulator build), `app_store_profile`, `profile_expired`,
+  `profile_mismatch` (profile for another bundle id), `invalid_profile`. Refused files are deleted. Audited `app.upload`.
+- `GET /:appId/download` → `{ url, expiresAt }`, a short-lived signed GET like artifacts.
+- `DELETE /:appId` → `204`; the artifact row and the object go too. Audited `app.delete`.
+- `POST /:appId/install|uninstall|launch|terminate` `{ sessionId }` → `200 { appId, packageId,
+sessionId, udid, action, result }`. Runs the Node command `app.*` on the device the session's
+  lease holds, with that lease's fencing token; bound to the session's creator like renew and end
+  (`403` otherwise). `404` unknown app or session, `409 lease_not_held` (session over),
+  `422 platform_mismatch`, `422 device_not_provisioned` / `profile_expired` (an iOS install on a
+  device the profile does not name, or after it expired; checked before the Node is asked), `501
+  not_supported_by_node` (Node does not list the command), `503
+node_offline`. Node refusals keep their code: `422 install_failed`, `409 not_installed` /
+  `not_launchable`, `501 unsupported` (iOS launch and terminate, for now), `502` other failures,
+  `504` when the outcome is unknown (`outcomeUnknown: true`; never retried). Install sends the Node
+  a signed download URL minted for it, never logged or audited. Audited `app.install`, …
 
 ## Reservations — `/xenon/api/reservation` (Built, legacy shape kept)
 
@@ -313,6 +375,19 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   bootstrap key included); a refused command does not renew the lease. `DELETE /session/:id` ends
   the session and frees the device.
 - Request bodies up to 64 MB.
+
+## Node enrollment tokens — `/xenon/api/v1/node-enrollment-tokens` (Built, ADR-0016)
+
+All need `nodes:enroll` (org admins; platform admins) and act on the caller's organisation only.
+
+| Request                                 | Result                                                                                                                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /` `{ name?, expiresInMinutes? }` | `201 { token, id, name, state, createdBy, expiresAt, usedAt, usedByNodeId, revokedAt, createdAt }`; `token` (`xne_…`) is shown only here. Lifetime 1–10080 minutes (60); `400` |
+| `GET /`                                 | `{ tokens: [record without token] }`, newest first; `state` is `active`, `used`, `expired` or `revoked`                                                                        |
+| `DELETE /:tokenId`                      | `204`; `404` unknown or another organisation's; `409` already used or revoked                                                                                                  |
+
+A Node presents the token once as `enrollment_token` in `node.hello` and joins the token's
+organisation; the token is then spent.
 
 ## Planned
 

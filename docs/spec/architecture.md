@@ -67,7 +67,7 @@ row locks, so several Hub processes can run against one database; HA deployment 
 | `stream.rs`     | Streams per device: source by platform, media channel, input dispatch                       |
 | `automation.rs` | Appium per session, tunnel client                                                           |
 | `http.rs`       | Minimal local HTTP client                                                                   |
-| `audio/`        | Call audio (ADR-0016): capture, `dumpsys audio`, marker/DTMF/VAD matching, whisper, WAV     |
+| `audio/`        | Call audio (ADR-0017): capture, `dumpsys audio`, marker/DTMF/VAD matching, whisper, WAV     |
 | `native/`       | Native automation runtime: test format, role lanes and barriers, agents, audio steps        |
 
 Each long-lived activity is its own task with bounded channels. Frame reading runs in a dedicated

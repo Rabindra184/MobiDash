@@ -1,0 +1,507 @@
+/**
+ * The v1 app library end to end (XEN-111), on the real Hub with real Postgres and MinIO: upload an
+ * APK once through a presigned PUT, the Hub reads its identity from the stored file, the
+ * organisation lists it, and installs, uninstalls, launches and terminates it through a FakeNode
+ * on the device its session holds, fenced on that lease. Another organisation gets 404 throughout.
+ *
+ * Skipped unless both XENON_TEST_DATABASE_URL and XENON_TEST_S3_ENDPOINT are set (see
+ * artifacts.pg.spec.ts for the MinIO container).
+ */
+import { expect } from 'chai';
+import { createHash, randomUUID } from 'crypto';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import request from 'supertest';
+import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { ApiKeyService } from '../../src/auth/ApiKeyService';
+import { createHubServer } from '../../src/server';
+import type { ArtifactStorageConfig } from '../../src/artifacts/config';
+import { ALL_COMMANDS, FakeNode } from '../support/FakeNode';
+import { apk, ipa, zip } from '../support/appFixtures';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const S3_ENDPOINT = process.env.XENON_TEST_S3_ENDPOINT;
+const S3_KEY_ID = process.env.XENON_TEST_S3_ACCESS_KEY_ID ?? 'xenontest';
+const S3_SECRET = process.env.XENON_TEST_S3_SECRET_ACCESS_KEY ?? 'xenontest-secret';
+const ORG_A = 'org_apps_a';
+const ORG_B = 'org_apps_b';
+const V1 = '/xenon/api/v1';
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+type Headers = Record<string, string>;
+
+(TEST_DATABASE_URL && S3_ENDPOINT ? describe : describe.skip)(
+  'App library (real Hub, real Postgres, MinIO)',
+  function () {
+    this.timeout(120_000);
+
+    let testDb: TestDb;
+    let db: any;
+    let server: http.Server;
+    let nodeA: FakeNode;
+    let nodeB: FakeNode;
+    let asA: Headers;
+    let asA2: Headers;
+    let asB: Headers;
+    let viewerA: Headers;
+    let s3: S3Client;
+    const bucket = `xenon-apps-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    let n = 0;
+    const sessions: { id: string; headers: Headers }[] = [];
+
+    const storage: ArtifactStorageConfig = {
+      bucket,
+      region: 'us-east-1',
+      endpoint: S3_ENDPOINT,
+      publicEndpoint: S3_ENDPOINT,
+      accessKeyId: S3_KEY_ID,
+      secretAccessKey: S3_SECRET,
+      forcePathStyle: true,
+      sse: 'AES256',
+      uploadTtlSeconds: 300,
+      downloadTtlSeconds: 60,
+      maxBytes: 1024 * 1024,
+      createBucket: true,
+    };
+
+    const until = async (what: string, check: () => Promise<boolean>, tries = 200) => {
+      for (let i = 0; i < tries && !(await check()); i++) await sleep(25);
+      expect(await check(), what).to.equal(true);
+    };
+
+    async function keyOf(orgId: string, role = 'engineer') {
+      const sa = await db.serviceAccount.create({
+        data: { organizationId: orgId, name: `sa-${++n}`, role, createdBy: 'test' },
+      });
+      const { key } = await new ApiKeyService(db).create({
+        orgId,
+        owner: { type: 'service_account', id: sa.id },
+        name: `key-${n}`,
+        scopes: 'all',
+      });
+      return { 'X-Xenon-API-Key': key };
+    }
+
+    const call = (method: 'get' | 'post' | 'delete', path: string, h: Headers, body?: object) => {
+      const r = (request(server) as any)[method](path).set(h);
+      return body === undefined ? r : r.send(body);
+    };
+
+    /** Start, PUT and complete one upload; returns the complete response. */
+    async function upload(bytes: Buffer, fileName = 'shop.apk', headers = asA) {
+      const started = await call('post', `${V1}/apps/uploads`, headers, {
+        fileName,
+        sizeBytes: bytes.length,
+        sha256: sha256(bytes),
+      });
+      if (started.status === 200) return started;
+      expect(started.status, JSON.stringify(started.body)).to.equal(201);
+      const put = await FakeNode.putUpload(started.body.upload, bytes);
+      expect(put.status, put.body).to.equal(200);
+      return call('post', `${V1}/apps/uploads/${started.body.uploadId}/complete`, headers);
+    }
+
+    async function session(udid: string, headers = asA, platformName = 'Android'): Promise<string> {
+      const res = await call('post', `${V1}/sessions`, headers, {
+        capabilities: { platformName, 'appium:udid': udid },
+        waitMs: 10_000,
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      sessions.push({ id: res.body.sessionId, headers });
+      return res.body.sessionId;
+    }
+
+    async function end(id: string, headers = asA) {
+      await call('delete', `${V1}/sessions/${id}`, headers);
+    }
+
+    before(async () => {
+      testDb = createTestDb('app_library_test');
+      db = testDb.db;
+      await db.organization.create({ data: { id: ORG_A, name: 'Org A', slug: 'org-apps-a' } });
+      await db.organization.create({ data: { id: ORG_B, name: 'Org B', slug: 'org-apps-b' } });
+      asA = await keyOf(ORG_A);
+      asA2 = await keyOf(ORG_A);
+      asB = await keyOf(ORG_B);
+      viewerA = await keyOf(ORG_A, 'viewer');
+      s3 = new S3Client({
+        endpoint: S3_ENDPOINT,
+        region: 'us-east-1',
+        forcePathStyle: true,
+        credentials: { accessKeyId: S3_KEY_ID, secretAccessKey: S3_SECRET },
+      });
+      server = await createHubServer({
+        port: 0,
+        dbProvider: 'postgresql',
+        databaseUrl: process.env.DATABASE_URL!,
+        nodeToken: 'enroll-me',
+        apiKey: `bootstrap-${randomUUID()}`,
+        allowedOrigins: [],
+        isMultiNode: true,
+        devMode: false,
+        artifacts: storage,
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+      nodeA = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      nodeB = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      await nodeA.connect({
+        name: 'apps-mac-a',
+        enrollmentToken: 'enroll-me',
+        supportedCommands: ALL_COMMANDS,
+      });
+      // An older Node: no app commands.
+      await nodeB.connect({ name: 'apps-mac-b', enrollmentToken: 'enroll-me' });
+      await db.node.update({ where: { id: nodeA.nodeId }, data: { organizationId: ORG_A } });
+      await db.node.update({ where: { id: nodeB.nodeId }, data: { organizationId: ORG_A } });
+      nodeA.inventory([
+        { udid: 'pixel-a', platform: 'android' },
+        { udid: 'pixel-a2', platform: 'android' },
+        { udid: 'iphone-a', platform: 'ios' },
+      ]);
+      nodeB.inventory([{ udid: 'old-node-pixel', platform: 'android' }]);
+      await until('devices in org A', async () => {
+        return (await db.device.count({ where: { organizationId: ORG_A } })) === 4;
+      });
+      await until('bucket created', async () => {
+        try {
+          await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: 'probe' }));
+          return true;
+        } catch (err: any) {
+          return err?.$metadata?.httpStatusCode === 404 && err?.name === 'NotFound';
+        }
+      });
+    });
+
+    after(async () => {
+      for (const s of sessions) await end(s.id, s.headers);
+      await nodeA?.crash();
+      await nodeB?.crash();
+      const settled = async () =>
+        (await db.node.count({ where: { status: 'ONLINE' } })) === 0 &&
+        (await db.device.count({ where: { connectionState: { not: 'DISCONNECTED' } } })) === 0;
+      for (let i = 0; i < 100 && !(await settled()); i++) await sleep(20);
+      if (server) await new Promise((resolve) => server.close(resolve));
+      s3?.destroy();
+      if (testDb) await testDb.drop();
+    });
+
+    it('uploads an APK once, reads its identity from the stored file, and lists it', async () => {
+      const bytes = apk('com.example.shop', 42, '1.2.3');
+      // The name says IPA; the bytes say APK, and the bytes win.
+      const done = await upload(bytes, 'misnamed.ipa');
+      expect(done.status, JSON.stringify(done.body)).to.equal(201);
+      expect(done.body.app).to.include({
+        platform: 'android',
+        packageId: 'com.example.shop',
+        version: '1.2.3',
+        buildNumber: '42',
+        name: 'misnamed.ipa',
+        sizeBytes: bytes.length,
+        sha256: sha256(bytes),
+      });
+      const appId = done.body.app.id;
+
+      // Stored once, under the organisation's prefix, encrypted.
+      const artifact = await db.artifact.findUnique({ where: { id: done.body.app.artifactId } });
+      expect(artifact).to.include({ organizationId: ORG_A, kind: 'app', status: 'AVAILABLE' });
+      const head = await s3.send(
+        new HeadObjectCommand({ Bucket: bucket, Key: artifact.objectKey }),
+      );
+      expect(head.ServerSideEncryption).to.equal('AES256');
+
+      // The same bytes again: nothing to upload, the same app.
+      const again = await call('post', `${V1}/apps/uploads`, asA, {
+        fileName: 'shop.apk',
+        sizeBytes: bytes.length,
+        sha256: sha256(bytes),
+      });
+      expect(again.status).to.equal(200);
+      expect(again.body).to.deep.include({ upload: null });
+      expect(again.body.app.id).to.equal(appId);
+
+      const listed = await call('get', `${V1}/apps?platform=android`, viewerA).expect(200);
+      expect(listed.body.items.map((a: any) => a.id)).to.include(appId);
+      expect((await call('get', `${V1}/apps?platform=ios`, viewerA)).body.items).to.deep.equal([]);
+      const byPackage = await call('get', `${V1}/apps?packageId=com.example.shop`, asA);
+      expect(byPackage.body.items).to.have.length(1);
+
+      // A signed download of exactly these bytes.
+      const signed = await call('get', `${V1}/apps/${appId}/download`, viewerA).expect(200);
+      const fetched = Buffer.from(await (await fetch(signed.body.url)).arrayBuffer());
+      expect(sha256(fetched)).to.equal(sha256(bytes));
+
+      // Audited without any URL.
+      const event = await db.auditEvent.findFirst({
+        where: { organizationId: ORG_A, action: 'app.upload', targetId: appId },
+      });
+      expect(event).to.include({ outcome: 'success', targetType: 'app' });
+      expect(
+        JSON.stringify(event, (_k, v) => (typeof v === 'bigint' ? String(v) : v)),
+      ).to.not.match(/X-Amz|https?:/);
+    });
+
+    it('reads an IPA too, and hides the library from another organisation', async () => {
+      const done = await upload(ipa('com.example.Shop', '2.0', '7', true), 'Shop.ipa');
+      expect(done.status, JSON.stringify(done.body)).to.equal(201);
+      expect(done.body.app).to.include({ platform: 'ios', packageId: 'com.example.Shop' });
+      const id = done.body.app.id;
+
+      expect((await call('get', `${V1}/apps`, asB).expect(200)).body.items).to.deep.equal([]);
+      for (const path of [`${V1}/apps/${id}`, `${V1}/apps/${id}/download`]) {
+        expect((await call('get', path, asB)).status, path).to.equal(404);
+      }
+      expect((await call('delete', `${V1}/apps/${id}`, asB)).status).to.equal(404);
+      // B completing A's upload is an unknown upload.
+      const complete = await call(
+        'post',
+        `${V1}/apps/uploads/${done.body.app.artifactId}/complete`,
+        asB,
+      );
+      expect(complete.status).to.equal(404);
+      expect((await call('get', `${V1}/apps/${id}`, asA)).status).to.equal(200);
+    });
+
+    it('refuses a file that is not an app, and removes it from storage', async () => {
+      const bytes = zip([{ name: 'notes.txt', data: Buffer.from(`hello ${randomUUID()}`) }]);
+      const started = await call('post', `${V1}/apps/uploads`, asA, {
+        fileName: 'shop.apk',
+        sizeBytes: bytes.length,
+        sha256: sha256(bytes),
+      });
+      // Completing before the PUT: nothing there yet.
+      const early = await call('post', `${V1}/apps/uploads/${started.body.uploadId}/complete`, asA);
+      expect(early.status).to.equal(409);
+      expect(early.body.error).to.equal('not_uploaded');
+      await FakeNode.putUpload(started.body.upload, bytes);
+      const done = await call('post', `${V1}/apps/uploads/${started.body.uploadId}/complete`, asA);
+      expect(done.status).to.equal(422);
+      expect(done.body.error).to.equal('invalid_app');
+      const row = await db.artifact.findUnique({ where: { id: started.body.uploadId } });
+      expect(row.status).to.equal('FAILED');
+      let gone = false;
+      try {
+        await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: row.objectKey }));
+      } catch (err: any) {
+        gone = err?.$metadata?.httpStatusCode === 404;
+      }
+      expect(gone, 'object deleted').to.equal(true);
+    });
+
+    it('checks upload requests and permissions', async () => {
+      const body = { fileName: 'a.apk', sizeBytes: 10, sha256: 'a'.repeat(64) };
+      expect((await call('post', `${V1}/apps/uploads`, viewerA, body)).status).to.equal(403);
+      const bad = [
+        { ...body, sha256: 'xyz' },
+        { ...body, sizeBytes: 0 },
+        { ...body, fileName: 'a.zip' },
+      ];
+      for (const b of bad) {
+        expect(
+          (await call('post', `${V1}/apps/uploads`, asA, b)).status,
+          JSON.stringify(b),
+        ).to.equal(400);
+      }
+      const huge = { ...body, sizeBytes: storage.maxBytes + 1 };
+      expect((await call('post', `${V1}/apps/uploads`, asA, huge)).status).to.equal(413);
+    });
+
+    it("installs, launches, terminates and uninstalls on the session's device, fenced on its lease", async () => {
+      const bytes = apk('com.example.install', 3, '3.0');
+      const appId = (await upload(bytes, 'install.apk')).body.app.id;
+      const sessionId = await session('pixel-a');
+      const lease = await db.deviceLease.findFirst({
+        where: { ownerId: sessionId, state: 'ACTIVE' },
+      });
+
+      for (const action of ['install', 'launch', 'terminate', 'uninstall']) {
+        const res = await call('post', `${V1}/apps/${appId}/${action}`, asA, { sessionId });
+        expect(res.status, `${action}: ${JSON.stringify(res.body)}`).to.equal(200);
+        expect(res.body).to.include({ appId, packageId: 'com.example.install', udid: 'pixel-a' });
+        const sent = nodeA.appCommands[nodeA.appCommands.length - 1];
+        expect(sent.command_type).to.equal(`app.${action}`);
+        expect(sent.device_udid).to.equal('pixel-a');
+        expect(sent.fencing_token).to.equal(lease.fencingToken.toString());
+        expect(sent.params.package_id).to.equal('com.example.install');
+      }
+
+      // The install carried a short-lived URL of exactly the app's bytes, and its checksum.
+      const install = nodeA.appCommands.find((c) => c.command_type === 'app.install')!;
+      expect(install.params).to.include({
+        platform: 'android',
+        size_bytes: bytes.length,
+        sha256: sha256(bytes),
+        app_id: appId,
+      });
+      const download: any = install.params.download;
+      const fetched = Buffer.from(await (await fetch(download.url)).arrayBuffer());
+      expect(sha256(fetched)).to.equal(sha256(bytes));
+
+      // Every action audited, and never the URL.
+      const events = await db.auditEvent.findMany({
+        where: { organizationId: ORG_A, targetId: appId, action: { startsWith: 'app.' } },
+      });
+      expect(events.map((e: any) => e.action)).to.include.members([
+        'app.install',
+        'app.launch',
+        'app.terminate',
+        'app.uninstall',
+      ]);
+      expect(
+        JSON.stringify(events, (_k, v) => (typeof v === 'bigint' ? String(v) : v)),
+      ).to.not.include(download.url.split('?')[1]);
+
+      // Once the session is over there is no lease to act under.
+      await end(sessionId);
+      const late = await call('post', `${V1}/apps/${appId}/launch`, asA, { sessionId });
+      expect(late.status).to.equal(409);
+      expect(late.body.error).to.equal('lease_not_held');
+    });
+
+    it("refuses someone else's session, a wrong platform, another organisation and an older Node", async () => {
+      const android = (await upload(apk('com.example.rules'), 'rules.apk')).body.app.id;
+      const iosApp = (await upload(ipa('com.example.Rules'), 'Rules.ipa')).body.app.id;
+      const sessionId = await session('pixel-a2');
+      const before = nodeA.appCommands.length;
+
+      // Another engineer of the same organisation: the session is not theirs.
+      const theirs = await call('post', `${V1}/apps/${android}/launch`, asA2, { sessionId });
+      expect(theirs.status).to.equal(403);
+      // A viewer cannot control devices at all.
+      expect(
+        (await call('post', `${V1}/apps/${android}/launch`, viewerA, { sessionId })).status,
+      ).to.equal(403);
+      // Another organisation: neither the app nor the session exists.
+      expect(
+        (await call('post', `${V1}/apps/${android}/launch`, asB, { sessionId })).status,
+      ).to.equal(404);
+      // An unknown session.
+      const unknown = await call('post', `${V1}/apps/${android}/launch`, asA, {
+        sessionId: randomUUID(),
+      });
+      expect(unknown.status).to.equal(404);
+      expect((await call('post', `${V1}/apps/${android}/launch`, asA, {})).status).to.equal(400);
+      // An iOS app on an Android device.
+      const wrong = await call('post', `${V1}/apps/${iosApp}/install`, asA, { sessionId });
+      expect(wrong.status).to.equal(422);
+      expect(wrong.body.error).to.equal('platform_mismatch');
+      expect(nodeA.appCommands.length, 'nothing reached the Node').to.equal(before);
+
+      // A Node that does not list the app commands is never sent one.
+      const old = await session('old-node-pixel');
+      const unsupported = await call('post', `${V1}/apps/${android}/install`, asA, {
+        sessionId: old,
+      });
+      expect(unsupported.status).to.equal(501);
+      expect(unsupported.body.error).to.equal('not_supported_by_node');
+      expect(nodeB.commands.some((c) => c.command_type.startsWith('app.'))).to.equal(false);
+    });
+
+    it("passes the Node's refusal on with its code", async () => {
+      const appId = (await upload(apk('com.example.failing'), 'failing.apk')).body.app.id;
+      // pixel-a is free again once the install test's session has been cleaned up.
+      const sessionId = await session('pixel-a');
+      try {
+        nodeA.appBehaviour = 'error';
+        nodeA.appErrorCode = 'install_failed';
+        const failed = await call('post', `${V1}/apps/${appId}/install`, asA, { sessionId });
+        expect(failed.status).to.equal(422);
+        expect(failed.body).to.include({
+          error: 'install_failed',
+          message: 'simulated app failure',
+        });
+        nodeA.appErrorCode = 'unsupported';
+        expect(
+          (await call('post', `${V1}/apps/${appId}/launch`, asA, { sessionId })).status,
+        ).to.equal(501);
+        const event = await db.auditEvent.findFirst({
+          where: { action: 'app.install', targetId: appId, outcome: 'failure' },
+        });
+        expect(event, 'failure audited').to.not.equal(null);
+      } finally {
+        nodeA.appBehaviour = 'ok';
+      }
+    });
+
+    it('records signing, and refuses unsigned and App Store builds at upload (XEN-112)', async () => {
+      const signed = await upload(apk('com.example.signed', 1, '1', 'v2'), 'signed.apk');
+      expect(signed.status, JSON.stringify(signed.body)).to.equal(201);
+      expect(signed.body.app.signing).to.deep.equal({ platform: 'android', schemes: ['v2', 'v3'] });
+
+      const unsigned = await upload(apk('com.example.unsigned', 1, '1', 'none'), 'unsigned.apk');
+      expect(unsigned.status).to.equal(422);
+      expect(unsigned.body.error).to.equal('unsigned');
+      const store = await upload(
+        ipa('com.example.Store', '1', '1', false, { getTaskAllow: false }),
+        'Store.ipa',
+      );
+      expect(store.status).to.equal(422);
+      expect(store.body.error).to.equal('app_store_profile');
+      expect(store.body.message).to.match(/App Store/);
+      const failed = await db.auditEvent.findFirst({
+        where: {
+          organizationId: ORG_A,
+          action: 'app.upload',
+          outcome: 'failure',
+          reason: { contains: 'App Store' },
+        },
+      });
+      expect(failed, 'refusal audited').to.not.equal(null);
+      expect(
+        (await call('get', `${V1}/apps?packageId=com.example.unsigned`, asA)).body.items,
+      ).to.deep.equal([]);
+    });
+
+    it('installs an iOS build only on a device its profile names (XEN-112)', async () => {
+      const elsewhere = await upload(
+        ipa('com.example.Elsewhere', '1', '1', false, { devices: ['SOMEONE-ELSE'] }),
+        'Elsewhere.ipa',
+      );
+      expect(elsewhere.status, JSON.stringify(elsewhere.body)).to.equal(201);
+      expect(elsewhere.body.app.signing.profile).to.include({ kind: 'development' });
+      const here = await upload(
+        ipa('com.example.Here', '1', '1', false, { devices: ['iphone-a'] }),
+        'Here.ipa',
+      );
+      const sessionId = await session('iphone-a', asA, 'iOS');
+      const before = nodeA.appCommands.length;
+      const refused = await call('post', `${V1}/apps/${elsewhere.body.app.id}/install`, asA, {
+        sessionId,
+      });
+      expect(refused.status).to.equal(422);
+      expect(refused.body.error).to.equal('device_not_provisioned');
+      expect(refused.body.message).to.include('iphone-a');
+      expect(nodeA.appCommands.length, 'nothing reached the Node').to.equal(before);
+      const ok = await call('post', `${V1}/apps/${here.body.app.id}/install`, asA, { sessionId });
+      expect(ok.status, JSON.stringify(ok.body)).to.equal(200);
+      expect(nodeA.appCommands[nodeA.appCommands.length - 1].params).to.include({
+        platform: 'ios',
+      });
+      await end(sessionId);
+    });
+
+    it('deletes an app and its file; the artifact is gone too', async () => {
+      const done = await upload(apk('com.example.delete'), 'delete.apk');
+      const { id, artifactId } = done.body.app;
+      const row = await db.artifact.findUnique({ where: { id: artifactId } });
+      expect((await call('delete', `${V1}/apps/${id}`, viewerA)).status).to.equal(403);
+      expect((await call('delete', `${V1}/apps/${id}`, asA)).status).to.equal(204);
+      expect((await call('get', `${V1}/apps/${id}`, asA)).status).to.equal(404);
+      expect((await call('get', `${V1}/artifacts/${artifactId}/download`, asA)).status).to.equal(
+        404,
+      );
+      let gone = false;
+      try {
+        await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: row.objectKey }));
+      } catch (err: any) {
+        gone = err?.$metadata?.httpStatusCode === 404;
+      }
+      expect(gone, 'object deleted').to.equal(true);
+      const event = await db.auditEvent.findFirst({
+        where: { action: 'app.delete', targetId: id },
+      });
+      expect(event).to.include({ outcome: 'success' });
+    });
+  },
+);

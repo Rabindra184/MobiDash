@@ -49,7 +49,7 @@ pub enum Platform {
 pub struct Role {
     pub name: String,
     pub platform: Platform,
-    /// The app-side audio source a test provides (ADR-0016): `play` POSTs
+    /// The app-side audio source a test provides (ADR-0017): `play` POSTs
     /// `{"type":"play","file":…}` here. Without it a device has no injection route.
     pub audio_hook: Option<String>,
 }

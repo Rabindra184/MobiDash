@@ -9,12 +9,16 @@ answers lease commands with fencing.
 ```bash
 cargo build --release
 XENON_HUB_URL=http://hub-host:4723 \
-XENON_ENROLLMENT_TOKEN=<the Hub's XENON_NODE_TOKEN> \
+XENON_ENROLLMENT_TOKEN=<an organisation's xne_… token, or the Hub's XENON_NODE_TOKEN> \
 XENON_NODE_NAME=mac-lab-01 \
   ./target/release/xenon-node
 ```
 
-The Hub serves `/ws/nodes` only when it runs with `XENON_NODE_TOKEN` set.
+The Hub serves `/ws/nodes` when it runs with `XENON_NODE_TOKEN` or its mutual-TLS Node listener
+set. Against that listener use `XENON_HUB_URL=https://hub-host:<XENON_NODE_TLS_PORT>`: the Node
+makes its own key and self-signed certificate beside its state file on first start and presents it
+on every channel; the Hub pins it at enrollment (docs/adr/0016). `XENON_HUB_CA_FILE` adds a private
+CA for the Hub's server certificate.
 
 To install it as a service (systemd or launchd), use `scripts/install-node.sh`. See
 `docs/node-install.md`.
@@ -22,7 +26,8 @@ To install it as a service (systemd or launchd), use `scripts/install-node.sh`. 
 On first contact the Node presents the enrollment token and receives its own credential, stored in
 `~/.xenon/node-<name>.json` (mode 0600, or `XENON_NODE_STATE`). Later starts use that credential
 and need no enrollment token. If the Hub rejects the stored credential and an enrollment token is
-set, the Node enrolls again.
+set, the Node enrolls again; a single-use organisation token works only once, so a refused one
+stops the Node with a message to issue a new token.
 
 ## What it does today
 
@@ -94,7 +99,7 @@ libimobiledevice`). A device that has not trusted the Mac is listed but not read
 Rotation: scrcpy 5.0.1 announces the new frame size and the Node maps input to it; not yet
 checked on a phone.
 
-- Audio (ADR-0016): when an Android device attaches, the Node probes which capture sources open
+- Audio (ADR-0017): when an Android device attaches, the Node probes which capture sources open
   (`voice-call-downlink`, `playback`; Android 11+, `playback` 13+) and reports them as the
   device's `audio` in the inventory. `XENON_AUDIO_PROBE=0` turns the probe off. Probing briefly
   starts scrcpy audio captures (`playback` with `audio_dup`, so the phone stays audible).

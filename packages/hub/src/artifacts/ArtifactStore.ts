@@ -133,6 +133,21 @@ export class ArtifactStore {
     }
   }
 
+  /** `length` bytes of the object from `offset`, for reading an archive's index in place. */
+  async readRange(key: string, offset: number, length: number): Promise<Buffer> {
+    if (length <= 0) return Buffer.alloc(0);
+    const out = await this.client.send(
+      new GetObjectCommand({
+        Bucket: this.config.bucket,
+        Key: key,
+        Range: `bytes=${offset}-${offset + length - 1}`,
+      }),
+    );
+    const bytes = Buffer.from(await out.Body!.transformToByteArray());
+    if (bytes.length !== length) throw new Error(`short read of ${key}`);
+    return bytes;
+  }
+
   async delete(key: string): Promise<void> {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: key }));
   }

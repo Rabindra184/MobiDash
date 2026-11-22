@@ -1,5 +1,5 @@
 //! What an Android device's audio is doing (`dumpsys audio`), which capture source fits it, and
-//! the capture probe run when a device attaches (ADR-0016).
+//! the capture probe run when a device attaches (ADR-0017).
 
 use crate::scrcpy::{self, AudioStart};
 use std::process::Stdio;

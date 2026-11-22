@@ -288,7 +288,7 @@ function principalOf(orgId: string, userId: string): Principal {
       await nodeB?.crash();
       const settled = async () =>
         (await db.node.count({ where: { status: 'ONLINE' } })) === 0 &&
-        (await db.device.count({ where: { lifecycleState: { not: 'DISCONNECTED' } } })) === 0;
+        (await db.device.count({ where: { connectionState: { not: 'DISCONNECTED' } } })) === 0;
       for (let i = 0; i < 50 && !(await settled()); i++) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }

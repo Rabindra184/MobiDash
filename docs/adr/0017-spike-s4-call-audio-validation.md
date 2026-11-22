@@ -1,4 +1,4 @@
-# ADR-0016: Spike S4 result — validating speech in app-to-app calls
+# ADR-0017: Spike S4 result — validating speech in app-to-app calls
 
 Status: proposed, 2026-11-22. Android capture during a call is proven on one phone, and app
 capture opt-outs did not block it there. On iOS the capture hears media and a receive-only Safari
