@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { capabilitiesReader, deviceSupports } from '../device/capabilities';
 import { createLogger } from '@xenon/core';
 import { ArtifactStorageUnavailable, type ArtifactService } from '../artifacts/ArtifactService';
 import type { UploadTarget } from '../artifacts/ArtifactStore';
@@ -403,6 +404,12 @@ export class AppLibraryService {
           'not_supported_by_node',
           `the Node does not run ${COMMAND[action]}`,
         ),
+      );
+    }
+    // Refused here, before anything is sent, when the device says it cannot (ADR-0019).
+    if (!deviceSupports(await capabilitiesReader(this.db)(device.id), COMMAND[action])) {
+      return refuse(
+        new AppLibraryError(501, 'unsupported', `this device does not support ${COMMAND[action]}`),
       );
     }
 

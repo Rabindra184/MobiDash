@@ -209,6 +209,9 @@ model Device {
   stateReason         String?            @map("state_reason")
   /// Whether the owning Node last reported the device attached and usable.
   reportedReady       Boolean            @default(false) @map("reported_ready")
+  /// What the owning Node will attempt on the device, as a JSON array of names (ADR-0019); null
+  /// while the Node is too old to say. Unrelated to the legacy `capability` column.
+  reportedCapabilities String?           @map("reported_capabilities")
   /// Grants in a row that failed on the device itself; reset by a successful grant.
   grantFailures       Int                @default(0) @map("grant_failures")
   /// Set while the device holds data from a session that has not been wiped yet (ADR-0013),
