@@ -100,3 +100,80 @@ jobs:
           body_path: /tmp/changelog.txt
           draft: false
           prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
+
+  # Node archives for scripts/install-node.sh (docs/node-install.md). The asset names are the
+  # installer's contract: xenon-node-<platform>.tar.gz plus SHA256SUMS.
+  node-archives:
+    name: Node archive (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
+          - platform: linux-aarch64
+            runner: ubuntu-latest
+            targets: aarch64-unknown-linux-musl
+          - platform: macos-universal
+            runner: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
+
+      - name: Linux linkers
+        if: startsWith(matrix.platform, 'linux-')
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools gcc-aarch64-linux-gnu
+
+      - name: Package
+        env:
+          XENON_VERSION: ${{ github.ref_name }}
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+        run: scripts/package-node.sh "${{ matrix.platform }}" dist
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: xenon-node-${{ matrix.platform }}
+          path: dist/xenon-node-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+
+  # After the release exists, so the two jobs never race to create it.
+  node-release-assets:
+    name: Attach Node archives to the release
+    needs: [release, node-archives]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: xenon-node-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum xenon-node-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+
+      - name: Attach
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            dist/xenon-node-*.tar.gz
+            dist/SHA256SUMS

@@ -162,6 +162,31 @@ jobs:
       - name: Test (includes the shared protocol fixtures)
         run: cargo test --locked
 
+  node-installer:
+    name: Node installer (shellcheck, package, install in a container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Shellcheck
+        run: shellcheck -s bash scripts/*.sh native/ios-capture/build-app.sh
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Package the Linux archive
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools && scripts/package-node.sh linux-x86_64 dist
+
+      - name: Install, upgrade and uninstall in a systemd container
+        run: scripts/test-install-node.sh dist/xenon-node-linux-x86_64.tar.gz
+
   macos-native:
     name: macOS Node build and iOS capture helper
     runs-on: macos-latest

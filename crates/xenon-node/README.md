@@ -16,6 +16,9 @@ XENON_NODE_NAME=mac-lab-01 \
 
 The Hub serves `/ws/nodes` only when it runs with `XENON_NODE_TOKEN` set.
 
+To install it as a service (systemd or launchd), use `scripts/install-node.sh`. See
+`docs/node-install.md`.
+
 On first contact the Node presents the enrollment token and receives its own credential, stored in
 `~/.xenon/node-<name>.json` (mode 0600, or `XENON_NODE_STATE`). Later starts use that credential
 and need no enrollment token. If the Hub rejects the stored credential and an enrollment token is

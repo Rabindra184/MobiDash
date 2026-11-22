@@ -67,6 +67,22 @@ pnpm --filter @xenon/node build
 XENON_HUB_URL=http://localhost:4723 node packages/node/dist/index.js
 ```
 
+## Installing a Rust Node
+
+On the Mac or Linux box the phones plug into, `scripts/install-node.sh` installs the Rust Node
+(`crates/xenon-node`) as a service: a systemd unit on Linux, a launchd agent on macOS. It also
+installs the macOS capture helper and `adb`. Run it again to upgrade, or with `--uninstall` to
+remove it; the Node's credential is kept either way. It prompts for the Hub's enrollment token
+(input hidden) or reads it from `--enrollment-token-file`.
+
+```bash
+sudo bash scripts/install-node.sh --hub-url http://hub.lab:4723   # Linux
+bash scripts/install-node.sh --hub-url http://hub.lab:4723        # macOS, as the logged-in user
+```
+
+See [docs/node-install.md](docs/node-install.md) for the layout, reboot behaviour, upgrades and
+the release archives.
+
 ## Docker
 
 ```bash
