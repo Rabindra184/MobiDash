@@ -25,6 +25,7 @@ change.
 | `native/ios-agent`        | Xenon iOS automation agent (Swift XCTest, XcodeGen); `build.sh` prints its xctestrun                     |
 | `native/android-agent`    | Xenon Android automation agent (Kotlin instrumentation); `gradle assembleDebug assembleDebugAndroidTest` |
 | `examples/xenon-tests`    | Xenon tests for the native runtime: `xenon-node run-test <file> --udid <udid>`                           |
+| `scripts/`                | Node installer (`install-node.sh`), release packaging and its container test (`docs/node-install.md`)    |
 | `spikes/`                 | Throwaway experiments; never imported by product code                                                    |
 
 pnpm + Turborepo for TypeScript (build order `core` → `hub` + `node`); a Cargo workspace at the root
@@ -163,7 +164,10 @@ Running things locally:
 - Hub: `node packages/hub/dist/index.js` (needs `DATABASE_URL`; set `XENON_NODE_TOKEN` to accept
   Nodes).
 - Rust Node: `XENON_HUB_URL=http://localhost:4723 XENON_ENROLLMENT_TOKEN=... ./target/release/xenon-node`
-  (environment documented in `crates/xenon-node/src/main.rs` and its README).
+  (environment documented in `crates/xenon-node/src/main.rs` and its README). As a service:
+  `scripts/install-node.sh --binary target/release/xenon-node --hub-url ...`. The release asset
+  names `xenon-node-<platform>.tar.gz` are the installer's contract with `release.yml`. Test the
+  installer with `scripts/test-install-node.sh <linux archive>`, which needs Docker.
 - Dashboard dev loop: `pnpm --filter @xenon/hub dev:web` (Vite on 5173, proxying `/xenon/api` and
   `/socket.io` to 4723).
 - Docker: `docker/docker-compose.yml` (single machine), `docker/docker-compose.multi.yml` (Hub plus
