@@ -187,11 +187,14 @@ pub enum CommandType {
     AppLaunch,
     #[serde(rename = "app.terminate")]
     AppTerminate,
+    /// Capture the screen and store it as a screenshot artifact of the session.
+    #[serde(rename = "device.screenshot")]
+    DeviceScreenshot,
 }
 
 impl CommandType {
     /// Every command type, in protocol order.
-    pub const ALL: [CommandType; 11] = [
+    pub const ALL: [CommandType; 12] = [
         CommandType::LeaseGrant,
         CommandType::LeaseEnd,
         CommandType::StreamOpen,
@@ -203,6 +206,7 @@ impl CommandType {
         CommandType::AppUninstall,
         CommandType::AppLaunch,
         CommandType::AppTerminate,
+        CommandType::DeviceScreenshot,
     ];
 
     /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
@@ -226,6 +230,7 @@ impl CommandType {
                 | CommandType::AppUninstall
                 | CommandType::AppLaunch
                 | CommandType::AppTerminate
+                | CommandType::DeviceScreenshot
         )
     }
 
@@ -242,6 +247,7 @@ impl CommandType {
             CommandType::AppUninstall => "app.uninstall",
             CommandType::AppLaunch => "app.launch",
             CommandType::AppTerminate => "app.terminate",
+            CommandType::DeviceScreenshot => "device.screenshot",
         }
     }
 }

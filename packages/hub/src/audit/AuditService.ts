@@ -36,6 +36,7 @@ export type AuditAction =
   | 'app.uninstall'
   | 'app.launch'
   | 'app.terminate'
+  | 'session.screenshot'
   | 'node_enrollment_token.create'
   | 'node_enrollment_token.revoke'
   | 'node.enroll'
@@ -77,6 +78,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'app.uninstall',
   'app.launch',
   'app.terminate',
+  'session.screenshot',
   'node_enrollment_token.create',
   'node_enrollment_token.revoke',
   'node.enroll',

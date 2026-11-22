@@ -4,18 +4,22 @@ import {
   EmptyState,
   FieldError,
   IconAlert,
+  IconCamera,
   IconDevices,
+  IconDownload,
   Panel,
   Platform as PlatformBadge,
   Status,
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import {
+  artifactDownloadUrl,
   fetchFarmDevices,
   openScreen,
   releaseControl,
   renewControl,
   takeControl,
+  takeScreenshot,
   useResource,
 } from '../api';
 import {
@@ -213,6 +217,9 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   const [fps, setFps] = useState(0);
   const [control, setControl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The last screenshot taken under the current control session, to offer as a download. */
+  const [shot, setShot] = useState<{ id: string; name: string } | null>(null);
+  const [shooting, setShooting] = useState(false);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const supported = decoderSupported();
@@ -308,6 +315,32 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
       setBusy(false);
       setTimeout(onChanged, 500);
     }
+  };
+
+  // A screenshot belongs to the control session it was taken under.
+  useEffect(() => setShot(null), [control]);
+
+  const screenshot = async () => {
+    if (!control) return;
+    setShooting(true);
+    setMessage(null);
+    try {
+      const taken = await takeScreenshot(control);
+      setShot({ id: taken.id, name: taken.name ?? 'screenshot.png' });
+    } catch (err: any) {
+      setMessage(err?.message ?? 'The screenshot failed');
+    } finally {
+      setShooting(false);
+    }
+  };
+
+  const downloadShot = () => {
+    if (!shot) return;
+    artifactDownloadUrl(shot.id)
+      .then((url) => {
+        window.location.href = url;
+      })
+      .catch((err) => setMessage(err?.message ?? 'The download failed'));
   };
 
   const send = useCallback((msg: object) => {
@@ -545,7 +578,43 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
                 {label}
               </Btn>
             ))}
+            {/* Android only: iOS Nodes cannot capture a still yet (STR-011). */}
+            {device.platform !== 'ios' && (
+              <Btn
+                variant="secondary"
+                size="md"
+                icon={<IconCamera size={16} />}
+                disabled={!control || shooting}
+                onClick={screenshot}
+              >
+                {shooting ? 'Taking…' : 'Screenshot'}
+              </Btn>
+            )}
           </div>
+          {shot && (
+            <div
+              role="status"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 14,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span>
+                Saved <span className="mono">{shot.name}</span> to this session
+              </span>
+              <Btn
+                variant="ghost"
+                size="sm"
+                icon={<IconDownload size={16} />}
+                onClick={downloadShot}
+              >
+                Download
+              </Btn>
+            </div>
+          )}
         </div>
       )}
     </Panel>

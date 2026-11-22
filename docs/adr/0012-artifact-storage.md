@@ -106,3 +106,13 @@ attachment`. Upload URLs live `XENON_ARTIFACT_UPLOAD_TTL_S` (15 min by default, 
   list before it existed do not hold it (add it to read artifacts), and a narrowed key that lacks
   it can no longer grant the viewer role, whose permissions now include it.
 - Verified against MinIO only; AWS S3 and SSE-KMS follow the same API but have not been run.
+
+## Producers
+
+- Session recordings (XEN-053, ADR-0018): the recorder uploads each finished MP4.
+- Session screenshots (XEN-113): `device.screenshot` captures a PNG (Android `screencap`) and
+  uploads it with `request_id` `screenshot:<command_id>`, then answers the `artifact_id` in its
+  `command.result`, as decided above. The Hub reads the row back in the caller's organisation and
+  for that session before it answers. iOS answers `unsupported`: there is no still capture without
+  WebDriverAgent or a mounted developer disk image; a still mode in the capture helper is the
+  likely route, and it needs a camera-permission prompt on the Mac.
