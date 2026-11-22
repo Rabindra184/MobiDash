@@ -1177,6 +1177,16 @@ export async function takeControl(udid: string): Promise<ControlOutcome> {
   };
 }
 
+/** Capture the screen of the device the session holds; stored as a screenshot artifact. */
+export const takeScreenshot = (
+  sessionId: string,
+): Promise<{ id: string; name: string | null; width: number; height: number }> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/screenshots`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+
 export const renewControl = (sessionId: string): Promise<unknown> =>
   apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/renew`, {
     method: 'POST',
