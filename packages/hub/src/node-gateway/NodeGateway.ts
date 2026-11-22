@@ -230,8 +230,15 @@ export class NodeGateway extends EventEmitter {
     return [...this.connections.keys()];
   }
 
-  /** Whether the connected Node runs this command type. False when it is not connected. */
-  supports(nodeId: string, commandType: nodeProtocol.CommandPayload['command_type']): boolean {
+  /**
+   * Whether the connected Node runs this command type, or has this capability (a name in
+   * `supported_commands` that is not a command, such as `session.recording`). False when it is
+   * not connected.
+   */
+  supports(
+    nodeId: string,
+    commandType: nodeProtocol.CommandPayload['command_type'] | 'session.recording',
+  ): boolean {
     return this.connections.get(nodeId)?.supported.has(commandType) ?? false;
   }
 

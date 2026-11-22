@@ -23,6 +23,7 @@ const optionalNumber = (value: unknown): number | undefined =>
 /**
  * Lease-backed sessions on the Node protocol v1 path. Mounted at /xenon/api/v1/sessions.
  *
+ *   GET    /                 the organisation's sessions, newest first (?limit=&before=)
  *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
@@ -52,6 +53,26 @@ export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
     }
     return true;
   }
+
+  // Any member may list: the listing shows what `GET /:sessionId` already shows them.
+  router.get('/', async (req, res) => {
+    try {
+      const limit = req.query.limit === undefined ? undefined : Number(req.query.limit);
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+        return res.status(400).json({ error: 'limit must be a positive whole number' });
+      }
+      let before: Date | undefined;
+      if (typeof req.query.before === 'string') {
+        before = new Date(req.query.before);
+        if (Number.isNaN(before.getTime())) {
+          return res.status(400).json({ error: 'before must be a timestamp' });
+        }
+      }
+      res.json(await sessions.list(req.principal!.orgId, { limit, before }));
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
 
   router.post('/', canCreate, async (req, res) => {
     try {
