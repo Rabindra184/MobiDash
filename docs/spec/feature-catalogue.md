@@ -102,7 +102,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-010 | Session recording                 | P0  | ⬜     |                                                                                                                  |
 | STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                               |
 | STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                 |
-| STR-013 | Audio                             | P2  | ⬜     |                                                                                                                  |
+| STR-013 | Audio                             | P2  | ⬜     | spike S4 (ADR-0016): Android 11+ call and media capture via scrcpy 3.x; iOS media + WebRTC                       |
 | STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015) |
 | STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                  |
 | STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                  |
@@ -174,25 +174,25 @@ engine or WDA screenshots.
 
 ## 7. App management
 
-| Id      | Feature                             | Pri | Status | Notes                                                                   |
-| ------- | ----------------------------------- | --- | ------ | ----------------------------------------------------------------------- |
-| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest |
-| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                         |
-| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist           |
-| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111); also via Appium        |
-| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                          |
-| APP-006 | Launch and terminate                | P0  | 🟡     | Node `app.launch` / `app.terminate` on Android; iOS answers unsupported |
-| APP-007 | Version management                  | P1  | ⬜     |                                                                         |
-| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                     |
-| APP-009 | Installation history                | P1  | ⬜     |                                                                         |
-| APP-010 | Install several apps                | P1  | ⬜     |                                                                         |
-| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                         |
-| APP-012 | Clear app data                      | P1  | ⬜     |                                                                         |
-| APP-013 | App permissions                     | P1  | ⬜     |                                                                         |
-| APP-014 | Signing and provisioning validation | P0  | ⬜     |                                                                         |
-| APP-015 | Private distribution                | P1  | ⬜     |                                                                         |
-| APP-016 | Build metadata and SHA verification | P1  | 🟡     | md5 in legacy library                                                   |
-| APP-017 | App access permissions              | P1  | ⬜     |                                                                         |
+| Id      | Feature                             | Pri | Status | Notes                                                                                                                  |
+| ------- | ----------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest                                                |
+| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                                                                        |
+| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist                                                          |
+| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111); also via Appium                                                       |
+| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                         |
+| APP-006 | Launch and terminate                | P0  | 🟡     | Node `app.launch` / `app.terminate` on Android; iOS answers unsupported                                                |
+| APP-007 | Version management                  | P1  | ⬜     |                                                                                                                        |
+| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                    |
+| APP-009 | Installation history                | P1  | ⬜     |                                                                                                                        |
+| APP-010 | Install several apps                | P1  | ⬜     |                                                                                                                        |
+| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                                                                        |
+| APP-012 | Clear app data                      | P1  | ⬜     |                                                                                                                        |
+| APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                        |
+| APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices |
+| APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                        |
+| APP-016 | Build metadata and SHA verification | P1  | 🟡     | md5 in legacy library                                                                                                  |
+| APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                        |
 
 ## 8. Device configuration and real-world conditions
 
@@ -227,6 +227,10 @@ files before a test (CFG-011 covers the camera feed only).
 CFG-020 so far: after every lease the Node removes session-installed apps, clears app data
 (Android), returns to the home screen and drops port forwards (ADR-0013). Settings a session changed
 (animation scales, locale, Wi-Fi, appearance) are not reset yet.
+
+CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0016) found
+an app-side debug audio source the only reliable route; acoustic playback is placement-dependent
+and wired headset-jack loopback is untested.
 
 ## 9. Execution orchestration
 
@@ -304,6 +308,11 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | MLT-012 | Messaging and collaboration scenarios | P1  | ⬜     |
 | MLT-013 | Multi-device video conference         | P2  | ⬜     |
 | MLT-014 | Device group templates                | P1  | ⬜     |
+| MLT-015 | Call-audio validation across roles    | P2  | ⬜     |
+
+MLT-015: one role says or plays audio into a call and another must hear it (`say`, `play`,
+`listen`, `expect heard`, with barriers), checked by marker tone, DTMF, VAD and local speech to
+text; needs STR-013 capture and a CFG-013 injection route (ADR-0016).
 
 ## 12. Performance and quality monitoring
 
@@ -528,7 +537,7 @@ Counts are maintained by hand; recount when statuses change.
 | 8 Configuration     | 21       | 0      | 0      | 21      |
 | 9 Execution         | 20       | 3      | 7      | 10      |
 | 10 Diagnostics      | 25       | 0      | 1      | 24      |
-| 11 Multi-device     | 14       | 0      | 0      | 14      |
+| 11 Multi-device     | 15       | 0      | 0      | 15      |
 | 12 Performance      | 14       | 0      | 0      | 14      |
 | 13 Artifacts        | 13       | 0      | 0      | 13      |
 | 14 Integrations     | 18       | 1      | 2      | 15      |
@@ -536,4 +545,4 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 1      | 2      | 15      |
 | 17 Analytics        | 14       | 0      | 0      | 14      |
 | 18 Operations       | 16       | 0      | 5      | 11      |
-| **Total**           | **328**  | **41** | **62** | **225** |
+| **Total**           | **329**  | **41** | **62** | **226** |

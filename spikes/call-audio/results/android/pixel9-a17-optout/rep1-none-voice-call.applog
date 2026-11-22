@@ -1,0 +1,4 @@
+--------- beginning of main
+11-22 13:05:11.353 21448 21448 I XenonOptout: call_started pkg=dev.xenon.spike.optout uid=10368 policy=none attrs_capture_policy=3 mic=3 mode=3 t=1795332911353
+11-22 13:05:16.081 21448 21493 I XenonOptout: play_start mode=3 t=1795332916081
+11-22 13:05:23.500 21448 21493 I XenonOptout: play_end t=1795332923500

@@ -1,0 +1,11 @@
+results/android/pixel9-a17/call-file-mic-voice-communication.wav -240.0 False 0.0  None None
+results/android/pixel9-a17/call-file-mic.wav -4.7 True 0.803 159# 0.111 The quick brown fox jumps over lazy dog.
+results/android/pixel9-a17/call-file-output.wav -240.0 False 0.0  None None
+results/android/pixel9-a17/call-file-playback.wav -1.7 True 0.859 159# 0.0 The quick brown fox jumps over the lazy dog.
+results/android/pixel9-a17/call-file-voice-call-downlink.wav -1.1 True 0.836 159# 0.0 The quick brown fox jumps over the lazy dog.
+results/android/pixel9-a17/call-file-voice-call-uplink.wav -16.7 False 0.13  1.0 [ Pause ]
+results/android/pixel9-a17/call-file-voice-call.wav -0.0 True 0.822 159# 0.111 The quick brown fox jumps over lazy dog.
+results/android/pixel9-a17/call-file-voice-performance.wav -4.5 True 0.795 159# 0.0 The quick brown fox jumps over the lazy dog.
+results/android/pixel9-a17-recvonly/call-file-output.wav -40.4 True 0.643 159# 0.111 The quick brown fox jumps over lazy dog.
+results/android/pixel9-a17-recvonly/call-file-playback.wav -240.0 False 0.0  None None
+results/android/pixel9-a17-recvonly/call-file-voice-call.wav -240.0 False 0.0  None None

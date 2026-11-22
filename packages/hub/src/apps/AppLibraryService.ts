@@ -11,7 +11,8 @@ import {
 } from '../auth/sessionOwnership';
 import type { LeaseService } from '../lease/LeaseService';
 import { CommandError, type NodeGateway } from '../node-gateway/NodeGateway';
-import { AppIdentityError, readAppIdentity } from './appIdentity';
+import { AppIdentityError, inspectApp } from './appIdentity';
+import { AppSigningError, installRefusal, type AppSigning } from './appSigning';
 
 const log = createLogger('AppLibrary');
 
@@ -46,6 +47,8 @@ export interface AppView {
   sizeBytes: number;
   sha256: string;
   artifactId: string;
+  /** How the file is signed (XEN-112); null for apps uploaded before it was recorded. */
+  signing: AppSigning | null;
   createdBy: { type: string; id: string };
   createdAt: string;
 }
@@ -237,14 +240,24 @@ export class AppLibraryService {
     }
 
     let identity;
+    let signing: AppSigning;
     try {
-      identity = await readAppIdentity(this.artifacts.rangeReader(row), Number(row.sizeBytes));
+      ({ identity, signing } = await inspectApp(
+        this.artifacts.rangeReader(row),
+        Number(row.sizeBytes),
+      ));
     } catch (err) {
-      if (!(err instanceof AppIdentityError)) throw err;
-      // Not an app: the bytes leave the store and the upload cannot be completed again.
+      if (!(err instanceof AppIdentityError) && !(err instanceof AppSigningError)) throw err;
+      // Not an app, or one no test device can install: the bytes leave the store and the upload
+      // cannot be completed again.
+      const code = err instanceof AppSigningError ? err.code : 'invalid_app';
       await this.artifacts.fail(row, err.message);
-      await record('failure', { target: { type: 'upload', id: row.id }, reason: err.message });
-      throw new AppLibraryError(422, 'invalid_app', err.message);
+      await record('failure', {
+        target: { type: 'upload', id: row.id },
+        reason: err.message,
+        detail: { code },
+      });
+      throw new AppLibraryError(422, code, err.message);
     }
 
     const id = randomUUID();
@@ -258,6 +271,7 @@ export class AppLibraryService {
           packageId: identity.packageId,
           version: identity.version,
           buildNumber: identity.buildNumber,
+          signing: signing as any,
           name: row.name ?? `${identity.packageId}.${identity.platform === 'ios' ? 'ipa' : 'apk'}`,
           sizeBytes: row.sizeBytes,
           sha256: row.sha256,
@@ -272,6 +286,8 @@ export class AppLibraryService {
           packageId: identity.packageId,
           version: identity.version,
           sizeBytes: Number(row.sizeBytes),
+          signing:
+            signing.platform === 'android' ? signing.schemes.join(',') : signing.profile.kind,
         },
       });
       log.info(`app ${identity.packageId} (${identity.platform}) added to ${p.orgId}'s library`);
@@ -392,6 +408,9 @@ export class AppLibraryService {
 
     const params: Record<string, unknown> = { package_id: app.packageId };
     if (action === 'install') {
+      // Checked here, not only on the device: iOS's own refusal names no profile or device.
+      const refusal = installRefusal(app.signing ?? null, device.udid);
+      if (refusal) return refuse(new AppLibraryError(422, refusal.code, refusal.message));
       const artifact = await this.db.artifact.findFirst({
         where: { id: app.artifactId, organizationId: p.orgId, status: 'AVAILABLE' },
       });
@@ -484,6 +503,7 @@ function view(row: any): AppView {
     sizeBytes: Number(row.sizeBytes),
     sha256: row.sha256,
     artifactId: row.artifactId,
+    signing: row.signing ?? null,
     createdBy: { type: row.createdByType, id: row.createdById },
     createdAt: row.createdAt.toISOString(),
   };

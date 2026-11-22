@@ -1,0 +1,1 @@
+{"file": "results/ios/call-capturefirst-from31.wav", "dur_s": 8.5, "rms_dbfs": -17.9, "peak_dbfs": -1.5, "silent": false, "vad": {"floor_db": -111.7, "threshold_db": -60.0, "segments_s": [[1.34, 1.62], [2.34, 5.48], [5.98, 6.72]]}, "chirp": {"peak": 0.703, "at_s": 1.3506, "found": true}, "dtmf": "159#", "dtmf_ok": true}

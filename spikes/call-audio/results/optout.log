@@ -1,0 +1,90 @@
+All files should be loaded. Notifying the device.
+All files should be loaded. Notifying the device.
+rep1 all voice-call-downlink 2293872B
+./capture_android.sh: line 10: 99789 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-optout/rep1-all-voice-call.wav.log)
+rep1 all voice-call 0B
+rep1 all playback 2277488B
+rep1 all output 2289776B
+rep1 all mic 2285680B
+rep1 all voice-performance 2293872B
+rep1 system voice-call-downlink 2285680B
+rep1 system voice-call 2293872B
+rep1 system playback 2285680B
+rep1 system output 2281584B
+./capture_android.sh: line 10:  2439 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-optout/rep1-system-mic.wav.log)
+rep1 system mic 0B
+rep1 system voice-performance 2293872B
+rep1 none voice-call-downlink 2293872B
+rep1 none voice-call 2293872B
+rep1 none playback 2281584B
+rep1 none output 2289776B
+rep1 none mic 2293872B
+rep1 none voice-performance 2285680B
+./capture_android.sh: line 10:  5766 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-optout/rep1-manifest-voice-call-downlink.wav.log)
+rep1 manifest voice-call-downlink 0B
+./capture_android.sh: line 10:  6119 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-optout/rep1-manifest-voice-call.wav.log)
+rep1 manifest voice-call 0B
+rep1 manifest playback 2285680B
+rep1 manifest output 2281584B
+rep1 manifest mic 2289776B
+rep1 manifest voice-performance 2289776B
+rep2 all voice-call-downlink 2285680B
+rep2 all voice-call 2293872B
+rep2 all playback 2277488B
+rep2 all output 2281584B
+rep2 all mic 2297968B
+rep2 all voice-performance 2289776B
+rep2 system voice-call-downlink 2285680B
+rep2 system voice-call 2285680B
+rep2 system playback 2285680B
+rep2 system output 2285680B
+rep2 system mic 2297968B
+./capture_android.sh: line 10: 10741 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-optout/rep2-system-voice-performance.wav.log)
+rep2 system voice-performance 0B
+rep2 none voice-call-downlink 2293872B
+rep2 none voice-call 2293872B
+rep2 none playback 2281584B
+rep2 none output 2281584B
+rep2 none mic 2289776B
+rep2 none voice-performance 2289776B
+./capture_android.sh: line 10: 12591 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-optout/rep2-manifest-voice-call-downlink.wav.log)
+rep2 manifest voice-call-downlink 0B
+rep2 manifest voice-call 2293872B
+rep2 manifest playback 2277488B
+rep2 manifest output 2293872B
+rep2 manifest mic 2285680B
+rep2 manifest voice-performance 2302064B
+rep3 all voice-call-downlink 2285680B
+rep3 all voice-call 2285680B
+rep3 all playback 2297968B
+rep3 all output 2285680B
+rep3 all mic 2293872B
+rep3 all voice-performance 2302064B
+./capture_android.sh: line 10: 14038 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-optout/rep3-system-voice-call-downlink.wav.log)
+rep3 system voice-call-downlink 0B
+rep3 system voice-call 2293872B
+rep3 system playback 2285680B
+rep3 system output 2289776B
+rep3 system mic 2289776B
+rep3 system voice-performance 2293872B
+rep3 none voice-call-downlink 2293872B
+rep3 none voice-call 2293872B
+rep3 none playback 2289776B
+rep3 none output 2281584B
+./capture_android.sh: line 10: 18593 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-optout/rep3-none-mic.wav.log)
+rep3 none mic 0B
+rep3 none voice-performance 2293872B
+rep3 manifest voice-call-downlink 2285680B
+rep3 manifest voice-call 2293872B
+rep3 manifest playback 2289776B
+rep3 manifest output 2281584B
+rep3 manifest mic 2289776B
+rep3 manifest voice-performance 2285680B

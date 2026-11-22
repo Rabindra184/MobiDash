@@ -1,0 +1,162 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Call audio spike</title>
+<style>body{font:16px system-ui;margin:16px}pre{font:12px ui-monospace;white-space:pre-wrap}</style>
+<h3 id="h">call</h3>
+<!-- big button: `adb shell input tap` at the screen centre starts the call (autoplay needs a gesture) -->
+<button id="go" style="position:fixed;left:0;right:0;top:30%;height:40%;font-size:32px">start</button>
+<pre id="out"></pre>
+<script>
+// A stand-in "VoIP app": one audio-only WebRTC call between two phones.
+// ?role=caller|callee&room=r1&source=mic|file
+//   source=mic  : the caller sends its microphone (getUserMedia, voice-communication mode)
+//   source=file : the caller sends stimulus.wav through WebAudio — the "app-side debug audio
+//                 source" an app under test could expose, no microphone involved
+// The callee plays the remote track through an <audio> element, as a VoIP app would.
+const q = new URLSearchParams(location.search);
+const role = q.get('role') || 'caller', room = q.get('room') || 'r1', source = q.get('source') || 'mic';
+const peer = role === 'caller' ? 'callee' : 'caller';
+document.getElementById('h').textContent = `${role} · room ${room} · source ${source}`;
+const out = document.getElementById('out');
+function log(type, extra = {}) {
+  const e = { role, room, source, type, phone_ms: Date.now(), ...extra };
+  out.textContent += JSON.stringify(e) + '\n';
+  fetch('/log', { method: 'POST', body: JSON.stringify(e) }).catch(() => {});
+}
+const send = (m) => fetch(`/msg/${room}/${peer}`, { method: 'POST', body: JSON.stringify(m) });
+let pc, ctx, stimulus, remoteStream, clockOffset = 0;
+
+// Offset of this phone's clock from the Mac's: best of 10 round trips (min RTT).
+async function syncClock() {
+  let best = null;
+  for (let i = 0; i < 10; i++) {
+    const t0 = Date.now();
+    const { server_ms } = await (await fetch('/time')).json();
+    const t1 = Date.now();
+    if (!best || t1 - t0 < best.rtt) best = { rtt: t1 - t0, offset: server_ms - (t0 + t1) / 2 };
+  }
+  clockOffset = best.offset;
+  log('clock', { offset_ms: best.offset, rtt_ms: best.rtt });
+}
+
+// App-side downlink tap: what a VoIP app could expose in a debug build. Records the decoded
+// remote track as PCM through WebAudio and uploads it with the Mac-clock time of sample 0.
+// On the caller it records the local (microphone) track, so acoustic injection has a reference
+// for when the stimulus actually reached the caller's mic.
+async function recordRemote(seconds, name, stream) {
+  const c = new AudioContext({ sampleRate: 48000 });
+  await c.resume();
+  const src = c.createMediaStreamSource(stream || remoteStream);
+  const proc = c.createScriptProcessor(4096, 1, 1);
+  const chunks = []; let firstMs = null;
+  proc.onaudioprocess = (e) => {
+    if (firstMs === null) firstMs = Date.now() - (e.inputBuffer.length / 48000) * 1000;
+    chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  };
+  src.connect(proc); proc.connect(c.destination);
+  await new Promise((r) => setTimeout(r, seconds * 1000));
+  proc.disconnect(); src.disconnect(); c.close();
+  const n = chunks.reduce((a, b) => a + b.length, 0), all = new Float32Array(n);
+  let o = 0; for (const ch of chunks) { all.set(ch, o); o += ch.length; }
+  await fetch(`/upload/${room}/${name}.f32`, { method: 'POST', body: all.buffer });
+  log('tap_saved', { name, samples: n, first_sample_mac_ms: firstMs + clockOffset });
+}
+
+async function localStream() {
+  if (source === 'mic') {
+    // &proc=0 turns off echo cancellation, noise suppression and AGC (most VoIP apps keep them on)
+    const p = q.get('proc') !== '0';
+    return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: p, noiseSuppression: p, autoGainControl: p } });
+  }
+  ctx = new AudioContext({ sampleRate: 48000 });
+  const buf = await (await fetch('stimulus.wav')).arrayBuffer();
+  stimulus = await ctx.decodeAudioData(buf);
+  const dest = ctx.createMediaStreamDestination();
+  window._dest = dest;
+  return dest.stream;
+}
+
+function playStimulus() {
+  const s = ctx.createBufferSource();
+  s.buffer = stimulus; s.connect(window._dest);
+  const when = ctx.currentTime + 0.2;
+  s.start(when);
+  // Wall clock of the first stimulus sample entering the WebRTC track.
+  const ts = ctx.getOutputTimestamp ? ctx.getOutputTimestamp() : null;
+  const startMs = Date.now() + (when - ctx.currentTime) * 1000;
+  log('stimulus_start', { start_ms: startMs, start_mac_ms: startMs + clockOffset, ctx_ts: ts });
+}
+
+async function start() {
+  document.getElementById('go').style.display = 'none';
+  window._audio = new Audio(); window._audio.play().catch(() => {});
+  document.addEventListener('click', () => window._audio.play().catch(() => {}));
+  await syncClock();
+  pc = new RTCPeerConnection({ iceServers: [] });
+  pc.onicecandidate = (e) => e.candidate && send({ type: 'ice', c: e.candidate });
+  pc.onconnectionstatechange = () => log('pc_' + pc.connectionState);
+  pc.ontrack = (e) => {
+    remoteStream = e.streams[0] || new MediaStream([e.track]);
+    // reuse the element unlocked inside the start tap: Safari refuses play() outside a gesture
+    const a = window._audio; a.srcObject = remoteStream; a.autoplay = true;
+    a.play().then(() => log('remote_playing')).catch((x) => log('play_error', { err: String(x) }));
+    if (!a.isConnected) document.body.appendChild(a);
+  };
+  if (role === 'caller') {
+    const s = await localStream();
+    window._local = s;
+    s.getTracks().forEach((t) => pc.addTrack(t, s));
+    log('local_ready', { tracks: s.getAudioTracks().map((t) => t.label) });
+    await pc.setLocalDescription(await pc.createOffer());
+    send({ type: 'sdp', d: pc.localDescription });
+  } else if (q.get('calleemic') === '0') {
+    // recv-only: Chrome then plays the call as USAGE_MEDIA in MODE_NORMAL, unlike a real VoIP app
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+  } else {
+    // two-way call: capturing the mic makes Chrome switch the phone to MODE_IN_COMMUNICATION and
+    // play the remote track as USAGE_VOICE_COMMUNICATION (checked with dumpsys in each run), as
+    // native VoIP apps do. It does not opt out of capture; voip-player/ tests apps that do.
+    const m = await navigator.mediaDevices.getUserMedia({ audio: true });
+    pc._calleeMic = m;
+    log('local_ready', { tracks: m.getAudioTracks().map((t) => t.label) });
+  }
+  poll();
+}
+
+async function poll() {
+  for (;;) {
+    let msgs = [];
+    try { msgs = await (await fetch(`/msg/${room}/${role}`)).json(); } catch {}
+    for (const m of msgs) {
+      if (m.type === 'sdp') {
+        await pc.setRemoteDescription(m.d);
+        if (m.d.type === 'offer') {
+          if (pc._calleeMic) {
+            const tr = pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
+            await tr.sender.replaceTrack(pc._calleeMic.getAudioTracks()[0]);
+            tr.direction = 'sendrecv';
+          }
+          await pc.setLocalDescription(await pc.createAnswer());
+          send({ type: 'sdp', d: pc.localDescription });
+        }
+      } else if (m.type === 'ice') {
+        try { await pc.addIceCandidate(m.c); } catch (x) { log('ice_error', { err: String(x) }); }
+      } else if (m.type === 'record' && (remoteStream || window._local)) {
+        recordRemote(m.seconds || 10, m.name || 'tap', role === 'caller' ? window._local : remoteStream);
+      } else if (m.type === 'play' && ctx) {
+        playStimulus();
+      } else if (m.type === 'stats') {
+        const r = []; (await pc.getStats()).forEach((s) => (s.type === 'inbound-rtp' || s.type === 'outbound-rtp' || s.type === 'remote-inbound-rtp') && r.push(s));
+        const a = window._audio;
+        // evidence that the page is really rendering the call, not just receiving packets
+        const el = a ? { paused: a.paused, currentTime: a.currentTime, readyState: a.readyState, muted: a.muted, volume: a.volume } : null;
+        log('stats', { stats: r, audio_element: el });
+      }
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+document.getElementById('go').onclick = start;
+if (q.get('auto') === '1') start().catch((x) => log('start_error', { err: String(x) }));
+</script>

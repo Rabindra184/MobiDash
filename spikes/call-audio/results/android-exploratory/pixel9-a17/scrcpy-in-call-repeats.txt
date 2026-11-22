@@ -1,0 +1,21 @@
+results/android/pixel9-a17-rep2/call-file-mic-voice-communication.wav -240.0 False 0.0 
+results/android/pixel9-a17-rep2/call-file-mic.wav -4.6 True 0.802 159#
+results/android/pixel9-a17-rep2/call-file-output.wav -240.0 False 0.0 
+results/android/pixel9-a17-rep2/call-file-playback.wav -1.7 True 0.992 159#
+results/android/pixel9-a17-rep2/call-file-voice-call-uplink.wav -20.1 False 0.172 
+results/android/pixel9-a17-rep2/call-file-voice-call.wav -0.1 True 0.833 1159#
+results/android/pixel9-a17-rep2/call-file-voice-performance.wav -5.9 False 0.24 159#
+results/android/pixel9-a17-rep3/call-file-playback.wav 0.0 True 0.969 1559#159#
+results/android/pixel9-a17-rep3/call-file-voice-call-downlink.wav -0.2 True 0.835 159#
+results/android/pixel9-a17-rep3/call-file-voice-call.wav -0.3 True 0.838 159#
+results/android/pixel9-a17-rep3/call-file-voice-performance.wav -4.5 True 0.795 159#159#
+results/android/pixel9-a17-recvonly-rep2/call-file-mic.wav -33.4 False 0.011 
+results/android/pixel9-a17-recvonly-rep2/call-file-output.wav -40.4 True 0.89 159#
+results/android/pixel9-a17-recvonly-rep2/call-file-playback.wav -240.0 False 0.0 
+results/android/pixel9-a17-recvonly-rep2/call-file-voice-call-downlink.wav -240.0 False 0.0 
+results/android/pixel9-a17-recvonly-rep2/call-file-voice-call.wav -240.0 False 0.0 
+results/android/pixel9-a17-recvonly-rep3/call-file-mic.wav -26.7 False 0.022 
+results/android/pixel9-a17-recvonly-rep3/call-file-output.wav -40.4 True 0.898 159#
+results/android/pixel9-a17-recvonly-rep3/call-file-playback.wav -240.0 False 0.0 
+results/android/pixel9-a17-recvonly-rep3/call-file-voice-call-downlink.wav -240.0 False 0.0 
+results/android/pixel9-a17-recvonly-rep3/call-file-voice-call.wav -240.0 False 0.0 

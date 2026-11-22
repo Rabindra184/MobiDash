@@ -1,0 +1,18 @@
+voip-player/build/voip-player.jar: 1 file pushed, 0 skipped. 20.4 MB/s (1920 bytes in 0.000s)
+results/android/pixel9-a17-usage/stimulus.pcm: 1 file pushed, 0 skipped. 465.6 MB/s (712426 bytes in 0.001s)
+2 files pushed, 0 skipped. 21.6 MB/s (714346 bytes in 0.031s)
+./run_usage_test.sh: line 13: 93266 Terminated: 15          ./capture_android.sh "$serial" "$s" 11 "$f"
+./capture_android.sh: line 10: 93591 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-usage/rep1-voice_communication-voice-call-downlink.wav.log)
+./run_usage_test.sh: line 13: 95178 Terminated: 15          ./capture_android.sh "$serial" "$s" 11 "$f"
+./run_usage_test.sh: line 13: 95481 Terminated: 15          ./capture_android.sh "$serial" "$s" 11 "$f"
+./run_usage_test.sh: line 13: 98643 Terminated: 15          ./capture_android.sh "$serial" "$s" 11 "$f"
+./run_usage_test.sh: line 13: 98751 Terminated: 15          ./capture_android.sh "$serial" "$s" 11 "$f"
+./capture_android.sh: line 10:   275 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-usage/rep2-voice_communication-voice-call.wav.log)
+./run_usage_test.sh: line 13:  1123 Terminated: 15          ./capture_android.sh "$serial" "$s" 11 "$f"
+./run_usage_test.sh: line 13:  3102 Terminated: 15          ./capture_android.sh "$serial" "$s" 11 "$f"
+./run_usage_test.sh: line 13:  3869 Terminated: 15          ./capture_android.sh "$serial" "$s" 11 "$f"
+./capture_android.sh: line 10:  6355 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-usage/rep2-media-voice-call.wav.log)
+./run_usage_test.sh: line 13:  7391 Terminated: 15          ./capture_android.sh "$serial" "$s" 11 "$f"

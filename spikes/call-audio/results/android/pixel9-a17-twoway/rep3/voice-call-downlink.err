@@ -1,0 +1,2 @@
+./capture_android.sh: line 10:  6567 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-twoway/rep3/call-file-voice-call-downlink.wav.log)

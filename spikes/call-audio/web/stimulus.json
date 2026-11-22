@@ -1,0 +1,37 @@
+{
+  "lead": {
+    "start_s": 0.0,
+    "dur_s": 1.0
+  },
+  "chirp": {
+    "start_s": 1.0,
+    "dur_s": 0.25
+  },
+  "gap1": {
+    "start_s": 1.25,
+    "dur_s": 0.75
+  },
+  "speech": {
+    "start_s": 2.0,
+    "dur_s": 3.1211041666666666
+  },
+  "gap2": {
+    "start_s": 5.121104166666667,
+    "dur_s": 0.5
+  },
+  "dtmf": "159#",
+  "tail": {
+    "start_s": 6.421104166666667,
+    "dur_s": 1.0
+  },
+  "sample_rate": 48000,
+  "phrase": "Ingrid Okafor will meet the courier near the station on Thursday",
+  "keywords": [
+    "ingrid",
+    "okafor",
+    "courier",
+    "station",
+    "thursday"
+  ],
+  "total_s": 7.421104166666667
+}

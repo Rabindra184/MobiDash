@@ -180,8 +180,22 @@ export interface AppRecord {
   buildNumber: string | null;
   size: number;
   sha256: string;
+  /** How the file is signed (XEN-112); null for apps uploaded before it was recorded. */
+  signing: AppSigning | null;
   createdAt: number;
 }
+
+export type AppSigning =
+  | { platform: 'android'; schemes: string[] }
+  | {
+      platform: 'ios';
+      profile: {
+        name: string | null;
+        kind: 'development' | 'ad_hoc' | 'enterprise' | 'app_store';
+        expiresAt: string;
+        devices: string[] | 'all';
+      };
+    };
 
 export interface KpiSeries {
   active_sessions: number[];
