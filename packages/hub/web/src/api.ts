@@ -713,6 +713,7 @@ interface RawAppRecord {
   buildNumber: string | null;
   sizeBytes: number;
   sha256: string;
+  signing?: AppRecord['signing'];
   createdAt: string;
 }
 
@@ -729,6 +730,7 @@ function adaptApp(raw: RawAppRecord): AppRecord {
     buildNumber: raw.buildNumber ?? null,
     size: raw.sizeBytes,
     sha256: raw.sha256,
+    signing: raw.signing ?? null,
     createdAt: new Date(raw.createdAt).getTime(),
   };
 }

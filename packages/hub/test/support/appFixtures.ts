@@ -162,7 +162,11 @@ export function binaryPlist(values: Record<string, string>): Buffer {
 }
 
 /** A zip archive; entries deflated unless `stored`. */
-export function zip(entries: { name: string; data: Buffer; stored?: boolean }[]): Buffer {
+export function zip(
+  entries: { name: string; data: Buffer; stored?: boolean }[],
+  /** Bytes between the last entry and the central directory, e.g. an APK Signing Block. */
+  beforeCentralDirectory: Buffer = Buffer.alloc(0),
+): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
@@ -199,6 +203,7 @@ export function zip(entries: { name: string; data: Buffer; stored?: boolean }[])
     offset += local.length;
   }
   const cd = Buffer.concat(centrals);
+  const cdOffset = offset + beforeCentralDirectory.length;
   const end = Buffer.concat([
     u32(0x06054b50),
     u16(0),
@@ -206,24 +211,104 @@ export function zip(entries: { name: string; data: Buffer; stored?: boolean }[])
     u16(entries.length),
     u16(entries.length),
     u32(cd.length),
-    u32(offset),
+    u32(cdOffset),
     u16(0),
   ]);
-  return Buffer.concat([...locals, cd, end]);
+  return Buffer.concat([...locals, beforeCentralDirectory, cd, end]);
 }
 
-export function apk(pkg: string, versionCode = 42, versionName = '1.2.3'): Buffer {
-  return zip([
+/** An APK Signing Block holding pairs with these ids (v2 0x7109871a, v3 0xf05368c0). */
+export function apkSigningBlock(ids: number[]): Buffer {
+  const pairs = ids.map((id) => {
+    const value = Buffer.concat([u32(id), Buffer.alloc(16, 1)]);
+    const length = Buffer.alloc(8);
+    length.writeBigUInt64LE(BigInt(value.length));
+    return Buffer.concat([length, value]);
+  });
+  const body = Buffer.concat(pairs);
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64LE(BigInt(body.length + 8 + 16));
+  return Buffer.concat([size, body, size, Buffer.from('APK Sig Block 42', 'latin1')]);
+}
+
+export function apk(
+  pkg: string,
+  versionCode = 42,
+  versionName = '1.2.3',
+  signing: 'v1' | 'v2' | 'none' = 'v1',
+): Buffer {
+  const entries = [
     { name: 'classes.dex', data: Buffer.from('dex\n035\0 pretend') },
     {
       name: 'AndroidManifest.xml',
       data: binaryManifest({ package: pkg, versionCode, versionName }),
     },
     { name: 'res/layout/main.xml', data: Buffer.alloc(64) },
+  ];
+  if (signing === 'v1') {
+    entries.push(
+      { name: 'META-INF/MANIFEST.MF', data: Buffer.from('Manifest-Version: 1.0\n') },
+      { name: 'META-INF/CERT.SF', data: Buffer.from('Signature-Version: 1.0\n') },
+      { name: 'META-INF/CERT.RSA', data: Buffer.alloc(32, 3) },
+    );
+  }
+  return zip(entries, signing === 'v2' ? apkSigningBlock([0x7109871a, 0xf05368c0]) : undefined);
+}
+
+export interface ProfileSpec {
+  /** `TEAM.<bundle id>` by default. */
+  appId?: string;
+  expires?: Date;
+  /** Device UDIDs (development / ad hoc); omitted for enterprise and App Store. */
+  devices?: string[];
+  allDevices?: boolean;
+  getTaskAllow?: boolean;
+}
+
+/** A fake `embedded.mobileprovision`: an XML profile wrapped in bytes standing for CMS. */
+export function mobileprovision(bundleId: string, spec: ProfileSpec = {}): Buffer {
+  const expires = spec.expires ?? new Date(Date.now() + 30 * 86_400_000);
+  const devices =
+    spec.devices === undefined
+      ? ''
+      : `<key>ProvisionedDevices</key><array>${spec.devices.map((d) => `<string>${d}</string>`).join('')}</array>`;
+  const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>AppIDName</key><string>Shop</string>
+  <key>DeveloperCertificates</key><array><data>AAEC</data></array>
+  <key>Entitlements</key>
+  <dict>
+    <key>application-identifier</key><string>${spec.appId ?? `TEAMID1234.${bundleId}`}</string>
+    <key>com.apple.developer.team-identifier</key><string>TEAMID1234</string>
+    <key>get-task-allow</key>${spec.getTaskAllow === false ? '<false/>' : '<true/>'}
+    <key>keychain-access-groups</key><array><string>TEAMID1234.*</string></array>
+  </dict>
+  <key>ExpirationDate</key><date>${expires.toISOString().replace(/\.\d{3}Z$/, 'Z')}</date>
+  <key>Name</key><string>Test profile for ${bundleId}</string>
+  ${spec.allDevices ? '<key>ProvisionsAllDevices</key><true/>' : ''}
+  ${devices}
+  <key>TeamIdentifier</key><array><string>TEAMID1234</string></array>
+  <key>UUID</key><string>0d1e2f30-4152-6374-8596-a7b8c9d0e1f2</string>
+</dict>
+</plist>`;
+  return Buffer.concat([
+    Buffer.from([0x30, 0x80, 0x06, 0x09]),
+    Buffer.from(plist),
+    Buffer.alloc(40, 0xa0),
   ]);
 }
 
-export function ipa(bundleId: string, version = '2.0', build = '7', binary = false): Buffer {
+export const TEST_IPHONE = '00008150-000TESTIPHONE01';
+
+export function ipa(
+  bundleId: string,
+  version = '2.0',
+  build = '7',
+  binary = false,
+  profile: ProfileSpec | null = { devices: [TEST_IPHONE] },
+): Buffer {
   const values = {
     CFBundleIdentifier: bundleId,
     CFBundleShortVersionString: version,
@@ -232,6 +317,15 @@ export function ipa(bundleId: string, version = '2.0', build = '7', binary = fal
   return zip([
     { name: 'Payload/Shop.app/Shop', data: Buffer.from('macho pretend') },
     { name: 'Payload/Shop.app/Info.plist', data: binary ? binaryPlist(values) : xmlPlist(values) },
+    { name: 'Payload/Shop.app/_CodeSignature/CodeResources', data: Buffer.from('<plist/>') },
+    ...(profile
+      ? [
+          {
+            name: 'Payload/Shop.app/embedded.mobileprovision',
+            data: mobileprovision(bundleId, profile),
+          },
+        ]
+      : []),
     {
       name: 'Payload/Shop.app/PlugIns/Widget.appex/Info.plist',
       data: xmlPlist({ CFBundleIdentifier: `${bundleId}.widget` }),

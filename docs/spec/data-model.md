@@ -191,7 +191,8 @@ Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required
 
 The v1 app library (XEN-111): `id`, `organization_id` (FK), `artifact_id` (FK, unique; the file),
 `platform` (`android` / `ios`), `package_id`, `version`, `build_number` (all read from the file),
-`name` (display file name), `size_bytes`, `sha256` (unique per organisation: the same bytes are
+`name` (display file name), `signing` (JSONB, XEN-112: APK signature schemes or the IPA's
+provisioning profile; null for older rows), `size_bytes`, `sha256` (unique per organisation: the same bytes are
 stored once), `created_by_type` / `created_by_id`, `created_at`. Replaces the legacy `App` table
 for v1 callers; deleting a row deletes its artifact row and object.
 
@@ -225,6 +226,7 @@ Every new table carries `organization_id` from the start.
 | `20261122010000_artifacts`               | `artifacts`                                                                     |
 | `20261122100000_device_cleanup`          | Device `cleanup_*` columns, `nodes.supported_commands`                          |
 | `20261122300000_app_library`             | `library_apps`                                                                  |
+| `20261122400000_app_signing`             | `library_apps.signing`                                                          |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

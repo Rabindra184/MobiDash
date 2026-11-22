@@ -13,7 +13,7 @@ import {
 } from '../primitives';
 import { Page, sectionStyle } from './Account';
 import { fetchApps, deleteApp, uploadApp, useResource, appDownloadUrl } from '../api';
-import type { AppRecord } from '../types';
+import type { AppRecord, AppSigning } from '../types';
 
 function formatSize(bytes: number): string {
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + ' GB';
@@ -28,6 +28,38 @@ function formatAge(ts: number): string {
   if (s < 3600) return Math.floor(s / 60) + 'm ago';
   if (s < 86_400) return Math.floor(s / 3600) + 'h ago';
   return Math.floor(s / 86_400) + 'd ago';
+}
+
+const PROFILE_KIND: Record<string, string> = {
+  development: 'Development',
+  ad_hoc: 'Ad hoc',
+  enterprise: 'Enterprise',
+  app_store: 'App Store',
+};
+
+/** One line on how the app is signed; an expired iOS profile is called out in words and color. */
+function SigningCell({ signing }: { signing: AppSigning | null }) {
+  if (!signing) return <span style={{ color: 'var(--text-muted)' }}>—</span>;
+  if (signing.platform === 'android') {
+    return <span className="mono">{signing.schemes.join(', ')}</span>;
+  }
+  const { profile } = signing;
+  const expired = Date.parse(profile.expiresAt) <= Date.now();
+  const devices =
+    profile.devices === 'all'
+      ? 'any device'
+      : `${profile.devices.length} device${profile.devices.length === 1 ? '' : 's'}`;
+  const until = new Date(profile.expiresAt).toLocaleDateString();
+  return (
+    <span title={profile.name ?? undefined} style={{ whiteSpace: 'nowrap' }}>
+      {PROFILE_KIND[profile.kind] ?? profile.kind} · {devices} ·{' '}
+      {expired ? (
+        <span style={{ color: 'var(--state-error)' }}>expired {until}</span>
+      ) : (
+        <span className="tabnum">until {until}</span>
+      )}
+    </span>
+  );
 }
 
 export const AppsScreen = () => {
@@ -150,6 +182,7 @@ function AppTable({
             <th scope="col">App</th>
             <th scope="col">Package</th>
             <th scope="col">Version</th>
+            <th scope="col">Signing</th>
             <th scope="col" className="num">
               Size
             </th>
@@ -184,6 +217,9 @@ function AppTable({
               <td className="mono" style={{ whiteSpace: 'nowrap' }}>
                 {a.version ?? '—'}
                 {a.buildNumber && a.buildNumber !== a.version ? ` (${a.buildNumber})` : ''}
+              </td>
+              <td>
+                <SigningCell signing={a.signing} />
               </td>
               <td className="num" style={{ whiteSpace: 'nowrap' }}>
                 {formatSize(a.size)}

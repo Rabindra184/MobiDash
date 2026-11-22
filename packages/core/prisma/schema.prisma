@@ -602,6 +602,9 @@ model LibraryApp {
   buildNumber    String?      @map("build_number")
   /// Display file name.
   name           String
+  /// Signature schemes (APK) or provisioning profile (IPA), read from the file (XEN-112); null for
+  /// apps uploaded before it was recorded.
+  signing        Json?
   sizeBytes      BigInt       @map("size_bytes")
   sha256         String
   createdByType  String       @map("created_by_type")
