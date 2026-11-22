@@ -59,6 +59,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Maintenance**: `POST /xenon/api/devices/:udid/block` → `MAINTENANCE` (`DeviceAdminService`), 409
   while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count
   against the device.
+- **Cleanup** (ADR-0013): every ended ownership lease leaves the device in `CLEANUP` with
+  `cleanup_id` set; `DeviceCleanupService` sends `device.cleanup` to the Node and moves it to
+  `AVAILABLE` on success, `QUARANTINED` on failure or timeout. `cleanup_id` stays set until a cleanup
+  succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. Nodes that do not
+  list `device.cleanup` in `node.hello` `supported_commands` get the device back at once.
 - **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
   only for the session holding the lease. Device list: `GET /xenon/api/v1/devices`; Node list:
@@ -185,6 +190,7 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_S3_KMS_KEY_ID`), `XENON_S3_CREATE_BUCKET` (development), `XENON_ARTIFACT_UPLOAD_TTL_S` (900),
 `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
 `XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
+`XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 
 Running things locally:
 

@@ -451,6 +451,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { LeasedSessionService } = await import('./session/LeasedSessionService');
       const { SessionQueue } = await import('./session/SessionQueue');
       const { DeviceAdminService } = await import('./device/DeviceAdminService');
+      const { DeviceCleanupService } = await import('./device/DeviceCleanupService');
       const { SessionHistory } = await import('./session/SessionHistory');
       const { StreamRelay } = await import('./stream/StreamRelay');
       const { makeV1DeviceRouter } = await import('./routers/v1-device.router');
@@ -467,6 +468,13 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       });
       gateway.attach(server);
       leases.startSweep();
+      // Wipes each device after its lease ends (ADR-0013).
+      const cleanup = new DeviceCleanupService({
+        db: db as any,
+        gateway,
+        timeoutMs: Number(process.env.XENON_CLEANUP_TIMEOUT_MS) || undefined,
+      });
+      cleanup.start();
       const sessions = new LeasedSessionService({
         leases,
         queue: new SessionQueue(db as any),
@@ -474,8 +482,13 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         history: new SessionHistory(db),
         audit,
         gateway,
+        cleanup,
       });
       sessions.start(gateway);
+      // A cleaned device is free again: serve whoever is waiting for one.
+      cleanup.on('cleaned', () => {
+        void sessions.dispatch().catch((err) => log.error(`Dispatch after cleanup failed: ${err}`));
+      });
       const relay = new StreamRelay({
         db,
         gateway,
@@ -495,6 +508,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
       closers.push(() => {
         leases.stopSweep();
+        cleanup.stop();
         sessions.stop();
         void relay.close();
         void automation.close();

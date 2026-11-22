@@ -169,6 +169,7 @@ enrollment and per-organisation retention policies (XEN-067) are Planned.
 | Stream exposure                                    | authenticated viewers; signed short-lived stream tokens | Partial                      |
 | Malicious test reaching Node internals             | tunnel path allow-list; Appium on localhost             | Partial (sandboxing Planned) |
 | Data leakage via recordings                        | retention, redaction, scoped signed URLs                | Planned                      |
+| Next session finds the last one's data on a device | cleanup after every lease, quarantine on failure        | Partial (ADR-0013)           |
 
 ## Reporting
 

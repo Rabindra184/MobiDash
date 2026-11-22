@@ -22,6 +22,10 @@ pub struct Config {
     pub appium: String,
     /// Extra Appium arguments, e.g. "--use-plugins xenon-orchestrator".
     pub appium_args: Vec<String>,
+    /// `ideviceinstaller` binary, used by iOS cleanup.
+    pub ideviceinstaller: String,
+    /// Package or bundle ids cleanup never removes or clears (`*` suffix: prefix match).
+    pub cleanup_keep: Vec<String>,
 }
 
 impl Config {
@@ -58,6 +62,17 @@ impl Config {
             appium: std::env::var("XENON_APPIUM").unwrap_or_else(|_| "appium".to_string()),
             appium_args: std::env::var("XENON_APPIUM_ARGS")
                 .map(|a| a.split_whitespace().map(String::from).collect())
+                .unwrap_or_default(),
+            ideviceinstaller: std::env::var("XENON_IDEVICEINSTALLER")
+                .unwrap_or_else(|_| "ideviceinstaller".to_string()),
+            cleanup_keep: std::env::var("XENON_CLEANUP_KEEP")
+                .map(|k| {
+                    k.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
                 .unwrap_or_default(),
         })
     }

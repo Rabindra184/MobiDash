@@ -73,7 +73,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-004 | Allocate by tags and capabilities  | P0  | 🟡     | tags; capabilities ⬜                 |
 | SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
 | SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
-| SCH-007 | Automatic release and cleanup      | P0  | 🟡     | release ✅; device cleanup ⬜         |
+| SCH-007 | Automatic release and cleanup      | P0  | 🟡     | built (ADR-0013); real device ⬜      |
 | SCH-008 | Atomic multi-device allocation     | P1  | ⬜     |                                       |
 | SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                             |
 | SCH-010 | Priority scheduling                | P1  | ✅     |                                       |
@@ -81,7 +81,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-012 | Team and project quotas            | P1  | ⬜     |                                       |
 | SCH-013 | Fair scheduling across teams       | P1  | ⬜     |                                       |
 | SCH-014 | Cross-Node allocation              | P1  | ✅     |                                       |
-| SCH-015 | Quarantine after failed cleanup    | P0  | 🟡     | after failed grants; after cleanup ⬜ |
+| SCH-015 | Quarantine after failed cleanup    | P0  | ✅     | failed grants and failed cleanup      |
 | SCH-016 | Fencing tokens                     | P0  | ✅     |                                       |
 | SCH-017 | Health-aware allocation            | P2  | ⬜     |                                       |
 | SCH-018 | Cost/utilisation-aware scheduling  | P2  | ⬜     |                                       |
@@ -217,12 +217,16 @@ engine or WDA screenshots.
 | CFG-017 | Date / time manipulation              | P1  | ⬜     |
 | CFG-018 | Dark / light appearance               | P1  | ⬜     |
 | CFG-019 | Font size and display scaling         | P1  | ⬜     |
-| CFG-020 | Reset device configuration            | P0  | ⬜     |
+| CFG-020 | Reset device configuration            | P0  | 🟡     |
 | CFG-021 | Media and file injection              | P1  | ⬜     |
 
 Many of these need OS-specific mechanisms (and some are impossible on some OS versions); each lands
 with a row in the capability matrix. CFG-021 pushes photos, videos and documents into the gallery or
 files before a test (CFG-011 covers the camera feed only).
+
+CFG-020 so far: after every lease the Node removes session-installed apps, clears app data
+(Android), returns to the home screen and drops port forwards (ADR-0013). Settings a session changed
+(animation scales, locale, Wi-Fi, appearance) are not reset yet.
 
 ## 9. Execution orchestration
 
@@ -237,7 +241,7 @@ files before a test (CFG-011 covers the camera feed only).
 | EXE-007 | Multi-device execution      | P1  | ⬜     |                                                   |
 | EXE-008 | Cancellation                | P0  | 🟡     | per session                                       |
 | EXE-009 | Timeout                     | P0  | 🟡     | queue deadline, lease expiry                      |
-| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data ⬜               |
+| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data 🟡 (ADR-0013)    |
 | EXE-011 | Retry policies              | P1  | ⬜     |                                                   |
 | EXE-012 | Grouping and tagging        | P1  | 🟡     | `xenon:build`                                     |
 | EXE-013 | Environment configuration   | P1  | ⬜     |                                                   |
@@ -394,7 +398,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
 | SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
 | SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
-| SEC-009 | Secure device reset between sessions | P0  | ⬜     |                                                                                                                        |
+| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps removed or wiped; system apps, accounts, shared storage, iOS kept-app data, settings ⬜            |
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
 | SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                        |
 | SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                        |

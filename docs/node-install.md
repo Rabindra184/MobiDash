@@ -54,7 +54,8 @@ The installer:
 1. Downloads `xenon-node-<platform>.tar.gz` for this machine and checks it against `SHA256SUMS`.
    `--version vX.Y.Z` picks a release (default: latest). `--archive FILE` uses a local archive, and
    `--binary target/release/xenon-node` uses a local build.
-2. Installs `adb`, plus `libimobiledevice` on macOS (Homebrew). `--no-deps` skips this step.
+2. Installs `adb`, plus `libimobiledevice` and `ideviceinstaller` on macOS (Homebrew; iOS cleanup
+   needs `ideviceinstaller`, ADR-0013). `--no-deps` skips this step.
 3. Writes the settings to a file that is mode 0600: `/etc/xenon/xenon-node.env` (owned by root) on
    Linux, `~/.xenon/node.env` on macOS.
 4. Registers the service and starts it.

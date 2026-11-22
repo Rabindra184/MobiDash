@@ -63,7 +63,10 @@ impl LeaseBook {
         }
         let needs_device = matches!(
             command.command_type,
-            CommandType::LeaseGrant | CommandType::StreamOpen | CommandType::AutomationStart
+            CommandType::LeaseGrant
+                | CommandType::StreamOpen
+                | CommandType::AutomationStart
+                | CommandType::DeviceCleanup
         );
         // Appium may only be started for the lease the device is currently under.
         if command.command_type == CommandType::AutomationStart
@@ -108,6 +111,17 @@ impl LeaseBook {
                     .get(&command.device_udid)
                     .map(|l| l.fencing_token)
                     == Some(token)
+                {
+                    self.current.remove(&command.device_udid);
+                }
+            }
+            // Cleanup follows the end of the lease, even one whose lease.end never arrived:
+            // nothing from that lease may drive the device any more.
+            CommandType::DeviceCleanup => {
+                if self
+                    .current
+                    .get(&command.device_udid)
+                    .is_some_and(|l| l.fencing_token <= token)
                 {
                     self.current.remove(&command.device_udid);
                 }
@@ -272,6 +286,37 @@ mod tests {
         book.apply(&command("g2", CommandType::LeaseGrant, 6, LATER));
         assert_eq!(
             book.check(&start(5), Utc::now(), true),
+            Verdict::Refuse("lease_not_current")
+        );
+    }
+
+    #[test]
+    fn cleanup_is_fenced_and_ends_the_lease_it_follows() {
+        let mut book = LeaseBook::default();
+        book.apply(&command("g1", CommandType::LeaseGrant, 5, LATER));
+        assert!(book.allows_input("pixel", 5));
+        let stale = command("c0", CommandType::DeviceCleanup, 4, LATER);
+        assert_eq!(
+            book.check(&stale, Utc::now(), true),
+            Verdict::Refuse("stale_fencing_token")
+        );
+        let cleanup = command("c1", CommandType::DeviceCleanup, 5, LATER);
+        assert_eq!(
+            book.check(&cleanup, Utc::now(), false),
+            Verdict::Refuse("unknown_device")
+        );
+        assert_eq!(book.check(&cleanup, Utc::now(), true), Verdict::Run);
+        book.apply(&cleanup);
+        assert!(
+            !book.allows_input("pixel", 5),
+            "no input under a cleaned-up lease, even without lease.end"
+        );
+        assert_eq!(
+            book.check(
+                &command("a1", CommandType::AutomationStart, 5, LATER),
+                Utc::now(),
+                true
+            ),
             Verdict::Refuse("lease_not_current")
         );
     }
