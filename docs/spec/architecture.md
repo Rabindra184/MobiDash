@@ -49,7 +49,7 @@ viewers and clients never reach a Node.
 | `auth/*`, `routers/auth`, `routers/identity`                                                       | Principal resolver, users, sessions, roles, API keys, organisation scoping (ADR-0011)        | Built                           |
 | `audit/*`, `routers/audit`                                                                         | Append-only organisation-scoped audit trail, emitted by services; read and export (ADR-0014) | Built                           |
 | `artifacts/*`, `routers/v1-artifact`                                                               | Artifact rows, presigned uploads for Nodes, verified storage, signed downloads (ADR-0012)    | Built (no producer yet)         |
-| Recordings                                                                                         |                                                                                              | Planned                         |
+| Recordings                                                                                         |                                                                                              | Built (ADR-0018)                |
 
 The Hub is a modular monolith. All modules that decide ownership work against Postgres with
 row locks, so several Hub processes can run against one database; HA deployment is still Planned.

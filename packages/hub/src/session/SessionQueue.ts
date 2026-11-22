@@ -29,6 +29,8 @@ export interface SessionRequest {
   attempts: number;
   failureReason: string | null;
   leaseId: string | null;
+  /** `on` or `unavailable:<reason>` once allocated, when the request asked to be recorded. */
+  recording: string | null;
   queuedAt: Date;
   deadlineAt: Date;
   /** Who asked (created_by_type / created_by_id), when recorded. */
@@ -55,7 +57,7 @@ interface QueueDb {
 
 const COLUMNS = `id, organization_id AS "organizationId", state, capabilities, priority,
   lease_ttl_ms AS "leaseTtlMs", attempts, failure_reason AS "failureReason", lease_id AS "leaseId",
-  queued_at AS "queuedAt", deadline_at AS "deadlineAt",
+  recording, queued_at AS "queuedAt", deadline_at AS "deadlineAt",
   created_by_type AS "createdByType", created_by_id AS "createdById"`;
 
 export class SessionQueue {
@@ -140,13 +142,15 @@ export class SessionQueue {
   }
 
   /** The claimed request got its device. */
-  async markAllocated(id: string, leaseId: string): Promise<void> {
+  async markAllocated(id: string, leaseId: string, recording: string | null = null): Promise<void> {
     await this.db.$queryRawUnsafe(
       `UPDATE session_requests
-          SET state = 'ALLOCATED', lease_id = $2, claimed_at = NULL, settled_at = ${NOW}
+          SET state = 'ALLOCATED', lease_id = $2, recording = $3, claimed_at = NULL,
+              settled_at = ${NOW}
         WHERE id = $1 AND state = 'DISPATCHING'`,
       id,
       leaseId,
+      recording,
     );
   }
 

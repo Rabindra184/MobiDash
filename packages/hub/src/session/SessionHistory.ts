@@ -12,6 +12,21 @@ export type SessionResult = 'success' | 'failed';
  * granted, closed when the session ends or its lease runs out. History is best effort: a
  * failure to record never fails the session itself.
  */
+/** One session in a listing: what ran, where, and how it ended. */
+export interface SessionSummary {
+  id: string;
+  name: string | null;
+  /** `running`, `success` or `failed`. */
+  status: string;
+  build: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  failureReason: string | null;
+  device: { udid: string; name: string | null; platform: string; version: string };
+  /** The session asked to be recorded and its Node was told to (ADR-0018). */
+  recording: boolean;
+}
+
 export class SessionHistory {
   constructor(private readonly db: any) {}
 
@@ -21,6 +36,7 @@ export class SessionHistory {
     granted: AcquireResult,
     /** The organisation of the session request; the row and its build are recorded there. */
     organizationId: string,
+    options: { recording?: boolean } = {},
   ): Promise<void> {
     const { device } = granted;
     const buildName =
@@ -53,7 +69,7 @@ export class SessionHistory {
           sessionCapabilities: '{}',
           nodeId: device.nodeId ?? '',
           hasLiveVideo: false,
-          videoRecordingEnabled: false,
+          videoRecordingEnabled: options.recording === true,
           deviceUdid: device.udid,
           devicePlatform: device.platform ?? 'unknown',
           deviceVersion: device.sdk ?? '',
@@ -81,6 +97,46 @@ export class SessionHistory {
         },
       });
     });
+  }
+
+  /**
+   * Sessions of one organisation that got a device, newest first. `before` continues a listing
+   * from the `nextBefore` of the previous page.
+   */
+  async list(
+    organizationId: string,
+    options: { limit?: number; before?: Date } = {},
+  ): Promise<{ sessions: SessionSummary[]; nextBefore: string | null }> {
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 200);
+    const rows: any[] = await this.db.session.findMany({
+      where: {
+        organizationId,
+        ...(options.before && { startTime: { lt: options.before } }),
+      },
+      orderBy: [{ startTime: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      include: { build: { select: { name: true } } },
+    });
+    const page = rows.slice(0, limit);
+    return {
+      sessions: page.map((row) => ({
+        id: row.id,
+        name: row.name,
+        status: row.status,
+        build: row.build?.name ?? null,
+        startedAt: row.startTime.toISOString(),
+        endedAt: row.endTime ? row.endTime.toISOString() : null,
+        failureReason: row.failureReason,
+        device: {
+          udid: row.deviceUdid,
+          name: row.deviceName,
+          platform: row.devicePlatform,
+          version: row.deviceVersion,
+        },
+        recording: row.videoRecordingEnabled,
+      })),
+      nextBefore: rows.length > limit ? page[page.length - 1].startTime.toISOString() : null,
+    };
   }
 
   private async record(sessionId: string, what: string, write: () => Promise<void>): Promise<void> {

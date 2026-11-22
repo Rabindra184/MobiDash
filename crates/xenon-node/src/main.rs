@@ -59,6 +59,7 @@ async fn main() -> Result<()> {
     let agent = hub::Agent::new(config, state, inventory_rx)?;
     let streams = agent.streams();
     let automation = agent.automation();
+    let recorder = agent.recorder();
     tokio::select! {
         result = agent.run() => result,
         _ = shutdown_signal() => {
@@ -66,6 +67,8 @@ async fn main() -> Result<()> {
             // Stop scrcpy sessions so their adb port forwards are removed, not left behind.
             streams.close_all();
             automation.close_all();
+            // Recordings in progress are finished into the spool and uploaded at the next start.
+            recorder.shutdown().await;
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             Ok(())
         }

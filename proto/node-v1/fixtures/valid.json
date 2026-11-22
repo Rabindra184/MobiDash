@@ -390,5 +390,53 @@
         "message": "launching iOS apps is not supported by this Node yet"
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 0,
+    "type": "node.hello",
+    "payload": {
+      "name": "mac-lab-03",
+      "enrollment_token": "xne_example",
+      "agent_version": "0.3.0",
+      "host_platform": "macos",
+      "supported_commands": [
+        "lease.grant",
+        "lease.end",
+        "stream.open",
+        "stream.close",
+        "automation.start",
+        "automation.stop",
+        "device.cleanup",
+        "session.recording"
+      ]
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 12,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-recorded-grant",
+      "command_type": "lease.grant",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-22T12:00:00.000Z",
+      "params": {
+        "lease_id": "l-2",
+        "owner_type": "session",
+        "owner_id": "s-2",
+        "expires_at": "2026-11-22T12:30:00.000Z",
+        "capabilities": {
+          "platformName": "Android",
+          "xenon:record": true
+        },
+        "recording": {
+          "max_size": 1280,
+          "max_bytes": 1073741824,
+          "max_seconds": 3600
+        }
+      }
+    }
   }
 ]

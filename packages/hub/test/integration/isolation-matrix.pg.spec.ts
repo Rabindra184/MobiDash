@@ -359,6 +359,21 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/sessions`,
+        kind: 'collection',
+        check: async () => {
+          const id = await sessionOfA();
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/sessions`, h).expect(200)).body.sessions.map(
+              (s: any) => s.id,
+            );
+          expect(await ids(asA)).to.include(id);
+          expect(await ids(asB)).to.not.include(id);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/sessions/:sessionId`,
         kind: 'by-id',
         check: async () => {
