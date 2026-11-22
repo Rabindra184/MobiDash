@@ -566,6 +566,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       });
       cleanup.start();
       const { parseRecordingLimits } = await import('./session/recordingConfig');
+      const { capabilitiesReader } = await import('./device/capabilities');
       // A bad recording setting turns recording off, not the whole v1 path with it.
       let recordingLimits: ReturnType<typeof parseRecordingLimits> | null = null;
       try {
@@ -585,6 +586,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         cleanup,
         // Sessions are recorded only where the recording has somewhere to go (ADR-0018).
         recording: () => recordingLimits,
+        capabilitiesOf: capabilitiesReader(db),
       });
       sessions.start(gateway);
       // A cleaned device is free again: serve whoever is waiting for one.
@@ -615,6 +617,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
             leases,
             gateway,
             artifacts: artifactService,
+            capabilitiesOf: capabilitiesReader(db),
             audit,
           })
         : undefined;

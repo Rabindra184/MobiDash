@@ -82,6 +82,7 @@ fn to_reported(udid: &str, facts: Option<&Facts>) -> ReportedDevice {
         device_type: Some(DeviceType::Real),
         // A device that has not trusted this Mac is visible but cannot be used.
         ready: facts.is_some(),
+        capabilities: None,
     }
 }
 

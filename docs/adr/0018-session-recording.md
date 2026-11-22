@@ -113,8 +113,8 @@ A plain MP4 written by the Node itself (`mp4.rs`), no ffmpeg: one H.264 track, `
   recording stops early. Lowering the recorder's bitrate is a follow-up.
 - Android capture runs at scrcpy's default bitrate: 30 s of scrolling at 576×1280 was 38 MB, so a
   busy session reaches the default 1 GiB limit in under 15 minutes. Same follow-up as iOS.
-- An iOS lease on a Node without `XENON_IOS_CAPTURE_APP` is answered `recording: on` and then
-  records nothing: the Node advertises the capability once, not per platform.
+- Since ADR-0019 a device whose Node cannot record it (an iPhone on a Node without
+  `XENON_IOS_CAPTURE_APP`) is answered `unavailable` with reason `device_unsupported`.
 - A lease the Hub gave up on, but the Node applied, is recorded until `max_seconds` and uploaded:
   its lease row exists, so the Hub accepts the file, for a session that never ran.
 - No audio (STR-013).

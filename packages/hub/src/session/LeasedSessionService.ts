@@ -13,6 +13,7 @@ import type { Principal } from '../auth/principal';
 import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { SessionQueue, SessionRequest } from './SessionQueue';
+import { deviceSupports, type CapabilitiesOf } from '../device/capabilities';
 import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
 
 const log = createLogger('LeasedSessionService');
@@ -40,7 +41,7 @@ export interface AllocatedSession {
 /** What came of a request to record a session (ADR-0018). */
 export interface SessionRecording {
   state: 'on' | 'unavailable';
-  /** Why not: `storage_not_configured` or `node_unsupported`. */
+  /** Why not: `storage_not_configured`, `node_unsupported` or `device_unsupported`. */
   reason?: string;
 }
 
@@ -90,6 +91,8 @@ export interface LeasedSessionOptions {
    * it no session is recorded.
    */
   recording?: () => RecordingLimits | null;
+  /** The device's reported capabilities (ADR-0019); without it every device counts as unknown. */
+  capabilitiesOf?: CapabilitiesOf;
   /** When given, devices whose grants keep failing on the device itself are quarantined. */
   deviceAdmin?: Pick<DeviceAdminService, 'recordGrantFailure' | 'recordGrantSuccess'>;
   /** When given, allocated sessions are recorded as dashboard `Session` rows. */
@@ -112,6 +115,7 @@ export class LeasedSessionService {
   private readonly queue: SessionQueue;
   private readonly gateway: LeasedSessionOptions['gateway'];
   private readonly recording: LeasedSessionOptions['recording'];
+  private readonly capabilitiesOf: LeasedSessionOptions['capabilitiesOf'];
   private readonly deviceAdmin: LeasedSessionOptions['deviceAdmin'];
   private readonly history: LeasedSessionOptions['history'];
   private readonly cleanup: LeasedSessionOptions['cleanup'];
@@ -131,6 +135,7 @@ export class LeasedSessionService {
     this.queue = options.queue;
     this.gateway = options.gateway;
     this.recording = options.recording;
+    this.capabilitiesOf = options.capabilitiesOf;
     this.deviceAdmin = options.deviceAdmin;
     this.history = options.history;
     this.cleanup = options.cleanup;
@@ -431,6 +436,13 @@ export class LeasedSessionService {
       else if (!device.nodeId || !this.gateway.supports?.(device.nodeId, RECORDING_CAPABILITY)) {
         limits = null;
         recording = 'unavailable:node_unsupported';
+      } else if (
+        this.capabilitiesOf &&
+        !deviceSupports(await this.capabilitiesOf(device.id), RECORDING_CAPABILITY)
+      ) {
+        // The Node records, but not this device (an iPhone on a Node without the capture helper).
+        limits = null;
+        recording = 'unavailable:device_unsupported';
       } else recording = 'on';
     }
     try {

@@ -5,6 +5,7 @@ pub mod adb;
 pub mod apps;
 pub mod artifacts;
 pub mod automation;
+pub mod capabilities;
 pub mod cleanup;
 pub mod config;
 pub mod http;

@@ -4,6 +4,7 @@ import { mayActOnSession, SESSION_OWNED_BY_ANOTHER } from '../auth/sessionOwners
 import type { SessionCreator } from '../auth/sessionOwnership';
 import type { ArtifactService, ArtifactView } from '../artifacts/ArtifactService';
 import type { AuditSink } from '../audit/AuditService';
+import { deviceSupports, type CapabilitiesOf } from '../device/capabilities';
 import { actorOf } from '../audit/context';
 import type { LeaseService } from '../lease/LeaseService';
 import { CommandError } from '../node-gateway/NodeGateway';
@@ -43,6 +44,8 @@ export interface ScreenshotServiceOptions {
   leases: Pick<LeaseService, 'findActiveByOwner'>;
   gateway: Pick<NodeGateway, 'sendCommand' | 'supports' | 'isConnected'>;
   artifacts: Pick<ArtifactService, 'storageConfigured' | 'get'>;
+  /** The device's reported capabilities (ADR-0019); without it every device counts as unknown. */
+  capabilitiesOf?: CapabilitiesOf;
   audit?: AuditSink;
 }
 
@@ -58,7 +61,7 @@ export class ScreenshotService {
     p: Principal,
     sessionId: string,
   ): Promise<ArtifactView & { width: number; height: number }> {
-    const { sessions, leases, gateway, artifacts, audit } = this.options;
+    const { sessions, leases, gateway, artifacts, audit, capabilitiesOf } = this.options;
     const creator = await sessions.creatorOf(sessionId, p.orgId);
     if (!creator) throw new ScreenshotError(404, 'unknown_session', 'unknown session');
     if (!mayActOnSession(p, creator)) {
@@ -93,6 +96,12 @@ export class ScreenshotService {
           'not_supported_by_node',
           `the Node does not run ${SCREENSHOT_COMMAND}`,
         ),
+      );
+    }
+    // Refused before anything is sent when the device says it cannot (ADR-0019).
+    if (capabilitiesOf && !deviceSupports(await capabilitiesOf(device.id), SCREENSHOT_COMMAND)) {
+      return refuse(
+        new ScreenshotError(501, 'unsupported', 'this device does not support screenshots'),
       );
     }
 

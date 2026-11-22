@@ -468,5 +468,40 @@
         "size_bytes": 1830412
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 15,
+    "type": "node.inventory",
+    "payload": {
+      "devices": [
+        {
+          "udid": "48241FDAS000BM",
+          "platform": "android",
+          "os_version": "17",
+          "model": "Pixel 9 Pro XL",
+          "ready": true,
+          "capabilities": [
+            "stream.open",
+            "screen.input",
+            "session.recording",
+            "device.screenshot",
+            "app.install",
+            "app.uninstall",
+            "app.launch",
+            "app.terminate",
+            "device.cleanup",
+            "automation.start"
+          ]
+        },
+        {
+          "udid": "00008150-000E78612168C01C",
+          "platform": "ios",
+          "os_version": "27.2.1",
+          "ready": true,
+          "capabilities": ["app.install", "app.uninstall", "device.cleanup", "automation.start"]
+        }
+      ]
+    }
   }
 ]

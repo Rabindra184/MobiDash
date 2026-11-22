@@ -7,6 +7,7 @@ import { expect } from 'chai';
 import { randomUUID } from 'crypto';
 import { DeviceState } from '@xenon/core';
 import { ArtifactService } from '../../src/artifacts/ArtifactService';
+import { capabilitiesReader } from '../../src/device/capabilities';
 import type { Principal } from '../../src/auth/principal';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { CommandError } from '../../src/node-gateway/NodeGateway';
@@ -129,6 +130,7 @@ const ME = principal('tester');
       sessions,
       leases: new LeaseService(db),
       gateway,
+      capabilitiesOf: capabilitiesReader(db),
       artifacts: {
         get storageConfigured() {
           return storage;
@@ -192,6 +194,23 @@ const ME = principal('tester');
     supports = false;
     const error = await failure(shots.take(ME, sessionId));
     expect([error.status, error.code]).to.deep.equal([501, 'not_supported_by_node']);
+  });
+
+  it('refuses a device whose Node says it cannot take one, without asking the Node', async () => {
+    const { sessionId } = await session();
+    await db.device.updateMany({
+      where: { udid: 'pixel-9' },
+      data: { reportedCapabilities: JSON.stringify(['app.install', 'device.cleanup']) },
+    });
+    const error = await failure(shots.take(ME, sessionId));
+    expect([error.status, error.code]).to.deep.equal([501, 'unsupported']);
+    expect(sent.some((c) => c.commandType === SCREENSHOT_COMMAND)).to.equal(false);
+    // Listed: asked as usual.
+    await db.device.updateMany({
+      where: { udid: 'pixel-9' },
+      data: { reportedCapabilities: JSON.stringify(['device.screenshot']) },
+    });
+    expect((await shots.take(ME, sessionId)).kind).to.equal('screenshot');
   });
 
   it("passes on the Node's refusal for a platform it cannot capture", async () => {

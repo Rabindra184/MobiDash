@@ -1147,7 +1147,16 @@ export interface FarmDevice {
   nodeName: string | null;
   nodeOnline: boolean;
   viewers: number;
+  /** What the device's Node will attempt on it (ADR-0019); null when the Node is too old to say. */
+  capabilities: string[] | null;
 }
+
+/**
+ * Whether the device's Node will attempt `capability` on it. When the Node does not say,
+ * `fallback` decides, which is what the dashboard assumed before devices reported capabilities.
+ */
+export const deviceCan = (device: FarmDevice, capability: string, fallback: boolean): boolean =>
+  device.capabilities ? device.capabilities.includes(capability) : fallback;
 
 export const fetchFarmDevices = (): Promise<FarmDevice[]> => apiFetch<FarmDevice[]>('/v1/devices');
 

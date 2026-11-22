@@ -13,6 +13,7 @@ import {
 } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
+import { capabilitiesReader } from '../../src/device/capabilities';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
@@ -65,6 +66,7 @@ const LIMITS: RecordingLimits = { maxSize: 1280, maxBytes: 64 * 1024 * 1024, max
       history: new SessionHistory(db),
       maxGrantAttempts: 1,
       recording: () => (options.storage ? LIMITS : null),
+      capabilitiesOf: capabilitiesReader(db),
       gateway: {
         sendCommand: async (_nodeId, request) => {
           grants.push(request.params as Record<string, any>);
@@ -128,6 +130,25 @@ const LIMITS: RecordingLimits = { maxSize: 1280, maxBytes: 64 * 1024 * 1024, max
     })) as AllocatedSession;
     expect(created.status).to.equal('ALLOCATED');
     expect(created.recording).to.deep.equal({ state: 'unavailable', reason: 'node_unsupported' });
+    expect(grants[0]).to.not.have.property('recording');
+  });
+
+  it('starts the session unrecorded on a device its Node says it cannot record', async () => {
+    // An iPhone on a Node without the capture helper (ADR-0019).
+    await db.device.updateMany({
+      where: { udid: 'pixel-9' },
+      data: { reportedCapabilities: JSON.stringify(['app.install', 'device.cleanup']) },
+    });
+    const sessions = service({ storage: true, nodeRecords: true });
+    const created = (await sessions.create(ME, {
+      platformName: 'Android',
+      'xenon:record': true,
+    })) as AllocatedSession;
+    expect(created.status).to.equal('ALLOCATED');
+    expect(created.recording).to.deep.equal({
+      state: 'unavailable',
+      reason: 'device_unsupported',
+    });
     expect(grants[0]).to.not.have.property('recording');
   });
 

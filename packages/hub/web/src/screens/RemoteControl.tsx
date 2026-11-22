@@ -14,6 +14,7 @@ import {
 import type { StateTone } from '../primitives';
 import {
   artifactDownloadUrl,
+  deviceCan,
   fetchFarmDevices,
   openScreen,
   releaseControl,
@@ -75,6 +76,8 @@ const connectionOf = (d: FarmDevice) => (d.nodeOnline ? d.connectionState : 'DIS
 const viewable = (d: FarmDevice) =>
   connectionOf(d) === 'CONNECTED' &&
   (d.platform === 'android' || d.platform === 'ios') &&
+  // An iPhone on a Node without the capture helper cannot be streamed (ADR-0019).
+  deviceCan(d, 'stream.open', true) &&
   d.state !== 'DISCOVERED';
 
 export const RemoteControlScreen = () => {
@@ -196,9 +199,11 @@ export const RemoteControlScreen = () => {
             icon={IconDevices}
             title={device ? 'This device cannot be viewed right now' : 'No device selected'}
             note={
-              device
-                ? 'Its Node is offline or the device is not ready. Pick another device.'
-                : 'Pick a device from the list to see its screen.'
+              !device
+                ? 'Pick a device from the list to see its screen.'
+                : deviceCan(device, 'stream.open', true)
+                  ? 'Its Node is offline or the device is not ready. Pick another device.'
+                  : 'Its Node is not set up to stream this device. Pick another device.'
             }
           />
         </div>
@@ -409,8 +414,13 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
     error: 'Not connected',
   };
 
+  const canInput = deviceCan(device, 'screen.input', true);
+  // Before devices reported capabilities only Android Nodes took stills (STR-011).
+  const canScreenshot = deviceCan(device, 'device.screenshot', device.platform !== 'ios');
   const hint = control
-    ? 'You are in control. Click and drag on the screen; type to send text.'
+    ? canInput
+      ? 'You are in control. Click and drag on the screen; type to send text.'
+      : 'You hold this device. Its Node cannot send touches or keys to it.'
     : mayControl
       ? 'View only. Take control to interact.'
       : 'View only. Your role can watch but not control devices.';
@@ -556,17 +566,19 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
             />
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            {(device.platform === 'ios'
-              ? // iOS has no Back key; Recents opens the app switcher.
-                [
-                  ['Home', KEY_HOME],
-                  ['App switcher', KEY_RECENTS],
-                ]
-              : [
-                  ['Back', KEY_BACK],
-                  ['Home', KEY_HOME],
-                  ['Recents', KEY_RECENTS],
-                ]
+            {(!canInput
+              ? []
+              : device.platform === 'ios'
+                ? // iOS has no Back key; Recents opens the app switcher.
+                  [
+                    ['Home', KEY_HOME],
+                    ['App switcher', KEY_RECENTS],
+                  ]
+                : [
+                    ['Back', KEY_BACK],
+                    ['Home', KEY_HOME],
+                    ['Recents', KEY_RECENTS],
+                  ]
             ).map(([label, code]) => (
               <Btn
                 key={label}
@@ -578,8 +590,7 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
                 {label}
               </Btn>
             ))}
-            {/* Android only: iOS Nodes cannot capture a still yet (STR-011). */}
-            {device.platform !== 'ios' && (
+            {canScreenshot && (
               <Btn
                 variant="secondary"
                 size="md"

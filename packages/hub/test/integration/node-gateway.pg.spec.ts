@@ -339,6 +339,31 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       expect(byUdid.get('pixel-3')).to.include({ batteryLevel: null, sessionId: null });
     });
 
+    it("lists each device's capabilities, unknown for an older Node, and never keeps a stale list", async () => {
+      const node = await enrolled('mac-1', []);
+      const send = async (devices: any[]) => {
+        const stored = once(gateway, 'inventory');
+        node.inventory(devices);
+        await stored;
+      };
+      await send([
+        { udid: 'pixel-1', capabilities: ['device.screenshot', 'app.launch'] },
+        { udid: 'iphone-1', platform: 'ios', capabilities: ['app.install'] },
+        // An older Node says nothing: unknown, not "none".
+        { udid: 'pixel-old' },
+      ]);
+      let byUdid = new Map((await listBodyFor(ORG)).map((d: any) => [d.udid, d]));
+      expect(byUdid.get('pixel-1').capabilities).to.deep.equal(['device.screenshot', 'app.launch']);
+      expect(byUdid.get('iphone-1').capabilities).to.deep.equal(['app.install']);
+      expect(byUdid.get('pixel-old').capabilities).to.equal(null);
+
+      // The Node is downgraded: the next report carries no list, and none is kept.
+      await send([{ udid: 'pixel-1' }, { udid: 'iphone-1', platform: 'ios', capabilities: [] }]);
+      byUdid = new Map((await listBodyFor(ORG)).map((d: any) => [d.udid, d]));
+      expect(byUdid.get('pixel-1').capabilities).to.equal(null);
+      expect(byUdid.get('iphone-1').capabilities).to.deep.equal([]);
+    });
+
     it('moves an unplugged device with its Node too', async () => {
       const node = await enrolled('mac-1', ['pixel-1', 'pixel-2']);
       await report(node, ['pixel-1']);
