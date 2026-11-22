@@ -1,9 +1,10 @@
 # ADR-0017: Spike S4 result — validating speech in app-to-app calls
 
 Status: proposed, 2026-11-22. Android capture during a call is proven on one phone, and app
-capture opt-outs did not block it there. iOS capture works for a receive-only Safari WebRTC call
-if capture starts before the call; two-way, CallKit and FaceTime calls and wired injection are
-not proven (see "Not measured").
+capture opt-outs did not block it there. On iOS the capture hears media and a receive-only Safari
+WebRTC call, but **not** a two-way voice-chat or CallKit call: iOS routes call audio to the
+phone's own speaker. An app-side downlink tap over USB heard every play in voice-chat and CallKit
+calls. Wired injection is not proven (see "Not measured").
 Code: `spikes/call-audio/` (throwaway, constitution §18).
 
 ## Question
@@ -121,6 +122,33 @@ only, so a later release or another OEM may close it.
   (ceiling 0.09). One 86 s capture, scored per play (`results/ios/call-capturefirst*.json`).
   The call was receive-only because Safari's microphone needs HTTPS, so iOS was not in its
   voice-processing (two-way call) audio mode.
+- **Two-way call audio modes: capture silent; app-side tap heard everything.** `ios-call-app/`
+  (signed with a free team, installed with `ideviceinstaller`, launched through WDA with launch
+  arguments) plays the stimulus 3 times in each audio mode. It reports its engine state, player
+  position and audio route once a second on device port 8302. It also streams the decoded
+  downlink frames it hands to the audio stack on device port 8301: a JSON header line, then
+  float32 PCM in real-time 100 ms frames. Both are read through `iproxy`, like the native agents.
+
+  | App audio mode                                                         | CoreMediaIO capture (started first) | App-side tap over USB | Route          |
+  | ---------------------------------------------------------------------- | ----------------------------------- | --------------------- | -------------- |
+  | `media`: `.playback`                                                   | 1/1 runs, 3/3 plays                 | –                     | to the capture |
+  | `voicechat`: `.playAndRecord` + `.voiceChat`, voice processing, mic on | 0/1 runs (silent)                   | 1/1 runs, 3/3 plays   | `Speaker`      |
+  | `callkit`: the same inside a CallKit call (`CXStartCallAction`)        | 0/2 runs (silent)                   | 2/2 runs, 6/6 plays   | `Speaker`      |
+  - **Capture:** in the valid capture runs the status stream shows the engine running, the player
+    advancing and all 3 plays happening, yet the capture held digital silence. iOS sends
+    voice-chat and CallKit audio to the phone's own speaker or receiver, not to the USB capture
+    route.
+  - **Tap:** every play scored chirp correlation 1.0, DTMF `159#`, and whisper at its ceiling
+    (WER 0.09, 4/5 keywords). The chirp reached the tap −58…+66 ms from the app's own play
+    timestamp, within one 100 ms frame. The tap carries what the app received and decoded, not
+    proof that the speaker played it.
+  - **Two traps, both fixed in the app.** Turning on voice processing reconfigures the audio I/O
+    and stops `AVAudioEngine`, so the app restarts it on `AVAudioEngineConfigurationChange`. The
+    first 4 voice-chat/CallKit capture runs had a stopped engine (nothing played) and are void
+    (`results/ios/old-invalid/`). CallKit also needs the `voip` background mode, without which
+    `CXStartCallAction` fails with `requesttransaction` error 1.
+  - **Setup limits:** the free team allows 3 sideloaded apps per device, and WDA sessions on a
+    leased device end after 120 s idle.
 
 ### Injection and end-to-end checks (Galaxy S9+ caller → Pixel callee, Wi-Fi)
 
@@ -146,10 +174,13 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
    `mic`.
 2. **Capture is clean enough for speech checks.** Transcripts of captured call audio matched the
    clean reference exactly.
-3. **iOS call capture works if it starts first.** The same capture path heard a receive-only
-   Safari WebRTC call at full quality, provided capture was running before the call began.
-   Starting capture mid-call moves the audio route, and Safari paused its playback. A two-way
-   (voice-processing) call, CallKit and FaceTime are still unmeasured.
+3. **On iOS, validate calls through an app-side tap, not capture.** Capture hears media and a
+   receive-only Safari WebRTC call at full quality, provided it starts before playback (starting
+   it mid-call moves the route and Safari pauses). As soon as an app uses the voice-chat audio
+   mode, with or without CallKit, iOS routes the call to the phone's own speaker and capture
+   records silence (0/3 valid runs). A downlink tap in the app under test, streamed over USB,
+   heard 9/9 plays in voice-chat and CallKit calls at full quality. It needs a debug build of the
+   app; without one the remaining routes are wired headset loopback or a reference microphone.
 4. **The app-side debug source is the only injection path that worked reliably.** Acoustic
    injection depends on placement and on the caller's voice processing; wired loopback is
    untested.
@@ -164,8 +195,8 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
 
 1. **Capability matrix.** Each device reports `audio.capture` with the sources that work, probed
    at connect time and not assumed by OS version (Android ≥ 11 with scrcpy ≥ 3.2; iOS:
-   `media-and-webrtc`, with the capture opened before the call and kept open for the whole test,
-   until two-way and CallKit calls are measured), and `audio.inject` as `app-hook`, `wired`,
+   `media-only` for capture, opened before playback and kept open for the whole test; `app-tap`
+   when the app under test ships the downlink tap, which is what iOS call checks use), and `audio.inject` as `app-hook`, `wired`,
    `acoustic` or none. Unsupported checks fail with `unsupported`, never faked (constitution).
    An opt-out is set per app and per track, so it is not a device capability. When a `listen`
    window is silent while `dumpsys audio` shows the target app playing with
@@ -196,11 +227,28 @@ plugged in, and the Mac mic could not be used as a reference (TCC returned zeros
    debug-build audio source fed by Xenon. Wired loopback is a lab-hardware option to be proven
    next; acoustic injection is best effort and reported as such.
 
+## Implementation (XEN-167, Android, 2026-11-22)
+
+Built from decisions 1, 2, 4, 5 and part of 6: scrcpy-server 5.0.1 in the Node, the capture probe
+reported as `ReportedDevice.audio`, and the runtime steps `listen`, `expectHeard` and `play` with
+role lanes and barriers (`docs/spec/automation-runtime.md`). `say`, audio on the media channel
+(decision 3), artifact upload of the WAV, iOS and `audio.inject` reporting are not built.
+
+`examples/xenon-tests/call-audio` (Galaxy S9+ caller playing through the stand-in app's hook,
+Pixel 9 Pro XL callee listened to with `voice-call-downlink`): 5/5 consecutive runs passed,
+about 16.5 s each. Chirp correlation 0.66–0.84, DTMF `159#` every time, whisper WER 0.09 in four
+runs and 0.18 in one ("courier" heard as "Korean"), 3–4 of 5 keywords. With `play` removed the
+same test fails as `not_heard`. The Galaxy reports `capture: []` (`android_below_11`) and `listen`
+there is `unsupported`. Outside a call, the Node's `playback` capture of Chrome media was bit-exact
+(correlation 1.0).
+
 ## Not measured
 
-- iOS capture during a two-way call in voice-processing mode, CallKit or FaceTime. A receive-only
-  Safari WebRTC call was captured; a two-way one needs an HTTPS test page trusted by the phone or
-  a native test app.
+- FaceTime itself, and real VoIP apps on iOS. The test app's voice-chat and CallKit modes were
+  silent to capture, so these are expected to be silent too, but they were not run.
+- An iOS tap inside a real VoIP stack (e.g. WebRTC's remote audio sink). The spike's tap streams
+  the frames its own app hands to the player. Other iOS fallbacks are also unmeasured: wired
+  headset loopback, and a reference mic at the iPhone's speaker.
 - Capture opt-outs in real VoIP apps (WhatsApp, Signal, banking, Teams). The test APK set every
   opt-out and none blocked capture, but no real app was installed. Also not measured: apps on a
   Telecom self-managed `ConnectionService`, opt-outs on other OEMs and Android versions, and a

@@ -49,11 +49,27 @@ bit-exact, and also with `ALLOW_CAPTURE_BY_NONE` — **confounded** (player and 
 shell uid); the opt-out test under a separate uid is in "Capture opt-outs" below.
 
 **iOS**: the CoreMediaIO device used for video carries audio (48 kHz stereo s16) once a video
-output is attached too (audio-only: 0 buffers). Safari media playback: bit-exact (chirp corr 1.0,
-WER 0, DTMF ok). **Receive-only Safari WebRTC call: heard 3/3 if capture starts first** (chirp
-0.66–0.99, DTMF each time, WER 0.09/0.18/0.09). Starting capture mid-call instead makes Safari
-pause the call's `<audio>` (route moves to the Mac), so those 5 runs were silent. Two-way calls,
-CallKit and FaceTime not tested (getUserMedia needs HTTPS; no second Apple device).
+output is attached too (audio-only: 0 buffers). Capture must start before playback; starting it
+mid-call moves the route and Safari pauses the call's `<audio>` (5 silent runs).
+
+| What plays on the iPhone                                             | CoreMediaIO capture (started first) | App-side tap (USB, `iproxy`) |
+| -------------------------------------------------------------------- | ----------------------------------- | ---------------------------- |
+| Safari media                                                         | yes, bit-exact                      | –                            |
+| Safari receive-only WebRTC call                                      | 3/3 plays, WER 0.09–0.18            | –                            |
+| `ios-call-app` `media` (`.playback`)                                 | 3/3 plays                           | –                            |
+| `ios-call-app` `voicechat` (`.playAndRecord` + `.voiceChat`, mic on) | 0/1 runs, route `Speaker`           | 3/3 plays                    |
+| `ios-call-app` `callkit` (voice chat inside a CallKit call)          | 0/2 runs, route `Speaker`           | 6/6 plays                    |
+
+So iOS capture cannot hear two-way calls (voice-chat and CallKit audio go to the phone's speaker),
+but an app-side downlink tap can: every play scored chirp 1.0, DTMF `159#`, whisper at its ceiling,
+within one 100 ms frame of the app's play time. Each valid run logs the app's engine state on
+device port 8302 (`*.status.jsonl`). The first voice-chat/CallKit capture runs had a stopped engine
+and are void (`results/ios/old-invalid/`).
+
+Reproduce: `ios-call-app/build.sh <udid>` (CALL_APP_TEAM; free team: max 3 sideloaded apps per
+device), then `run_ios_app.sh` (capture) or `run_ios_tap.sh` (tap, via `ios_tap_client.py` and
+`ios_status_log.py`), and launch the app through WDA with `processArguments`
+`-mode media|voicechat|callkit -delay N -plays N`.
 
 **Injection**: app-side source + callee tap, Galaxy→Pixel over Wi-Fi, 16 runs: all heard, DTMF
 15/16, whisper at its ceiling in 15/16; app-inject to app-tap 104–267 ms, median 125 ms (15 timed

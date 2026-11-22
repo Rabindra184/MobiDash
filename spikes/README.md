@@ -25,8 +25,8 @@ code: no tests, not part of the pnpm workspace, not linted. Results are written 
   `xcodebuild test`; launching by bundle id crashes on iOS 27.2 (see ADR-0006).
 
 - **S4**: Android call audio is capturable on Android 11+ through scrcpy 3.x (`voice-call-downlink`
-  in a call, `playback` otherwise); iOS capture hears media and a receive-only WebRTC call when started
-  before the call; only an app-side audio source injected reliably. Results in
+  in a call, `playback` otherwise); iOS capture hears media and receive-only WebRTC but not voice-chat or
+  CallKit calls, which an app-side tap over USB does hear; only an app-side audio source injected reliably. Results in
   `docs/adr/0017-spike-s4-call-audio-validation.md`.
 
 ## Running

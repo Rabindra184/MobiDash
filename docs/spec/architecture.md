@@ -61,12 +61,14 @@ row locks, so several Hub processes can run against one database; HA deployment 
 | `hub.rs`        | Connection loop, enrollment, heartbeats, inventory, command dispatch, reconnect with jitter |
 | `leases.rs`     | `LeaseBook`: fencing checks, duplicate replay, current lease per device                     |
 | `state.rs`      | Persisted identity and newest tokens (0600 JSON file)                                       |
-| `adb.rs`        | Android discovery (`adb track-devices`)                                                     |
+| `adb.rs`        | Android discovery (`adb track-devices`), audio capture probe on attach                      |
 | `ios.rs`        | iOS discovery (`idevice_id`), capture helper launch, input runner, gesture building         |
-| `scrcpy.rs`     | scrcpy 2.7 protocol: server launch, frames, control messages                                |
+| `scrcpy.rs`     | scrcpy 5.0.1 protocol: server launch, frames, control messages, audio-only sessions         |
 | `stream.rs`     | Streams per device: source by platform, media channel, input dispatch                       |
 | `automation.rs` | Appium per session, tunnel client                                                           |
 | `http.rs`       | Minimal local HTTP client                                                                   |
+| `audio/`        | Call audio (ADR-0017): capture, `dumpsys audio`, marker/DTMF/VAD matching, whisper, WAV     |
+| `native/`       | Native automation runtime: test format, role lanes and barriers, agents, audio steps        |
 
 Each long-lived activity is its own task with bounded channels. Frame reading runs in a dedicated
 task because it is not cancellation-safe. External tools run as supervised child processes killed

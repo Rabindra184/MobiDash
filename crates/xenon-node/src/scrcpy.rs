@@ -1,5 +1,6 @@
-//! One scrcpy-server session on an Android device: H.264 video out, touch/key/text in.
-//! Speaks the scrcpy 2.7 socket protocol; the server jar is embedded (see vendor/README.md).
+//! scrcpy-server sessions on an Android device: H.264 video out and touch/key/text in for
+//! streams, and audio-only sessions for call-audio checks (ADR-0017). Speaks the scrcpy 5.0.1
+//! socket protocol; the server jar is embedded (see vendor/README.md).
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -11,8 +12,19 @@ use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
 use tracing::debug;
 
-const SERVER_JAR: &[u8] = include_bytes!("../vendor/scrcpy-server-2.7.jar");
-const SERVER_VERSION: &str = "2.7";
+const SERVER_JAR: &[u8] = include_bytes!("../vendor/scrcpy-server-5.0.1.jar");
+const SERVER_VERSION: &str = "5.0.1";
+
+// Packet header flags in the scrcpy 3.x+ layout (the top bits of the 8-byte pts field).
+const PACKET_FLAG_SESSION: u64 = 1 << 63;
+const PACKET_FLAG_CONFIG: u64 = 1 << 62;
+const PACKET_FLAG_KEY_FRAME: u64 = 1 << 61;
+const PTS_MASK: u64 = PACKET_FLAG_KEY_FRAME - 1;
+
+/// Audio codec id scrcpy sends for `audio_codec=raw` (16-bit little-endian PCM, 48 kHz stereo).
+const AUDIO_CODEC_RAW: u32 = 0x0072_6177;
+pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
+pub const AUDIO_CHANNELS: u16 = 2;
 const DEVICE_JAR: &str = "/data/local/tmp/xenon-scrcpy-server.jar";
 
 // Android MotionEvent actions, as scrcpy expects them.
@@ -86,8 +98,8 @@ async fn adb(adb: &str, serial: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Start scrcpy-server on the device and connect to its video and control sockets.
-pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Session> {
+/// Launch scrcpy-server with `options` and forward its abstract socket to a local port.
+async fn launch(adb_path: &str, serial: &str, options: &[String]) -> Result<(Child, u16, String)> {
     let jar = host_jar()?;
     push(adb_path, serial, &jar).await?;
 
@@ -105,14 +117,12 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
             SERVER_VERSION,
         ])
         .arg(format!("scid={scid}"))
-        .args(["tunnel_forward=true", "audio=false", "control=true"])
-        .arg(format!("max_size={max_size}"))
         .args([
-            "max_fps=60",
+            "tunnel_forward=true",
             "send_device_meta=false",
             "send_dummy_byte=true",
-            "clipboard_autosync=false",
         ])
+        .args(options)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -137,24 +147,37 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
     .await?
     .parse()
     .context("reading the forwarded port")?;
-    let forward = format!("tcp:{port}");
+    Ok((server, port, format!("tcp:{port}")))
+}
 
-    // adb accepts the TCP connection before the server listens and then drops it, so readiness
-    // is the dummy byte on the first (video) socket.
-    let mut video = None;
+/// Connect to the first socket. adb accepts the TCP connection before the server listens and
+/// then drops it, so readiness is the dummy byte the server writes on its first socket.
+async fn first_socket(port: u16) -> Option<TcpStream> {
     for _ in 0..80 {
         if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await {
             let mut dummy = [0u8; 1];
             if let Ok(Ok(_)) =
                 timeout(Duration::from_millis(500), stream.read_exact(&mut dummy)).await
             {
-                video = Some(stream);
-                break;
+                return Some(stream);
             }
         }
         sleep(Duration::from_millis(100)).await;
     }
-    let Some(mut video) = video else {
+    None
+}
+
+/// Start scrcpy-server on the device and connect to its video and control sockets.
+pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Session> {
+    let options = [
+        "audio=false".to_string(),
+        "control=true".to_string(),
+        format!("max_size={max_size}"),
+        "max_fps=60".to_string(),
+        "clipboard_autosync=false".to_string(),
+    ];
+    let (server, port, forward) = launch(adb_path, serial, &options).await?;
+    let Some(mut video) = first_socket(port).await else {
         let _ = adb(adb_path, serial, &["forward", "--remove", &forward]).await;
         bail!("scrcpy-server did not become ready");
     };
@@ -163,13 +186,18 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
     video.set_nodelay(true)?;
     control.set_nodelay(true)?;
 
-    // Codec metadata: codec id, width, height (u32 big-endian each).
-    let mut meta = [0u8; 12];
-    timeout(Duration::from_secs(10), video.read_exact(&mut meta))
+    // Stream metadata: the codec id, then a session packet with the frame size.
+    let mut codec = [0u8; 4];
+    timeout(Duration::from_secs(10), video.read_exact(&mut codec))
         .await
         .context("no video metadata")??;
-    let width = u32::from_be_bytes(meta[4..8].try_into()?);
-    let height = u32::from_be_bytes(meta[8..12].try_into()?);
+    let (width, height) = match timeout(Duration::from_secs(10), read_packet(&mut video))
+        .await
+        .context("no video session metadata")??
+    {
+        Packet::Session { width, height } => (width, height),
+        Packet::Frame(_) => bail!("scrcpy sent a frame before the session metadata"),
+    };
 
     Ok(Session {
         video: Some(video),
@@ -183,7 +211,94 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
     })
 }
 
+/// An audio-only scrcpy session (no video, no control): raw PCM packets from one source.
+pub struct AudioSession {
+    pub socket: TcpStream,
+    pub source: String,
+    serial: String,
+    adb: String,
+    forward: String,
+    _server: Child,
+}
+
+impl Drop for AudioSession {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(&self.adb)
+            .args(["-s", &self.serial, "forward", "--remove", &self.forward])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// How an audio start ended.
+pub enum AudioStart {
+    /// The server opened the source: its codec header arrived. `voice-call-downlink` sends no
+    /// samples until the downlink carries audio, so the header, not a sample, is the signal.
+    Live(Box<AudioSession>),
+    /// The server refused the source (Android < 11, `playback` < 13, or capture failed to start).
+    Refused,
+}
+
+/// Start an audio-only capture of `source` (a scrcpy `--audio-source` name). Fails when the
+/// server does not answer within `wait`: scrcpy sometimes hangs at start (ADR-0017), which is
+/// neither "refused" nor "live", so callers retry.
+pub async fn start_audio(
+    adb_path: &str,
+    serial: &str,
+    source: &str,
+    wait: Duration,
+) -> Result<AudioStart> {
+    let mut options = vec![
+        "video=false".to_string(),
+        "audio=true".to_string(),
+        "control=false".to_string(),
+        "audio_codec=raw".to_string(),
+        format!("audio_source={source}"),
+    ];
+    // Keep the device's own playback audible while capturing it (Android 13+, playback only);
+    // without it the capture silences the phone.
+    if source == "playback" {
+        options.push("audio_dup=true".to_string());
+    }
+    let (server, port, forward) = launch(adb_path, serial, &options).await?;
+    let session = AudioSession {
+        socket: match first_socket(port).await {
+            Some(socket) => socket,
+            None => {
+                let _ = adb(adb_path, serial, &["forward", "--remove", &forward]).await;
+                bail!("scrcpy-server did not become ready");
+            }
+        },
+        source: source.to_string(),
+        serial: serial.to_string(),
+        adb: adb_path.to_string(),
+        forward,
+        _server: server,
+    };
+    let mut session = session;
+    let mut codec = [0u8; 4];
+    timeout(wait, session.socket.read_exact(&mut codec))
+        .await
+        .with_context(|| format!("scrcpy did not start audio source {source} within {wait:?}"))?
+        .with_context(|| format!("scrcpy closed before opening audio source {source}"))?;
+    Ok(match u32::from_be_bytes(codec) {
+        AUDIO_CODEC_RAW => AudioStart::Live(Box::new(session)),
+        // 0: the device disabled audio; 1: a configuration error. Both mean "not here".
+        0 | 1 => AudioStart::Refused,
+        other => bail!("unexpected audio codec id {other:#010x}"),
+    })
+}
+
 async fn push(adb_path: &str, serial: &str, jar: &Path) -> Result<()> {
+    // Streams and audio captures can run at once on a device; never rewrite the jar under a
+    // running server when the device already holds this one.
+    let size = adb(adb_path, serial, &["shell", "stat", "-c", "%s", DEVICE_JAR])
+        .await
+        .unwrap_or_default();
+    if size.trim() == SERVER_JAR.len().to_string() {
+        return Ok(());
+    }
     let jar = jar.to_str().context("temp path is not UTF-8")?;
     adb(adb_path, serial, &["push", jar, DEVICE_JAR])
         .await
@@ -191,8 +306,48 @@ async fn push(adb_path: &str, serial: &str, jar: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Read one frame packet: 8-byte pts with flag bits, 4-byte length, payload.
-/// Also used for the iOS capture helper, which writes the same layout.
+/// One packet of a scrcpy 3.x+ stream.
+pub enum Packet {
+    /// The video size changed (sent first, and again after a rotation or display change).
+    Session {
+        width: u32,
+        height: u32,
+    },
+    Frame(Frame),
+}
+
+/// Read one scrcpy 3.x+ packet: 8-byte pts with flag bits, then either a 4-byte length and the
+/// payload, or (session packets) the height in that place and no payload.
+pub async fn read_packet<R: tokio::io::AsyncRead + Unpin>(stream: &mut R) -> Result<Packet> {
+    let mut header = [0u8; 12];
+    stream
+        .read_exact(&mut header)
+        .await
+        .context("scrcpy socket closed")?;
+    let raw = u64::from_be_bytes(header[0..8].try_into()?);
+    if raw & PACKET_FLAG_SESSION != 0 {
+        // flags (u32, top bit set) | width (u32) | height (u32)
+        return Ok(Packet::Session {
+            width: u32::from_be_bytes(header[4..8].try_into()?),
+            height: u32::from_be_bytes(header[8..12].try_into()?),
+        });
+    }
+    let len = u32::from_be_bytes(header[8..12].try_into()?) as usize;
+    if len > 16 * 1024 * 1024 {
+        bail!("implausible packet size {len}");
+    }
+    let mut data = vec![0u8; len];
+    stream.read_exact(&mut data).await?;
+    Ok(Packet::Frame(Frame {
+        config: raw & PACKET_FLAG_CONFIG != 0,
+        keyframe: raw & PACKET_FLAG_KEY_FRAME != 0,
+        pts_us: raw & PTS_MASK,
+        data,
+    }))
+}
+
+/// Read one frame in the layout the iOS capture helper writes (scrcpy 2.x's: config is bit 63,
+/// keyframe bit 62, then a 4-byte length and the payload).
 pub async fn read_frame<R: tokio::io::AsyncRead + Unpin>(video: &mut R) -> Result<Frame> {
     let mut header = [0u8; 12];
     video
@@ -276,6 +431,42 @@ mod tests {
     fn the_embedded_jar_is_the_pinned_server() {
         // A zip file, not a placeholder.
         assert_eq!(&SERVER_JAR[..2], b"PK");
-        assert_eq!(SERVER_JAR.len(), 71_200);
+        assert_eq!(SERVER_JAR.len(), 733_930);
+    }
+
+    #[tokio::test]
+    async fn reads_session_and_media_packets_in_the_scrcpy_3_layout() {
+        let mut bytes = Vec::new();
+        // session packet: flags with the top bit, 1080 x 2400
+        bytes.extend_from_slice(&0x8000_0000u32.to_be_bytes());
+        bytes.extend_from_slice(&1080u32.to_be_bytes());
+        bytes.extend_from_slice(&2400u32.to_be_bytes());
+        // config packet, 2 bytes
+        bytes.extend_from_slice(&PACKET_FLAG_CONFIG.to_be_bytes());
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&[0, 1]);
+        // keyframe at pts 33 333 us, 1 byte
+        bytes.extend_from_slice(&(PACKET_FLAG_KEY_FRAME | 33_333).to_be_bytes());
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.push(9);
+        let mut r = &bytes[..];
+        assert!(matches!(
+            read_packet(&mut r).await.unwrap(),
+            Packet::Session {
+                width: 1080,
+                height: 2400
+            }
+        ));
+        let Packet::Frame(config) = read_packet(&mut r).await.unwrap() else {
+            panic!()
+        };
+        assert!(config.config && !config.keyframe);
+        assert_eq!(config.data, vec![0, 1]);
+        let Packet::Frame(key) = read_packet(&mut r).await.unwrap() else {
+            panic!()
+        };
+        assert!(key.keyframe && !key.config);
+        assert_eq!((key.pts_us, key.data), (33_333, vec![9]));
+        assert!(read_packet(&mut r).await.is_err());
     }
 }

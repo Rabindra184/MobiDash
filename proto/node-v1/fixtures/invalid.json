@@ -181,5 +181,24 @@
         "supported_commands": "device.cleanup"
       }
     }
+  },
+  {
+    "why": "inventory audio capability without its capture list",
+    "message": {
+      "protocol_version": 1,
+      "seq": 1,
+      "type": "node.inventory",
+      "payload": {
+        "devices": [
+          {
+            "udid": "48241FDAS000BM",
+            "platform": "android",
+            "os_version": "17",
+            "ready": true,
+            "audio": { "reason": "android_below_11" }
+          }
+        ]
+      }
+    }
   }
 ]

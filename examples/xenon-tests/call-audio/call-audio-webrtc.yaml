@@ -1,0 +1,53 @@
+# One phone says a phrase in a call; the other must hear it (ADR-0017, XEN-167).
+# The call is a WebRTC call between the phones' Chrome (fixtures/call.html), standing in for a
+# VoIP app. Run it with run.sh, which serves the fixtures and sets up adb reverse:
+#   examples/xenon-tests/call-audio/run.sh <caller-serial> <callee-serial>
+name: call-audio-webrtc
+devices:
+  # Speaks only, through the app-side audio source the stand-in app exposes. Any Android
+  # phone works; a phone below Android 11 (cannot be listened to) is fine here.
+  caller:
+    platform: android
+    audioHook: 'http://localhost:8765/cmd/${runId}/caller'
+  # Listened to: needs Android 11+ (voice-call-downlink while in the call).
+  callee: { platform: android }
+steps:
+  # Fresh Chrome on both: leftover tabs keep old calls alive (spike finding).
+  - terminateApp: { device: caller, appId: com.android.chrome }
+  - terminateApp: { device: callee, appId: com.android.chrome }
+  - openUrl:
+      device: callee
+      appId: com.android.chrome
+      url: 'http://localhost:8765/call.html?role=callee&room=${runId}'
+  - tap: { device: callee, text: Start call, timeoutMs: 20000 }
+  - openUrl:
+      device: caller
+      appId: com.android.chrome
+      url: 'http://localhost:8765/call.html?role=caller&room=${runId}'
+  - tap: { device: caller, text: Start call, timeoutMs: 20000 }
+  - waitFor: { device: callee, text: In call, timeoutMs: 30000 }
+  - waitFor: { device: caller, text: In call, timeoutMs: 30000 }
+  - barrier: in-call
+  # Listen only once the call is up, so the callee is in MODE_IN_COMMUNICATION and the runtime
+  # picks voice-call-downlink. listen returns when capture is live.
+  - listen: { device: callee, name: phrase, seconds: 20 }
+  - barrier: listening
+  - play: { device: caller, file: stimulus.wav }
+  # Marker chirp and DTMF decide that audio arrived; whisper checks the words. whisper's
+  # ceiling on this phrase is 4 of 5 keywords ("Okafor" -> "Okofo"), WER 0.09.
+  - expectHeard:
+      device: callee
+      recording: phrase
+      marker: fixtures/chirp.wav
+      dtmf: '159#'
+      phrase: Ingrid Okafor will meet the courier near the station on Thursday
+      keywords: [ingrid, okafor, courier, station, thursday]
+      minKeywords: 3
+      maxWer: 0.3
+      timeoutMs: 25000
+  - screenshot: { device: callee, name: callee-in-call }
+teardown:
+  - terminateApp: { device: caller, appId: com.android.chrome }
+  - terminateApp: { device: callee, appId: com.android.chrome }
+  - pressKey: { device: caller, key: home }
+  - pressKey: { device: callee, key: home }

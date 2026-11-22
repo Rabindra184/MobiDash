@@ -1,0 +1,103 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Xenon call fixture</title>
+<style>
+  body { font: 18px system-ui; margin: 16px }
+  #go { display: block; width: 100%; height: 40vh; margin-top: 10vh; font-size: 32px }
+</style>
+<!-- A stand-in VoIP app for the call-audio example (ADR-0017): one audio-only WebRTC call
+     between two phones' browsers, signalled through server.py.
+       ?role=caller|callee&room=<id>
+     The caller sends no microphone: its outgoing track is fed from a file when the test's
+     audio hook says {"type":"play","file":"stimulus.wav"} (the app-side debug audio source an
+     app under test would expose). The callee captures its microphone, which makes Chrome put the
+     phone in MODE_IN_COMMUNICATION like a native VoIP app, and plays the remote track. -->
+<h1 id="status">Not in call</h1>
+<p id="who"></p>
+<button id="go">Start call</button>
+<script>
+const q = new URLSearchParams(location.search);
+const role = q.get('role') === 'caller' ? 'caller' : 'callee';
+const room = q.get('room') || 'r1';
+const peer = role === 'caller' ? 'callee' : 'caller';
+document.getElementById('who').textContent = `${role} · room ${room}`;
+const status = (text) => (document.getElementById('status').textContent = text);
+// Events go to the server only: the page's DOM stays still during the call, because every DOM
+// change makes Chrome update its accessibility tree for the agent, which stalled the page on a
+// slow phone (Galaxy S9+) until the call dropped.
+function log(type, extra = {}) {
+  const e = { role, room, type, phone_ms: Date.now(), ...extra };
+  fetch('/log', { method: 'POST', body: JSON.stringify(e) }).catch(() => {});
+}
+const send = (m) => fetch(`/msg/${room}/${peer}`, { method: 'POST', body: JSON.stringify(m) });
+let pc, ctx, out;
+
+// The app-side audio source: decoded files played into the outgoing track.
+async function playFile(name) {
+  if (!/^[\w.-]+\.wav$/.test(name || '')) return log('play_refused', { name });
+  const buf = await ctx.decodeAudioData(await (await fetch(name)).arrayBuffer());
+  const s = ctx.createBufferSource();
+  s.buffer = buf;
+  s.connect(out);
+  s.start(ctx.currentTime + 0.2);
+  log('play_started', { name, seconds: buf.duration });
+}
+
+async function start() {
+  document.getElementById('go').style.display = 'none';
+  status('Connecting');
+  // Unlock playback inside the tap: browsers refuse play() outside a user gesture.
+  const audio = new Audio();
+  audio.play().catch(() => {});
+  pc = new RTCPeerConnection({ iceServers: [] });
+  pc.onicecandidate = (e) => e.candidate && send({ type: 'ice', c: e.candidate });
+  pc.onconnectionstatechange = () => {
+    log('pc_' + pc.connectionState);
+    if (pc.connectionState === 'connected') status('In call');
+    else if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) status('Call ended');
+  };
+  pc.ontrack = (e) => {
+    audio.srcObject = e.streams[0] || new MediaStream([e.track]);
+    audio.play().then(() => log('remote_playing')).catch((x) => log('play_error', { err: String(x) }));
+    if (!audio.isConnected) document.body.appendChild(audio);
+  };
+  if (role === 'caller') {
+    ctx = new AudioContext({ sampleRate: 48000 });
+    await ctx.resume();
+    out = ctx.createMediaStreamDestination();
+    out.stream.getTracks().forEach((t) => pc.addTrack(t, out.stream));
+    await pc.setLocalDescription(await pc.createOffer());
+    send({ type: 'sdp', d: pc.localDescription });
+  } else {
+    pc._mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+  }
+  poll();
+}
+
+async function poll() {
+  for (;;) {
+    let msgs = [];
+    try { msgs = await (await fetch(`/msg/${room}/${role}`)).json(); } catch {}
+    for (const m of msgs) {
+      if (m.type === 'sdp') {
+        await pc.setRemoteDescription(m.d);
+        if (m.d.type === 'offer') {
+          const tr = pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
+          await tr.sender.replaceTrack(pc._mic.getAudioTracks()[0]);
+          tr.direction = 'sendrecv';
+          await pc.setLocalDescription(await pc.createAnswer());
+          send({ type: 'sdp', d: pc.localDescription });
+        }
+      } else if (m.type === 'ice') {
+        try { await pc.addIceCandidate(m.c); } catch (x) { log('ice_error', { err: String(x) }); }
+      } else if (m.type === 'play' && ctx) {
+        playFile(m.file);
+      }
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+document.getElementById('go').onclick = () => start().catch((x) => { status('Call failed'); log('start_error', { err: String(x) }); });
+</script>

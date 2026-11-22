@@ -178,6 +178,7 @@ mod tests {
             name: None,
             device_type: None,
             ready: true,
+            audio: None,
             capabilities: None,
         };
         let stamped = stamp(

@@ -1,14 +1,16 @@
 //! Android device discovery through `adb track-devices`.
 
-use std::collections::HashMap;
+use crate::audio::android as audio;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
-use xenon_proto::{DeviceType, Platform, ReportedDevice};
+use xenon_proto::{AudioCapability, DeviceType, Platform, ReportedDevice};
 
 const ADB_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -91,10 +93,18 @@ pub async fn is_ready(adb_path: &str, serial: &str) -> bool {
     adb(adb_path, &["-s", serial, "get-state"]).await.as_deref() == Some("device")
 }
 
+/// Audio capabilities probed per attached device (ADR-0017), and the probes still running.
+#[derive(Default)]
+struct AudioProbes {
+    done: HashMap<String, AudioCapability>,
+    running: HashSet<String>,
+}
+
 async fn to_inventory(
     adb_path: &str,
     snapshot: &[(String, String)],
     known: &mut HashMap<String, Facts>,
+    probes: &Mutex<AudioProbes>,
 ) -> Vec<ReportedDevice> {
     let mut devices = Vec::new();
     for (serial, state) in snapshot {
@@ -122,6 +132,7 @@ async fn to_inventory(
             }),
             // Ready only once adb can use it and we know what it is.
             ready: usable && facts.is_some(),
+            audio: probes.lock().unwrap().done.get(serial).cloned(),
             capabilities: None,
         });
     }
@@ -129,8 +140,51 @@ async fn to_inventory(
     devices
 }
 
+/// Probe a newly attached device's audio capture in the background, then fill it into the
+/// inventory. Probing takes a few seconds, so the device is reported (and usable) before it ends.
+fn spawn_probe(
+    adb_path: &str,
+    serial: &str,
+    probes: &Arc<Mutex<AudioProbes>>,
+    inventory: &Arc<watch::Sender<Vec<ReportedDevice>>>,
+) {
+    {
+        let mut p = probes.lock().unwrap();
+        if p.done.contains_key(serial) || !p.running.insert(serial.to_string()) {
+            return;
+        }
+    }
+    let (adb_path, serial) = (adb_path.to_string(), serial.to_string());
+    let (probes, inventory) = (probes.clone(), inventory.clone());
+    tokio::spawn(async move {
+        let capability = audio::probe(&adb_path, &serial).await;
+        info!(serial, capture = ?capability.capture, reason = ?capability.reason, "audio probed");
+        {
+            let mut p = probes.lock().unwrap();
+            p.running.remove(&serial);
+            p.done.insert(serial.clone(), capability.clone());
+        }
+        inventory.send_if_modified(
+            |devices| match devices.iter_mut().find(|d| d.udid == serial) {
+                Some(device) if device.audio.as_ref() != Some(&capability) => {
+                    device.audio = Some(capability);
+                    true
+                }
+                _ => false,
+            },
+        );
+    });
+}
+
 /// Keep `inventory` equal to the Android devices adb can see, for as long as the Node runs.
-pub async fn discover(adb_path: String, inventory: watch::Sender<Vec<ReportedDevice>>) {
+/// With `probe_audio`, each device's audio capture is probed once per attach.
+pub async fn discover(
+    adb_path: String,
+    inventory: watch::Sender<Vec<ReportedDevice>>,
+    probe_audio: bool,
+) {
+    let inventory = Arc::new(inventory);
+    let probes = Arc::new(Mutex::new(AudioProbes::default()));
     let mut known: HashMap<String, Facts> = HashMap::new();
     loop {
         match Command::new(&adb_path)
@@ -153,8 +207,20 @@ pub async fn discover(adb_path: String, inventory: watch::Sender<Vec<ReportedDev
                             for snapshot in parse_frames(&mut buf) {
                                 let seen: Vec<&String> = snapshot.iter().map(|(s, _)| s).collect();
                                 known.retain(|serial, _| seen.contains(&serial));
-                                let devices = to_inventory(&adb_path, &snapshot, &mut known).await;
+                                // A device that left is probed again when it comes back.
+                                probes
+                                    .lock()
+                                    .unwrap()
+                                    .done
+                                    .retain(|serial, _| seen.contains(&serial));
+                                let devices =
+                                    to_inventory(&adb_path, &snapshot, &mut known, &probes).await;
                                 debug!(count = devices.len(), "adb snapshot");
+                                if probe_audio {
+                                    for d in devices.iter().filter(|d| d.ready) {
+                                        spawn_probe(&adb_path, &d.udid, &probes, &inventory);
+                                    }
+                                }
                                 inventory.send_if_modified(|current| {
                                     let changed = *current != devices;
                                     *current = devices;
@@ -170,6 +236,7 @@ pub async fn discover(adb_path: String, inventory: watch::Sender<Vec<ReportedDev
         }
         // Without adb nothing is reachable until it comes back.
         known.clear();
+        probes.lock().unwrap().done.clear();
         inventory.send_if_modified(|current| !std::mem::take(current).is_empty());
         sleep(Duration::from_secs(2)).await;
     }

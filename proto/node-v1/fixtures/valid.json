@@ -48,6 +48,29 @@
   },
   {
     "protocol_version": 1,
+    "seq": 1,
+    "type": "node.inventory",
+    "payload": {
+      "devices": [
+        {
+          "udid": "48241FDAS000BM",
+          "platform": "android",
+          "os_version": "17",
+          "ready": true,
+          "audio": { "capture": ["voice-call-downlink", "playback"] }
+        },
+        {
+          "udid": "381103b720057ece",
+          "platform": "android",
+          "os_version": "10",
+          "ready": true,
+          "audio": { "capture": [], "reason": "android_below_11" }
+        }
+      ]
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 2,
     "type": "node.inventory",
     "payload": {

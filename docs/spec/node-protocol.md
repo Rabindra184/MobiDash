@@ -36,19 +36,28 @@ pin on any listener. Nothing changes on the wire: `enrollment_token` is an organ
 
 ## Messages
 
-| Type                       | Direction       | Payload                                                                                                                                     |
-| -------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `node.hello`               | N→H, first      | `name`, `agent_version`, `host_platform`, `supported_commands?`, and `enrollment_token` or `node_id` + `credential`                         |
-| `hub.welcome`              | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                                                      |
-| `hub.error`                | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                                                          |
-| `node.inventory`           | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `name?`, `device_type?`, `ready`, `capabilities?` (ADR-0019) — a **full snapshot** |
-| `node.heartbeat`           | N→H             | `{}`                                                                                                                                        |
-| `command`                  | H→N             | `command_id`, `command_type`, `device_udid`, `fencing_token` (decimal string), `deadline` (RFC 3339), `params`                              |
-| `command.ack`              | N→H             | `command_id`, `accepted`, `reason?`                                                                                                         |
-| `command.result`           | N→H             | `command_id`, `status` `ok`/`error`, `result?`, `error?{code,message}`                                                                      |
-| `artifact.upload_request`  | N→H             | `request_id`, `device_udid`, `session_id?`, `kind`, `content_type`, `size_bytes`, `sha256` (hex), `name?`                                   |
-| `artifact.upload_complete` | N→H             | `request_id`, `artifact_id`                                                                                                                 |
-| `hub.artifact`             | H→N             | `request_id`, `status` `ok`/`error`, `artifact_id?`, `state?` (`pending`/`available`/`failed`), `upload?`, `error?`                         |
+| Type                       | Direction       | Payload                                                                                                                                                          |
+| -------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node.hello`               | N→H, first      | `name`, `agent_version`, `host_platform`, `supported_commands?`, and `enrollment_token` or `node_id` + `credential`                                              |
+| `hub.welcome`              | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                                                                           |
+| `hub.error`                | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                                                                               |
+| `node.inventory`           | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `name?`, `device_type?`, `ready`, `capabilities?` (ADR-0019), `audio?` (ADR-0017) — a **full snapshot** |
+| `node.heartbeat`           | N→H             | `{}`                                                                                                                                                             |
+| `command`                  | H→N             | `command_id`, `command_type`, `device_udid`, `fencing_token` (decimal string), `deadline` (RFC 3339), `params`                                                   |
+| `command.ack`              | N→H             | `command_id`, `accepted`, `reason?`                                                                                                                              |
+| `command.result`           | N→H             | `command_id`, `status` `ok`/`error`, `result?`, `error?{code,message}`                                                                                           |
+| `artifact.upload_request`  | N→H             | `request_id`, `device_udid`, `session_id?`, `kind`, `content_type`, `size_bytes`, `sha256` (hex), `name?`                                                        |
+| `artifact.upload_complete` | N→H             | `request_id`, `artifact_id`                                                                                                                                      |
+| `hub.artifact`             | H→N             | `request_id`, `status` `ok`/`error`, `artifact_id?`, `state?` (`pending`/`available`/`failed`), `upload?`, `error?`                                              |
+
+`audio` (ADR-0017) is what the Node can capture from the device: `{ capture: [sources], reason? }`.
+The Android Node probes it once per attach, in the background, by briefly opening each of its two
+capture sources (`voice-call-downlink`, `playback`) with scrcpy; a source counts when scrcpy reports
+it open. It then sends a new snapshot with the field filled. Android below 11 reports
+`{ capture: [], reason: "android_below_11" }` without probing; `playback` needs Android 13; a probe
+that hangs twice says `probe_hung:<source>` instead of reporting the source as missing. Absent:
+not probed yet, probing turned off (`XENON_AUDIO_PROBE=0`), or an iOS device. The Hub stores and
+shows nothing of it yet.
 
 ## Commands
 

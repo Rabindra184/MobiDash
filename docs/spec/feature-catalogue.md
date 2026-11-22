@@ -102,7 +102,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                          |
 | STR-011 | Screenshot capture                | P0  | 🟡     | dashboard and `POST /sessions/:id/screenshots`; Android full resolution; iOS ⬜                                  |
 | STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                 |
-| STR-013 | Audio                             | P2  | ⬜     | spike S4 (ADR-0017): Android 11+ call and media capture via scrcpy 3.x; iOS media + WebRTC                       |
+| STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built |
 | STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015) |
 | STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                  |
 | STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                  |
@@ -296,23 +296,29 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | ------- | ------------------------------------- | --- | ------ |
 | MLT-001 | Atomic multi-device allocation        | P1  | ⬜     |
 | MLT-002 | Parent execution with child sessions  | P1  | ⬜     |
-| MLT-003 | Independent automation per device     | P1  | ⬜     |
-| MLT-004 | Synchronisation barriers              | P1  | ⬜     |
+| MLT-003 | Independent automation per device     | P1  | 🟡     |
+| MLT-004 | Synchronisation barriers              | P1  | 🟡     |
 | MLT-005 | Device-to-device coordination         | P1  | ⬜     |
 | MLT-006 | Shared test data                      | P1  | ⬜     |
 | MLT-007 | Cross-device event sync               | P1  | ⬜     |
-| MLT-008 | Group failure handling                | P1  | ⬜     |
+| MLT-008 | Group failure handling                | P1  | 🟡     |
 | MLT-009 | Group reporting                       | P1  | ⬜     |
 | MLT-010 | Synchronised recordings and timelines | P2  | ⬜     |
 | MLT-011 | Caller / receiver testing             | P1  | ⬜     |
 | MLT-012 | Messaging and collaboration scenarios | P1  | ⬜     |
 | MLT-013 | Multi-device video conference         | P2  | ⬜     |
 | MLT-014 | Device group templates                | P1  | ⬜     |
-| MLT-015 | Call-audio validation across roles    | P2  | ⬜     |
+| MLT-015 | Call-audio validation across roles    | P2  | 🟡     |
 
 MLT-015: one role says or plays audio into a call and another must hear it (`say`, `play`,
 `listen`, `expect heard`, with barriers), checked by marker tone, DTMF, VAD and local speech to
 text; needs STR-013 capture and a CFG-013 injection route (ADR-0017).
+
+Partial (🟡) today: `xenon-node run-test` runs roles as concurrent lanes on devices assigned by hand
+(MLT-003), with barriers (MLT-004), a failing lane stopping the others and teardown on every lane
+(MLT-008), and `listen` / `expectHeard` / `play` on Android 11+ listeners (MLT-015; marker, DTMF,
+VAD, whisper keywords and WER). Not yet: Hub allocation of device groups, `say`, iOS listening,
+evidence uploaded as artifacts. See `automation-runtime.md`.
 
 ## 12. Performance and quality monitoring
 
