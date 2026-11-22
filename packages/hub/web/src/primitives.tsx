@@ -714,12 +714,21 @@ export interface HeartbeatProps {
   age: number;
 }
 
+/** A heartbeat age in seconds as short text; a negative age means none was ever received. */
+export const fmtAge = (sec: number): string => {
+  if (sec < 0) return 'never';
+  if (sec < 120) return `${sec}s`;
+  if (sec < 7200) return `${Math.round(sec / 60)}m`;
+  if (sec < 172800) return `${Math.round(sec / 3600)}h`;
+  return `${Math.round(sec / 86400)}d`;
+};
+
 export const Heartbeat = ({ age }: HeartbeatProps) => {
-  // age in seconds
-  const tone: StateTone = age > 30 ? 'error' : age < 5 ? 'ok' : 'warn';
+  // age in seconds; negative when no heartbeat has arrived yet
+  const tone: StateTone = age < 0 || age > 30 ? 'error' : age < 5 ? 'ok' : 'warn';
   return (
     <Status tone={tone} size="sm">
-      <span className="tabnum">{age}s ago</span>
+      <span className="tabnum">{age < 0 ? 'No heartbeat yet' : `${fmtAge(age)} ago`}</span>
     </Status>
   );
 };

@@ -212,6 +212,20 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'get',
+        path: `${V1}/nodes`,
+        kind: 'collection',
+        check: async () => {
+          const nodes = async (h: Headers) =>
+            (await call('get', `${V1}/nodes`, h).expect(200)).body.map(
+              (n: any) => `${n.name}:${n.deviceCount}`,
+            );
+          // Each organisation sees its own Node, counting only its own devices.
+          expect(await nodes(asA)).to.deep.equal(['mac-a:2']);
+          expect(await nodes(asB)).to.deep.equal(['mac-b:2']);
+        },
+      },
+      {
         method: 'post',
         path: `${V1}/sessions`,
         kind: 'create',

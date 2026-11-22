@@ -13,6 +13,7 @@ import {
   Panel,
   Platform,
   Heartbeat,
+  fmtAge,
   EmptyState,
   ErrorBanner,
   Skeleton,
@@ -662,27 +663,34 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
   );
 };
 // =============== NODES SCREEN ===============
+// v1 Nodes report no CPU, memory or uptime, so those columns are not shown.
 const NODE_COLUMNS: { label: string; num?: boolean }[] = [
   { label: 'Status' },
-  { label: 'Host' },
-  { label: 'Region' },
+  { label: 'Name' },
+  { label: 'Platform' },
   { label: 'Heartbeat' },
   { label: 'Devices', num: true },
-  { label: 'CPU', num: true },
-  { label: 'Memory', num: true },
-  { label: 'Uptime', num: true },
-  { label: 'Version' },
+  { label: 'Agent' },
+  { label: 'Protocol', num: true },
+  { label: 'Enrolled' },
 ];
+
+const PLATFORM_NAME: Record<string, string> = {
+  macos: 'macOS',
+  linux: 'Linux',
+  windows: 'Windows',
+};
+const platformName = (p: string) => PLATFORM_NAME[p.toLowerCase()] ?? p;
 
 const dash = <span style={{ color: 'var(--text-faint)' }}>—</span>;
 
-const NO_REGION = '__none__';
+const NO_PLATFORM = '__none__';
 
 export const NodesScreen = () => {
   const { data: nodes, loading, error, refetch } = useResource(fetchNodes);
   const [q, setQ] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [regionFilter, setRegionFilter] = useState('all');
+  const [platformFilter, setPlatformFilter] = useState('all');
 
   const statusOptions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -695,11 +703,13 @@ export const NodesScreen = () => {
     ];
   }, [nodes]);
 
-  const regionOptions = useMemo(() => {
-    const regions = [...new Set(nodes.map((n) => n.region).filter((r): r is string => !!r))].sort();
-    const opts: FilterPillOption[] = regions.map((r) => [r, r]);
-    if (nodes.some((n) => !n.region)) opts.push([NO_REGION, 'No region']);
-    return [['all', 'All regions'] as FilterPillOption, ...opts];
+  const platformOptions = useMemo(() => {
+    const platforms = [
+      ...new Set(nodes.map((n) => n.platform).filter((p): p is string => !!p)),
+    ].sort();
+    const opts: FilterPillOption[] = platforms.map((p) => [p, platformName(p)]);
+    if (nodes.some((n) => !n.platform)) opts.push([NO_PLATFORM, 'Unknown']);
+    return [['all', 'All platforms'] as FilterPillOption, ...opts];
   }, [nodes]);
 
   const shown = useMemo(
@@ -707,21 +717,21 @@ export const NodesScreen = () => {
       nodes.filter((n) => {
         if (statusFilter !== 'all' && n.status !== statusFilter) return false;
         if (
-          regionFilter === NO_REGION
-            ? n.region
-            : regionFilter !== 'all' && n.region !== regionFilter
+          platformFilter === NO_PLATFORM
+            ? n.platform
+            : platformFilter !== 'all' && n.platform !== platformFilter
         )
           return false;
         if (
           q &&
-          !`${n.host} ${n.region ?? ''} ${n.version ?? ''} ${n.id}`
+          !`${n.host} ${n.platform ?? ''} ${n.version ?? ''} ${n.id}`
             .toLowerCase()
             .includes(q.toLowerCase())
         )
           return false;
         return true;
       }),
-    [nodes, statusFilter, regionFilter, q],
+    [nodes, statusFilter, platformFilter, q],
   );
 
   return (
@@ -742,10 +752,10 @@ export const NodesScreen = () => {
           options={statusOptions}
         />
         <FilterPill
-          label="region"
-          value={regionFilter}
-          setValue={setRegionFilter}
-          options={regionOptions}
+          label="platform"
+          value={platformFilter}
+          setValue={setPlatformFilter}
+          options={platformOptions}
         />
         <span className="ml-auto text-sm text-text-muted tabnum">
           {shown.length === nodes.length
@@ -768,8 +778,8 @@ export const NodesScreen = () => {
         ) : !loading && nodes.length === 0 ? (
           <EmptyState
             icon={IconExternal}
-            title="No nodes connected"
-            note="Set XENON_HUB_URL and XENON_NODE_TOKEN on a @xenon/node process to register it here."
+            title="No Nodes enrolled"
+            note="Start a Xenon Node with XENON_HUB_URL and XENON_ENROLLMENT_TOKEN to enrol it here."
           />
         ) : shown.length === 0 ? (
           <EmptyState
@@ -783,7 +793,7 @@ export const NodesScreen = () => {
                 onClick={() => {
                   setQ('');
                   setStatusFilter('all');
-                  setRegionFilter('all');
+                  setPlatformFilter('all');
                 }}
               >
                 Clear filters
@@ -813,20 +823,22 @@ export const NodesScreen = () => {
                     <StatusBadge status={n.status} size="sm" />
                   </td>
                   <td className="mono primary">{n.host}</td>
-                  <td className="mono">{n.region ?? '—'}</td>
+                  <td>{n.platform ? platformName(n.platform) : dash}</td>
                   <td>
                     {n.status === 'offline' ? (
-                      <Status tone="error" size="sm">
-                        <span className="tabnum">{n.heartbeat_age}s lost</span>
+                      <Status tone="off" size="sm">
+                        {n.heartbeat_age < 0 ? (
+                          'Never connected'
+                        ) : (
+                          <span className="tabnum">Last seen {fmtAge(n.heartbeat_age)} ago</span>
+                        )}
                       </Status>
                     ) : (
                       <Heartbeat age={n.heartbeat_age} />
                     )}
                   </td>
                   <td className="num">
-                    {n.status === 'offline' ? (
-                      dash
-                    ) : n.devices_busy != null ? (
+                    {n.devices_busy != null && n.status !== 'offline' ? (
                       <>
                         <span style={{ color: 'var(--text-primary)' }}>{n.devices_busy}</span>
                         {' / '}
@@ -836,40 +848,15 @@ export const NodesScreen = () => {
                       n.device_count
                     )}
                   </td>
-                  <td className="num">
-                    {n.status !== 'offline' && n.cpu != null ? (
-                      <Bar
-                        pct={n.cpu}
-                        color={
-                          n.cpu > 80
-                            ? 'var(--state-error)'
-                            : n.cpu > 60
-                              ? 'var(--state-warn)'
-                              : 'var(--text-muted)'
-                        }
-                      />
+                  <td className="mono">{n.version ?? dash}</td>
+                  <td className="num">{n.protocol_version ?? dash}</td>
+                  <td>
+                    {n.enrolled_at ? (
+                      <span className="tabnum">{new Date(n.enrolled_at).toLocaleDateString()}</span>
                     ) : (
                       dash
                     )}
                   </td>
-                  <td className="num">
-                    {n.status !== 'offline' && n.mem != null ? (
-                      <Bar
-                        pct={n.mem}
-                        color={n.mem > 80 ? 'var(--state-error)' : 'var(--text-muted)'}
-                      />
-                    ) : (
-                      dash
-                    )}
-                  </td>
-                  <td className="num">
-                    {n.status === 'offline' || n.uptime_hr == null
-                      ? dash
-                      : n.uptime_hr < 24
-                        ? `${n.uptime_hr}h`
-                        : `${(n.uptime_hr / 24).toFixed(1)}d`}
-                  </td>
-                  <td className="mono">{n.version ?? '—'}</td>
                 </tr>
               ))}
             </tbody>

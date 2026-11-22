@@ -323,38 +323,48 @@ export const updateServiceAccount = (
   ).then((r) => r.serviceAccount);
 
 // ───────── Shape adapters ─────────
-function regionFromHost(host: string | null | undefined): string | null {
-  // farm-04.nyc.xenon → nyc
-  if (!host) return null;
-  const parts = host.split('.');
-  return parts.length >= 2 ? parts[1] : null;
+/** One Node from GET /v1/nodes (the v1 path; legacy Socket.io nodes are not listed). */
+interface RawV1Node {
+  id: string;
+  name: string;
+  host?: string | null;
+  hostPlatform?: string | null;
+  agentVersion?: string | null;
+  protocolVersion?: number | null;
+  online: boolean;
+  lastHeartbeatAt?: string | null;
+  enrolledAt?: string | null;
+  deviceCount?: number;
+  devicesBusy?: number;
 }
 
-interface RawNode {
-  nodeId: string;
-  host: string;
-  lastHeartbeat?: string | number | null;
-  deviceCount?: number | null;
-  isDead?: boolean;
-}
+/** Heartbeats older than this on a connected Node mark it degraded. */
+const STALE_HEARTBEAT_SEC = 30;
 
-function adaptNode(raw: RawNode): DashboardNode {
-  const last = raw.lastHeartbeat ? new Date(raw.lastHeartbeat).getTime() : 0;
-  const ageSec = last ? Math.max(0, Math.round((Date.now() - last) / 1000)) : 9999;
-  const status: NodeStatus = raw.isDead ? 'offline' : ageSec > 30 ? 'degraded' : 'healthy';
+function adaptV1Node(raw: RawV1Node): DashboardNode {
+  const last = raw.lastHeartbeatAt ? new Date(raw.lastHeartbeatAt).getTime() : 0;
+  const ageSec = last ? Math.max(0, Math.round((Date.now() - last) / 1000)) : null;
+  const status: NodeStatus = !raw.online
+    ? 'offline'
+    : ageSec == null || ageSec > STALE_HEARTBEAT_SEC
+      ? 'degraded'
+      : 'healthy';
   return {
-    id: raw.nodeId,
-    host: raw.host,
-    region: regionFromHost(raw.host),
-    heartbeat_age: ageSec,
+    id: raw.id,
+    host: raw.name,
+    region: null,
+    heartbeat_age: ageSec ?? -1,
     device_count: raw.deviceCount ?? 0,
-    devices_busy: null,
+    devices_busy: raw.devicesBusy ?? null,
     uptime_hr: null,
-    version: null,
+    version: raw.agentVersion ?? null,
     cpu: null,
     mem: null,
     status,
     connected_at: null,
+    platform: raw.hostPlatform ?? null,
+    protocol_version: raw.protocolVersion ?? null,
+    enrolled_at: raw.enrolledAt ? new Date(raw.enrolledAt).getTime() : null,
   };
 }
 
@@ -604,7 +614,7 @@ function adaptApp(raw: RawAppRecord): AppRecord {
 
 // ───────── Fetchers ─────────
 export const fetchNodes = (): Promise<DashboardNode[]> =>
-  apiFetch<RawNode[]>('/nodes').then((r) => r.map(adaptNode));
+  apiFetch<RawV1Node[]>('/v1/nodes').then((r) => r.map(adaptV1Node));
 export const fetchDevices = (): Promise<DashboardDevice[]> =>
   apiFetch<RawV1Device[]>('/v1/devices').then((r) => r.map(adaptV1Device));
 export const fetchSessions = (): Promise<Session[]> =>

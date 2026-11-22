@@ -13,6 +13,7 @@ import { listenLocal } from '../support/listenLocal';
 import type { Principal } from '../../src/auth/principal';
 import { DeviceAdminService, DeviceNotFoundError } from '../../src/device/DeviceAdminService';
 import { makeV1DeviceRouter } from '../../src/routers/v1-device.router';
+import { makeV1NodeRouter } from '../../src/routers/v1-node.router';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { CommandError, NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
@@ -242,6 +243,51 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
         .expect(200);
       return res.body;
     }
+
+    it('lists Nodes with live connection, version and device counts', async () => {
+      const node = await enrolled('mac-1', ['pixel-1', 'pixel-2']);
+      await leases.acquire({
+        organizationId: ORG,
+        owner: { type: 'session', id: 's-1' },
+        ttlMs: 60_000,
+        udid: 'pixel-2',
+      });
+      const app = express();
+      app.use((req, _res, next) => {
+        req.principal = {
+          orgId: ORG,
+          actor: { type: 'user', id: 'tester' },
+          role: 'viewer',
+          platformAdmin: false,
+          scopes: 'all',
+          via: 'key',
+        } as Principal;
+        next();
+      });
+      app.use('/nodes', makeV1NodeRouter(db, gateway));
+      const list = async () =>
+        (
+          await request(await listenLocal(app))
+            .get('/nodes')
+            .expect(200)
+        ).body as any[];
+
+      const [row] = await list();
+      expect(row).to.include({
+        id: node.nodeId,
+        name: 'mac-1',
+        online: true,
+        deviceCount: 2,
+        devicesBusy: 1,
+      });
+      expect(row.enrolledAt).to.be.a('string');
+
+      const down = once(gateway, 'node:down');
+      await node.crash();
+      await down;
+      const [after] = await list();
+      expect(after.online).to.equal(false);
+    });
 
     it('lists tags, battery, the session holding a device and its reservation', async () => {
       await enrolled('mac-1', ['pixel-1', 'pixel-2', 'pixel-3']);

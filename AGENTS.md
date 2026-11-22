@@ -60,7 +60,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   against the device.
 - **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
-  only for the session holding the lease. Device list: `GET /xenon/api/v1/devices`.
+  only for the session holding the lease. Device list: `GET /xenon/api/v1/devices`; Node list:
+  `GET /xenon/api/v1/nodes` (the dashboard's Devices, Nodes and Overview read both).
 - **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes
   macOS drop the capture device, ADR-0006); video from `native/ios-capture`; input from the input
   runner (ADR-0007).
