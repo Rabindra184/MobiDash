@@ -126,8 +126,21 @@ definite `cleanup_timeout` rather than a silent `timeout`.
   devices after one session. That is the intended safe failure; the reason names the step.
 - Cleanup adds seconds between sessions on the same device; queued requests are served once it
   ends (`DeviceCleanupService` triggers a dispatch).
+- Android reset covers third-party apps only (`pm list packages -3`): data of system apps (the
+  browser, for one), accounts a session added and shared storage (`/sdcard`) survive. Wiping those
+  is a follow-up, with CFG-020.
 - iOS reset is partial: data of preinstalled apps survives. Full iOS reset (erase, or reinstall of
   baseline apps from the app library) is a follow-up, after XEN-111.
 - Device settings changed by a session (animation scales, locale, Wi-Fi) are not yet reset; CFG-020
   stays partial.
 - Old Nodes are not secure-reset until upgraded. The Hub logs it on every release.
+
+## Not verified
+
+- No cleanup has run on a real device yet. The Android path is tested against a fake `adb`; the
+  iOS path not at all.
+- First thing to check on an iPhone: `ideviceinfo` blocks while a screen capture runs (see
+  `ios.rs`), and `ideviceinstaller` uses the same lockdown service. If it blocks too, cleaning an
+  iPhone that someone is viewing times out and quarantines it, because cleanup leaves viewer
+  streams running. Recording a baseline at a grant is off the grant's reply path and capped at
+  10 s for the same reason.

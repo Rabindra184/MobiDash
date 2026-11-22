@@ -25,6 +25,8 @@ use xenon_proto::{Command, CommandResult, Platform};
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Uninstalling a large app takes a while, on iOS especially.
 const UNINSTALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Recording a baseline at a grant is best effort; it never holds anything up for long.
+const BASELINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Answer before the Hub gives up on the command, so it gets a definite `cleanup_timeout`.
 const DEADLINE_MARGIN: Duration = Duration::from_secs(3);
 
@@ -199,6 +201,7 @@ pub struct Cleaner {
     keep: Vec<String>,
     path: PathBuf,
     baselines: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    baseline_timeout: Duration,
 }
 
 impl Cleaner {
@@ -214,6 +217,7 @@ impl Cleaner {
             keep,
             path,
             baselines: Mutex::new(baselines),
+            baseline_timeout: BASELINE_TIMEOUT,
         }
     }
 
@@ -249,7 +253,10 @@ impl Cleaner {
             return;
         }
         let Some(platform) = platform else { return };
-        match self.installed(platform, udid).await {
+        let listed = timeout(self.baseline_timeout, self.installed(platform, udid))
+            .await
+            .unwrap_or_else(|_| Err(failed("listing apps timed out")));
+        match listed {
             Ok(apps) => {
                 info!(
                     device = udid,
@@ -716,6 +723,31 @@ esac
             again.baselines.lock().unwrap().get("SER"),
             Some(&set(&["com.example.notes", "dev.xenon.agent"]))
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hanging_tool_does_not_hold_up_recording_a_baseline() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("xenon-baseline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let adb = dir.join("adb");
+        std::fs::write(&adb, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cleaner = Cleaner::new(
+            adb.display().to_string(),
+            "ideviceinstaller".into(),
+            Vec::new(),
+            dir.join("node.cleanup.json"),
+        );
+        cleaner.baseline_timeout = Duration::from_millis(200);
+        let started = std::time::Instant::now();
+        cleaner
+            .remember_baseline(Some(Platform::Android), "SER")
+            .await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(cleaner.baselines.lock().unwrap().get("SER").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

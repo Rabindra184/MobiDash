@@ -241,7 +241,7 @@ CFG-020 so far: after every lease the Node removes session-installed apps, clear
 | EXE-007 | Multi-device execution      | P1  | ⬜     |                                                   |
 | EXE-008 | Cancellation                | P0  | 🟡     | per session                                       |
 | EXE-009 | Timeout                     | P0  | 🟡     | queue deadline, lease expiry                      |
-| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data ⬜               |
+| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data 🟡 (ADR-0013)    |
 | EXE-011 | Retry policies              | P1  | ⬜     |                                                   |
 | EXE-012 | Grouping and tagging        | P1  | 🟡     | `xenon:build`                                     |
 | EXE-013 | Environment configuration   | P1  | ⬜     |                                                   |
@@ -398,7 +398,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | SEC-006 | Device access audit                  | P1  | ⬜     |                                                                                                                    |
 | SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                    |
 | SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                            |
-| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: Android apps removed or wiped; iOS session apps removed, data of preinstalled apps kept; settings ⬜     |
+| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps removed or wiped; system apps, accounts, shared storage, iOS kept-app data, settings ⬜        |
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                    |
 | SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                    |
 | SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                    |

@@ -340,9 +340,12 @@ impl Agent {
                         CommandType::LeaseGrant => {
                             let result = execute(&adb_path, platform, &command).await;
                             if result.status == CommandStatus::Ok {
-                                cleaner
-                                    .remember_baseline(platform, &command.device_udid)
-                                    .await;
+                                // Off the reply path: listing apps can be slow (an iPhone with a
+                                // live capture), and the Hub is waiting for this grant.
+                                let udid = command.device_udid.clone();
+                                tokio::spawn(async move {
+                                    cleaner.remember_baseline(platform, &udid).await
+                                });
                             }
                             result
                         }

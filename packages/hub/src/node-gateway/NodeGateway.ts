@@ -466,7 +466,17 @@ export class NodeGateway extends EventEmitter {
     if (hello.supported_commands) connection.supported = new Set(supportedCommands);
     this.connections.set(node.id, connection);
     // A reconnect replaces the old socket; its close must not mark the Node down.
-    if (previous && previous !== connection) previous.ws.terminate();
+    if (previous && previous !== connection) {
+      previous.ws.terminate();
+      // Sent on the old socket, never answered on this one: fail them now, not at their
+      // deadline (a cleanup would otherwise time out and quarantine a healthy device).
+      for (const [commandId, pending] of [...this.pending]) {
+        if (pending.nodeId !== node.id) continue;
+        pending.reject(
+          new CommandError('node_disconnected', `Node reconnected during ${commandId}`),
+        );
+      }
+    }
 
     this.send(connection, 'hub.welcome', {
       node_id: node.id,

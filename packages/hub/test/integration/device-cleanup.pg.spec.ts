@@ -272,6 +272,31 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(node.commands).to.have.length(0);
   });
 
+  it('a Node reconnecting mid-cleanup does not get its device quarantined', async () => {
+    newCleanup({ timeoutMs: 5_000 });
+    node.cleanupBehaviour = 'ack-only';
+    await report(['a']);
+    await endSession();
+    void cleanup.sweep();
+    for (let i = 0; i < 50 && node.cleanups.length === 0; i++) await sleep(10);
+    // The same Node again on a new socket, before the Hub saw the old one close.
+    const again = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+    await again.connect({
+      name: 'mac-1',
+      nodeId: node.nodeId!,
+      credential: node.credential!,
+      supportedCommands: ALL_COMMANDS,
+    });
+    const started = Date.now();
+    await cleanup.idle();
+    expect(Date.now() - started).to.be.below(2_000);
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+    expect((await device('a')).cleanupAttempts).to.equal(0);
+    node = again;
+    await settle();
+    expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+  });
+
   it('a device unplugged during cleanup is cleaned again when it comes back', async () => {
     node.cleanupBehaviour = 'silent';
     await report(['a']);
