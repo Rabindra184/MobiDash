@@ -83,6 +83,55 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
       where: { tokenHash: sha256Hex(token) },
       include: { user: true },
     });
+    return this.principalOf(row, opts);
+  }
+
+  /**
+   * `verify` by session id, for a credential minted from the session (a stream token) that must
+   * stop when the session does. Never slides the idle window: watching is not the user's own use.
+   */
+  async verifyById(sessionId: string): Promise<Principal | null> {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+    const row = await this.db.userSession.findUnique({
+      where: { id: sessionId },
+      include: { user: true },
+    });
+    return this.principalOf(row, { touch: false });
+  }
+
+  /**
+   * The user's principal in `orgId` for a credential minted by the user and meant to outlive the
+   * browser session (a share link): null when the user is missing or not active, no longer belongs
+   * to the organisation (platform admins keep it, as org admin), or changed their password after
+   * `issuedAt`.
+   */
+  async principalForUser(userId: string, orgId: string, issuedAt: Date): Promise<Principal | null> {
+    if (typeof userId !== 'string' || userId.length === 0) return null;
+    const user = await this.db.user.findUnique({ where: { id: userId } });
+    if (!user || user.status !== 'active') return null;
+    if (user.passwordChangedAt && issuedAt.getTime() < user.passwordChangedAt.getTime())
+      return null;
+    const role = await this.roleIn(user, orgId);
+    if (!role) return null;
+    return {
+      orgId,
+      actor: { type: 'user', id: user.id },
+      role,
+      platformAdmin: !!user.platformAdmin,
+      scopes: 'all',
+      via: 'cookie',
+    };
+  }
+
+  private async roleIn(user: any, orgId: string): Promise<Role | null> {
+    const membership = await this.db.membership.findUnique({
+      where: { userId_organizationId: { userId: user.id, organizationId: orgId } },
+    });
+    if (membership) return membership.role as Role;
+    return user.platformAdmin ? 'org_admin' : null;
+  }
+
+  private async principalOf(row: any, opts: ResolveOptions): Promise<Principal | null> {
     if (!row || row.revokedAt) return null;
     const now = this.now().getTime();
     if (now >= row.expiresAt.getTime()) return null;
@@ -94,13 +143,8 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
       return null;
     }
 
-    const membership = await this.db.membership.findUnique({
-      where: { userId_organizationId: { userId: user.id, organizationId: row.organizationId } },
-    });
-    let role: Role;
-    if (membership) role = membership.role as Role;
-    else if (user.platformAdmin) role = 'org_admin';
-    else return null;
+    const role = await this.roleIn(user, row.organizationId);
+    if (!role) return null;
 
     if (opts.touch !== false) await this.touch(row, now);
     return {
@@ -110,6 +154,7 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
       platformAdmin: !!user.platformAdmin,
       scopes: 'all',
       sessionId: row.id,
+      credentialExpiresAt: row.expiresAt.getTime(),
       via: 'cookie',
     };
   }

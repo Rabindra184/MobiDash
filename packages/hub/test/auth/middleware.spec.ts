@@ -52,13 +52,13 @@ describe('auth middleware', () => {
     expect(res.body.actor).to.deep.equal({ type: 'bootstrap', id: 'bootstrap' });
   });
 
-  it('honours the query key only on a media path', async () => {
+  it('never takes an API key from the query string, media paths included', async () => {
     await request(await listenLocal(app()))
       .get('/who?apiKey=boot')
       .expect(401);
     await request(await listenLocal(app()))
       .get('/xenon/api/control/u1/stream?apiKey=boot')
-      .expect(200);
+      .expect(401);
   });
 
   it('requirePermission 403s an engineer on nodes:manage', async () => {
@@ -105,7 +105,7 @@ describe('auth middleware', () => {
     let logged: request.Response;
     try {
       logged = await request(await listenLocal(a))
-        .get('/devices/emulator-5554/screen?apiKey=xk_querysecret')
+        .get('/devices/emulator-5554/screen?token=xst1.querysecret')
         .set('X-Xenon-API-Key', 'xk_secretsecret');
     } finally {
       console.error = original;

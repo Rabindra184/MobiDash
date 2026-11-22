@@ -24,7 +24,7 @@ const ROUTE_WORD = /^[a-z][a-z_-]{0,31}\d?$/i;
  * For a log line about a failed request: its method, its path with every id-like segment masked
  * (`/xenon/api/v1/devices/:id/screen`) and a short random request id, which is also sent back in
  * `X-Xenon-Request-Id` so a client's report can be matched with the log. Never the query string
- * (it may carry `?apiKey=`) and never a credential.
+ * (it may carry a stream token) and never a credential.
  */
 export function describeFailedRequest(req: Request, res: Response): string {
   const id = randomBytes(4).toString('hex');
@@ -44,11 +44,17 @@ export function maskedPath(req: Request): string {
 
 /**
  * Resolves the caller and sets `req.principal`; answers 401 when there is none, and 503 when a
- * verifier fails (the database is down, say). `?apiKey=` counts only on the media paths of
- * `QUERY_KEY_PATHS` (auth/credentials.ts).
+ * verifier fails (the database is down, say). A stream token `?token=` counts only on the media
+ * paths of `STREAM_TOKEN_PATHS` (auth/credentials.ts); no API key is ever read from a URL.
  */
 export function requireAuth(resolver: PrincipalResolver): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
+    // Already resolved by a guard mounted further up (the control proxy names it again): resolving
+    // twice would spend a single-use stream token on the first pass.
+    if (req.principal) {
+      next();
+      return;
+    }
     resolver
       .resolveRequest(req)
       .then((principal) => {

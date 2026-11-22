@@ -46,25 +46,25 @@ export function authHeaders(
 }
 
 /**
- * Query parameters that authenticate a URL a browser element loads by itself (`<img>`, `<video>`,
- * WebSocket). Only key sign-in puts the key in a URL; a cookie session sends its cookie instead.
+ * Query parameters for a URL a browser element loads by itself (`<img>`, `<video>`, WebSocket).
+ * Never a key: a cookie session sends its cookie, key sign-in a short-lived view-only stream
+ * token (`token`, minted by the caller, ADR-0015). Empty values are left out.
  */
-export function authQuery(state: AuthState, extra: Record<string, string | null> = {}): string {
+export function mediaQuery(extra: Record<string, string | null> = {}): string {
   const params = new URLSearchParams();
-  if (state.mode === 'key' && state.apiKey) params.set('apiKey', state.apiKey);
   for (const [k, v] of Object.entries(extra)) if (v !== null && v !== '') params.set(k, v);
   return params.toString();
 }
 
-/** Appends `authQuery` to a path, with `?` only when there is something to add. */
-export function withAuthQuery(
-  path: string,
-  state: AuthState,
-  extra: Record<string, string | null> = {},
-): string {
-  const q = authQuery(state, extra);
+/** Appends `mediaQuery` to a path, with `?` only when there is something to add. */
+export function withMediaQuery(path: string, extra: Record<string, string | null> = {}): string {
+  const q = mediaQuery(extra);
   return q ? `${path}?${q}` : path;
 }
+
+/** True when media URLs need a stream token: only key sign-in has no cookie to send. */
+export const needsStreamToken = (state: AuthState): boolean =>
+  state.mode === 'key' && !!state.apiKey;
 
 export type FailureKind =
   /** 401: no or expired credential; the only failure that returns to the sign-in form. */
@@ -104,6 +104,12 @@ export function parseJson(raw: string): unknown {
 }
 
 export type LinkRoute = { kind: 'invite' | 'reset'; token: string };
+
+/** `#/watch/<stream token>`, a share link the Hub builds (ADR-0015). Anything else is null. */
+export function parseWatchRoute(hash: string): string | null {
+  const m = /^#\/watch\/(xst1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\/?$/.exec(hash ?? '');
+  return m ? m[1] : null;
+}
 
 /** `#/invite/<token>` and `#/reset/<token>`, the links the Hub builds. Anything else is null. */
 export function parseLinkRoute(hash: string): LinkRoute | null {

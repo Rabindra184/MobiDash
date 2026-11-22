@@ -10,7 +10,8 @@
  *
  * The table must name every route mounted under /xenon/api/v1: a guard walks the Express stack and
  * fails on a route the table does not list (or a listed route that no longer exists), so a new
- * route cannot ship without an isolation row. The /wd/hub endpoint, the stream WebSocket, the
+ * route cannot ship without an isolation row. The /wd/hub endpoint, the stream WebSocket (by key
+ * header; by stream token in the stream-tokens row), the
  * /dashboard Socket.io namespace and webhook delivery have their own rows.
  *
  * Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
@@ -396,6 +397,44 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           ).body.url;
           expect(url).to.include(`/orgs/${ORG_A}/artifacts/${a.id}?`);
           expect(url).to.not.match(/xk_/);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/stream-tokens`,
+        kind: 'by-id',
+        check: async () => {
+          // The device is named by udid in the body: A's udid is unknown to B, like a made-up one.
+          const mint = (h: Headers, udid: string) =>
+            call('post', `${V1}/stream-tokens`, h, { target: 'screen', udid });
+          const onA = await mint(asB, 'pixel-a');
+          const onNothing = await mint(asB, `missing-${randomUUID()}`);
+          expect(onA.status).to.equal(404);
+          expect(onA.body).to.deep.equal(onNothing.body);
+          // The shared udid is B's own device; the token names B's device by id.
+          const claimsOf = (token: string) =>
+            JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+          const shared = (await mint(asB, 'shared').expect(201)).body.token;
+          const deviceB = await db.device.findFirst({
+            where: { udid: 'shared', organizationId: ORG_B },
+          });
+          expect(claimsOf(shared)).to.include({ org: ORG_B, dev: deviceB.id });
+          // A's token opens A's device; on B's udid it is no credential.
+          const tokenA = (await mint(asA, 'pixel-a').expect(201)).body.token;
+          const open = (udid: string, token: string) =>
+            new Promise<string>((resolve) => {
+              const ws = new WebSocket(
+                `ws://127.0.0.1:${port}${V1}/devices/${udid}/screen?token=${token}`,
+              );
+              ws.on('unexpected-response', (_req, res) => resolve(String(res.statusCode)));
+              ws.on('open', () => {
+                ws.close();
+                resolve('open');
+              });
+              ws.on('error', () => resolve('error'));
+            });
+          expect(await open('pixel-a', tokenA)).to.equal('open');
+          expect(await open('pixel-b', tokenA)).to.equal('401');
         },
       },
 

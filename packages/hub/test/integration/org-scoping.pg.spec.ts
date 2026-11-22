@@ -370,9 +370,9 @@ function principalOf(orgId: string, userId: string): Principal {
       const port = (server.address() as AddressInfo).port;
       const screen = (udid: string, key: string) =>
         new Promise<string>((resolve) => {
-          const ws = new WebSocket(
-            `ws://127.0.0.1:${port}/xenon/api/v1/devices/${udid}/screen?apiKey=${key}`,
-          );
+          const ws = new WebSocket(`ws://127.0.0.1:${port}/xenon/api/v1/devices/${udid}/screen`, {
+            headers: { 'X-Xenon-API-Key': key },
+          });
           ws.on('unexpected-response', (_req, res) => resolve(String(res.statusCode)));
           ws.on('open', () => {
             ws.close();

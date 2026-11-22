@@ -17,7 +17,10 @@ import { actorOf, upgradeIp } from '../audit/context';
 
 const log = createLogger('StreamRelay');
 
-/** Browser viewers connect here: /xenon/api/v1/devices/:udid/screen?apiKey=...&session=... */
+/**
+ * Browser viewers connect here: /xenon/api/v1/devices/:udid/screen?session=..., authenticated by a
+ * header, the session cookie, or a signed view-only stream token `?token=` (ADR-0015).
+ */
 const VIEWER_PATH = /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/;
 /** A viewer this far behind is dropped rather than buffered without bound. */
 const MAX_VIEWER_BUFFER_BYTES = 8 * 1024 * 1024;
@@ -32,7 +35,7 @@ export interface StreamRelayOptions {
   db: any;
   gateway: Pick<NodeGateway, 'sendCommand' | 'isConnected'>;
   leases: Pick<LeaseService, 'findActiveByOwner'>;
-  /** Authenticates viewers: header, cookie or `?apiKey=` (browsers cannot set WebSocket headers). */
+  /** Authenticates viewers: header, cookie or a stream token (browsers cannot set WebSocket headers). */
   resolver: PrincipalResolver;
   /**
    * XENON_ALLOWED_ORIGINS. A viewer signed in by cookie must come from the Hub's own origin or one
@@ -65,6 +68,11 @@ interface Viewer {
   recheckTimer: NodeJS.Timeout | null;
   /** Session id whose lease allows input; null for a read-only viewer. */
   session: string | null;
+  /**
+   * `?session=` as asked for. A viewer opened with a stream token is view-only and ignores it
+   * until it authenticates with a key over the socket (`{type: 'auth'}`).
+   */
+  requestedSession: string | null;
   checkedAt: number;
   /** The last credential and lease check, shared by inputs that arrive while it is still running. */
   check: Promise<string | null>;
@@ -239,10 +247,20 @@ export class StreamRelay {
         return this.refuse(socket, 403, 'Forbidden origin');
       }
       if (!can(principal, 'streams:view')) return this.refuse(socket, 403, 'Forbidden');
+      // A token names one device by id (the same udid may be another device on another host).
+      const tokenDevice = principal.via === 'stream_token' ? principal.stream?.deviceId : undefined;
+      if (principal.via === 'stream_token' && !tokenDevice) {
+        return this.refuse(socket, 401, 'Unauthorized');
+      }
 
       const device = await this.db.device.findFirst({
         // Another organisation's device is unknown to this viewer.
-        where: { udid, nodeId: { not: null }, organizationId: principal.orgId },
+        where: {
+          udid,
+          nodeId: { not: null },
+          organizationId: principal.orgId,
+          ...(tokenDevice ? { id: tokenDevice } : {}),
+        },
         orderBy: { updatedAt: 'desc' },
       });
       if (!device) return this.refuse(socket, 404, 'Unknown device');
@@ -254,7 +272,9 @@ export class StreamRelay {
           principal,
           credential,
           recheckTimer: null,
-          session: params.get('session') || null,
+          // A token is view only: its viewer never gets input from `?session=`.
+          session: principal.via === 'stream_token' ? null : params.get('session') || null,
+          requestedSession: params.get('session') || null,
           checkedAt: 0,
           check: Promise.resolve(null),
           checking: false,
@@ -288,9 +308,13 @@ export class StreamRelay {
     viewer.ws.on('message', (data, isBinary) => {
       if (isBinary) return;
       const text = data.toString();
+      // In order with inputs, so an input sent right after `auth` already counts as controlled.
       viewer.queue = viewer.queue
-        .then(() => this.onViewerInput(stream!, viewer, text))
-        .catch((err) => log.warn(`Input from a viewer of ${stream!.udid} failed: ${err}`));
+        .then(() => this.onViewerMessage(stream!, viewer, text))
+        // The error's message only, never the text: an `auth` message carries a key.
+        .catch((err) =>
+          log.warn(`Input from a viewer of ${stream!.udid} failed: ${(err as Error)?.message}`),
+        );
     });
     viewer.ws.on('close', () => this.leave(stream!, viewer));
     viewer.ws.on('error', () => this.leave(stream!, viewer));
@@ -336,13 +360,14 @@ export class StreamRelay {
     }
   }
 
-  private async onViewerInput(stream: Stream, viewer: Viewer, raw: string): Promise<void> {
+  private async onViewerMessage(stream: Stream, viewer: Viewer, raw: string): Promise<void> {
     let message: any;
     try {
       message = JSON.parse(raw);
     } catch {
       return;
     }
+    if (message?.type === 'auth') return this.onViewerAuth(stream, viewer, message.key);
     const event = toInputEvent(message);
     if (!event) return;
 
@@ -366,6 +391,59 @@ export class StreamRelay {
     stream.media.send(JSON.stringify(input));
   }
 
+  /**
+   * `{type: 'auth', key}` on a viewer opened with an own stream token (ADR-0015): a dashboard
+   * signed in with a key, which cannot put the key in the URL, upgrades its viewer to its key so it
+   * can take control. The key must resolve to the token's organisation and actor; from then on the
+   * viewer is re-checked with the key. A share-link viewer, or a key that does not resolve or is
+   * someone else's, is closed (4401). The key is never logged.
+   */
+  private async onViewerAuth(stream: Stream, viewer: Viewer, key: unknown): Promise<void> {
+    const before = viewer.principal;
+    if (before.via !== 'stream_token') return; // already authenticated by a credential of its own
+    if (before.stream?.use !== 'own' || typeof key !== 'string' || !key || key.length > 512) {
+      this.dropViewer(viewer, VIEWER_CLOSE_UNAUTHORIZED, 'authentication refused');
+      return;
+    }
+    const credential: Credential = { kind: 'key', key, source: 'message' };
+    let principal: Principal | null;
+    try {
+      principal = await this.resolver.resolve(credential);
+    } catch (err) {
+      log.warn(`Could not check a viewer's key: ${(err as Error)?.message}`);
+      if (viewer.ws.readyState === WebSocket.OPEN) {
+        viewer.ws.send(JSON.stringify({ type: 'error', message: 'Authentication unavailable' }));
+      }
+      return;
+    }
+    if (
+      !principal ||
+      principal.orgId !== before.orgId ||
+      principal.actor.type !== before.actor.type ||
+      principal.actor.id !== before.actor.id ||
+      !can(principal, 'streams:view')
+    ) {
+      this.dropViewer(viewer, VIEWER_CLOSE_UNAUTHORIZED, 'authentication refused');
+      return;
+    }
+    viewer.credential = credential;
+    viewer.principal = principal;
+    viewer.session = viewer.requestedSession;
+    // The next input re-checks at once, with the key.
+    viewer.checkedAt = 0;
+    viewer.checking = false;
+    viewer.warnedReadOnly = false;
+    if (viewer.ws.readyState === WebSocket.OPEN) {
+      viewer.ws.send(
+        JSON.stringify({
+          type: 'status',
+          state: stream.media ? 'streaming' : 'starting',
+          control: viewer.session !== null && can(principal, 'devices:control'),
+        }),
+      );
+    }
+  }
+
   /** The fencing token this viewer may send input with; null when it may not control. */
   private controlToken(stream: Stream, viewer: Viewer): Promise<string | null> {
     if (!viewer.session) return Promise.resolve(null);
@@ -386,22 +464,31 @@ export class StreamRelay {
   private recheck(stream: Stream, viewer: Viewer): Promise<string | null> {
     viewer.checkedAt = Date.now();
     viewer.checking = true;
+    // An `auth` message may replace the credential while this check runs; its result is then stale.
+    const credential = viewer.credential;
     const check = (async () => {
       let principal: Principal | null;
       try {
-        principal = await this.resolver.resolve(viewer.credential);
+        // `admitted`: an own stream token opened this viewer in time; only what it stands on
+        // still matters. A share link's expiry ends the viewer.
+        principal = await this.resolver.resolve(credential, { admitted: true });
       } catch (err) {
         // A transient failure (the database is down, say) keeps the picture but not control,
         // until a later re-check succeeds. Only a credential that no longer resolves closes it.
         log.warn(`Could not re-check a viewer's credential: ${(err as Error)?.message}`);
         return null;
       }
+      if (viewer.credential !== credential) return null;
       if (!principal) {
         this.dropViewer(viewer, VIEWER_CLOSE_UNAUTHORIZED, 'credential no longer valid');
         return null;
       }
       // The device was found in the first principal's organisation; it must stay the same.
-      if (principal.orgId !== viewer.principal.orgId || !can(principal, 'streams:view')) {
+      if (
+        principal.orgId !== viewer.principal.orgId ||
+        principal.actor.id !== viewer.principal.actor.id ||
+        !can(principal, 'streams:view')
+      ) {
         this.dropViewer(viewer, VIEWER_CLOSE_FORBIDDEN, 'no longer allowed to view');
         return null;
       }
@@ -427,6 +514,8 @@ export class StreamRelay {
     principal: Principal,
   ): Promise<string | null> {
     const session = viewer.session;
+    // A stream token never controls, whatever its scopes say (ADR-0015).
+    if (principal.via === 'stream_token') return null;
     if (!session || !can(principal, 'devices:control')) return null;
     const held = await this.leases.findActiveByOwner(principal.orgId, {
       type: 'session',
@@ -445,8 +534,9 @@ export class StreamRelay {
 
   /**
    * Closes every viewer opened by this user (code 4401, reason `revoked`), except those that
-   * authenticated with `exceptSessionId`. With `cookieOnly`, viewers authenticated by an API key
-   * stay: a key keeps working after a password change. Returns how many were closed.
+   * authenticated with `exceptSessionId` (or a stream token minted by it). With `cookieOnly`,
+   * viewers authenticated by an API key, or a stream token minted with one, stay: a key keeps
+   * working after a password change. Returns how many were closed.
    */
   closeForActor(
     actorId: string,
@@ -457,7 +547,8 @@ export class StreamRelay {
       for (const viewer of [...stream.viewers]) {
         const p = viewer.principal;
         if (p.actor.type !== 'user' || p.actor.id !== actorId) continue;
-        if (opts.cookieOnly && p.via !== 'cookie') continue;
+        const keyBased = p.via === 'key' || (p.via === 'stream_token' && !!p.keyId);
+        if (opts.cookieOnly && keyBased) continue;
         if (opts.exceptSessionId && p.sessionId === opts.exceptSessionId) continue;
         this.dropViewer(viewer, VIEWER_CLOSE_UNAUTHORIZED, 'revoked');
         closed++;

@@ -4,6 +4,7 @@ export type Permission =
   | 'devices:read'
   | 'streams:view'
   | 'artifacts:read'
+  | 'streams:share'
   | 'sessions:create'
   | 'devices:control'
   | 'reservations:own'
@@ -24,7 +25,28 @@ export interface Principal {
   scopes: Permission[] | 'all';
   keyId?: string;
   sessionId?: string;
-  via: 'cookie' | 'key' | 'bootstrap';
+  /**
+   * When the credential that resolved to this principal stops working (an API key's expiry, a
+   * browser session's absolute expiry), ms since the epoch; absent when it does not expire. What it
+   * mints never outlives it (ADR-0015).
+   */
+  credentialExpiresAt?: number;
+  via: 'cookie' | 'key' | 'bootstrap' | 'stream_token';
+  /** Set only for a principal resolved from a signed stream token (ADR-0015): what it may view. */
+  stream?: StreamGrant;
+}
+
+/** What a stream token grants: viewing one device's screen, one legacy MJPEG stream or one recording. */
+export interface StreamGrant {
+  target: 'screen' | 'control' | 'video';
+  /** `screen`: the device id the token was minted for (the udid alone may name several). */
+  deviceId?: string;
+  udid?: string;
+  /** `video`: the session whose recording it plays. */
+  sessionId?: string;
+  use: 'own' | 'share';
+  /** Milliseconds since the epoch. */
+  expiresAt: number;
 }
 
 export const DEFAULT_ORG_ID = 'org_default';
@@ -45,6 +67,7 @@ const ENGINEER: Permission[] = [
   'devices:control',
   'reservations:own',
   'keys:manage_own',
+  'streams:share',
 ];
 const ORG_ADMIN: Permission[] = [
   ...ENGINEER,

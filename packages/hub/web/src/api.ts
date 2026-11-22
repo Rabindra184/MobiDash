@@ -12,8 +12,9 @@ import {
   authHeaders,
   classifyFailure,
   errorMessage,
+  needsStreamToken,
   parseJson,
-  withAuthQuery,
+  withMediaQuery,
   type AuthMode,
   type AuthState,
   type FailureKind,
@@ -174,9 +175,75 @@ const jsonBody = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-/** A URL an `<img>`/`<video>` loads by itself: carries `?apiKey=` only under key sign-in. */
-export const mediaUrl = (path: string, extra: Record<string, string | null> = {}): string =>
-  withAuthQuery(`${API_BASE}${path}`, auth, extra);
+// ───────── Stream tokens (ADR-0015) ─────────
+export type StreamTokenTarget =
+  | { target: 'screen'; udid: string }
+  | { target: 'control'; udid: string }
+  | { target: 'video'; sessionId: string };
+
+export interface StreamTokenResult {
+  token: string;
+  expiresAt: string;
+  target: StreamTokenTarget['target'];
+  share: boolean;
+  /** Share links only: `/xenon/#/watch/<token>`, absolute when the Hub knows its public URL. */
+  url?: string;
+}
+
+/** A view-only token: one minute to open its viewer, or a share link with `ttlSeconds`. */
+export const mintStreamToken = (
+  target: StreamTokenTarget,
+  share?: { ttlSeconds: number },
+): Promise<StreamTokenResult> =>
+  apiFetch<StreamTokenResult>(
+    '/v1/stream-tokens',
+    jsonBody('POST', share ? { ...target, share: true, ttlSeconds: share.ttlSeconds } : target),
+  );
+
+/** A time-limited, view-only link to one device's screen, for anyone (no account needed). */
+export async function createShareLink(
+  udid: string,
+  ttlSeconds: number,
+): Promise<StreamTokenResult> {
+  const link = await mintStreamToken({ target: 'screen', udid }, { ttlSeconds });
+  // A relative link (no XENON_PUBLIC_URL) is completed with the address this dashboard is on.
+  if (link.url && link.url.startsWith('/')) link.url = `${window.location.origin}${link.url}`;
+  return link;
+}
+
+/**
+ * A URL an `<img>`/`<video>` loads by itself. Never a key: a cookie session sends its cookie;
+ * key sign-in gets a fresh view-only token for `target`, good for one minute to start loading.
+ */
+export async function mediaUrl(path: string, target: StreamTokenTarget): Promise<string> {
+  const token = needsStreamToken(auth) ? (await mintStreamToken(target)).token : null;
+  return withMediaQuery(`${API_BASE}${path}`, { token });
+}
+
+/** `mediaUrl` for an element's `src`: null while a token is being minted (or if that failed). */
+export function useMediaUrl(path: string, target: StreamTokenTarget): string | null {
+  const [url, setUrl] = useState<string | null>(() =>
+    needsStreamToken(auth) ? null : `${API_BASE}${path}`,
+  );
+  const key = JSON.stringify(target);
+  useEffect(() => {
+    if (!needsStreamToken(auth)) {
+      setUrl(`${API_BASE}${path}`);
+      return;
+    }
+    let live = true;
+    setUrl(null);
+    mediaUrl(path, target).then(
+      (u) => live && setUrl(u),
+      () => live && setUrl(null),
+    );
+    return () => {
+      live = false;
+    };
+    // `key` stands for `target`.
+  }, [path, key]);
+  return url;
+}
 
 // ───────── Sign-in endpoints ─────────
 export interface LoginResult {
@@ -954,10 +1021,33 @@ export async function releaseControl(sessionId: string): Promise<void> {
   }).catch(() => undefined);
 }
 
-/** WebSocket URL of a device's live screen. `session` makes the viewer able to send input. */
-export function screenUrl(udid: string, session: string | null): string {
+/** WebSocket URL of a device's live screen with an optional stream token; never a key. */
+export function screenSocketUrl(
+  udid: string,
+  extra: { session?: string | null; token?: string | null } = {},
+): string {
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
   const path = `${API_BASE}/v1/devices/${encodeURIComponent(udid)}/screen`;
-  // A cookie session authenticates the upgrade with its cookie; no secret goes in the URL.
-  return `${scheme}://${window.location.host}${withAuthQuery(path, auth, { session })}`;
+  return `${scheme}://${window.location.host}${withMediaQuery(path, {
+    session: extra.session ?? null,
+    token: extra.token ?? null,
+  })}`;
+}
+
+/**
+ * Opens a device's live screen. `session` makes the viewer able to send input. A cookie session
+ * authenticates the upgrade with its cookie. Key sign-in opens with a view-only stream token and,
+ * to control, sends the key as the first message on the socket (ADR-0015), never in the URL.
+ */
+export async function openScreen(udid: string, session: string | null): Promise<WebSocket> {
+  if (!needsStreamToken(auth)) return new WebSocket(screenSocketUrl(udid, { session }));
+  const { token } = await mintStreamToken({ target: 'screen', udid });
+  const ws = new WebSocket(screenSocketUrl(udid, { session, token }));
+  const key = auth.apiKey;
+  if (session && key) {
+    ws.addEventListener('open', () => ws.send(JSON.stringify({ type: 'auth', key })), {
+      once: true,
+    });
+  }
+  return ws;
 }

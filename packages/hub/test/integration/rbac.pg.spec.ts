@@ -33,8 +33,8 @@ class Viewer {
   readonly opened: Promise<void>;
   readonly closed: Promise<{ code: number; reason: string }>;
 
-  constructor(url: string) {
-    this.socket = new WebSocket(url);
+  constructor(url: string, headers: Record<string, string> = {}) {
+    this.socket = new WebSocket(url, { headers });
     this.opened = new Promise((resolve, reject) => {
       this.socket.once('open', () => resolve());
       this.socket.once('unexpected-response', (_req, res) =>
@@ -101,8 +101,9 @@ class Viewer {
     const header = (key: string) => ({ 'X-Xenon-API-Key': key });
 
     const watch = (key: string, session?: string, udid = 'pixel'): Viewer => {
-      const query = `apiKey=${encodeURIComponent(key)}${session ? `&session=${session}` : ''}`;
-      const v = new Viewer(`${base}/xenon/api/v1/devices/${udid}/screen?${query}`);
+      // The key goes in a header: no key is ever read from a URL (ADR-0015).
+      const query = session ? `?session=${session}` : '';
+      const v = new Viewer(`${base}/xenon/api/v1/devices/${udid}/screen${query}`, header(key));
       viewers.push(v);
       return v;
     };

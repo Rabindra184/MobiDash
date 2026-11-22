@@ -1,8 +1,14 @@
 import type * as http from 'http';
 import { createLogger } from '@xenon/core';
 import { extractCredential, type Credential } from './credentials';
-import { BOOTSTRAP_PRINCIPAL, type Principal } from './principal';
+import { BOOTSTRAP_PRINCIPAL, can, type Permission, type Principal } from './principal';
 import { safeEqual } from './secrets';
+import {
+  decodeVia,
+  type StreamTokenClaims,
+  type StreamTokens,
+  type StreamTarget,
+} from './StreamTokens';
 
 const log = createLogger('Auth');
 
@@ -21,6 +27,19 @@ export interface ResolveOptions {
    * open tab would keep its session from ever going idle. True by default.
    */
   touch?: boolean;
+  /**
+   * True when re-checking a credential that already opened a connection still open (a stream
+   * viewer): an own stream token is then not refused for having expired, only for what it stands
+   * on no longer resolving (ADR-0015). A share link's expiry always counts.
+   */
+  admitted?: boolean;
+}
+
+/** What a stream token stands on, looked up by id on every use (ADR-0015). */
+export interface StreamTokenMinters {
+  keyById(keyId: string): Promise<Principal | null>;
+  sessionById(sessionId: string): Promise<Principal | null>;
+  user(userId: string, orgId: string, issuedAt: Date): Promise<Principal | null>;
 }
 
 /** Resolves a session cookie token to its principal; implemented by the session service. */
@@ -46,6 +65,9 @@ export interface PrincipalResolverOptions {
   openCheckTtlMs?: number;
   keys?: KeyVerifier;
   sessions?: SessionVerifier;
+  /** Signed stream tokens; without them a `?token=` resolves to nothing. */
+  streamTokens?: StreamTokens;
+  minters?: StreamTokenMinters;
 }
 
 export class PrincipalResolver {
@@ -111,6 +133,7 @@ export class PrincipalResolver {
       // A verifier error propagates (503).
       return sessions ? sessions.verify(c.token, opts) : null;
     }
+    if (c.kind === 'stream_token') return this.resolveStreamToken(c.token, c.target, opts);
     if (bootstrapKey && safeEqual(c.key, bootstrapKey)) return BOOTSTRAP_PRINCIPAL;
     if (c.key.startsWith('xk_')) return keys ? keys.verify(c.key) : null;
     const found = keys ? await keys.verify(c.key) : null;
@@ -118,7 +141,84 @@ export class PrincipalResolver {
     return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
   }
 
+  /**
+   * A stream token's principal (ADR-0015): view only, for its one target, in its minter's
+   * organisation. The signature is not enough: what the token stands on (a key, a browser session,
+   * the user, the bootstrap key, open dev mode) is resolved again on every use and must still be
+   * the same organisation and actor, holding `streams:view`, `streams:share` for a share link and
+   * `legacy:access` for a legacy target.
+   */
+  private async resolveStreamToken(
+    token: string,
+    target: StreamTarget,
+    opts: ResolveOptions,
+  ): Promise<Principal | null> {
+    const { streamTokens, minters, bootstrapKey } = this.opts;
+    if (!streamTokens) return null;
+    // An own token only has to open the viewer in time; a share link expires while watched too.
+    const claims = streamTokens.verify(token, target, { ignoreExpiry: opts.admitted === true });
+    if (!claims) return null;
+    if (claims.use === 'share' && Date.now() >= claims.exp) return null;
+    const via = decodeVia(claims.via)!;
+    let minter: Principal | null = null;
+    switch (via.kind) {
+      case 'key':
+        minter = minters ? await minters.keyById(via.keyId) : null;
+        break;
+      case 'session':
+        minter = minters ? await minters.sessionById(via.sessionId) : null;
+        break;
+      case 'user':
+        minter =
+          minters && claims.act.t === 'user'
+            ? await minters.user(claims.act.id, claims.org, new Date(claims.iat))
+            : null;
+        break;
+      case 'bootstrap':
+        minter = bootstrapKey ? BOOTSTRAP_PRINCIPAL : null;
+        break;
+      case 'open':
+        minter = (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
+        break;
+    }
+    if (!minter || minter.orgId !== claims.org) return null;
+    if (minter.actor.type !== claims.act.t || minter.actor.id !== claims.act.id) return null;
+    const needs = streamTokenNeeds(claims);
+    if (!needs.every((perm) => can(minter!, perm))) return null;
+    // An own token opens once; re-checks of the connection it opened are not uses.
+    if (claims.use === 'own' && opts.admitted !== true && !streamTokens.consumeOnce(claims)) {
+      return null;
+    }
+    return {
+      orgId: minter.orgId,
+      actor: minter.actor,
+      role: minter.role,
+      platformAdmin: minter.platformAdmin,
+      // View only: the narrowing every downstream check (`can`) applies.
+      scopes: claims.tgt === 'screen' ? ['streams:view'] : ['streams:view', 'legacy:access'],
+      ...(minter.keyId ? { keyId: minter.keyId } : {}),
+      ...(minter.sessionId ? { sessionId: minter.sessionId } : {}),
+      via: 'stream_token',
+      stream: {
+        target: claims.tgt,
+        ...(claims.dev ? { deviceId: claims.dev } : {}),
+        ...(claims.udid ? { udid: claims.udid } : {}),
+        ...(claims.ses ? { sessionId: claims.ses } : {}),
+        use: claims.use,
+        expiresAt: claims.exp,
+      },
+    };
+  }
+
   resolveRequest(req: http.IncomingMessage): Promise<Principal | null> {
     return this.resolve(extractCredential(req));
   }
+}
+
+/** What the minter must still hold for a token to resolve. */
+export function streamTokenNeeds(claims: Pick<StreamTokenClaims, 'tgt' | 'use'>): Permission[] {
+  const needs: Permission[] = ['streams:view'];
+  if (claims.use === 'share') needs.push('streams:share');
+  if (claims.tgt !== 'screen') needs.push('legacy:access');
+  return needs;
 }

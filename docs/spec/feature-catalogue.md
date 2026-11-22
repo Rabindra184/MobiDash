@@ -88,27 +88,27 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 ## 4. Remote access and live streaming
 
-| Id      | Feature                           | Pri | Status | Notes                                                                                                 |
-| ------- | --------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------- |
-| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                     |
-| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                |
-| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                       |
-| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                             |
-| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                       |
-| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                       |
-| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation                                                                      |
-| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                        |
-| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                       |
-| STR-010 | Session recording                 | P0  | ⬜     |                                                                                                       |
-| STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                    |
-| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                      |
-| STR-013 | Audio                             | P2  | ⬜     |                                                                                                       |
-| STR-014 | Stream access permissions         | P0  | 🟡     | per role (`streams:view`, `devices:control`); key-mode viewers still put the key in the URL (XEN-065) |
-| STR-015 | Shareable time-limited viewing    | P1  | ⬜     |                                                                                                       |
-| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                       |
-| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                       |
-| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                       |
-| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                 |
+| Id      | Feature                           | Pri | Status | Notes                                                                                                            |
+| ------- | --------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------- |
+| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                                |
+| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                           |
+| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                                  |
+| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                                        |
+| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                  |
+| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                  |
+| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation                                                                                 |
+| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                   |
+| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                  |
+| STR-010 | Session recording                 | P0  | ⬜     |                                                                                                                  |
+| STR-011 | Screenshot capture                | P0  | ⬜     | from the dashboard                                                                                               |
+| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                 |
+| STR-013 | Audio                             | P2  | ⬜     |                                                                                                                  |
+| STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015) |
+| STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                  |
+| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                  |
+| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                                  |
+| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                  |
+| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                            |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.

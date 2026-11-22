@@ -38,7 +38,13 @@ import {
 import type { Session, CommandLogEntry, DeviceLogEntry, Platform as PlatformType } from '../types';
 import { formatDur, formatTime, relTime } from '../format';
 import { useDashboardEvent, DashboardEvents } from '../realtime';
-import { authMode, fetchSessionCommandLog, mediaUrl, refreshAll, terminateSession } from '../api';
+import {
+  authMode,
+  fetchSessionCommandLog,
+  refreshAll,
+  terminateSession,
+  useMediaUrl,
+} from '../api';
 import type { ApiError } from '../api';
 
 interface SessionDetailScreenProps {
@@ -654,8 +660,8 @@ interface LiveMjpegFrameProps {
 }
 
 const LiveMjpegFrame = ({ udid, imgRef, errored, onError }: LiveMjpegFrameProps) => {
-  // A cookie session sends its cookie; only key sign-in puts the key in the URL.
-  const src = mediaUrl(streamPath(udid));
+  // A cookie session sends its cookie; key sign-in a one-minute view-only token, never the key.
+  const src = useMediaUrl(streamPath(udid), { target: 'control', udid });
   if (errored) {
     return (
       <div style={{ textAlign: 'center', padding: 20, maxWidth: 360 }}>
@@ -671,7 +677,7 @@ const LiveMjpegFrame = ({ udid, imgRef, errored, onError }: LiveMjpegFrameProps)
   return (
     <img
       ref={imgRef}
-      src={src}
+      src={src ?? undefined}
       alt={`Live stream for ${udid}`}
       onError={onError}
       style={{ maxWidth: '100%', maxHeight: '60vh', objectFit: 'contain', borderRadius: 8 }}
@@ -741,15 +747,14 @@ const VideoPanel = ({ session, live }: VideoPanelProps) => {
     }
   };
 
-  // Under key sign-in the stream URL carries the key, which must never land in a tab's address
-  // bar or history. Cookie (and open dev) sign-in sends no secret in the URL.
-  const keyInUrl = authMode() === 'key';
-  const canOpenStream = liveShowing && !keyInUrl;
+  // Cookie (and open dev) sign-in loads the stream with no credential in the URL, so it can open
+  // in a tab of its own. Key sign-in would need a freshly minted token there, which a popup
+  // blocker refuses after the request; it keeps the stream in the page.
+  const tokenInUrl = authMode() === 'key';
+  const canOpenStream = liveShowing && !tokenInUrl;
   const openStream = () => {
-    if (!udid || keyInUrl) return;
-    const url = mediaUrl(streamPath(udid));
-    if (/[?&]apiKey=/.test(url)) return;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    if (!udid || tokenInUrl) return;
+    window.open(`/xenon/api${streamPath(udid)}`, '_blank', 'noopener,noreferrer');
   };
 
   const hudLabel: CSSProperties = { color: 'var(--text-muted)' };
@@ -815,8 +820,8 @@ const VideoPanel = ({ session, live }: VideoPanelProps) => {
             title={
               !liveShowing
                 ? 'Open stream in new tab: not available without a live stream'
-                : keyInUrl
-                  ? 'Open stream in new tab: not available under API key sign-in, the link would carry your key'
+                : tokenInUrl
+                  ? 'Open stream in new tab: not available under API key sign-in'
                   : 'Open stream in new tab'
             }
             icon={<IconExternal size={16} />}
