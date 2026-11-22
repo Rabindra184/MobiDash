@@ -198,33 +198,38 @@ model Device {
   // Standalone device farm (docs/adr/0004). `id` is the stable handle leases point at;
   // `lifecycleState` holds a DeviceState from @xenon/core and replaces the busy/offline flags
   // once the allocator is moved onto leases.
-  id                  String             @unique @default(uuid())
-  lifecycleState      String             @default("DISCOVERED") @map("lifecycle_state")
+  id                   String             @unique @default(uuid())
+  lifecycleState       String             @default("DISCOVERED") @map("lifecycle_state")
   /// A ConnectionState from @xenon/core: whether the Node can reach and use the device now.
   /// Independent of lifecycleState (docs/spec/device-lifecycle.md).
-  connectionState     String             @default("DISCONNECTED") @map("connection_state")
-  connectionChangedAt DateTime?          @map("connection_changed_at")
-  lastLeasedAt        DateTime?          @map("last_leased_at")
+  connectionState      String             @default("DISCONNECTED") @map("connection_state")
+  connectionChangedAt  DateTime?          @map("connection_changed_at")
+  lastLeasedAt         DateTime?          @map("last_leased_at")
   /// Why the device is in MAINTENANCE or QUARANTINED; cleared when it leaves that state.
-  stateReason         String?            @map("state_reason")
+  stateReason          String?            @map("state_reason")
   /// Whether the owning Node last reported the device attached and usable.
-  reportedReady       Boolean            @default(false) @map("reported_ready")
+  reportedReady        Boolean            @default(false) @map("reported_ready")
   /// What the owning Node will attempt on the device, as a JSON array of names (ADR-0019); null
   /// while the Node is too old to say. Unrelated to the legacy `capability` column.
-  reportedCapabilities String?           @map("reported_capabilities")
+  reportedCapabilities String?            @map("reported_capabilities")
+  /// As the owning Node last reported them (docs/adr/0020); null when it did not say.
+  model                String?
+  manufacturer         String?
+  /// People's notes on the device: a JSON object of strings, set over the v1 API, never by a Node.
+  metadata             Json?
   /// Grants in a row that failed on the device itself; reset by a successful grant.
-  grantFailures       Int                @default(0) @map("grant_failures")
+  grantFailures        Int                @default(0) @map("grant_failures")
   /// Set while the device holds data from a session that has not been wiped yet (ADR-0013),
   /// whatever its state; a new id per cleanup round, also the command's idempotency key.
-  cleanupId           String?            @map("cleanup_id")
+  cleanupId            String?            @map("cleanup_id")
   /// No Hub may send the round's command before this: a claim in flight, or a retry delay.
-  cleanupNotBefore    DateTime?          @map("cleanup_not_before")
+  cleanupNotBefore     DateTime?          @map("cleanup_not_before")
   /// Inconclusive answers (refused, unacknowledged) in a row in this round.
-  cleanupAttempts     Int                @default(0) @map("cleanup_attempts")
-  organizationId      String             @default("org_default") @map("organization_id")
-  organization        Organization       @relation(fields: [organizationId], references: [id])
-  leases              DeviceLease[]
-  stateEvents         DeviceStateEvent[]
+  cleanupAttempts      Int                @default(0) @map("cleanup_attempts")
+  organizationId       String             @default("org_default") @map("organization_id")
+  organization         Organization       @relation(fields: [organizationId], references: [id])
+  leases               DeviceLease[]
+  stateEvents          DeviceStateEvent[]
 
   @@id([udid, host])
   @@index([lifecycleState, platform])
@@ -451,6 +456,8 @@ model Organization {
   nodeEnrollmentTokens NodeEnrollmentToken[]
   libraryApps          LibraryApp[]
   deviceEvents         DeviceStateEvent[]
+  devicePools          DevicePool[]
+  deviceGroups         DeviceGroup[]
 
   @@map("organizations")
 }
@@ -689,4 +696,78 @@ model AuditEvent {
   @@index([organizationId, action, id])
   @@index([occurredAt])
   @@map("audit_events")
+}
+
+/// A named set of devices and the actors allowed to use them (docs/adr/0020). A pooled device is
+/// granted only to a session or reservation whose creator is a member.
+model DevicePool {
+  id             String             @id @default(uuid())
+  organizationId String             @map("organization_id")
+  name           String
+  description    String?
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  devices        DevicePoolDevice[]
+  members        DevicePoolMember[]
+
+  @@unique([organizationId, name])
+  @@unique([id, organizationId])
+  @@map("device_pools")
+}
+
+/// A device in a pool, by udid within the organisation: a device that comes back under another
+/// host gets a new `Device` row and must still be restricted. One pool per device.
+model DevicePoolDevice {
+  organizationId String     @map("organization_id")
+  udid           String
+  poolId         String     @map("pool_id")
+  addedAt        DateTime   @default(now()) @map("added_at")
+  pool           DevicePool @relation(fields: [poolId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@id([organizationId, udid])
+  @@index([poolId])
+  @@map("device_pool_devices")
+}
+
+/// Who may be granted a pool's devices: a user or a service account of the pool's organisation.
+model DevicePoolMember {
+  poolId    String     @map("pool_id")
+  actorType String     @map("actor_type")
+  actorId   String     @map("actor_id")
+  addedAt   DateTime   @default(now()) @map("added_at")
+  pool      DevicePool @relation(fields: [poolId], references: [id], onDelete: Cascade)
+
+  @@id([poolId, actorType, actorId])
+  @@index([actorType, actorId])
+  @@map("device_pool_members")
+}
+
+/// A named set of devices a request can ask for with `xenon:group` (docs/adr/0020). Restricts nothing.
+model DeviceGroup {
+  id             String              @id @default(uuid())
+  organizationId String              @map("organization_id")
+  name           String
+  description    String?
+  createdAt      DateTime            @default(now()) @map("created_at")
+  updatedAt      DateTime            @updatedAt @map("updated_at")
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  devices        DeviceGroupDevice[]
+
+  @@unique([organizationId, name])
+  @@unique([id, organizationId])
+  @@map("device_groups")
+}
+
+/// A device in a group, by udid within the organisation (like DevicePoolDevice); many groups each.
+model DeviceGroupDevice {
+  groupId        String      @map("group_id")
+  organizationId String      @map("organization_id")
+  udid           String
+  addedAt        DateTime    @default(now()) @map("added_at")
+  group          DeviceGroup @relation(fields: [groupId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@id([groupId, udid])
+  @@index([organizationId, udid])
+  @@map("device_group_devices")
 }

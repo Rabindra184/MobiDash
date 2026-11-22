@@ -503,6 +503,7 @@
           "platform": "android",
           "os_version": "17",
           "model": "Pixel 9 Pro XL",
+          "manufacturer": "Google",
           "ready": true,
           "capabilities": [
             "stream.open",

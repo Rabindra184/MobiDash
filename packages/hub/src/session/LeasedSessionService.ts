@@ -14,6 +14,7 @@ import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { SessionQueue, SessionRequest } from './SessionQueue';
 import { deviceSupports, type CapabilitiesOf } from '../device/capabilities';
+import { parseSelectors, SelectorError, type SelectionCheck } from '../device/selection';
 import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
 
 const log = createLogger('LeasedSessionService');
@@ -93,6 +94,11 @@ export interface LeasedSessionOptions {
   recording?: () => RecordingLimits | null;
   /** The device's reported capabilities (ADR-0019); without it every device counts as unknown. */
   capabilitiesOf?: CapabilitiesOf;
+  /**
+   * Refuses, before anything is queued, a request naming a group or pool that does not exist or
+   * a pool its creator is not a member of (ADR-0020). The lease query enforces the same rules.
+   */
+  selection?: SelectionCheck;
   /** When given, devices whose grants keep failing on the device itself are quarantined. */
   deviceAdmin?: Pick<DeviceAdminService, 'recordGrantFailure' | 'recordGrantSuccess'>;
   /** When given, allocated sessions are recorded as dashboard `Session` rows. */
@@ -116,6 +122,7 @@ export class LeasedSessionService {
   private readonly gateway: LeasedSessionOptions['gateway'];
   private readonly recording: LeasedSessionOptions['recording'];
   private readonly capabilitiesOf: LeasedSessionOptions['capabilitiesOf'];
+  private readonly selection: LeasedSessionOptions['selection'];
   private readonly deviceAdmin: LeasedSessionOptions['deviceAdmin'];
   private readonly history: LeasedSessionOptions['history'];
   private readonly cleanup: LeasedSessionOptions['cleanup'];
@@ -136,6 +143,7 @@ export class LeasedSessionService {
     this.gateway = options.gateway;
     this.recording = options.recording;
     this.capabilitiesOf = options.capabilitiesOf;
+    this.selection = options.selection;
     this.deviceAdmin = options.deviceAdmin;
     this.history = options.history;
     this.cleanup = options.cleanup;
@@ -196,6 +204,8 @@ export class LeasedSessionService {
     ) {
       throw new ReservationOwnerError('reservation belongs to another user');
     }
+    // Malformed, unknown or forbidden selectors are refused here, never queued (ADR-0020).
+    await this.selection?.check(orgId, principal.actor, parseSelectors(capabilities));
     await this.queue.enqueue({
       id: sessionId,
       organizationId: orgId,
@@ -409,16 +419,27 @@ export class LeasedSessionService {
 
   private async serve(request: SessionRequest): Promise<void> {
     const capabilities = request.capabilities;
-    const tags = capabilities['xenon:tags'];
+    let selectors;
+    try {
+      selectors = parseSelectors(capabilities);
+    } catch (err) {
+      // Queued before selectors were checked at create: fail it rather than match any device.
+      if (!(err instanceof SelectorError)) throw err;
+      if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
+        this.settled.emit(request.id);
+      }
+      return;
+    }
     const acquired = await this.leases.acquire({
       owner: { type: 'session', id: request.id },
       // Only devices of the organisation that made the request.
       organizationId: request.organizationId,
       ttlMs: request.leaseTtlMs,
-      platform: asString(capabilities['platformName']),
-      versionPrefix: asString(capabilities['appium:platformVersion']),
-      udid: asString(capabilities['appium:udid']),
-      tags: Array.isArray(tags) ? tags.map(String) : undefined,
+      ...selectors,
+      creator:
+        request.createdByType && request.createdById
+          ? { type: request.createdByType, id: request.createdById }
+          : null,
       reservedBy: reservationOwnerFor(request),
     });
     if (!acquired) {

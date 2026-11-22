@@ -1,0 +1,92 @@
+/**
+ * What a session request asks of its device (docs/adr/0020): read once from the capabilities,
+ * the same way when the request is created and when it is served.
+ */
+
+/** A selector the Hub reads is malformed or names nothing that exists: 400, nothing queued. */
+export class SelectorError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SelectorError';
+  }
+}
+
+/** The request names a pool its creator is not a member of: 403, nothing queued. */
+export class PoolAccessError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PoolAccessError';
+  }
+}
+
+export interface DeviceSelectors {
+  platform?: string;
+  versionPrefix?: string;
+  udid?: string;
+  tags?: string[];
+  model?: string;
+  manufacturer?: string;
+  group?: string;
+  pool?: string;
+  capabilities?: string[];
+}
+
+/** Checks the named group and pool exist and that the creator may use the pool. */
+export interface SelectionCheck {
+  check(
+    orgId: string,
+    creator: { type: string; id: string },
+    selectors: DeviceSelectors,
+  ): Promise<void>;
+}
+
+/** Longest selector value accepted; nothing the Hub stores is longer. */
+const MAX_VALUE = 256;
+const MAX_LIST = 64;
+
+function optionalString(caps: Record<string, unknown>, name: string): string | undefined {
+  const value = caps[name];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || value.trim() === '' || value.length > MAX_VALUE) {
+    throw new SelectorError(
+      `${name} must be a non-empty string of at most ${MAX_VALUE} characters`,
+    );
+  }
+  return value.trim();
+}
+
+function optionalList(caps: Record<string, unknown>, name: string): string[] | undefined {
+  const value = caps[name];
+  if (value === undefined || value === null) return undefined;
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_LIST ||
+    !value.every((v) => typeof v === 'string' && v !== '' && v.length <= MAX_VALUE)
+  ) {
+    throw new SelectorError(`${name} must be an array of at most ${MAX_LIST} non-empty strings`);
+  }
+  return value.length ? [...new Set(value as string[])] : undefined;
+}
+
+/** Appium's own capabilities keep their old, lenient reading: anything but a string is ignored. */
+function appiumString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/**
+ * Read the selectors from a request's capabilities. Throws SelectorError for a malformed `xenon:`
+ * selector rather than ignoring it: an ignored restriction would match any device.
+ */
+export function parseSelectors(capabilities: Record<string, unknown>): DeviceSelectors {
+  return {
+    platform: appiumString(capabilities['platformName']),
+    versionPrefix: appiumString(capabilities['appium:platformVersion']),
+    udid: appiumString(capabilities['appium:udid']),
+    tags: optionalList(capabilities, 'xenon:tags'),
+    model: optionalString(capabilities, 'xenon:model'),
+    manufacturer: optionalString(capabilities, 'xenon:manufacturer'),
+    group: optionalString(capabilities, 'xenon:group'),
+    pool: optionalString(capabilities, 'xenon:pool'),
+    capabilities: optionalList(capabilities, 'xenon:capabilities'),
+  };
+}

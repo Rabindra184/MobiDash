@@ -70,6 +70,10 @@ export interface ReportedDevice {
   platform: 'android' | 'ios';
   os_version: string;
   model?: string;
+  /**
+   * Who made the device, as the device reports it (Android ro.product.manufacturer; Apple for iOS). Absent from older Nodes.
+   */
+  manufacturer?: string;
   name?: string;
   device_type?: 'real' | 'simulator' | 'emulator';
   /**
@@ -476,6 +480,10 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
           "type": "string"
         },
         "model": {
+          "type": "string"
+        },
+        "manufacturer": {
+          "description": "Who made the device, as the device reports it (Android ro.product.manufacturer; Apple for iOS). Absent from older Nodes.",
           "type": "string"
         },
         "name": {

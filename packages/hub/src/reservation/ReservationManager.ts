@@ -76,6 +76,8 @@ export class ReservationManager {
     owner: string,
     duration: string | number,
     reason?: string,
+    /** The owner's actor type: a pooled device is reserved only for a member (ADR-0020). */
+    ownerType?: string,
   ): Promise<Reservation> {
     let extended = false;
     return audited(
@@ -87,7 +89,7 @@ export class ReservationManager {
         detail: { owner, duration: String(duration).slice(0, 40), note: reason ?? null },
       },
       async () => {
-        const r = await this.reserveOrExtend(orgId, udid, owner, duration, reason);
+        const r = await this.reserveOrExtend(orgId, udid, owner, duration, reason, ownerType);
         extended = r.extended;
         return r.reservation;
       },
@@ -108,6 +110,7 @@ export class ReservationManager {
     owner: string,
     duration: string | number,
     reason?: string,
+    ownerType?: string,
   ): Promise<{ reservation: Reservation; extended: boolean }> {
     const ttlMs = this.parseDuration(duration);
 
@@ -126,6 +129,7 @@ export class ReservationManager {
       organizationId: orgId,
       udid,
       reservedBy: owner,
+      ...(ownerType !== undefined && { reservedByType: ownerType }),
       ttlMs,
       note: reason,
     });
@@ -134,6 +138,18 @@ export class ReservationManager {
     // Not reservable: say why.
     const device = await this.findInOrg(orgId, udid);
     if (!device) throw new Error(`Device not found: ${udid}`);
+    // A pooled device is reserved only for a member of its pool (ADR-0020).
+    const pooled = await this.prisma.devicePoolDevice?.findUnique({
+      where: { organizationId_udid: { organizationId: orgId, udid } },
+      include: {
+        pool: { include: { members: { where: { actorType: ownerType ?? '', actorId: owner } } } },
+      },
+    });
+    if (pooled && pooled.pool.members.length === 0) {
+      throw new ReservationOwnerError(
+        `device ${udid} is in pool ${pooled.pool.name}, which you are not a member of`,
+      );
+    }
     const [winner] = await this.leases.listActive(orgId, 'RESERVATION', udid);
     if (winner) throw alreadyReserved(udid, winner);
     if (device.connectionState && device.connectionState !== 'CONNECTED') {

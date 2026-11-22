@@ -24,8 +24,8 @@ capability matrix, never faked.
 | DEV-005 | Connection status and health               | P0  | 🟡     | `connection_state` (XEN-101); health checks ⬜              |
 | DEV-006 | Battery, storage, memory, temperature      | P1  | ⬜     |                                                             |
 | DEV-007 | Capability detection                       | P0  | ✅     | per-device list from the Node (ADR-0019)                    |
-| DEV-008 | Tags, labels, custom metadata              | P0  | 🟡     | tags; metadata ⬜                                           |
-| DEV-009 | Groups and pools                           | P0  | ⬜     |                                                             |
+| DEV-008 | Tags, labels, custom metadata              | P0  | ✅     | tags; model, manufacturer; metadata shown (ADR-0020)        |
+| DEV-009 | Groups and pools                           | P0  | ✅     | API only; dashboard ⬜ (ADR-0020)                           |
 | DEV-010 | History and state transitions              | P1  | ✅     | `device_events`; `GET /v1/devices/:id/history` (XEN-101)    |
 | DEV-011 | Maintenance mode                           | P0  | ✅     |                                                             |
 | DEV-012 | Quarantine and recovery                    | P0  | ✅     | auto after 3 failed grants                                  |
@@ -69,8 +69,8 @@ A device has two independent states: **connection** (connected, disconnected, un
 | ------- | ---------------------------------- | --- | ------ | ------------------------------------- |
 | SCH-001 | Reserve a specific device          | P0  | ✅     |                                       |
 | SCH-002 | Allocate by platform and OS        | P0  | ✅     |                                       |
-| SCH-003 | Allocate by model and manufacturer | P0  | ⬜     |                                       |
-| SCH-004 | Allocate by tags and capabilities  | P0  | 🟡     | tags; capabilities ⬜                 |
+| SCH-003 | Allocate by model and manufacturer | P0  | ✅     | `xenon:model`, `xenon:manufacturer`   |
+| SCH-004 | Allocate by tags and capabilities  | P0  | ✅     | `xenon:tags`, `xenon:capabilities`    |
 | SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
 | SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
 | SCH-007 | Automatic release and cleanup      | P0  | ✅     | ADR-0013; real devices 2026-11-22     |
@@ -88,27 +88,27 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 ## 4. Remote access and live streaming
 
-| Id      | Feature                           | Pri | Status | Notes                                                                                                            |
-| ------- | --------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------- |
-| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                                |
-| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                           |
-| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                                  |
-| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                                        |
-| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                  |
-| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                  |
-| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation                                                                                 |
-| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                   |
-| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                  |
-| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                          |
-| STR-011 | Screenshot capture                | P0  | 🟡     | dashboard and `POST /sessions/:id/screenshots`; Android full resolution; iOS ⬜                                  |
-| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                 |
+| Id      | Feature                           | Pri | Status | Notes                                                                                                                           |
+| ------- | --------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                                               |
+| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                                          |
+| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                                                 |
+| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                                                       |
+| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                                 |
+| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                                 |
+| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation                                                                                                |
+| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                                  |
+| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                 |
+| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                         |
+| STR-011 | Screenshot capture                | P0  | 🟡     | dashboard and `POST /sessions/:id/screenshots`; Android full resolution; iOS ⬜                                                 |
+| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                                |
 | STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built |
-| STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015) |
-| STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                  |
-| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                  |
-| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                                  |
-| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                  |
-| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                            |
+| STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015)                |
+| STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                                 |
+| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                                 |
+| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                                                 |
+| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                                 |
+| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                                           |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.

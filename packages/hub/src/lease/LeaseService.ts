@@ -99,6 +99,20 @@ export interface AcquireRequest {
   udid?: string;
   /** Device must carry every tag. */
   tags?: string[];
+  /** Model and manufacturer as the Node reported them, compared case-insensitively. */
+  model?: string;
+  manufacturer?: string;
+  /** Name of a device group of the organisation: only its devices. */
+  group?: string;
+  /** Name of a device pool of the organisation: only its devices. */
+  pool?: string;
+  /** The device's reported capabilities must contain every name; an unknown list never does. */
+  capabilities?: string[];
+  /**
+   * Who asked (docs/adr/0020). A pooled device goes only to a member of its pool, so without a
+   * creator no pooled device is granted.
+   */
+  creator?: { type: string; id: string } | null;
   /** Only this organisation's devices are considered; the lease is stamped with it. */
   organizationId: string;
   /**
@@ -114,6 +128,8 @@ export interface ReserveRequest {
   udid: string;
   /** Who the device is held for. */
   reservedBy: string;
+  /** The holder's actor type (`user`, `service_account`, `bootstrap`); a pooled device needs it. */
+  reservedByType?: string;
   ttlMs: number;
   note?: string;
 }
@@ -192,10 +208,14 @@ export class LeaseService {
     await this.expireDueTx(tx);
 
     const tags = request.tags?.length ? JSON.stringify(request.tags) : null;
+    const capabilities = request.capabilities?.length ? JSON.stringify(request.capabilities) : null;
     const candidates = await tx.$queryRawUnsafe<(LeasedDevice & { lifecycleState: string })[]>(
       `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
               d.lifecycle_state AS "lifecycleState"
          FROM "Device" d
+         -- Pool membership is by udid within the organisation (docs/adr/0020).
+         LEFT JOIN device_pool_devices pd
+                ON pd.organization_id = d.organization_id AND pd.udid = d.udid
         WHERE ((d.lifecycle_state = $1
                 AND NOT EXISTS (SELECT 1 FROM device_leases r
                                  WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
@@ -217,7 +237,26 @@ export class LeaseService {
                                         THEN d.tags::jsonb @> $6::jsonb ELSE false END)
           AND NOT EXISTS (SELECT 1 FROM device_leases l
                            WHERE l.device_id = d.id AND l.kind = $7 AND l.state = 'ACTIVE')
+          AND ($9::text IS NULL OR lower(d.model) = lower($9))
+          AND ($10::text IS NULL OR lower(d.manufacturer) = lower($10))
+          AND ($11::text IS NULL OR EXISTS (
+                SELECT 1 FROM device_group_devices gd
+                  JOIN device_groups g ON g.id = gd.group_id
+                 WHERE g.organization_id = $5 AND g.name = $11
+                   AND gd.organization_id = d.organization_id AND gd.udid = d.udid))
+          AND ($12::text IS NULL OR pd.pool_id = (SELECT p.id FROM device_pools p
+                                                   WHERE p.organization_id = $5 AND p.name = $12))
+          -- A pooled device only ever goes to a member of its pool, whatever else was asked.
+          AND (pd.pool_id IS NULL OR EXISTS (
+                SELECT 1 FROM device_pool_members m
+                 WHERE m.pool_id = pd.pool_id AND m.actor_type = $13 AND m.actor_id = $14))
+          -- Unknown capabilities (an older Node) never match a request that names some.
+          AND ($15::text IS NULL OR CASE WHEN pg_input_is_valid(d.reported_capabilities, 'jsonb')
+                                         THEN d.reported_capabilities::jsonb @> $15::jsonb
+                                         ELSE false END)
         ORDER BY (d.lifecycle_state = '${DeviceState.RESERVED}') DESC,
+                 -- Members get their pool's devices only once the shared ones are taken.
+                 (pd.pool_id IS NULL) DESC,
                  d.last_leased_at ASC NULLS FIRST, d.udid ASC
         LIMIT 1
           FOR UPDATE OF d SKIP LOCKED`,
@@ -229,6 +268,13 @@ export class LeaseService {
       tags,
       OWNERSHIP,
       request.reservedBy ?? null,
+      request.model ?? null,
+      request.manufacturer ?? null,
+      request.group ?? null,
+      request.pool ?? null,
+      request.creator?.type ?? null,
+      request.creator?.id ?? null,
+      capabilities,
     );
     const candidate = candidates[0];
     if (!candidate) return null;
@@ -283,6 +329,13 @@ export class LeaseService {
             WHERE d.udid = $1 AND d.lifecycle_state = $2 AND d.organization_id = $3
               AND d.connection_state = '${ConnectionState.CONNECTED}'
               AND d.cleanup_id IS NULL
+              -- The pool rule of acquire: a pooled device is reserved only for a member.
+              AND NOT EXISTS (
+                    SELECT 1 FROM device_pool_devices pd
+                     WHERE pd.organization_id = d.organization_id AND pd.udid = d.udid
+                       AND NOT EXISTS (SELECT 1 FROM device_pool_members m
+                                        WHERE m.pool_id = pd.pool_id AND m.actor_type = $4
+                                          AND m.actor_id = $5))
               AND NOT EXISTS (SELECT 1 FROM device_leases l
                                WHERE l.device_id = d.id AND l.state = 'ACTIVE')
             LIMIT 1
@@ -292,6 +345,8 @@ export class LeaseService {
           request.udid,
           DeviceState.AVAILABLE,
           request.organizationId,
+          request.reservedByType ?? null,
+          request.reservedBy,
         );
         const device = candidates[0];
         if (!device) return null;

@@ -137,6 +137,9 @@ Built today (`auth/principal.ts`): viewer `devices:read`, `streams:view`, `artif
 `apps:manage` (upload and delete library apps, XEN-111); org admin adds
 `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`; platform admin adds `nodes:manage`,
 `orgs:manage`, `legacy:access`. Teams, projects and policies are not built yet (IAM-004/005/015).
+Within an organisation, a device in a pool is granted, by session or reservation, only to the users
+and service accounts listed on the pool, with no admin bypass; the lease query checks it, so a
+member removed from a pool gets nothing more from it (Built, ADR-0020).
 
 Authorisation is enforced in the Hub at the API, in `LeaseService` (who may lease which device), in
 `StreamRelay` (who may view and control), and in `AutomationService` — never only in the dashboard.

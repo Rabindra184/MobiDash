@@ -110,7 +110,8 @@ Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password
 `control.take`, `control.release`, `stream.share`, `node_enrollment_token.create`,
 `node_enrollment_token.revoke`, `node.enroll`, `node.certificate_pin`, `node.certificate_mismatch`,
 `app.upload`, `app.delete`, `app.install`, `app.uninstall`, `app.launch`, `app.terminate`,
-`session.screenshot`, `legacy.access`, `permission.denied`, `audit.export`.
+`session.screenshot`, `pool.create`, `pool.update`, `pool.delete`, `group.create`, `group.update`,
+`group.delete`, `device.metadata_update`, `legacy.access`, `permission.denied`, `audit.export`.
 
 ## v1 sessions — `/xenon/api/v1/sessions` (Built)
 
@@ -152,6 +153,11 @@ The organisation's sessions that got a device, newest first; any member may list
     "appium:platformVersion": "17",
     "appium:udid": "optional",
     "xenon:tags": ["smoke"],
+    "xenon:model": "Pixel 9 Pro XL",
+    "xenon:manufacturer": "Google",
+    "xenon:group": "smoke-phones",
+    "xenon:pool": "payments",
+    "xenon:capabilities": ["device.screenshot"],
     "xenon:reservedBy": "<your actor id>",
     "xenon:build": "nightly-42",
     "xenon:name": "login"
@@ -170,6 +176,15 @@ are eligible and preferred, with or without `xenon:reservedBy`. For a user or se
 (`XENON_API_KEY`) keeps the pre-identity contract: it may name any owner, free text included (for
 example `"xenon:reservedBy": "ci-bot"`), and is allocated that owner's reservation.
 `waitMs` (≤ 120 000) holds the request open until served.
+
+Selection (ADR-0020): `xenon:model` and `xenon:manufacturer` match the Node's report
+case-insensitively; `xenon:group` and `xenon:pool` take a group or pool name; `xenon:capabilities`
+needs every name in the device's reported list (a device whose Node reports none never matches). A
+pooled device goes only to a session whose creator is a member of its pool, whatever else the
+request says; a member gets pooled devices after the free unpooled ones, or only them with
+`xenon:pool`. Refused before anything is queued: a malformed `xenon:` selector (`400 { error:
+"invalid_selector", message }`; `xenon:tags` must be an array), an unknown group or pool (`400`),
+and a pool the caller is not a member of (`403`). `/wd/hub` answers the same as WebDriver errors.
 
 `"xenon:record": true` (a boolean) asks for the session to be recorded (ADR-0018). The answer of
 an allocated session then carries `recording`: `{ "state": "on" }`, or
@@ -234,6 +249,11 @@ session unless org admin or platform admin with `devices:maintain` in scope). `G
     "nodeName": "mac-lab-01",
     "nodeOnline": true,
     "viewers": 0,
+    "model": "Pixel 9 Pro XL",
+    "manufacturer": "Google",
+    "metadata": { "rack": "B2" },
+    "pool": "payments",
+    "groups": ["smoke-phones"],
     "capabilities": ["stream.open", "screen.input", "device.screenshot", "app.launch", "…"]
   }
 ]
@@ -243,6 +263,30 @@ session unless org admin or platform admin with `devices:maintain` in scope). `G
 `session.recording` and `screen.input`. `null` when the Node is too old to report them, which means
 unknown, not none. App actions, screenshots and recordings the device does not list are refused
 (`501 unsupported`, or a recording `unavailable: device_unsupported`) before anything is sent.
+
+`model` and `manufacturer` are the Node's report (null from an older Node). `metadata` is people's
+notes on the device, set with `PUT /:id/metadata` `{ "metadata": { "rack": "B2" } }`
+(`devices:maintain`; at most 32 keys of up to 64 characters, values up to 256; it replaces the
+object). It is shown, never matched. `pool` and `groups` are names (ADR-0020).
+
+### Pools and groups — `/xenon/api/v1/pools`, `/xenon/api/v1/groups` (Built, ADR-0020)
+
+A group is a named set of devices a request can ask for (`xenon:group`). A pool is a named set of
+devices plus the users and service accounts they may be granted to; a device is in at most one
+pool. Devices are named by udid, members by `{ "type": "user" | "service_account" | "bootstrap",
+"id" }`; there is no admin bypass.
+
+| Route         | Needs              | Result                                                                                    |
+| ------------- | ------------------ | ----------------------------------------------------------------------------------------- |
+| `GET /`       | `devices:read`     | `{ pools: [...] }` or `{ groups: [...] }`, by name                                        |
+| `POST /`      | `devices:maintain` | `{ name, description?, devices?, members? }` (members: pools only) → `201` the pool/group |
+| `GET /:id`    | `devices:read`     | `{ id, name, description, devices, members? (pools), createdAt, updatedAt }`              |
+| `PATCH /:id`  | `devices:maintain` | replaces each field given → `200`                                                         |
+| `DELETE /:id` | `devices:maintain` | `204`; its devices become unrestricted                                                    |
+
+`400 { error: "invalid_request" | "unknown_device" | "unknown_member", message }` (a udid or member
+of another organisation is unknown), `409 { error: "name_taken" }`, `409 { error:
+"device_in_another_pool", devices }`; another organisation's pool or group is `404`.
 
 ### Stream tokens — `POST /xenon/api/v1/stream-tokens` (Built, ADR-0015)
 

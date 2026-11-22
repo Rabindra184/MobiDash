@@ -192,7 +192,7 @@ export class SessionQueue {
   async finish(
     id: string,
     from: SessionRequestState[],
-    to: Extract<SessionRequestState, 'CANCELLED' | 'ENDED' | 'EXPIRED'>,
+    to: Extract<SessionRequestState, 'CANCELLED' | 'ENDED' | 'EXPIRED' | 'FAILED'>,
     reason: string | null = null,
   ): Promise<boolean> {
     const rows = await this.db.$queryRawUnsafe<{ id: string }[]>(

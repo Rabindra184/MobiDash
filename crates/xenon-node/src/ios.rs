@@ -78,6 +78,8 @@ fn to_reported(udid: &str, facts: Option<&Facts>) -> ReportedDevice {
         platform: Platform::Ios,
         os_version: facts.map(|f| f.os_version.clone()).unwrap_or_default(),
         model: facts.and_then(|f| f.product_type.clone()),
+        // Only Apple makes iOS devices; known before the device is described.
+        manufacturer: Some("Apple".into()),
         name: facts.and_then(|f| f.name.clone()),
         device_type: Some(DeviceType::Real),
         // A device that has not trusted this Mac is visible but cannot be used.
