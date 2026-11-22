@@ -175,20 +175,20 @@ Per-organisation retention policies (XEN-067) are Planned.
 
 ## Threat model
 
-| Threat                                             | Mitigation                                              | Status                       |
-| -------------------------------------------------- | ------------------------------------------------------- | ---------------------------- |
-| Unauthorized device control                        | roles; lease-gated input; Node re-checks token          | Built                        |
-| Stolen Node credential                             | pinned client certificate (mTLS); re-enroll to revoke   | Built when mTLS is on        |
-| Rogue process on the Node host feeding fake frames | per-launch token on the capture socket                  | Built                        |
-| Replay of old commands                             | `seq`, `command_id` dedupe, fencing tokens, deadlines   | Built                        |
-| Stale Hub process driving a device                 | fencing tokens checked on the Node                      | Built                        |
-| Cross-tenant data access                           | organisation scoping; isolation matrix                  | Built (v1 path)              |
-| Password guessing                                  | per-email and per-address limits, growing delays        | Built (one Hub process)      |
-| Cross-site requests with the session cookie        | `SameSite=Lax`, CSRF header, Origin check on upgrades   | Built                        |
-| Stream exposure                                    | authenticated viewers; signed short-lived stream tokens | Built                        |
-| Malicious test reaching Node internals             | tunnel path allow-list; Appium on localhost             | Partial (sandboxing Planned) |
-| Data leakage via recordings                        | retention, redaction, scoped signed URLs                | Planned                      |
-| Next session finds the last one's data on a device | cleanup after every lease, quarantine on failure        | Partial (ADR-0013)           |
+| Threat                                             | Mitigation                                                                                                                     | Status                       |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
+| Unauthorized device control                        | roles; lease-gated input; Node re-checks token                                                                                 | Built                        |
+| Stolen Node credential                             | pinned client certificate (mTLS); re-enroll to revoke                                                                          | Built when mTLS is on        |
+| Rogue process on the Node host feeding fake frames | per-launch token on the capture socket                                                                                         | Built                        |
+| Replay of old commands                             | `seq`, `command_id` dedupe, fencing tokens, deadlines                                                                          | Built                        |
+| Stale Hub process driving a device                 | fencing tokens checked on the Node                                                                                             | Built                        |
+| Cross-tenant data access                           | organisation scoping; isolation matrix                                                                                         | Built (v1 path)              |
+| Password guessing                                  | per-email and per-address limits, growing delays                                                                               | Built (one Hub process)      |
+| Cross-site requests with the session cookie        | `SameSite=Lax`, CSRF header, Origin check on upgrades                                                                          | Built                        |
+| Stream exposure                                    | authenticated viewers; signed short-lived stream tokens                                                                        | Built                        |
+| Malicious test reaching Node internals             | tunnel path allow-list; Appium on localhost                                                                                    | Partial (sandboxing Planned) |
+| Data leakage via recordings                        | opt-in per session, organisation-scoped, `artifacts:read` to watch, 60 s signed links (ADR-0018); retention, redaction Planned | Partial                      |
+| Next session finds the last one's data on a device | cleanup after every lease, quarantine on failure                                                                               | Partial (ADR-0013)           |
 
 ## Reporting
 

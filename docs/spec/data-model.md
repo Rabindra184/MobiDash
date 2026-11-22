@@ -184,6 +184,9 @@ code writes default to `org_default`; `device_leases` and `session_requests` hav
 code must always say which organisation. `session_requests` also gains `created_by_type` /
 `created_by_id`, the principal that made the request.
 
+`session_requests.recording` (text, null unless the request sent `xenon:record: true`): `on`, or
+`unavailable:<reason>` (`storage_not_configured`, `node_unsupported`), set at allocation (ADR-0018).
+
 ### `artifacts` (`Artifact`)
 
 Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required), `kind`

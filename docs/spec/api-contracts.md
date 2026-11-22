@@ -119,6 +119,30 @@ A session is a lease on one device for one owner.
 Creating, renewing and ending need `sessions:create`; reading needs any member of the session's
 organisation. Another organisation's session id answers `404`.
 
+### `GET /`
+
+The organisation's sessions that got a device, newest first; any member may list.
+`?limit=` (1–200, default 50), `?before=<nextBefore>` for the next page.
+
+```json
+{
+  "sessions": [
+    {
+      "id": "…",
+      "name": "login",
+      "status": "running | success | failed",
+      "build": "nightly-42",
+      "startedAt": "…",
+      "endedAt": null,
+      "failureReason": null,
+      "device": { "udid": "…", "name": "Pixel 9 Pro XL", "platform": "android", "version": "17" },
+      "recording": true
+    }
+  ],
+  "nextBefore": null
+}
+```
+
 ### `POST /`
 
 ```json
@@ -146,6 +170,12 @@ are eligible and preferred, with or without `xenon:reservedBy`. For a user or se
 (`XENON_API_KEY`) keeps the pre-identity contract: it may name any owner, free text included (for
 example `"xenon:reservedBy": "ci-bot"`), and is allocated that owner's reservation.
 `waitMs` (≤ 120 000) holds the request open until served.
+
+`"xenon:record": true` (a boolean) asks for the session to be recorded (ADR-0018). The answer of
+an allocated session then carries `recording`: `{ "state": "on" }`, or
+`{ "state": "unavailable", "reason": "storage_not_configured" | "node_unsupported" }`; the session
+starts either way. The recording arrives after the session ends as one or more artifacts of kind
+`video` (`GET /xenon/api/v1/artifacts?sessionId=…&kind=video`).
 
 | Status | Body                                                                                                                             |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------- |

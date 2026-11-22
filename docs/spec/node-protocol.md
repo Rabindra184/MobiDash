@@ -52,15 +52,21 @@ pin on any listener. Nothing changes on the wire: `enrollment_token` is an organ
 
 ## Commands
 
-| `command_type`     | Params                                                             | Fencing                                                |
-| ------------------ | ------------------------------------------------------------------ | ------------------------------------------------------ |
-| `lease.grant`      | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities` | token must be ≥ newest; becomes newest and current     |
-| `lease.end`        | `lease_id`, `reason`                                               | token must be ≥ newest; clears current if equal        |
-| `stream.open`      | `stream_id`, `max_size`                                            | not fenced (token `"0"`); viewing is not ownership     |
-| `stream.close`     | `stream_id`                                                        | not fenced                                             |
-| `automation.start` | `tunnel_id`, `platform`                                            | token must equal the device's **current** lease        |
-| `automation.stop`  | `tunnel_id`                                                        | not fenced                                             |
-| `device.cleanup`   | `lease_id`, `reason` (ADR-0013)                                    | token must be ≥ newest; becomes newest; clears current |
+| `command_type`     | Params                                                                                           | Fencing                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| `lease.grant`      | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities`, optional `recording` (below) | token must be ≥ newest; becomes newest and current     |
+| `lease.end`        | `lease_id`, `reason`                                                                             | token must be ≥ newest; clears current if equal        |
+| `stream.open`      | `stream_id`, `max_size`                                                                          | not fenced (token `"0"`); viewing is not ownership     |
+| `stream.close`     | `stream_id`                                                                                      | not fenced                                             |
+| `automation.start` | `tunnel_id`, `platform`                                                                          | token must equal the device's **current** lease        |
+| `automation.stop`  | `tunnel_id`                                                                                      | not fenced                                             |
+| `device.cleanup`   | `lease_id`, `reason` (ADR-0013)                                                                  | token must be ≥ newest; becomes newest; clears current |
+
+`recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
+"record this lease and upload the result as a `video` artifact of session `owner_id`". The Hub
+sends it only to a Node whose `supported_commands` lists `session.recording` (a capability name,
+not a command type); an older Node ignores the parameter. The Node stops recording at `lease.end`,
+before it acts on `device.cleanup`, before it answers a newer `lease.grant`, and at either limit.
 
 ## Node rules (every Node implementation must)
 
