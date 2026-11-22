@@ -9,6 +9,7 @@ import type { AddressInfo } from 'net';
 import { DeviceState } from '@xenon/core';
 import express from 'express';
 import request from 'supertest';
+import { listenLocal } from '../support/listenLocal';
 import type { Principal } from '../../src/auth/principal';
 import { DeviceAdminService, DeviceNotFoundError } from '../../src/device/DeviceAdminService';
 import { makeV1DeviceRouter } from '../../src/routers/v1-device.router';
@@ -232,7 +233,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
         next();
       });
       app.use('/devices', makeV1DeviceRouter(db, gateway));
-      const res = await request(app).get('/devices').expect(200);
+      const res = await request(await listenLocal(app)).get('/devices').expect(200);
       return res.body.map((d: any) => d.udid).sort();
     }
 
