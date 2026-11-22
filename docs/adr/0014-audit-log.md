@@ -20,6 +20,7 @@ One record per action, `success` or `failure`:
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `auth.sign_in` (success; failure for a known account)                                             | `UserSessionService.create`, `UserService.verifyCredentials`                               |
 | `auth.sign_out`, `auth.password_change`, `auth.password_reset`                                    | `UserSessionService.revoke`, `UserService.setPassword`                                     |
+| `auth.reset_link` (an admin or the CLI handing out a reset link)                                  | `UserTokenService.createReset`                                                             |
 | `api_key.create`, `api_key.revoke`                                                                | `ApiKeyService`                                                                            |
 | `service_account.create`, `service_account.update`                                                | `UserService`                                                                              |
 | `member.invite`, `member.join`, `member.role_change`, `member.remove`                             | `UserTokenService.createInvite`, `UserService`                                             |
@@ -34,12 +35,18 @@ One record per action, `success` or `failure`:
 Failures are the refusals a service decides: a wrong password for an existing account, a device
 in the wrong state, a reservation held by someone else, a missing permission. A failed sign-in for
 an email no account has is **not** recorded: no organisation owns it, and storing typed emails
-would collect other people's addresses. The rate limiter still throttles it.
+would collect other people's addresses. The rate limiter still throttles it. The failure record for
+a known account is written without being awaited, so a wrong password on a real account answers
+as fast as an unknown email (ADR-0011's same-work rule). A change to a user that no one
+organisation owns (a failed sign-in, a password change or reset, a reset link) is recorded in every
+organisation the user belongs to; a successful sign-in only in the organisation it starts in.
+Failure reasons keep the first line of the Hub's own error message; a database error is reduced to
+its code, since its message carries paths and query fragments.
 
 Remote control is audited as transitions, never per input: `control.take` when a viewer's first
 input is accepted under a session's lease (or refused, once, as a failure), `control.release` when
 a viewer that had control leaves. Legacy use and permission denials are de-duplicated in the Hub
-process to one record per actor, method, masked route and outcome every 10 minutes, so a polling
+process to one record per organisation, actor, key, method and masked route every 10 minutes, so a polling
 dashboard does not flood the table.
 
 ### Record shape
@@ -114,4 +121,9 @@ missing record is visible in the Hub's logs.
 - Failed sign-ins for unknown emails, expired leases and reservations ended by their sweep are not
   recorded yet (only operator and caller actions are).
 - De-duplication and the request context are per Hub process, like rate limiting (XEN-072).
-- The CLI writes as the `system` actor `cli`; it has no principal.
+- The CLI writes as the `system` actor `cli`; it has no principal. Records by the `system` actor
+  never carry an address, even when a request triggered them.
+- Not recorded: switching the organisation of a sign-in, creating organisations (platform admins),
+  and `/wd/hub` WebDriver commands other than opening and ending a session.
+- Control auditing is verified against the fake Node in tests; a run on a real device was not part
+  of this change.

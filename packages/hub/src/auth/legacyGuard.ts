@@ -30,7 +30,7 @@ export const restrictLegacyRoutes: RequestHandler = (req, res, next) => {
     const p = req.principal!;
     const route = `${req.method} ${maskedPath(req)}`;
     void currentAuditContext()?.sink?.recordThrottled(
-      `legacy|${p.actor.type}:${p.actor.id}|${p.keyId ?? ''}|${route}`,
+      `legacy|${p.orgId}|${p.actor.type}:${p.actor.id}|${p.keyId ?? ''}|${route}`,
       { orgId: p.orgId, action: 'legacy.access', target: { type: 'route', id: route } },
     );
     next();

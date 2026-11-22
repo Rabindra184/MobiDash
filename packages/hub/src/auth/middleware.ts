@@ -80,7 +80,7 @@ export function requirePermission(perm: Permission): RequestHandler {
       const route = `${req.method} ${maskedPath(req)}`;
       // Repeated by polling clients, so recorded at most once per actor and route a while.
       void currentAuditContext()?.sink?.recordThrottled(
-        `denied|${p.actor.type}:${p.actor.id}|${p.keyId ?? ''}|${perm}|${route}`,
+        `denied|${p.orgId}|${p.actor.type}:${p.actor.id}|${p.keyId ?? ''}|${perm}|${route}`,
         {
           orgId: p.orgId,
           action: 'permission.denied',

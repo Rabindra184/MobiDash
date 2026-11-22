@@ -108,12 +108,19 @@ export function makeAuditRouter(audit: AuditService): Router {
       res.setHeader('Cache-Control', 'no-store');
       let count = 0;
       let last: string | null = null;
+      let gone = false;
+      res.once('close', () => (gone = true));
       for await (const record of audit.export(req.principal!.orgId, filter, {
         limit: max,
         before,
       })) {
+        if (gone) return;
         if (!res.write(JSON.stringify(record) + '\n')) {
-          await new Promise((resolve) => res.once('drain', resolve));
+          // A client that went away never drains: stop instead of waiting for ever.
+          await new Promise((resolve) => {
+            res.once('drain', resolve);
+            res.once('close', resolve);
+          });
         }
         count++;
         last = record.id;

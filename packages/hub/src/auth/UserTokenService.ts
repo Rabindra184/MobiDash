@@ -133,7 +133,13 @@ export class UserTokenService {
       throw new Error('No such user');
     }
     await this.voidUnused(userId, 'password_reset');
-    return this.issue(base, userId, 'password_reset', RESET_TTL_MS, {});
+    const link = await this.issue(base, userId, 'password_reset', RESET_TTL_MS, {});
+    // Who handed out the link; the link itself is never recorded.
+    await this.users.recordForUser(userId, {
+      action: 'auth.reset_link',
+      target: { type: 'user', id: userId },
+    });
+    return link;
   }
 
   /** The token's record and who it is for, if it is unused and unexpired; nothing is changed. */

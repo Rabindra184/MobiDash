@@ -101,6 +101,7 @@ A record: `{ id, orgId, occurredAt, actor: { type, id, keyId }, action, target: 
 outcome: "success" | "failure", reason, ip, detail }`. `actor.type` is `user`, `service_account`,
 `bootstrap`, `system` (`hub`, or `cli` for the admin CLI) or `anonymous` (a failed sign-in).
 Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password_reset`,
+`auth.reset_link`,
 `api_key.create`, `api_key.revoke`, `service_account.create`, `service_account.update`,
 `member.invite`, `member.join`, `member.role_change`, `member.remove`, `session.create`,
 `session.end`, `device.maintenance_enter`, `device.maintenance_exit`, `device.quarantine`,

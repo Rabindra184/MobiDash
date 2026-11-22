@@ -156,7 +156,7 @@ export class UserService {
    * Records a change to a user that no one organisation owns (a password, a failed sign-in) in
    * every organisation the user belongs to, so each one's admins see it.
    */
-  private async auditForUser(userId: string, event: Omit<AuditEventInput, 'orgId'>) {
+  async recordForUser(userId: string, event: Omit<AuditEventInput, 'orgId'>) {
     if (!this.audit) return;
     try {
       const memberships = await this.db.membership.findMany({ where: { userId } });
@@ -192,7 +192,8 @@ export class UserService {
         : user.status !== 'active'
           ? 'account disabled'
           : 'wrong password';
-      await this.auditForUser(user.id, {
+      // Not awaited: a known account must not answer slower than an unknown email (ADR-0011).
+      void this.recordForUser(user.id, {
         action: 'auth.sign_in',
         target: { type: 'user', id: user.id },
         outcome: 'failure',
@@ -279,7 +280,7 @@ export class UserService {
         });
       }
     });
-    await this.auditForUser(userId, {
+    await this.recordForUser(userId, {
       action: how === 'change' ? 'auth.password_change' : 'auth.password_reset',
       target: { type: 'user', id: userId },
       actor: selfWhenAnonymous(userId),

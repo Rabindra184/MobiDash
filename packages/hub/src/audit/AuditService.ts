@@ -9,6 +9,7 @@ export type AuditAction =
   | 'auth.sign_out'
   | 'auth.password_change'
   | 'auth.password_reset'
+  | 'auth.reset_link'
   | 'api_key.create'
   | 'api_key.revoke'
   | 'service_account.create'
@@ -37,6 +38,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.sign_out',
   'auth.password_change',
   'auth.password_reset',
+  'auth.reset_link',
   'api_key.create',
   'api_key.revoke',
   'service_account.create',
@@ -134,10 +136,18 @@ function cleanDetail(detail: AuditDetail | undefined): AuditDetail | null {
   return Object.keys(out).length ? out : null;
 }
 
-/** A short reason for a refused action: the error's message, never its stack. */
+/**
+ * A short reason for a refused action: the first line of the Hub's own error message. A database
+ * error's message carries file paths, query fragments and sometimes arguments, so only its code is
+ * kept.
+ */
 export function failureReason(err: unknown): string {
-  const e = err as Error | undefined;
-  return clip(e?.message || e?.name || String(err), REASON_MAX)!;
+  const e = err as (Error & { code?: unknown; clientVersion?: unknown }) | undefined;
+  if (e && (e.clientVersion !== undefined || /^Prisma/.test(e.name ?? ''))) {
+    return `database error${typeof e.code === 'string' ? ` ${e.code}` : ''}`;
+  }
+  const message = (e?.message || e?.name || 'error').split('\n')[0];
+  return clip(message, REASON_MAX)!;
 }
 
 /**
@@ -208,6 +218,8 @@ export class AuditService implements AuditSink {
   async record(event: AuditEventInput): Promise<void> {
     const ctx = currentAuditContext();
     const actor = event.actor ?? ctx?.actor ?? SYSTEM_ACTOR;
+    // The Hub acting on its own has no address, even when a request happened to trigger it.
+    const ip = event.ip !== undefined ? event.ip : actor.type === 'system' ? null : ctx?.ip;
     try {
       await this.db.auditEvent.create({
         data: {
@@ -220,7 +232,7 @@ export class AuditService implements AuditSink {
           targetId: event.target ? clip(event.target.id, ID_MAX) : null,
           outcome: event.outcome ?? 'success',
           reason: clip(event.reason, REASON_MAX),
-          ip: clip(event.ip !== undefined ? event.ip : (ctx?.ip ?? null), 64),
+          ip: clip(ip ?? null, 64),
           detail: cleanDetail(event.detail) ?? undefined,
         },
       });

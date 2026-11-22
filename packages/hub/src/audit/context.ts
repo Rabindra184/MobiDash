@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'async_hooks';
 import type * as http from 'http';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { Principal } from '../auth/principal';
+// Brings in the `req.principal` augmentation when this file is compiled on its own.
+import type {} from '../auth/middleware';
 import type { AuditService } from './AuditService';
 
 /** Who acts, as an audit record names them. Never a credential: a key is named by its id. */

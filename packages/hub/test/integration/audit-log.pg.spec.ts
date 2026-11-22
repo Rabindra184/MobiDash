@@ -201,6 +201,40 @@ type Headers = Record<string, string>;
     });
   });
 
+  it('records an admin handing out a reset link, and the reset by the user it was for', async () => {
+    const u = await member(ORG_A, 'engineer');
+    const since = await mark();
+    const link = await call('post', `${V1}/members/${u.id}/reset-link`, adminA.headers).expect(200);
+    const token = String(link.body.url).split('/').pop()!;
+    secrets.push(token);
+    const [minted] = await expectRecords(ORG_A, 'auth.reset_link', since);
+    expect(minted).to.include({ actorId: adminA.actorId, targetId: u.id });
+    await call(
+      'post',
+      `${V1}/auth/reset-password`,
+      {},
+      { token, password: 'a reset long password' },
+    ).expect(200);
+    const [reset] = await expectRecords(ORG_A, 'auth.password_reset', since);
+    // Redeemed through the link by its own user.
+    expect(reset).to.include({ actorType: 'user', actorId: u.id, targetId: u.id });
+  });
+
+  it('records an automatic quarantine as the Hub, with no address', async () => {
+    const device = await db.device.findFirst({ where: { udid: 'pixel-a' } });
+    const { DeviceAdminService } = await import('../../src/device/DeviceAdminService');
+    const admin = new DeviceAdminService(db, {
+      quarantineAfterFailures: 1,
+      audit: new AuditService(db),
+    });
+    const since = await mark();
+    expect(await admin.recordGrantFailure(device.id, 'adb offline')).to.equal(true);
+    const [row] = await expectRecords(ORG_A, 'device.quarantine', since);
+    expect(row).to.include({ actorType: 'system', actorId: 'hub', ip: null, targetId: 'pixel-a' });
+    expect(row.detail).to.include({ automatic: true });
+    await call('post', '/xenon/api/devices/pixel-a/unquarantine', adminA.headers, {}).expect(200);
+  });
+
   describe('keys, service accounts and members', () => {
     it('records key creation and revocation by the acting key, without the key', async () => {
       const since = await mark();
