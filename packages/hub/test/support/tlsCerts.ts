@@ -54,6 +54,10 @@ export function makeCert(dir: string, name: string, san?: string): TestCert {
       '1',
       '-subj',
       `/CN=${name}`,
+      // An end-entity certificate: OpenSSL 3 marks `req -x509` output CA:TRUE, which rustls refuses
+      // as a server certificate (CaUsedAsEndEntity).
+      '-addext',
+      'basicConstraints=critical,CA:FALSE',
       ...(san ? ['-addext', `subjectAltName=${san}`] : []),
     ],
     { stdio: 'pipe' },
