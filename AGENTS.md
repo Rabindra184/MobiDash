@@ -91,7 +91,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `/ws/nodes` (`artifact.upload_request`), PUTs to the presigned URL (size, checksum and SSE are
   signed), then sends `artifact.upload_complete`; the Hub verifies the object before it is
   `AVAILABLE`. People read through `/xenon/api/v1/artifacts` (`artifacts:read`); downloads are 60 s
-  presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases.
+  presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases. The
+  Rust Node uploads through `artifacts::Uploads` (`crates/xenon-node/src/artifacts.rs`).
 - **Legacy path**, kept working until `docs/spec/tasks.md` retires it, never extended: Socket.io
   `/nodes`, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`, the `packages/node` agent.
   See `docs/legacy-path.md`.
@@ -145,8 +146,10 @@ docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 
 docker run -d --rm --name xenon-test-minio -p 59000:9000 -e MINIO_ROOT_USER=xenontest \
   -e MINIO_ROOT_PASSWORD=xenontest-secret -e MINIO_KMS_SECRET_KEY="xenon-key:$(head -c32 /dev/urandom | base64)" \
   cgr.dev/chainguard/minio server /data
+cargo build -p xenon-node --example upload_artifact   # the real Node, for the end-to-end upload case
 XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres \
-  XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 pnpm --filter @xenon/hub test
+  XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 \
+  XENON_TEST_NODE_UPLOAD_BIN=$PWD/target/debug/examples/upload_artifact pnpm --filter @xenon/hub test
 ```
 
 Hub admin CLI (needs `DATABASE_URL`; prints the secret or link once):

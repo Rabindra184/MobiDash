@@ -14,10 +14,15 @@ anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 futures-util = "0.3"
+# Artifact uploads to S3/MinIO (docs/adr/0012). rustls with the OS trust store, so an on-premises
+# MinIO behind a private CA works once that CA is trusted by the host; no OpenSSL to link.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+sha2 = "0.10"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.24"
+tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

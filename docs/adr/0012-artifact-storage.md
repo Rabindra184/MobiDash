@@ -81,8 +81,17 @@ attachment`. Upload URLs live `XENON_ARTIFACT_UPLOAD_TTL_S` (15 min by default, 
 - One upload path for every producer: a Hub command that makes a file (screenshot, recording,
   log collection) has the Node upload it through these messages and return the `artifact_id` in its
   `command.result`.
-- Not built in this change: the Rust Node's uploader (it needs an HTTPS client, and no Node-side
-  producer exists yet; it comes with XEN-053), any producer of artifacts, user uploads through REST
+- **The Rust Node's uploader** (`crates/xenon-node/src/artifacts.rs`, amended 2026-11-22): `put`
+  streams the file with an explicit `Content-Length` (never chunked) and exactly the signed
+  headers, follows no redirects, and strips the URL from every error; `Uploads` runs the exchange
+  over the control connection, at most 8 at once (below the Hub's 16), failing waiters on
+  disconnect and retrying the same `request_id` on the next connection. The caller chooses the
+  `request_id` (e.g. from its command id); it is never derived from the content alone. TLS is
+  rustls (on `ring`, no OpenSSL) with the **OS trust store**, so an on-premises MinIO behind a
+  private CA works once the host trusts that CA. Proven end to end by running the real Node
+  (example `upload_artifact`) against the Hub and MinIO in `artifacts.pg.spec.ts`.
+- Not built in this change: any producer of artifacts (nothing on the Node calls `Uploads` yet;
+  the first is XEN-053/XEN-113), user uploads through REST
   (XEN-111), retention, expiry and cleanup of `PENDING` rows that were never completed (XEN-067,
   ART-006/007), deletion, search, sharing links (ART-009/010), quotas (ART-012).
 - The bucket is shared by all organisations; isolation is enforced by the Hub, which alone holds
