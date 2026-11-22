@@ -1,12 +1,21 @@
 import type { LoginRateLimiter } from './auth/LoginRateLimiter';
 import { parseArtifactStorageConfig, type ArtifactStorageConfig } from './artifacts/config';
 import { parseStreamTokenSecrets } from './auth/StreamTokens';
+import { parseNodeTlsConfig, type NodeTlsConfig } from './node-gateway/NodeTls';
 
 export interface HubConfig {
   port: number;
   dbProvider: 'postgresql' | 'sqlite';
   databaseUrl: string;
+  /** XENON_NODE_TOKEN: the legacy, reusable Node bootstrap token into the default organisation. */
   nodeToken: string | null;
+  /**
+   * XENON_NODE_TLS_PORT / _CERT / _KEY (/ _HOST): the mutual-TLS listener for Node channels
+   * (ADR-0016). Set, every Node must connect there with its pinned client certificate, and the
+   * main listener refuses Node channels. It also turns on the v1 Node path without
+   * XENON_NODE_TOKEN.
+   */
+  nodeTls?: NodeTlsConfig | null;
   apiKey: string | null;
   allowedOrigins: string[];
   /**
@@ -71,6 +80,8 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     dbProvider,
     databaseUrl,
     nodeToken,
+    // Throws on a partial setting: the Hub refuses to start rather than run without mutual TLS.
+    nodeTls: parseNodeTlsConfig(env),
     apiKey,
     allowedOrigins: origins,
     trustProxy: ['1', 'true', 'yes'].includes((env.XENON_TRUST_PROXY ?? '').trim().toLowerCase()),

@@ -16,6 +16,13 @@ Every channel is a WebSocket the **Node opens** to the Hub.
 
 The Hub accepts a media or tunnel connection only for an id it issued, to the Node it issued it to.
 
+With the Hub's Node TLS listener on (ADR-0016), all three channels are served only there, over TLS
+with a client certificate, and refused (403) on the main listener. The Hub pins the SHA-256 of the
+certificate a Node presented at enrollment and refuses (401) any channel without a certificate,
+with an expired one, or with a certificate other than that Node's pin. A pinned Node is held to its
+pin on any listener. Nothing changes on the wire: `enrollment_token` is an organisation's single-use
+`xne_…` token or the legacy `XENON_NODE_TOKEN`.
+
 ## Envelope (control channel)
 
 ```json

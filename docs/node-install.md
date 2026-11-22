@@ -6,12 +6,32 @@ NOD-001). Run it again to upgrade; `--uninstall` removes it.
 
 ## Before you start
 
-- A Hub reachable from this machine, running with `XENON_NODE_TOKEN` set (that turns on `/ws/nodes`).
-- The Hub's `XENON_NODE_TOKEN`, which is the enrollment token. Put it in a file only you can read,
-  or type it when the installer asks. The installer never takes it on the command line, so it
-  stays out of shell history and `ps`.
-- Use `http://` (or `ws://`) for the Hub URL for now. The current Node build has no TLS support, so
-  an `https://` Hub will not connect. Put the Node on the Hub's private network.
+- A Hub reachable from this machine, with its Node path on: its mutual-TLS Node listener
+  (`XENON_NODE_TLS_PORT`, `XENON_NODE_TLS_CERT`, `XENON_NODE_TLS_KEY`), or `XENON_NODE_TOKEN` set.
+- An enrollment token. Normally an organisation admin issues a single-use one for their
+  organisation (`POST /xenon/api/v1/node-enrollment-tokens`, valid an hour by default), and the Node
+  joins that organisation. The Hub's shared `XENON_NODE_TOKEN` still works and enrolls into the
+  default organisation (legacy). Put the token in a file only you can read, or type it when the
+  installer asks. The installer never takes it on the command line, so it stays out of shell
+  history and `ps`. A single-use token works once: a Node whose credential is lost needs a new one.
+
+### Mutual TLS
+
+Point `--hub-url` at the Hub's Node listener with `https://` (for example
+`https://hub.lab:4724`). On first start the Node makes its own key and self-signed certificate
+beside its credential (`node-<name>.key.pem`, mode 0600, and `node-<name>.cert.pem`) and logs the
+certificate's SHA-256. The Hub pins that certificate when the Node enrolls and accepts only it
+afterwards, on every channel (ADR-0016). Keep the key with the credential: a Node that loses it
+needs a new enrollment token.
+
+The Node trusts the system's root certificates. If the Hub's server certificate comes from a
+private CA, copy that CA's PEM to the Node and pass `--env XENON_HUB_CA_FILE=/path/to/ca.pem`.
+
+The Node listener must be reached directly or through a TCP (layer-4) passthrough. A proxy that
+terminates TLS removes the client certificate, and the Hub then refuses the Node.
+
+A plain `http://` Hub URL still works against a Hub without the Node listener, with no client
+certificate. Keep such a Node on the Hub's private network.
 
 ## Install
 
@@ -147,9 +167,10 @@ gh api -H 'Accept: application/vnd.github.raw' repos/Rabindra184/MobiDash/conten
 On macOS, drop `sudo`.
 
 This removes the service, the binary, the helpers and the settings file, which holds the token.
-It keeps the credential, so installing again later reconnects as the same Node without a token.
-On Linux it also keeps the `xenon` user. `--uninstall --purge` also deletes the credential and
-the logs. The Node then needs a new enrollment token, and its old record stays on the Hub.
+It keeps the credential and the Node's certificate and key, so installing again later reconnects as
+the same Node without a token.
+On Linux it also keeps the `xenon` user. `--uninstall --purge` also deletes the credential, the
+certificate and key, and the logs. The Node then needs a new enrollment token, and its old record stays on the Hub.
 
 ## Release archives
 
@@ -185,4 +206,5 @@ Not yet verified:
 - downloading through `gh` under `sudo` from the private repository;
 - Android devices over USB as the `xenon` user through the udev rule;
 - an iOS stream and its camera prompt from the Node when launchd starts it;
-- enrollment against a real Hub through an installed service.
+- enrollment against a real Hub through an installed service (the Node's own mutual-TLS enrollment
+  is tested by the Hub's `node-mtls.pg.spec.ts`, not through the installer).

@@ -33,6 +33,8 @@ One record per action, `success` or `failure`:
 | `legacy.access`                                                                                                           | `auth/legacyGuard.ts`                                                                      |
 | `permission.denied`                                                                                                       | `requirePermission` (the one place a 403 is decided)                                       |
 | `audit.export`                                                                                                            | `AuditService.export`                                                                      |
+| `node_enrollment_token.create`, `node_enrollment_token.revoke`, `node.enroll` (ADR-0016)                                  | `NodeEnrollmentService`                                                                    |
+| `node.certificate_pin`, `node.certificate_mismatch` (actor `node`, ADR-0016)                                              | `NodeGateway`                                                                              |
 
 Failures are the refusals a service decides: a wrong password for an existing account, a device
 in the wrong state, a reservation held by someone else, a missing permission. A failed sign-in for

@@ -11,6 +11,11 @@ import { actsOnOthersSessions, mayActOnSession } from '../auth/sessionOwnership'
 import { originAllowed } from '../auth/origin';
 import { can, type Principal } from '../auth/principal';
 import { hashCredential } from '../node-gateway/NodeGateway';
+import {
+  admitNodeChannel,
+  certificateMatchesPin,
+  type NodeChannelMode,
+} from '../node-gateway/NodeTls';
 
 import type { AuditSink } from '../audit/AuditService';
 import { actorOf, upgradeIp } from '../audit/context';
@@ -124,8 +129,26 @@ export class StreamRelay {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   /** By device id: one stream per device, shared by all its viewers. */
   private readonly streams = new Map<string, Stream>();
-  private server: http.Server | null = null;
-  private readonly onUpgrade = (req: http.IncomingMessage, socket: any, head: Buffer) => {
+  private readonly listeners: Array<[http.Server, (...args: any[]) => void]> = [];
+  /** True once the media channel is served on the mutual-TLS Node listener (ADR-0016). */
+  private mtls = false;
+
+  /**
+   * `media` is how this listener treats Node media channels; `viewers` whether it serves the
+   * browser's stream WebSocket (never on the Node listener).
+   */
+  private upgradeHandler(media: NodeChannelMode, viewers: boolean) {
+    return (req: http.IncomingMessage, socket: any, head: Buffer) =>
+      this.onUpgrade(req, socket, head, media, viewers);
+  }
+
+  private onUpgrade(
+    req: http.IncomingMessage,
+    socket: any,
+    head: Buffer,
+    media: NodeChannelMode,
+    viewers: boolean,
+  ): void {
     let url: URL;
     try {
       url = new URL(req.url ?? '/', 'http://hub');
@@ -143,16 +166,19 @@ export class StreamRelay {
     if (url.pathname.startsWith(nodeProtocol.NODE_MEDIA_WS_PREFIX)) {
       const streamId = decode(url.pathname.slice(nodeProtocol.NODE_MEDIA_WS_PREFIX.length));
       if (streamId === null) return this.refuse(socket, 400, 'Bad request');
-      void this.acceptMedia(req, socket, head, streamId);
+      const admitted = admitNodeChannel(req, socket, media);
+      if (!admitted) return;
+      void this.acceptMedia(req, socket, head, streamId, admitted.certificateSha256);
       return;
     }
+    if (!viewers) return;
     const viewer = VIEWER_PATH.exec(url.pathname);
     if (viewer) {
       const udid = decode(viewer[1]);
       if (udid === null) return this.refuse(socket, 400, 'Bad request');
       void this.acceptViewer(req, socket, head, udid, url.searchParams);
     }
-  };
+  }
 
   constructor(options: StreamRelayOptions) {
     this.db = options.db;
@@ -191,13 +217,23 @@ export class StreamRelay {
     });
   }
 
-  attach(server: http.Server): void {
-    this.server = server;
-    server.on('upgrade', this.onUpgrade);
+  /**
+   * Serve viewers and media channels on `server`; with `nodeServer` (the mutual-TLS Node listener,
+   * ADR-0016) serve media channels there only, to Nodes with their pinned certificate.
+   */
+  attach(server: http.Server, nodeServer?: http.Server): void {
+    this.mtls = nodeServer !== undefined;
+    this.listen(server, this.upgradeHandler(nodeServer ? 'closed' : 'plain', true));
+    if (nodeServer) this.listen(nodeServer, this.upgradeHandler('mtls', false));
+  }
+
+  private listen(server: http.Server, handler: (...args: any[]) => void): void {
+    server.on('upgrade', handler);
+    this.listeners.push([server, handler]);
   }
 
   async close(): Promise<void> {
-    this.server?.off('upgrade', this.onUpgrade);
+    for (const [server, handler] of this.listeners.splice(0)) server.off('upgrade', handler);
     for (const stream of [...this.streams.values()]) this.end(stream, 'hub shutting down');
     for (const client of this.wss.clients) client.terminate();
     await new Promise<void>((resolve) => this.wss.close(() => resolve()));
@@ -659,6 +695,7 @@ export class StreamRelay {
     socket: any,
     head: Buffer,
     streamId: string,
+    certificateSha256: string | null,
   ) {
     try {
       const nodeId = req.headers['x-xenon-node-id'];
@@ -668,6 +705,10 @@ export class StreamRelay {
       }
       const node = await this.db.node.findUnique({ where: { id: nodeId } });
       if (!node?.credentialHash || !safeEqual(hashCredential(credential), node.credentialHash)) {
+        return this.refuse(socket, 401, 'Unauthorized');
+      }
+      // The certificate pinned for the Node this channel claims to be, not just any Node's.
+      if (!certificateMatchesPin(node, certificateSha256, this.mtls)) {
         return this.refuse(socket, 401, 'Unauthorized');
       }
       const stream = [...this.streams.values()].find((s) => s.id === streamId);

@@ -33,6 +33,16 @@ export const ALL_COMMANDS = [
   'app.terminate',
 ];
 
+/**
+ * TLS for a fake Node on the mutual-TLS Node listener (ADR-0016): its client certificate and key
+ * (PEM), and the CA that signed the Hub's certificate. Leave `cert` out to connect without one.
+ */
+export interface FakeNodeTls {
+  cert?: string | Buffer;
+  key?: string | Buffer;
+  ca?: string | Buffer;
+}
+
 export class HubRefused extends Error {
   constructor(readonly payload: nodeProtocol.HubErrorPayload) {
     super(`${payload.code}: ${payload.message}`);
@@ -96,12 +106,16 @@ export class FakeNode {
     (answer: nodeProtocol.HubArtifactPayload) => void
   >();
 
-  constructor(private readonly url: string) {}
+  constructor(
+    private readonly url: string,
+    /** Client certificate for a wss:// Hub; used on the control, media and tunnel channels. */
+    readonly tls: FakeNodeTls = {},
+  ) {}
 
   /** Connect and say hello. Resolves on hub.welcome, rejects with HubRefused on hub.error. */
   connect(identity: FakeNodeIdentity): Promise<nodeProtocol.HubWelcomePayload> {
     this.seq = 0;
-    const ws = new WebSocket(this.url);
+    const ws = new WebSocket(this.url, { ...this.tls });
     this.ws = ws;
     this.closed = new Promise((resolve) => ws.once('close', () => resolve()));
     return new Promise((resolve, reject) => {
@@ -347,6 +361,7 @@ export class FakeNode {
       return;
     }
     const socket = new WebSocket(this.url.replace(/\/ws\/nodes$/, `/ws/nodes/media/${streamId}`), {
+      ...this.tls,
       headers: { 'x-xenon-node-id': this.nodeId!, 'x-xenon-node-credential': this.credential! },
     });
     await new Promise<void>((resolve, reject) => {
@@ -436,6 +451,7 @@ export class FakeNode {
       return;
     }
     const socket = new WebSocket(this.url.replace(/\/ws\/nodes$/, `/ws/nodes/tunnel/${tunnelId}`), {
+      ...this.tls,
       headers: { 'x-xenon-node-id': this.nodeId!, 'x-xenon-node-credential': this.credential! },
     });
     await new Promise<void>((resolve, reject) => {

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tracing::{error, info, warn};
 use xenon_proto::{
     encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandStatus,
@@ -64,6 +64,7 @@ impl Agent {
             config.appium.clone(),
             config.appium_args.clone(),
             &config.hub_url,
+            config.tls.clone(),
         ));
         let cleaner = Arc::new(Cleaner::new(
             config.adb.clone(),
@@ -136,7 +137,7 @@ impl Agent {
 
     async fn session(&mut self) -> Ended {
         let using_credential = self.state.credential.is_some();
-        let (socket, _) = match connect_async(&self.config.hub_url).await {
+        let (socket, _) = match self.config.tls.connect(self.config.hub_url.as_str()).await {
             Ok(connected) => connected,
             Err(e) => return Ended::Retry(anyhow!("cannot reach {}: {e}", self.config.hub_url)),
         };
@@ -199,6 +200,14 @@ impl Agent {
                         self.state.forget_credential();
                         let _ = self.state.save();
                         return Ended::Retry(anyhow!("credential rejected"));
+                    }
+                    if !using_credential {
+                        // Organisation tokens are single-use: retrying the same one cannot help.
+                        return Ended::Fatal(anyhow!(
+                            "Hub refused the enrollment: {}; issue a new enrollment token for \
+                             this Node's organisation and set XENON_ENROLLMENT_TOKEN",
+                            refusal.message
+                        ));
                     }
                     return Ended::Fatal(anyhow!("Hub refused this Node: {}", refusal.message));
                 }

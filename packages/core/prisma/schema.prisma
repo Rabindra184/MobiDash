@@ -225,22 +225,26 @@ model Device {
 
 /// A Node agent host. One row per enrolled Node; the credential is stored hashed.
 model Node {
-  id                String       @id @default(uuid())
-  name              String       @unique
-  host              String?
-  port              Int?
-  hostPlatform      String?      @map("host_platform")
-  agentVersion      String?      @map("agent_version")
-  protocolVersion   Int?         @map("protocol_version")
-  credentialHash    String?      @map("credential_hash")
-  status            String       @default("OFFLINE")
-  lastHeartbeatAt   DateTime?    @map("last_heartbeat_at")
+  id                  String       @id @default(uuid())
+  name                String       @unique
+  host                String?
+  port                Int?
+  hostPlatform        String?      @map("host_platform")
+  agentVersion        String?      @map("agent_version")
+  protocolVersion     Int?         @map("protocol_version")
+  credentialHash      String?      @map("credential_hash")
+  /// SHA-256 (hex) of the DER client certificate pinned at enrollment (ADR-0016); null until the
+  /// Node first connects over mutual TLS.
+  certificateSha256   String?      @map("certificate_sha256")
+  certificatePinnedAt DateTime?    @map("certificate_pinned_at")
+  status              String       @default("OFFLINE")
+  lastHeartbeatAt     DateTime?    @map("last_heartbeat_at")
   /// Command types the Node listed in node.hello; empty for Nodes that list none.
-  supportedCommands String[]     @default([]) @map("supported_commands")
-  organizationId    String       @default("org_default") @map("organization_id")
-  createdAt         DateTime     @default(now()) @map("created_at")
-  updatedAt         DateTime     @updatedAt @map("updated_at")
-  organization      Organization @relation(fields: [organizationId], references: [id])
+  supportedCommands   String[]     @default([]) @map("supported_commands")
+  organizationId      String       @default("org_default") @map("organization_id")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
+  organization        Organization @relation(fields: [organizationId], references: [id])
 
   @@index([organizationId])
   @@map("nodes")
@@ -388,21 +392,22 @@ model Organization {
   slug      String   @unique
   createdAt DateTime @default(now()) @map("created_at")
 
-  memberships     Membership[]
-  serviceAccounts ServiceAccount[]
-  apiKeys         ApiKey[]
-  userSessions    UserSession[]
-  userTokens      UserToken[]
-  devices         Device[]
-  nodes           Node[]
-  deviceLeases    DeviceLease[]
-  sessionRequests SessionRequest[]
-  sessions        Session[]
-  apps            App[]
-  builds          Build[]
-  webhookConfigs  WebhookConfig[]
-  artifacts       Artifact[]
-  libraryApps     LibraryApp[]
+  memberships          Membership[]
+  serviceAccounts      ServiceAccount[]
+  apiKeys              ApiKey[]
+  userSessions         UserSession[]
+  userTokens           UserToken[]
+  devices              Device[]
+  nodes                Node[]
+  deviceLeases         DeviceLease[]
+  sessionRequests      SessionRequest[]
+  sessions             Session[]
+  apps                 App[]
+  builds               Build[]
+  webhookConfigs       WebhookConfig[]
+  artifacts            Artifact[]
+  nodeEnrollmentTokens NodeEnrollmentToken[]
+  libraryApps          LibraryApp[]
 
   @@map("organizations")
 }
@@ -476,6 +481,26 @@ model ApiKey {
   @@index([organizationId])
   @@index([ownerType, ownerId])
   @@map("api_keys")
+}
+
+/// A single-use Node enrollment token of one organisation (ADR-0016): `xne_<secret>`, only its
+/// SHA-256 (hex) stored. Using it enrolls one Node into this organisation and spends it.
+model NodeEnrollmentToken {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  name           String
+  tokenHash      String       @unique @map("token_hash")
+  createdByType  String       @map("created_by_type")
+  createdById    String       @map("created_by_id")
+  expiresAt      DateTime     @map("expires_at")
+  usedAt         DateTime?    @map("used_at")
+  usedByNodeId   String?      @map("used_by_node_id")
+  revokedAt      DateTime?    @map("revoked_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("node_enrollment_tokens")
 }
 
 /// A signed-in dashboard session (`xenon_session` cookie); `tokenHash` is SHA-256 hex.

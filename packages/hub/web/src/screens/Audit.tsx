@@ -57,6 +57,16 @@ const ACTION_GROUPS: [string, [string, string][]][] = [
     ],
   ],
   [
+    'Nodes',
+    [
+      ['node_enrollment_token.create', 'Enrollment token issued'],
+      ['node_enrollment_token.revoke', 'Enrollment token revoked'],
+      ['node.enroll', 'Node enrolled'],
+      ['node.certificate_pin', 'Node certificate pinned'],
+      ['node.certificate_mismatch', 'Node certificate refused'],
+    ],
+  ],
+  [
     'Access',
     [
       ['permission.denied', 'Permission denied'],
@@ -75,6 +85,7 @@ const ACTOR_LABEL: Record<string, string> = {
   user: 'User',
   service_account: 'Service account',
   bootstrap: 'Bootstrap key',
+  node: 'Node',
 };
 
 /** The actor's kind; the Hub's own and the admin CLI's work have no id worth showing. */

@@ -15,3 +15,4 @@ pub mod native;
 pub mod scrcpy;
 pub mod state;
 pub mod stream;
+pub mod tls;
