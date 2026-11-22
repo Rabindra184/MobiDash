@@ -40,7 +40,8 @@ export function createControlProxyRouter(deps: ControlProxyDeps): Router {
 
     try {
       let response;
-      if (req.method === 'GET') {
+      // HEAD is a read: forwarded as a GET (Express drops the body), never as a POST.
+      if (req.method === 'GET' || req.method === 'HEAD') {
         response = await httpClient.get(targetUrl, { timeout: 30000 });
       } else {
         response = await httpClient.post(targetUrl, req.body, { timeout: 30000 });
@@ -48,7 +49,9 @@ export function createControlProxyRouter(deps: ControlProxyDeps): Router {
       return res.status(response.status || 200).send(response.data);
     } catch (err: any) {
       const status = err.response?.status || 502;
-      const data = err.response?.data || { error: `Failed to proxy to Node ${node.id}: ${err.message}` };
+      const data = err.response?.data || {
+        error: `Failed to proxy to Node ${node.id}: ${err.message}`,
+      };
       return res.status(status).send(data);
     }
   });

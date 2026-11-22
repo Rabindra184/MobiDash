@@ -1,0 +1,248 @@
+# API contracts
+
+External APIs of the Hub. Hub↔Node messages are in `docs/spec/node-protocol.md`.
+
+## Authentication
+
+Every request resolves to a **principal** (organisation, actor, role, scopes) through one
+`PrincipalResolver` (ADR-0011). A request is authenticated by **one** credential. An explicit
+credential wins over the ambient session cookie, in this order, on every surface (REST, `/wd/hub`,
+stream viewers, Socket.io):
+
+| Credential       | Where                                                                                                                                                                                                                                                    |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Socket.io        | `auth: { key }` in the handshake, ahead of the upgrade request's own headers and cookie                                                                                                                                                                  |
+| API key (header) | `X-Xenon-API-Key: <key>`, then `Authorization: Bearer <key>`                                                                                                                                                                                             |
+| API key (basic)  | the basic-auth password, username ignored (`http://xenon:<key>@hub/wd/hub`)                                                                                                                                                                              |
+| API key (query)  | `?apiKey=<key>`, only on `GET` of the media paths a browser loads without headers: `/xenon/api/v1/devices/:udid/screen` (WebSocket), `/xenon/api/control/:udid/stream`, `/xenon/api/dashboard/session/:id/video` (security gap 2). Ignored anywhere else |
+| Session cookie   | `xenon_session` (browsers, after `POST /xenon/api/v1/auth/login`); sent to every path (`Path=/`). Used only when the request carries none of the above                                                                                                   |
+| Node channels    | see `node-protocol.md`                                                                                                                                                                                                                                   |
+
+When an explicit credential is present the cookie is not consulted: a key that fails is `401`, never
+the cookie's user. So is one present but malformed: an empty `X-Xenon-API-Key`, `Bearer a b`, Basic
+with no password or no colon, or any other `Authorization` scheme. A cookie that fails, with no explicit credential, is `401` (never the open dev
+mode below).
+
+Keys are `xk_<prefix>_<secret>` and belong to one organisation. `XENON_API_KEY`, when set, is the
+bootstrap credential: a platform admin of the default organisation (`org_default`). With no
+`XENON_API_KEY` outside production (`NODE_ENV` not `production`) every caller is that principal, but
+only until a usable admin key or admin user exists; from then on anonymous callers get `401` for the
+life of the process. In production the Hub refuses to start unless an org-admin key or user exists.
+Set `NODE_ENV=production` whenever `XENON_API_KEY` is unset.
+
+Rules on every surface:
+
+- **CSRF:** a cookie-authenticated `POST`/`PUT`/`PATCH`/`DELETE` (REST and `/wd/hub`) needs
+  `X-Xenon-CSRF: <csrfToken>` (from the sign-in response or `GET /me`); otherwise `403`. A request
+  authenticated by a key is exempt, even with a cookie beside it (the key, not the cookie, is then
+  its credential).
+- **Origin:** a cookie-authenticated WebSocket or Socket.io upgrade needs the Hub's own origin or one
+  in `XENON_ALLOWED_ORIGINS`; otherwise `403`.
+- **Errors:** `401` no or unknown credential; `403` missing permission in your own organisation
+  (`{ error, permission }`), or acting on what someone else of your organisation owns beyond your
+  rights (a session they created, a member, service account or key holding more than you); `404`
+  anything of another organisation, answered exactly as if it did not exist; `503` when credentials
+  cannot be checked (database down).
+- **Legacy routes** (`/xenon/api/devices|nodes|session|builds|dashboard|apps|control|webhooks` except
+  device administration and reservations) need `legacy:access`: platform admins and the bootstrap key
+  only. `/xenon/health` and the dashboard bundle under `/xenon/` are open, and so, in single-machine
+  mode, is the legacy Socket.io `/nodes` namespace (`security.md` gap 10).
+
+Permissions per role are in `security.md` (Roles). Each route below names the permission it needs.
+
+## Sign-in and one-time links — `/xenon/api/v1/auth` (Built)
+
+| Request                                            | Auth         | Result                                                                                                                                                                                                                                                                 |
+| -------------------------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /login` `{ email, password }`                | none         | `200 { user: { id, email, name }, organizations: [{ id, name, role }], csrfToken }` and the cookie; `400` missing fields; `401 { error: "Invalid email or password" }` for any wrong email, password or disabled user; `403` no organisation; `429` with `Retry-After` |
+| `POST /logout`                                     | any (+CSRF)  | `204`; ends this browser session and clears the cookie                                                                                                                                                                                                                 |
+| `POST /password` `{ current, next }`               | user (+CSRF) | `204`, ends the user's other sessions; `400` policy (≥ 12 characters, not a common password); `403` wrong current password or not a user; `429`                                                                                                                        |
+| `POST /token` `{ token }`                          | none         | `200 { purpose: "invite"\|"password_reset", email, organization: { id, name }\|null }`; `404` unknown, used or expired; `429`                                                                                                                                          |
+| `POST /accept-invite` `{ token, password, name? }` | none         | sets the password of a new account, or verifies the existing account's password; adds the membership; signs in (same body as `/login`). `400` policy; `401` wrong password; `404` bad link; `429`                                                                      |
+| `POST /reset-password` `{ token, password }`       | none         | sets the password and ends the user's browser sessions (keys keep working); `200 { ok: true }`; `400` policy; `404` bad link; `429`                                                                                                                                    |
+
+Tokens are never put in a URL path; links carry them after `#`. Invite links last 7 days, reset
+links 1 hour; both work once.
+
+## Identity management — `/xenon/api/v1` (Built)
+
+| Request                                                                                 | Needs                                                   | Result                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /me`                                                                               | any principal                                           | `{ actor: { type, id }, email?, organization: { id, name, slug }, organizations: [{ id, name, role }], role, permissions, csrfToken? }` (`csrfToken` for cookie sessions)                 |
+| `POST /session/organization` `{ orgId }`                                                | cookie (+CSRF)                                          | `200`, the new `/me` body; `400` with a key; `404` not a member (or no such organisation)                                                                                                 |
+| `GET /api-keys`                                                                         | `keys:manage_own`                                       | `{ keys: [{ id, orgId, owner: { type, id }, name, prefix, scopes, expiresAt, revokedAt, lastUsedAt, createdAt }] }`: all of the organisation's with `keys:manage`, else the caller's own  |
+| `POST /api-keys` `{ name, scopes: "all"\|[permission], expiresAt?, serviceAccountId? }` | `keys:manage_own` (`keys:manage` for a service account) | `201 { key, record }`; `key` is shown only here. `400` bad input; `403` scopes beyond the caller's own; `404` service account not in the organisation                                     |
+| `DELETE /api-keys/:id`                                                                  | `keys:manage_own`                                       | `204`; `404` unknown, another organisation's, or (without `keys:manage`) not the caller's; `403` someone else's key whose owner holds more than the caller (the caller's own keys always) |
+| `GET /members`                                                                          | `members:manage`                                        | `{ members: [{ id, email, name, role, status, lastLoginAt }] }`                                                                                                                           |
+| `POST /members/invite` `{ email, role }`                                                | `members:manage`                                        | `200 { url, expiresAt }` (a one-time link to pass on; no email is sent); `400`; `403` role beyond the caller's own; `409` already a member                                                |
+| `PATCH /members/:userId` `{ role }`                                                     | `members:manage`                                        | `200 { member }`; `403` role beyond the caller's; `404` not a member; `409` would leave no org admin                                                                                      |
+| `DELETE /members/:userId`                                                               | `members:manage`                                        | `204`; `404`; `409` last org admin                                                                                                                                                        |
+| `POST /members/:userId/reset-link`                                                      | `members:manage`                                        | `200 { url, expiresAt }`; `404` not a member; `403` the user has rights elsewhere (platform admin needed)                                                                                 |
+| `GET /service-accounts`                                                                 | `members:manage`                                        | `{ serviceAccounts: [{ id, organizationId, name, role, createdBy, disabledAt }] }`                                                                                                        |
+| `POST /service-accounts` `{ name, role }`                                               | `members:manage`                                        | `201 { serviceAccount }`; `400`; `403` role beyond the caller's                                                                                                                           |
+| `PATCH /service-accounts/:id` `{ role?, disabled? }`                                    | `members:manage`                                        | `200 { serviceAccount }`; `400`; `403` new role beyond the caller's, or the account's current role holds more than the caller; `404`                                                      |
+| `GET /organizations`, `POST /organizations` `{ name }`                                  | `orgs:manage` (platform admin)                          | list; `201 { organization }` with a unique slug                                                                                                                                           |
+
+Roles are `org_admin`, `engineer`, `viewer`; `platform_admin` is a user flag set with the CLI. An
+organisation id in a request body is ignored: the caller's organisation is used.
+
+## v1 sessions — `/xenon/api/v1/sessions` (Built)
+
+A session is a lease on one device for one owner.
+
+Creating, renewing and ending need `sessions:create`; reading needs any member of the session's
+organisation. Another organisation's session id answers `404`.
+
+### `POST /`
+
+```json
+{
+  "capabilities": {
+    "platformName": "Android",
+    "appium:platformVersion": "17",
+    "appium:udid": "optional",
+    "xenon:tags": ["smoke"],
+    "xenon:reservedBy": "<your actor id>",
+    "xenon:build": "nightly-42",
+    "xenon:name": "login"
+  },
+  "ttlMs": 300000,
+  "queueTimeoutMs": 300000,
+  "priority": 0,
+  "waitMs": 0
+}
+```
+
+Matching: `platformName` (case-insensitive), `appium:platformVersion` (prefix), `appium:udid`,
+`xenon:tags` (all), only among the caller's organisation's devices. The caller's own reserved devices
+are eligible and preferred, with or without `xenon:reservedBy`. For a user or service-account key,
+`xenon:reservedBy`, if given, must be the caller's own actor id (else `403`). The bootstrap key
+(`XENON_API_KEY`) keeps the pre-identity contract: it may name any owner, free text included (for
+example `"xenon:reservedBy": "ci-bot"`), and is allocated that owner's reservation.
+`waitMs` (≤ 120 000) holds the request open until served.
+
+| Status | Body                                                                                                                             |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `201`  | `{ status: "ALLOCATED", sessionId, leaseId, fencingToken: "<decimal>", expiresAt, device: { id, udid, nodeId, platform, sdk } }` |
+| `202`  | `{ status: "QUEUED", sessionId, position, deadlineAt }`                                                                          |
+| `503`  | `{ status: "FAILED", sessionId, reason }`                                                                                        |
+| `408`  | `{ status: "TIMED_OUT", sessionId, reason }`                                                                                     |
+
+`fencingToken` is a string: it is 64-bit and must not pass through a JSON number.
+
+### `GET /:sessionId`
+
+The current outcome (same shapes, plus `CANCELLED`, `ENDED`, `EXPIRED`). `404` if unknown.
+
+### `POST /:sessionId/renew` — `{ "ttlMs": 300000 }`
+
+`200 { sessionId, expiresAt }`, or `409` when the lease is no longer held. `404` unknown or another
+organisation's; `403 { error: "session belongs to another user" }` when someone else of the
+organisation created it and the caller is not an org admin or platform admin (the bootstrap key
+included) holding `devices:maintain` in its scopes; a narrowed admin key acts on its own sessions
+only.
+
+### `DELETE /:sessionId[?result=failed&reason=...]`
+
+Cancels a queued request or ends an allocated session, recording `result` in history. `204`, or
+`404` when there was nothing to end. Bound to the creator like renew (`403` for someone else's
+session unless org admin or platform admin with `devices:maintain` in scope). `GET` stays open to the whole organisation.
+
+## v1 devices — `/xenon/api/v1/devices` (Built)
+
+`GET /` (`devices:read`) → the caller's organisation's devices known through Nodes:
+
+```json
+[
+  {
+    "id": "…",
+    "udid": "…",
+    "name": "Google Pixel 9 Pro XL",
+    "platform": "android",
+    "osVersion": "17",
+    "state": "AVAILABLE",
+    "stateReason": null,
+    "nodeId": "…",
+    "nodeName": "mac-lab-01",
+    "nodeOnline": true,
+    "viewers": 0
+  }
+]
+```
+
+### Live screen — WebSocket `/xenon/api/v1/devices/:udid/screen[?session=…]`
+
+- Authenticated by a key header or `?apiKey=`, else the cookie (with an allowed `Origin`). Needs
+  `streams:view`. Input needs `devices:control` and, unless org admin or platform admin with `devices:maintain`
+  in scope, being the
+  creator of `session`.
+- Refused at upgrade: `401` bad credential, `403` no `streams:view` or bad `Origin`, `404` unknown
+  device or another organisation's, `409` Node offline, `503` credentials cannot be checked.
+- Closed later with `4401` when the credential is revoked or expires, `4403` when it no longer allows
+  watching (re-checked periodically).
+- Server → client text: `{type:"status", state:"starting"|"streaming", control}`,
+  `{type:"meta", width, height}`, `{type:"error", message}`, `{type:"ended", reason}`.
+- Server → client binary: 1 byte flags (bit 0 codec config, bit 1 keyframe), 8 bytes big-endian
+  pts (µs), H.264 Annex B access unit. The client prepends the last config to each keyframe.
+- Client → server text (only honoured when the caller has `devices:control` and `session` is a
+  session of the caller's organisation holding the device's lease; an engineer only for a session
+  they created):
+  `{t:"touch", a:0|1|2, x, y}` (down/up/move, stream pixels), `{t:"key", code}` (Android key code;
+  3 Home, 4 Back, 187 Recents/App switcher), `{t:"text", s}` (≤ 300 chars).
+
+## Reservations — `/xenon/api/reservation` (Built, legacy shape kept)
+
+Organisation-scoped (exempt from the legacy restriction). The owner is the caller's actor (user or
+service account); a `reservedBy` in the body is accepted for old clients and ignored.
+
+| Request                                                                   | Needs              | Result                                                                                                                                |
+| ------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`                                                                   | `devices:read`     | `{ success, reservations: [{ udid, host, name, platform, reservedBy, reservedUntil, reservationReason, remainingMs }] }`              |
+| `POST /:udid/reserve` `{ duration: "1h"\|"2h"\|"4h"\|"8h"\|ms, reason? }` | `reservations:own` | `200`; `400` bad input; `404` unknown or another organisation's; `409` reserved by someone else or busy. Same owner again extends it. |
+| `POST /:udid/release`                                                     | `reservations:own` | `200`; `400` not reserved; `403` someone else's without `devices:maintain`; `404` unknown                                             |
+
+## Device administration — `/xenon/api/devices` (Built)
+
+Organisation-scoped; changes need `devices:maintain`, reading tags `devices:read`. Another
+organisation's udid answers `404`. The rest of `/xenon/api/devices` is legacy (platform admins).
+
+| Request                                         | Result                                                            |
+| ----------------------------------------------- | ----------------------------------------------------------------- |
+| `POST /:udid/block` `{ reason? }`               | → `MAINTENANCE`; `409` while leased/reserved                      |
+| `POST /:udid/unblock`                           | leaves maintenance; `AVAILABLE` only if the Node reports it ready |
+| `POST /:udid/quarantine` `{ reason }`           | → `QUARANTINED`; `400` without reason; `409` while leased         |
+| `POST /:udid/unquarantine`                      | clears quarantine and failure count                               |
+| `GET` / `POST /:udid/tags` `{ tags: string[] }` | read / replace tags                                               |
+
+## WebDriver — `/wd/hub` (Built)
+
+W3C WebDriver for Appium clients (ADR-0008). Authenticated on every request (a revoked key gets
+`401` on its next command); opening a session and sending commands need `sessions:create`. Errors
+are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-Xenon-CSRF` on
+`POST`/`DELETE`. `?apiKey=` is not accepted here.
+
+- `GET /status` → `{ value: { ready: true, message } }`.
+- `POST /session` — W3C capabilities (`alwaysMatch` + first `firstMatch`). Matching as for v1
+  sessions; `xenon:queueTimeoutMs` (default 300 000) bounds the wait. The Hub pins `appium:udid` and
+  defaults `appium:automationName` (UiAutomator2 / XCUITest). Returns Appium's response; its
+  `sessionId` is the client's session id. Failure: `500 { value: { error: "session not created", message } }`.
+- `GET|POST|DELETE /session/:id/...` — forwarded to Appium unchanged; every command renews the
+  lease. Unknown, ended or another organisation's session: `404 { value: { error: "invalid session id" } }`.
+  Someone else's session of the organisation: `403 { value: { error: "unknown error", message:
+"session belongs to another user" } }` unless the caller is an org admin or platform admin with `devices:maintain` in scope (the
+  bootstrap key included); a refused command does not renew the lease. `DELETE /session/:id` ends
+  the session and frees the device.
+- Request bodies up to 64 MB.
+
+## Planned
+
+| Endpoint                                                              | Purpose                              |
+| --------------------------------------------------------------------- | ------------------------------------ |
+| `POST /api/v1/executions`, `GET /api/v1/executions/:id`, `/artifacts` | test runs and evidence               |
+| `POST /api/v1/devices/:id/install`, `/reboot`                         | direct device operations             |
+| `GET /api/v1/nodes`, `/nodes/:id/health`                              | Node inventory on the v1 path        |
+| `/api/v1/audit`, OIDC sign-in                                         | enterprise                           |
+| `/ws/events`                                                          | live dashboard events on the v1 path |
+
+New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a
+breaking change needs `/v2`.

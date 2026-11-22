@@ -1,0 +1,179 @@
+import { expect } from 'chai';
+import type * as http from 'http';
+import { extractCredential } from '../../src/auth/credentials';
+
+function req(headers: Record<string, string> = {}, url = '/x'): http.IncomingMessage {
+  return { headers, url } as unknown as http.IncomingMessage;
+}
+
+describe('extractCredential', () => {
+  it('returns null when there is nothing', () => {
+    expect(extractCredential(req())).to.equal(null);
+  });
+
+  it('reads the session cookie', () => {
+    const c = extractCredential(req({ cookie: 'a=1; xenon_session=tok123; b=2' }));
+    expect(c).to.deep.equal({ kind: 'cookie', token: 'tok123' });
+  });
+
+  it('reads X-Xenon-API-Key', () => {
+    expect(extractCredential(req({ 'x-xenon-api-key': 'k1' }))).to.deep.equal({
+      kind: 'key',
+      key: 'k1',
+      source: 'header',
+    });
+  });
+
+  it('reads a bearer token', () => {
+    expect(extractCredential(req({ authorization: 'Bearer k2' }))).to.deep.equal({
+      kind: 'key',
+      key: 'k2',
+      source: 'bearer',
+    });
+  });
+
+  it('reads the Basic password and ignores the username', () => {
+    const b64 = Buffer.from('anyone:p:ass').toString('base64');
+    expect(extractCredential(req({ authorization: `Basic ${b64}` }))).to.deep.equal({
+      kind: 'key',
+      key: 'p:ass',
+      source: 'basic',
+    });
+  });
+
+  it('reads ?apiKey= only on a media path', () => {
+    expect(extractCredential(req({}, '/x?apiKey=k3'))).to.equal(null);
+    expect(extractCredential(req({}, '/xenon/api/control/u1/stream?apiKey=k3'))).to.deep.equal({
+      kind: 'key',
+      key: 'k3',
+      source: 'query',
+    });
+  });
+
+  it('prefers header, then bearer, then basic, then query, then the cookie', () => {
+    const all = {
+      cookie: 'xenon_session=c',
+      'x-xenon-api-key': 'h',
+      authorization: 'Bearer b',
+    };
+    expect(extractCredential(req(all, '/xenon/api/control/u1/stream?apiKey=q'))).to.deep.equal({
+      kind: 'key',
+      key: 'h',
+      source: 'header',
+    });
+    const { 'x-xenon-api-key': _h, ...noHeader } = all;
+    expect(extractCredential(req(noHeader, '/xenon/api/control/u1/stream?apiKey=q'))).to.include({
+      source: 'bearer',
+    });
+    expect(
+      extractCredential(
+        req({ cookie: 'xenon_session=c' }, '/xenon/api/control/u1/stream?apiKey=q'),
+      ),
+    ).to.include({ source: 'query' });
+    expect(extractCredential(req({ cookie: 'xenon_session=c' }, '/x?apiKey=q'))).to.deep.equal({
+      kind: 'cookie',
+      token: 'c',
+    });
+  });
+
+  it('drops the session cookie when an explicit key is present (no fallback)', () => {
+    const c = extractCredential(req({ cookie: 'xenon_session=tok', 'x-xenon-api-key': 'xk_k' }));
+    expect(c).to.deep.equal({ kind: 'key', key: 'xk_k', source: 'header' });
+  });
+
+  describe('?apiKey= only on media paths (anchored allow-list)', () => {
+    const at = (url: string, method = 'GET', originalUrl?: string) =>
+      ({ headers: {}, url, method, originalUrl }) as unknown as http.IncomingMessage;
+    const q = '?apiKey=k&session=s';
+
+    it('accepts it (GET only) on the stream WebSocket, the control MJPEG stream and session video', () => {
+      for (const path of [
+        '/xenon/api/v1/devices/emulator-5554/screen',
+        '/xenon/api/control/00008110-ABC/stream',
+        '/xenon/api/dashboard/session/s1/video',
+      ]) {
+        expect(extractCredential(at(path + q)), path).to.deep.equal({
+          kind: 'key',
+          key: 'k',
+          source: 'query',
+        });
+        expect(extractCredential(at(path + q, 'HEAD')), path).to.equal(null);
+      }
+    });
+
+    it('matches the full path when mounted under a prefix (Express originalUrl)', () => {
+      const r = at(`/control/u1/stream${q}`, 'GET', `/xenon/api/control/u1/stream${q}`);
+      expect(extractCredential(r)).to.include({ source: 'query' });
+      const other = at(`/v1/me${q}`, 'GET', `/xenon/api/v1/me${q}`);
+      expect(extractCredential(other)).to.equal(null);
+    });
+
+    it('ignores it anywhere else, on other methods and on look-alike paths', () => {
+      for (const url of [
+        '/xenon/api/v1/me',
+        '/xenon/api/v1/api-keys',
+        '/xenon/api/nodes',
+        '/xenon/api/control/u1/stream/start',
+        '/xenon/api/control/u1/stream/',
+        '/xenon/api/v1/devices/u1/screen/extra',
+        '/xenon/api/v1/devices//screen',
+        '/prefix/xenon/api/control/u1/stream',
+        '/wd/hub/session',
+        '/socket.io/',
+      ]) {
+        expect(extractCredential(at(url + q)), url).to.equal(null);
+      }
+      expect(extractCredential(at('/xenon/api/control/u1/stream' + q, 'POST'))).to.equal(null);
+    });
+
+    it('matches the raw path the router sees, never a dot-segment-normalised one', () => {
+      for (const url of [
+        '/wd/hub/session/x/../../../../xenon/api/control/u1/stream',
+        '/xenon/api/v1/me/../../control/u1/stream',
+        '/xenon/api/v1/me/%2e%2e/%2e%2e/control/u1/stream',
+        '/xenon/api/v1/me/%2E%2E/%2E%2E/control/u1/stream',
+        '/xenon/api/v1/me\\..\\..\\control/u1/stream',
+        '/xenon/api/control/./u1/stream',
+      ]) {
+        expect(extractCredential(at(url + q)), url).to.equal(null);
+      }
+    });
+  });
+
+  it('ignores an empty session cookie', () => {
+    expect(extractCredential(req({ cookie: 'xenon_session=' }))).to.equal(null);
+  });
+
+  describe('a present but malformed explicit credential is a failed credential, never the cookie', () => {
+    const cookie = 'xenon_session=good';
+    const basic = (raw: string) => `Basic ${Buffer.from(raw).toString('base64')}`;
+    for (const [name, headers] of [
+      ['an empty X-Xenon-API-Key', { 'x-xenon-api-key': '' }],
+      ['an empty Bearer', { authorization: 'Bearer ' }],
+      ['Bearer with two tokens', { authorization: 'Bearer a b' }],
+      ['Basic with an empty password', { authorization: basic('user:') }],
+      ['Basic with no colon', { authorization: basic('justuser') }],
+      ['Basic that is not base64 text', { authorization: 'Basic !!!' }],
+      ['an unknown scheme', { authorization: 'Digest username="x"' }],
+      ['a bare Authorization value', { authorization: 'xk_abc' }],
+    ] as const) {
+      it(name, () => {
+        const c = extractCredential(req({ ...headers, cookie }));
+        expect(c, name).to.deep.include({ kind: 'invalid' });
+        expect(extractCredential(req({ ...headers }))).to.deep.include({ kind: 'invalid' });
+      });
+    }
+  });
+
+  it('treats a URL that cannot be parsed as having no query credential', () => {
+    for (const url of [
+      '//?apiKey=x',
+      'http://[?apiKey=x',
+      '//xenon/api/control/u1/stream?apiKey=x',
+      'http://hub/xenon/api/control/u1/stream?apiKey=x',
+    ]) {
+      const r = { headers: {}, url } as any;
+      expect(extractCredential(r), url).to.equal(null);
+    }
+  });
+});

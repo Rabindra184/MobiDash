@@ -1,5 +1,5 @@
 // packages/hub/src/dashboard/DashboardBroadcaster.ts
-import { Server as SocketIOServer } from 'socket.io';
+import type { Server as SocketIOServer, Socket } from 'socket.io';
 
 export enum DashboardEvents {
   SESSION_STARTED = 'session_started',
@@ -10,78 +10,109 @@ export enum DashboardEvents {
   DEVICE_STATUS_CHANGED = 'device_status_changed',
   NODE_CONNECTED = 'node_connected',
   NODE_DISCONNECTED = 'node_disconnected',
+  NODE_DEAD = 'node:dead',
   HEALING_ATTEMPT = 'healing_attempt',
   HEALING_SUCCESS = 'healing_success',
 }
 
-const DASHBOARD_ROOM = 'dashboard';
+/** The room every dashboard socket of one organisation lives in. */
+export function orgRoom(orgId: string): string {
+  return `org:${orgId}`;
+}
+
+/** Connection handler for `/dashboard`: join the room of the socket's own organisation. */
+export function joinOrgRoom(socket: Socket): void {
+  // Fail closed: a socket without a principal never joins any room.
+  const orgId: string | undefined = socket.data.principal?.orgId;
+  if (!orgId) {
+    socket.disconnect(true);
+    return;
+  }
+  socket.join(orgRoom(orgId));
+}
 
 export class DashboardBroadcaster {
   constructor(private io: SocketIOServer) {}
 
-  private emit(event: DashboardEvents, data: any): void {
-    // Browsers connect to the /dashboard namespace and auto-join the 'dashboard'
-    // room on connection; we must emit into that namespace explicitly.
-    this.io.of('/dashboard').to(DASHBOARD_ROOM).emit(event, data);
+  private emit(orgId: string, event: DashboardEvents, data: any): void {
+    // Browsers connect to the /dashboard namespace and join their organisation's room on
+    // connection; we must emit into that namespace explicitly.
+    this.io.of('/dashboard').to(orgRoom(orgId)).emit(event, data);
   }
 
   // --- Session events ---
 
-  emitSessionStarted(data: Record<string, any>): void {
-    this.emit(DashboardEvents.SESSION_STARTED, data);
+  emitSessionStarted(orgId: string, data: Record<string, any>): void {
+    this.emit(orgId, DashboardEvents.SESSION_STARTED, data);
   }
 
-  emitSessionStopped(data: { id: string; status: string; failure_reason?: string }): void {
-    this.emit(DashboardEvents.SESSION_STOPPED, data);
+  emitSessionStopped(
+    orgId: string,
+    data: { id: string; status: string; failure_reason?: string },
+  ): void {
+    this.emit(orgId, DashboardEvents.SESSION_STOPPED, data);
   }
 
-  emitSessionCommand(data: Record<string, any>): void {
-    this.emit(DashboardEvents.SESSION_COMMAND, data);
+  emitSessionCommand(orgId: string, data: Record<string, any>): void {
+    this.emit(orgId, DashboardEvents.SESSION_COMMAND, data);
   }
 
   // --- Device events ---
 
-  emitDeviceAdded(data: { udid: string; platform: string; [key: string]: any }): void {
-    this.emit(DashboardEvents.DEVICE_ADDED, data);
+  emitDeviceAdded(
+    orgId: string,
+    data: { udid: string; platform: string; [key: string]: any },
+  ): void {
+    this.emit(orgId, DashboardEvents.DEVICE_ADDED, data);
   }
 
-  emitDeviceRemoved(data: { udid: string; [key: string]: any }): void {
-    this.emit(DashboardEvents.DEVICE_REMOVED, data);
+  emitDeviceRemoved(orgId: string, data: { udid: string; [key: string]: any }): void {
+    this.emit(orgId, DashboardEvents.DEVICE_REMOVED, data);
   }
 
-  emitDeviceStatusChanged(data: { udid: string; [key: string]: any }): void {
-    this.emit(DashboardEvents.DEVICE_STATUS_CHANGED, data);
+  emitDeviceStatusChanged(orgId: string, data: { udid: string; [key: string]: any }): void {
+    this.emit(orgId, DashboardEvents.DEVICE_STATUS_CHANGED, data);
   }
 
   // --- Node events ---
 
-  emitNodeConnected(data: { host: string; [key: string]: any }): void {
-    this.emit(DashboardEvents.NODE_CONNECTED, data);
+  emitNodeConnected(orgId: string, data: { host: string; [key: string]: any }): void {
+    this.emit(orgId, DashboardEvents.NODE_CONNECTED, data);
   }
 
-  emitNodeDisconnected(data: { host: string; [key: string]: any }): void {
-    this.emit(DashboardEvents.NODE_DISCONNECTED, data);
+  emitNodeDisconnected(orgId: string, data: { host: string; [key: string]: any }): void {
+    this.emit(orgId, DashboardEvents.NODE_DISCONNECTED, data);
+  }
+
+  emitNodeDead(orgId: string, data: { nodeId: string; host: string }): void {
+    this.emit(orgId, DashboardEvents.NODE_DEAD, data);
   }
 
   // --- Healing events ---
 
-  emitHealingAttempt(data: {
-    session_id: string;
-    selector: string;
-    tier: number;
-    [key: string]: any;
-  }): void {
-    this.emit(DashboardEvents.HEALING_ATTEMPT, data);
+  emitHealingAttempt(
+    orgId: string,
+    data: {
+      session_id: string;
+      selector: string;
+      tier: number;
+      [key: string]: any;
+    },
+  ): void {
+    this.emit(orgId, DashboardEvents.HEALING_ATTEMPT, data);
   }
 
-  emitHealingSuccess(data: {
-    session_id: string;
-    original_selector: string;
-    healed_selector: string;
-    confidence: number;
-    tier: number;
-    [key: string]: any;
-  }): void {
-    this.emit(DashboardEvents.HEALING_SUCCESS, data);
+  emitHealingSuccess(
+    orgId: string,
+    data: {
+      session_id: string;
+      original_selector: string;
+      healed_selector: string;
+      confidence: number;
+      tier: number;
+      [key: string]: any;
+    },
+  ): void {
+    this.emit(orgId, DashboardEvents.HEALING_SUCCESS, data);
   }
 }

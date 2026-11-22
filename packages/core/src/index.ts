@@ -4,6 +4,20 @@ export * from './events';
 // Enums
 export * from './enums';
 
+// Device lifecycle
+export {
+  DeviceState,
+  DeviceEvent,
+  InvalidDeviceTransitionError,
+  canTransition,
+  transition,
+  OWNED_STATES,
+  LEASABLE_STATES,
+} from './device/DeviceStateMachine';
+
+// Hub <-> Node protocol v1
+export * as nodeProtocol from './protocol';
+
 // Interfaces
 export type { IDevice } from './interfaces/IDevice';
 export type { ISession } from './interfaces/ISession';

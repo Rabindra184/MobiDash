@@ -1,0 +1,63 @@
+import { expect } from 'chai';
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+  ProtocolError,
+  parseHubMessage,
+  parseNodeMessage,
+  parseProtocolMessage,
+} from '../../src/protocol';
+
+// mocha runs from packages/core; the shared fixtures live at the repo root for the Rust Node too.
+const fixtures = path.resolve(process.cwd(), '../../proto/node-v1/fixtures');
+const valid = JSON.parse(fs.readFileSync(path.join(fixtures, 'valid.json'), 'utf8')) as any[];
+const invalid = JSON.parse(fs.readFileSync(path.join(fixtures, 'invalid.json'), 'utf8')) as {
+  why: string;
+  message: unknown;
+}[];
+
+describe('Node protocol v1', () => {
+  valid.forEach((message, index) => {
+    it(`accepts valid fixture ${index} (${message.type})`, () => {
+      expect(parseProtocolMessage(JSON.stringify(message))).to.deep.equal(message);
+    });
+  });
+
+  for (const { why, message } of invalid) {
+    it(`rejects: ${why}`, () => {
+      expect(() => parseProtocolMessage(message)).to.throw(ProtocolError);
+    });
+  }
+
+  it('reports an unsupported version distinctly from a malformed message', () => {
+    const wrongVersion = { protocol_version: 2, seq: 0, type: 'node.heartbeat', payload: {} };
+    let error: ProtocolError | undefined;
+    try {
+      parseProtocolMessage(wrongVersion);
+    } catch (e) {
+      error = e as ProtocolError;
+    }
+    expect(error?.code).to.equal('unsupported_version');
+    expect(() => parseProtocolMessage('{not json')).to.throw(ProtocolError, /not valid JSON/);
+  });
+
+  it('keeps a 64-bit fencing token exact', () => {
+    const command = valid.find((m) => m.type === 'command');
+    const parsed = parseHubMessage(JSON.stringify(command));
+    if (parsed.type !== 'command') throw new Error('expected a command');
+    expect(BigInt(parsed.payload.fencing_token)).to.equal(9007199254740993n);
+  });
+
+  it('enforces direction', () => {
+    const heartbeat = valid.find((m) => m.type === 'node.heartbeat');
+    const command = valid.find((m) => m.type === 'command');
+    expect(parseNodeMessage(heartbeat).type).to.equal('node.heartbeat');
+    expect(() => parseNodeMessage(command)).to.throw(ProtocolError, /cannot be sent by a Node/);
+    expect(() => parseHubMessage(heartbeat)).to.throw(ProtocolError, /cannot be sent by the Hub/);
+  });
+
+  it('generated types are in sync with the schema', () => {
+    execFileSync('node', ['scripts/generate-protocol.js', '--check'], { stdio: 'pipe' });
+  });
+});

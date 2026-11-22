@@ -28,6 +28,8 @@ jobs:
     env:
       DATABASE_URL: postgresql://xenon:testpassword@localhost:5432/xenon_test
       XENON_DB_PROVIDER: postgresql
+      # Enables the *.pg.spec.ts suites; each migrates and drops its own schema.
+      XENON_TEST_DATABASE_URL: postgresql://xenon:testpassword@localhost:5432/xenon_test
 
     steps:
       - name: Checkout
@@ -35,8 +37,6 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: 9
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

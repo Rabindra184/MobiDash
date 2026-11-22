@@ -37,6 +37,7 @@ import {
   getApiKey,
   setApiKey,
 } from '../api';
+import { signOut, useMe } from '../LoginGate';
 import type { DashboardDevice } from '../types';
 import { FilterPill } from './Sessions';
 import { BuildRow } from './Overview';
@@ -50,6 +51,7 @@ export const DevicesScreen = () => {
   const [view, setView] = useState<'grid' | 'list'>('grid');
 
   const { data: devices, loading, error, refetch } = useResource(fetchDevices);
+  const { can } = useMe();
 
   const filtered = useMemo(
     () =>
@@ -171,18 +173,24 @@ export const DevicesScreen = () => {
           <span className="tabnum" style={{ color: 'var(--acc-400)' }}>
             {selected.size} selected
           </span>
-          <Btn variant="outline" size="sm" icon={<IconReserve size={11} />}>
-            Reserve
-          </Btn>
-          <Btn variant="outline" size="sm">
-            Tag
-          </Btn>
-          <Btn variant="outline" size="sm">
-            Block
-          </Btn>
-          <Btn variant="outline" size="sm">
-            Unblock
-          </Btn>
+          {can('reservations:own') && (
+            <Btn variant="outline" size="sm" icon={<IconReserve size={11} />}>
+              Reserve
+            </Btn>
+          )}
+          {can('devices:maintain') && (
+            <>
+              <Btn variant="outline" size="sm">
+                Tag
+              </Btn>
+              <Btn variant="outline" size="sm">
+                Block
+              </Btn>
+              <Btn variant="outline" size="sm">
+                Unblock
+              </Btn>
+            </>
+          )}
           <button
             onClick={() => setSelected(new Set())}
             style={{ marginLeft: 'auto', color: 'var(--fg-2)', fontSize: 11 }}
@@ -586,6 +594,36 @@ export const StubScreen = ({ icon: Ic, title, note }: StubScreenProps) => (
 
 // =============== SETTINGS SCREEN ===============
 export const SettingsScreen = () => {
+  const { me, mode } = useMe();
+  // The stored-key panel is for key sign-in only: a cookie session keeps no secret here.
+  if (mode !== 'key') {
+    return (
+      <div style={{ flex: 1, overflow: 'auto', padding: 24 }}>
+        <Panel title="Sign-in" subtitle="How this browser talks to the Hub">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--fg-1)' }}>
+              {mode === 'cookie'
+                ? `Signed in as ${me.email ?? me.actor.id} with a password. The session cookie is HttpOnly; nothing secret is kept in this browser's storage.`
+                : 'This Hub has no XENON_API_KEY and runs in open development mode: every request acts as the administrator.'}
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--fg-3)' }}>
+              API keys for scripts and CI are managed under Account (yours) and Organisation (all
+              keys, for administrators).
+            </div>
+            <div>
+              <Btn variant="outline" size="sm" onClick={() => void signOut(mode)}>
+                {mode === 'open' ? 'Sign in' : 'Sign out'}
+              </Btn>
+            </div>
+          </div>
+        </Panel>
+      </div>
+    );
+  }
+  return <StoredKeySettings />;
+};
+
+const StoredKeySettings = () => {
   const [showKey, setShowKey] = useState(false);
   const key = getApiKey() ?? '';
   const masked = key ? '•'.repeat(Math.min(32, key.length)) : '(no key stored)';

@@ -1,0 +1,292 @@
+/**
+ * Appium sessions through the Hub's WebDriver endpoint: a fake Node runs a fake Appium behind a
+ * tunnel. Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
+ */
+import { expect } from 'chai';
+import { once } from 'events';
+import express from 'express';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import request from 'supertest';
+import { DeviceState } from '@xenon/core';
+import {
+  AutomationService,
+  capabilitiesForDevice,
+  mergeCapabilities,
+} from '../../src/automation/AutomationService';
+import { LeaseService } from '../../src/lease/LeaseService';
+import { NodeGateway } from '../../src/node-gateway/NodeGateway';
+import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
+import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
+import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
+import { LeasedSessionService } from '../../src/session/LeasedSessionService';
+import { SessionHistory } from '../../src/session/SessionHistory';
+import { SessionQueue } from '../../src/session/SessionQueue';
+import { FakeNode } from '../support/FakeNode';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const API_KEY = 'wd-key';
+const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
+const ANDROID = { capabilities: { alwaysMatch: { platformName: 'Android' }, firstMatch: [{}] } };
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+(TEST_DATABASE_URL ? describe : describe.skip)(
+  'Automation through the Hub (real Postgres)',
+  function () {
+    this.timeout(120_000);
+
+    let testDb: TestDb;
+    let db: any;
+    let server: http.Server;
+    let gateway: NodeGateway;
+    let automation: AutomationService;
+    let node: FakeNode;
+
+    const wd = () => request(server);
+    const stateOf = async (udid: string) =>
+      (await db.device.findFirst({ where: { udid } })).lifecycleState;
+    const commandsOf = (type: string) => node.commands.filter((c) => c.command_type === type);
+
+    async function start(
+      options: Partial<ConstructorParameters<typeof AutomationService>[0]> = {},
+    ) {
+      const app = express();
+      server = http.createServer(app);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+      gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
+      gateway.attach(server);
+      const leases = new LeaseService(db);
+      const sessions = new LeasedSessionService({
+        leases,
+        queue: new SessionQueue(db),
+        gateway,
+        history: new SessionHistory(db),
+      });
+      automation = new AutomationService({
+        db,
+        gateway,
+        sessions,
+        startTimeoutMs: 3_000,
+        ...options,
+      });
+      automation.attach(server);
+      app.use(
+        '/wd/hub',
+        makeWebDriverRouter(
+          automation,
+          new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false }),
+        ),
+      );
+      node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      await node.connect({ name: 'mac-1', enrollmentToken: 'enroll' });
+      const stored = once(gateway, 'inventory');
+      node.inventory([{ udid: 'pixel', os_version: '17' }]);
+      await stored;
+    }
+
+    before(() => {
+      testDb = createTestDb('automation_test');
+      db = testDb.db;
+    });
+
+    after(async () => {
+      if (testDb) await testDb.drop();
+    });
+
+    beforeEach(async () => {
+      await db.session.deleteMany();
+      await db.sessionRequest.deleteMany();
+      await db.deviceLease.deleteMany();
+      await db.device.deleteMany();
+      await db.node.deleteMany();
+    });
+
+    afterEach(async () => {
+      await node?.crash();
+      await automation?.close();
+      await gateway?.close();
+      if (server) await new Promise((resolve) => server.close(resolve));
+    });
+
+    it('runs a WebDriver session on a leased device and frees it on quit', async () => {
+      await start();
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(200);
+      const sessionId = created.body.value.sessionId;
+      expect(sessionId).to.equal('appium-1');
+      expect(created.body.value.capabilities).to.include({
+        platformName: 'Android',
+        'appium:udid': 'pixel',
+        'appium:automationName': 'UiAutomator2',
+      });
+      expect(await stateOf('pixel')).to.equal(DeviceState.LEASED);
+      const [grant] = commandsOf('lease.grant');
+      const [startCmd] = commandsOf('automation.start');
+      expect(startCmd.fencing_token).to.equal(grant.fencing_token);
+
+      const source = await wd()
+        .get(`/wd/hub/session/${sessionId}/source`)
+        .set('Authorization', BASIC)
+        .expect(200);
+      expect(source.body.value).to.contain('Settings');
+      // Appium's errors reach the client unchanged.
+      const missing = await wd()
+        .post(`/wd/hub/session/${sessionId}/element`)
+        .set('Authorization', BASIC)
+        .send({ using: 'id', value: 'nope' })
+        .expect(404);
+      expect(missing.body.value.error).to.equal('no such element');
+
+      await wd().delete(`/wd/hub/session/${sessionId}`).set('Authorization', BASIC).expect(200);
+      expect(commandsOf('automation.stop')).to.have.length(1);
+      expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
+      expect(node.tunnels.size).to.equal(0);
+      const history = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+      expect(history.status).to.equal('success');
+      expect(history.sessionCapabilities).to.contain('appium-1');
+      expect(node.tunnelRequests.map((r) => `${r.method} ${r.path}`)).to.deep.equal([
+        'POST /session',
+        'GET /session/appium-1/source',
+        'POST /session/appium-1/element',
+        'DELETE /session/appium-1',
+      ]);
+      await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(404);
+    });
+
+    it("answers another organisation's session as unknown", async () => {
+      await start();
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(200);
+      const sessionId = created.body.value.sessionId;
+      const outsider = {
+        ...BOOTSTRAP_PRINCIPAL,
+        orgId: 'org_other',
+        actor: { type: 'user' as const, id: 'eve' },
+      };
+      const reply = await automation.command(outsider, 'DELETE', sessionId, '');
+      expect(reply.status).to.equal(404);
+      expect(JSON.parse(reply.body).value.error).to.equal('invalid session id');
+      // Untouched: the session still runs for its own organisation.
+      expect(await stateOf('pixel')).to.equal(DeviceState.LEASED);
+      expect(node.tunnelRequests.map((r) => `${r.method} ${r.path}`)).to.deep.equal([
+        'POST /session',
+      ]);
+      await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(200);
+      const request = await db.sessionRequest.findFirst();
+      expect(request).to.include({ organizationId: 'org_default', createdByType: 'bootstrap' });
+    });
+
+    it('requires the API key, as a header or as basic auth', async () => {
+      await start();
+      const refused = await wd().post('/wd/hub/session').send(ANDROID).expect(401);
+      expect(refused.body.value.error).to.equal('invalid argument');
+      await wd().get('/wd/hub/status').set('X-Xenon-API-Key', API_KEY).expect(200);
+      await wd().get('/wd/hub/status').set('Authorization', BASIC).expect(200);
+      await wd()
+        .get('/wd/hub/status')
+        .set('Authorization', `Basic ${Buffer.from('xenon:wrong').toString('base64')}`)
+        .expect(401);
+    });
+
+    it('fails session creation cleanly when no device frees up in time', async () => {
+      await start();
+      const ios = {
+        capabilities: { alwaysMatch: { platformName: 'iOS', 'xenon:queueTimeoutMs': 300 } },
+      };
+      const reply = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ios)
+        .expect(500);
+      expect(reply.body.value.error).to.equal('session not created');
+      expect(reply.body.value.message).to.match(/no matching device/);
+      expect(await db.sessionRequest.count({ where: { state: 'QUEUED' } })).to.equal(0);
+    });
+
+    it('releases the device when Appium cannot start or refuses the session', async () => {
+      await start();
+      node.appiumBehaviour = 'fail-start';
+      const failed = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(500);
+      expect(failed.body.value.message).to.match(/appium not installed/);
+      expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
+
+      node.appiumBehaviour = 'refuse-session';
+      const refused = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(500);
+      expect(refused.body.value.message).to.match(/no such driver/);
+      expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
+      expect(node.tunnels.size).to.equal(0);
+      expect(await db.session.count({ where: { status: 'failed' } })).to.equal(2);
+    });
+
+    it('ends the session when the device connection drops', async () => {
+      await start();
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(200);
+      const sessionId = created.body.value.sessionId;
+      [...node.tunnels.values()][0].close();
+      for (let i = 0; i < 50 && automation.activeSessions().length > 0; i++) await sleep(20);
+      const gone = await wd()
+        .get(`/wd/hub/session/${sessionId}/source`)
+        .set('Authorization', BASIC)
+        .expect(404);
+      expect(gone.body.value.error).to.equal('invalid session id');
+      for (let i = 0; i < 50 && (await stateOf('pixel')) !== DeviceState.AVAILABLE; i++)
+        await sleep(20);
+      expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
+    });
+
+    it('ends a session whose client went quiet past its lease', async () => {
+      await start({ leaseTtlMs: 300, sweepIntervalMs: 100 });
+      await wd().post('/wd/hub/session').set('Authorization', BASIC).send(ANDROID).expect(200);
+      // The sweep ends the session, then tells the Node and closes the tunnel: wait for all three.
+      const settled = () =>
+        automation.activeSessions().length === 0 &&
+        commandsOf('automation.stop').length > 0 &&
+        node.tunnels.size === 0;
+      for (let i = 0; i < 150 && !settled(); i++) await sleep(20);
+      expect(automation.activeSessions()).to.deep.equal([]);
+      expect(commandsOf('automation.stop')).to.have.length(1);
+      expect(node.tunnels.size).to.equal(0);
+    });
+
+    it('merges W3C capabilities and pins them to the device', () => {
+      const merged = mergeCapabilities({
+        capabilities: {
+          alwaysMatch: { platformName: 'iOS' },
+          firstMatch: [{ 'appium:app': '/x.ipa' }, {}],
+        },
+      });
+      expect(merged).to.deep.equal({ platformName: 'iOS', 'appium:app': '/x.ipa' });
+      const device = { id: 'd', udid: 'u1', nodeId: 'n', platform: 'ios', sdk: '27' };
+      expect(capabilitiesForDevice({ ...merged, 'appium:udid': 'other' }, device)).to.include({
+        'appium:udid': 'u1',
+        'appium:automationName': 'XCUITest',
+      });
+      expect(
+        capabilitiesForDevice(
+          { 'appium:automationName': 'Espresso' },
+          { ...device, platform: 'android' },
+        ),
+      ).to.include({ 'appium:automationName': 'Espresso' });
+    });
+  },
+);

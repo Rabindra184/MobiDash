@@ -1,0 +1,930 @@
+// GENERATED from proto/node-v1/protocol.schema.json by scripts/generate-protocol.js.
+// Do not edit. Run `pnpm --filter @xenon/core proto:gen` after changing the schema.
+
+/**
+ * Every message exchanged between a Xenon Hub and a Node agent on /ws/nodes. Source of truth for the TypeScript and Rust types (docs/adr/0003-node-protocol-v1.md). Unknown properties must be ignored by receivers.
+ */
+export type NodeProtocolV1Message =
+  | NodeHello
+  | NodeInventory
+  | NodeHeartbeat
+  | CommandAck
+  | CommandResult
+  | HubWelcome
+  | HubError
+  | Command;
+export type ProtocolVersion = 1;
+/**
+ * Per-connection counter of the sender, starting at 0 and increasing by one.
+ */
+export type Seq = number;
+/**
+ * Lease fencing token as a decimal string (it is a 64-bit integer).
+ */
+export type FencingToken = string;
+
+/**
+ * First message on a connection. Carries either an enrollment token (first contact) or node_id plus credential.
+ */
+export interface NodeHello {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'node.hello';
+  payload: NodeHelloPayload;
+  [k: string]: unknown;
+}
+export interface NodeHelloPayload {
+  name: string;
+  node_id?: string;
+  credential?: string;
+  enrollment_token?: string;
+  agent_version: string;
+  host_platform: 'macos' | 'linux' | 'windows';
+  [k: string]: unknown;
+}
+/**
+ * Full snapshot of the devices attached to the Node. A device missing from a snapshot is treated as disconnected.
+ */
+export interface NodeInventory {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'node.inventory';
+  payload: NodeInventoryPayload;
+  [k: string]: unknown;
+}
+export interface NodeInventoryPayload {
+  devices: ReportedDevice[];
+  [k: string]: unknown;
+}
+export interface ReportedDevice {
+  udid: string;
+  platform: 'android' | 'ios';
+  os_version: string;
+  model?: string;
+  name?: string;
+  device_type?: 'real' | 'simulator' | 'emulator';
+  /**
+   * False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).
+   */
+  ready: boolean;
+  [k: string]: unknown;
+}
+export interface NodeHeartbeat {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'node.heartbeat';
+  payload: NodeHeartbeatPayload;
+  [k: string]: unknown;
+}
+export interface NodeHeartbeatPayload {
+  [k: string]: unknown;
+}
+/**
+ * Sent by the Node as soon as it has received a command and decided whether to run it.
+ */
+export interface CommandAck {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'command.ack';
+  payload: CommandAckPayload;
+  [k: string]: unknown;
+}
+export interface CommandAckPayload {
+  command_id: string;
+  accepted: boolean;
+  /**
+   * Why the command was refused, e.g. stale_fencing_token, deadline_passed, unknown_device.
+   */
+  reason?: string;
+  [k: string]: unknown;
+}
+/**
+ * Final outcome of an accepted command. Sent once; a duplicate command_id gets the same result again.
+ */
+export interface CommandResult {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'command.result';
+  payload: CommandResultPayload;
+  [k: string]: unknown;
+}
+export interface CommandResultPayload {
+  command_id: string;
+  status: 'ok' | 'error';
+  error?: CommandError;
+  result?: {
+    [k: string]: unknown;
+  };
+  [k: string]: unknown;
+}
+export interface CommandError {
+  code: string;
+  message: string;
+  [k: string]: unknown;
+}
+/**
+ * Reply to an accepted node.hello. `credential` is present only when the Node enrolled with an enrollment token and must be stored by the Node.
+ */
+export interface HubWelcome {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'hub.welcome';
+  payload: HubWelcomePayload;
+  [k: string]: unknown;
+}
+export interface HubWelcomePayload {
+  node_id: string;
+  credential?: string;
+  heartbeat_interval_ms: number;
+  dead_after_ms: number;
+  [k: string]: unknown;
+}
+/**
+ * Sent before the Hub closes a connection it will not serve.
+ */
+export interface HubError {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'hub.error';
+  payload: HubErrorPayload;
+  [k: string]: unknown;
+}
+export interface HubErrorPayload {
+  code: 'unauthorized' | 'unsupported_version' | 'invalid_message' | 'hello_required';
+  message: string;
+  [k: string]: unknown;
+}
+/**
+ * An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token "0"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.
+ */
+export interface Command {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'command';
+  payload: CommandPayload;
+  [k: string]: unknown;
+}
+export interface CommandPayload {
+  /**
+   * Idempotency key. A Node that receives the same command_id twice runs it once.
+   */
+  command_id: string;
+  command_type:
+    | 'lease.grant'
+    | 'lease.end'
+    | 'stream.open'
+    | 'stream.close'
+    | 'automation.start'
+    | 'automation.stop';
+  device_udid: string;
+  fencing_token: FencingToken;
+  /**
+   * RFC 3339 UTC time after which the Node must not start the command.
+   */
+  deadline: string;
+  /**
+   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id.
+   */
+  params: {
+    [k: string]: unknown;
+  };
+  [k: string]: unknown;
+}
+
+/**
+ * Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit. Not part of the /ws/nodes message union.
+ */
+export interface MediaMeta {
+  type: 'stream.meta';
+  codec: 'h264';
+  width: number;
+  height: number;
+  [k: string]: unknown;
+}
+
+export type InputEvent = TouchEvent | KeyEvent | TextEvent;
+
+/**
+ * Media channel, Hub to Node: one input event as a text frame. The Node applies it only when fencing_token is the token of the lease the device is currently under. Coordinates are in stream pixels.
+ */
+export interface MediaInput {
+  type: 'input';
+  fencing_token: FencingToken;
+  event: InputEvent;
+  [k: string]: unknown;
+}
+export interface TouchEvent {
+  kind: 'touch';
+  action: 'down' | 'move' | 'up';
+  x: number;
+  y: number;
+  [k: string]: unknown;
+}
+export interface KeyEvent {
+  kind: 'key';
+  keycode: number;
+  [k: string]: unknown;
+}
+export interface TextEvent {
+  kind: 'text';
+  text: string;
+  [k: string]: unknown;
+}
+
+/**
+ * Tunnel channel, Hub to Node: one HTTP request for the Appium server the Node runs for an automation session. A Node serving automation.start connects to /ws/nodes/tunnel/{tunnel_id} with headers x-xenon-node-id and x-xenon-node-credential once Appium is up; each text frame from the Hub is a TunnelRequest and the Node answers each with a TunnelResponse of the same id. Bodies are UTF-8 text (WebDriver JSON). Not part of the /ws/nodes message union.
+ */
+export interface TunnelRequest {
+  type: 'http.request';
+  id: number;
+  method: 'GET' | 'POST' | 'DELETE';
+  /**
+   * Path on the Appium server, e.g. /session/abc/source.
+   */
+  path: string;
+  body?: string;
+  [k: string]: unknown;
+}
+
+/**
+ * Tunnel channel, Node to Hub: the Appium server's answer to the TunnelRequest with the same id.
+ */
+export interface TunnelResponse {
+  type: 'http.response';
+  id: number;
+  /**
+   * HTTP status; 502 when the Node could not reach Appium.
+   */
+  status: number;
+  body: string;
+  [k: string]: unknown;
+}
+
+export const NODE_PROTOCOL_V1_SCHEMA = {
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://xenon.dev/proto/node-v1/protocol.schema.json",
+  "title": "NodeProtocolV1Message",
+  "description": "Every message exchanged between a Xenon Hub and a Node agent on /ws/nodes. Source of truth for the TypeScript and Rust types (docs/adr/0003-node-protocol-v1.md). Unknown properties must be ignored by receivers.",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/NodeHello"
+    },
+    {
+      "$ref": "#/definitions/NodeInventory"
+    },
+    {
+      "$ref": "#/definitions/NodeHeartbeat"
+    },
+    {
+      "$ref": "#/definitions/CommandAck"
+    },
+    {
+      "$ref": "#/definitions/CommandResult"
+    },
+    {
+      "$ref": "#/definitions/HubWelcome"
+    },
+    {
+      "$ref": "#/definitions/HubError"
+    },
+    {
+      "$ref": "#/definitions/Command"
+    }
+  ],
+  "definitions": {
+    "ProtocolVersion": {
+      "title": "ProtocolVersion",
+      "type": "integer",
+      "const": 1
+    },
+    "Seq": {
+      "title": "Seq",
+      "description": "Per-connection counter of the sender, starting at 0 and increasing by one.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "FencingToken": {
+      "title": "FencingToken",
+      "description": "Lease fencing token as a decimal string (it is a 64-bit integer).",
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "ReportedDevice": {
+      "title": "ReportedDevice",
+      "type": "object",
+      "required": [
+        "udid",
+        "platform",
+        "os_version",
+        "ready"
+      ],
+      "properties": {
+        "udid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "platform": {
+          "type": "string",
+          "enum": [
+            "android",
+            "ios"
+          ]
+        },
+        "os_version": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "device_type": {
+          "type": "string",
+          "enum": [
+            "real",
+            "simulator",
+            "emulator"
+          ]
+        },
+        "ready": {
+          "description": "False while the Node can see the device but cannot use it yet (unauthorized, locked, booting).",
+          "type": "boolean"
+        }
+      }
+    },
+    "NodeHello": {
+      "title": "NodeHello",
+      "description": "First message on a connection. Carries either an enrollment token (first contact) or node_id plus credential.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "node.hello"
+        },
+        "payload": {
+          "title": "NodeHelloPayload",
+          "type": "object",
+          "required": [
+            "name",
+            "agent_version",
+            "host_platform"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "node_id": {
+              "type": "string"
+            },
+            "credential": {
+              "type": "string"
+            },
+            "enrollment_token": {
+              "type": "string"
+            },
+            "agent_version": {
+              "type": "string"
+            },
+            "host_platform": {
+              "type": "string",
+              "enum": [
+                "macos",
+                "linux",
+                "windows"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "NodeInventory": {
+      "title": "NodeInventory",
+      "description": "Full snapshot of the devices attached to the Node. A device missing from a snapshot is treated as disconnected.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "node.inventory"
+        },
+        "payload": {
+          "title": "NodeInventoryPayload",
+          "type": "object",
+          "required": [
+            "devices"
+          ],
+          "properties": {
+            "devices": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ReportedDevice"
+              }
+            }
+          }
+        }
+      }
+    },
+    "NodeHeartbeat": {
+      "title": "NodeHeartbeat",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "node.heartbeat"
+        },
+        "payload": {
+          "title": "NodeHeartbeatPayload",
+          "type": "object"
+        }
+      }
+    },
+    "CommandAck": {
+      "title": "CommandAck",
+      "description": "Sent by the Node as soon as it has received a command and decided whether to run it.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "command.ack"
+        },
+        "payload": {
+          "title": "CommandAckPayload",
+          "type": "object",
+          "required": [
+            "command_id",
+            "accepted"
+          ],
+          "properties": {
+            "command_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "accepted": {
+              "type": "boolean"
+            },
+            "reason": {
+              "description": "Why the command was refused, e.g. stale_fencing_token, deadline_passed, unknown_device.",
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "CommandResult": {
+      "title": "CommandResult",
+      "description": "Final outcome of an accepted command. Sent once; a duplicate command_id gets the same result again.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "command.result"
+        },
+        "payload": {
+          "title": "CommandResultPayload",
+          "type": "object",
+          "required": [
+            "command_id",
+            "status"
+          ],
+          "properties": {
+            "command_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "error"
+              ]
+            },
+            "error": {
+              "title": "CommandError",
+              "type": "object",
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            },
+            "result": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "HubWelcome": {
+      "title": "HubWelcome",
+      "description": "Reply to an accepted node.hello. `credential` is present only when the Node enrolled with an enrollment token and must be stored by the Node.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "hub.welcome"
+        },
+        "payload": {
+          "title": "HubWelcomePayload",
+          "type": "object",
+          "required": [
+            "node_id",
+            "heartbeat_interval_ms",
+            "dead_after_ms"
+          ],
+          "properties": {
+            "node_id": {
+              "type": "string"
+            },
+            "credential": {
+              "type": "string"
+            },
+            "heartbeat_interval_ms": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "dead_after_ms": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "HubError": {
+      "title": "HubError",
+      "description": "Sent before the Hub closes a connection it will not serve.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "hub.error"
+        },
+        "payload": {
+          "title": "HubErrorPayload",
+          "type": "object",
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "type": "string",
+              "enum": [
+                "unauthorized",
+                "unsupported_version",
+                "invalid_message",
+                "hello_required"
+              ]
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "Command": {
+      "title": "Command",
+      "description": "An instruction from the Hub about one device. For lease commands the Node must reject it when the fencing token is older than the newest one it has seen for that device. Stream commands are not ownership and carry fencing_token \"0\"; input sent over a stream is fenced instead (see MediaInput). automation.start must carry the token of the lease the device is currently under. Every command is refused once its deadline has passed.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "command"
+        },
+        "payload": {
+          "title": "CommandPayload",
+          "type": "object",
+          "required": [
+            "command_id",
+            "command_type",
+            "device_udid",
+            "fencing_token",
+            "deadline",
+            "params"
+          ],
+          "properties": {
+            "command_id": {
+              "description": "Idempotency key. A Node that receives the same command_id twice runs it once.",
+              "type": "string",
+              "minLength": 1
+            },
+            "command_type": {
+              "type": "string",
+              "enum": [
+                "lease.grant",
+                "lease.end",
+                "stream.open",
+                "stream.close",
+                "automation.start",
+                "automation.stop"
+              ]
+            },
+            "device_udid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "fencing_token": {
+              "$ref": "#/definitions/FencingToken"
+            },
+            "deadline": {
+              "description": "RFC 3339 UTC time after which the Node must not start the command.",
+              "type": "string"
+            },
+            "params": {
+              "type": "object",
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id."
+            }
+          }
+        }
+      }
+    },
+    "MediaMeta": {
+      "title": "MediaMeta",
+      "description": "Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit. Not part of the /ws/nodes message union.",
+      "type": "object",
+      "required": [
+        "type",
+        "codec",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "stream.meta"
+        },
+        "codec": {
+          "type": "string",
+          "const": "h264"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "MediaInput": {
+      "title": "MediaInput",
+      "description": "Media channel, Hub to Node: one input event as a text frame. The Node applies it only when fencing_token is the token of the lease the device is currently under. Coordinates are in stream pixels.",
+      "type": "object",
+      "required": [
+        "type",
+        "fencing_token",
+        "event"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "input"
+        },
+        "fencing_token": {
+          "$ref": "#/definitions/FencingToken"
+        },
+        "event": {
+          "title": "InputEvent",
+          "oneOf": [
+            {
+              "title": "TouchEvent",
+              "type": "object",
+              "required": [
+                "kind",
+                "action",
+                "x",
+                "y"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "touch"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "down",
+                    "move",
+                    "up"
+                  ]
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              }
+            },
+            {
+              "title": "KeyEvent",
+              "type": "object",
+              "required": [
+                "kind",
+                "keycode"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "key"
+                },
+                "keycode": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            {
+              "title": "TextEvent",
+              "type": "object",
+              "required": [
+                "kind",
+                "text"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "text"
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 300
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "TunnelRequest": {
+      "title": "TunnelRequest",
+      "description": "Tunnel channel, Hub to Node: one HTTP request for the Appium server the Node runs for an automation session. A Node serving automation.start connects to /ws/nodes/tunnel/{tunnel_id} with headers x-xenon-node-id and x-xenon-node-credential once Appium is up; each text frame from the Hub is a TunnelRequest and the Node answers each with a TunnelResponse of the same id. Bodies are UTF-8 text (WebDriver JSON). Not part of the /ws/nodes message union.",
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "method",
+        "path"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "http.request"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "GET",
+            "POST",
+            "DELETE"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "description": "Path on the Appium server, e.g. /session/abc/source."
+        },
+        "body": {
+          "type": "string"
+        }
+      }
+    },
+    "TunnelResponse": {
+      "title": "TunnelResponse",
+      "description": "Tunnel channel, Node to Hub: the Appium server's answer to the TunnelRequest with the same id.",
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "status",
+        "body"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "http.response"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "integer",
+          "description": "HTTP status; 502 when the Node could not reach Appium."
+        },
+        "body": {
+          "type": "string"
+        }
+      }
+    }
+  }
+} as const;

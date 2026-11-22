@@ -7,8 +7,9 @@ import {
   IconApps,
   IconDownload,
   IconPlus,
+  LoadError,
 } from '../primitives';
-import { fetchApps, deleteApp, uploadApp, useResource, getApiKey } from '../api';
+import { fetchApps, deleteApp, uploadApp, useResource, hubFetch } from '../api';
 import type { AppRecord } from '../types';
 
 function formatSize(bytes: number): string {
@@ -88,11 +89,7 @@ export const AppsScreen = () => {
           </>
         }
       >
-        {error && (
-          <div style={{ padding: 16, color: 'var(--fail)', fontSize: 12 }}>
-            Failed to load: {error.message}
-          </div>
-        )}
+        {error && <LoadError error={error} />}
         {actionErr && (
           <div style={{ padding: '6px 16px', color: 'var(--fail)', fontSize: 12 }}>{actionErr}</div>
         )}
@@ -142,13 +139,9 @@ function AppTable({
     position: 'sticky',
     top: 0,
   };
-  const key = getApiKey() ?? '';
   const download = (id: string) => {
-    // Opens a download URL authenticated via header; since <a> can't attach headers,
-    // use fetch+blob to honour X-Xenon-API-Key.
-    fetch(`/xenon/api/apps/${encodeURIComponent(id)}/download`, {
-      headers: key ? { 'X-Xenon-API-Key': key } : {},
-    })
+    // fetch+blob so the request carries the current credential (cookie, or the key header).
+    hubFetch(`/apps/${encodeURIComponent(id)}/download`)
       .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`${r.status}`))))
       .then((blob) => {
         const url = URL.createObjectURL(blob);

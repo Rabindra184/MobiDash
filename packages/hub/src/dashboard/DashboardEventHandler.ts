@@ -1,5 +1,6 @@
 // packages/hub/src/dashboard/DashboardEventHandler.ts
 import { createLogger } from '@xenon/core';
+import { DEFAULT_ORG_ID } from '../auth/principal';
 import { DashboardBroadcaster } from './DashboardBroadcaster';
 import { MetricsService } from './services/metrics-service';
 import { FailureAnalysisService } from './FailureAnalysisService';
@@ -22,6 +23,8 @@ export interface SessionStartedEvent {
   isProfilingAvailable?: boolean;
   traceId?: string;
   name?: string;
+  /** Owning organisation; the default organisation when absent (legacy callers). */
+  organizationId?: string;
 }
 
 export interface CommandLogEntry {
@@ -76,10 +79,11 @@ export class DashboardEventHandler {
       traceId: event.traceId,
       status: 'running',
     };
+    if (event.organizationId) createData.organizationId = event.organizationId;
 
     await this.prisma.session.create({ data: createData });
 
-    this.broadcaster.emitSessionStarted({
+    this.broadcaster.emitSessionStarted(event.organizationId ?? DEFAULT_ORG_ID, {
       ...createData,
       status: 'running',
       build_name: event.buildName,
@@ -115,11 +119,7 @@ export class DashboardEventHandler {
       if (status) {
         updateData.status = status;
         if (failureReason) updateData.failureReason = failureReason;
-      } else if (
-        session.status === 'running' ||
-        !session.status ||
-        session.status === 'unmarked'
-      ) {
+      } else if (session.status === 'running' || !session.status || session.status === 'unmarked') {
         // Determine status from command history
         const failedCommand = await this.prisma.sessionLog.findFirst({
           where: { sessionId, isError: true },
@@ -141,7 +141,7 @@ export class DashboardEventHandler {
         data: updateData,
       });
 
-      this.broadcaster.emitSessionStopped({
+      this.broadcaster.emitSessionStopped(session.organizationId ?? DEFAULT_ORG_ID, {
         id: sessionId,
         status: updateData.status,
         failure_reason: updateData.failureReason || session.failureReason,
@@ -167,10 +167,10 @@ export class DashboardEventHandler {
     }
   }
 
-  async onCommandLogged(entry: CommandLogEntry): Promise<void> {
+  async onCommandLogged(entry: CommandLogEntry, orgId: string = DEFAULT_ORG_ID): Promise<void> {
     await this.prisma.sessionLog.create({ data: entry as any });
 
-    this.broadcaster.emitSessionCommand({
+    this.broadcaster.emitSessionCommand(orgId, {
       ...entry,
       sessionId: entry.sessionId,
     } as any);
@@ -194,15 +194,27 @@ export class DashboardEventHandler {
     });
   }
 
-  onDeviceAdded(device: { udid: string; platform: string; [key: string]: any }): void {
-    this.broadcaster.emitDeviceAdded(device as any);
+  onDeviceAdded(device: {
+    udid: string;
+    platform: string;
+    organizationId?: string;
+    [key: string]: any;
+  }): void {
+    this.broadcaster.emitDeviceAdded(device.organizationId ?? DEFAULT_ORG_ID, device as any);
   }
 
-  onDeviceRemoved(device: { udid: string; [key: string]: any }): void {
-    this.broadcaster.emitDeviceRemoved(device as any);
+  onDeviceRemoved(device: { udid: string; organizationId?: string; [key: string]: any }): void {
+    this.broadcaster.emitDeviceRemoved(device.organizationId ?? DEFAULT_ORG_ID, device as any);
   }
 
-  onDeviceStatusChanged(device: { udid: string; [key: string]: any }): void {
-    this.broadcaster.emitDeviceStatusChanged(device as any);
+  onDeviceStatusChanged(device: {
+    udid: string;
+    organizationId?: string;
+    [key: string]: any;
+  }): void {
+    this.broadcaster.emitDeviceStatusChanged(
+      device.organizationId ?? DEFAULT_ORG_ID,
+      device as any,
+    );
   }
 }

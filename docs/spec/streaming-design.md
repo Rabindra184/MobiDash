@@ -1,0 +1,78 @@
+# Streaming design
+
+Live device screens in the browser and input back to the device. Decisions: ADR-0002 (H.264 over
+WebSocket), ADR-0005 (Android), ADR-0006 (iOS capture), ADR-0007 (iOS input).
+
+## Path
+
+```
+device ──USB──▶ Node capture source ──▶ /ws/nodes/media/:id ──▶ Hub StreamRelay ──▶ viewers (WebCodecs)
+device ◀──USB── Node input sink    ◀── media channel input ◀── Hub (lease check) ◀── controlling viewer
+```
+
+- **One stream per device**, shared by all viewers. Opened on the first viewer (`stream.open`),
+  closed 10 s after the last leaves (`stream.close`).
+- **Codec:** H.264, Annex B, no B-frames. Same frame layout from both platforms (scrcpy 2.x layout:
+  8-byte pts with config/key flag bits, 4-byte length, payload).
+- **Late viewers:** the Hub caches the codec config plus all frames since the last keyframe (≤ 900)
+  and replays them before live frames, so a viewer decodes immediately.
+- **Backpressure:** a viewer more than 8 MB behind is disconnected (`1013`).
+- **Browser:** WebCodecs `VideoDecoder` with `optimizeForLatency`; the config is prepended to each
+  keyframe; the codec string is read from the SPS.
+
+## Android (Built)
+
+| Aspect    | Design                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------- |
+| Capture   | `scrcpy-server` 2.7, embedded in the Node binary, pushed per session                              |
+| Launch    | `adb shell app_process … scid=<random> tunnel_forward=true control=true max_size=1280 max_fps=60` |
+| Transport | `adb forward tcp:0 localabstract:scrcpy_<scid>`; readiness = dummy byte on the video socket       |
+| Input     | scrcpy control socket: touch, key down/up, text; coordinates clamped to the stream size           |
+| Cleanup   | the port forward is removed on session end, disconnect and SIGTERM                                |
+| Measured  | 55–60 fps, input to next frame 90–125 ms (Pixel 9 Pro XL, Galaxy S9+)                             |
+
+Pinned to 2.7: 3.x aborts on some devices. Known gap: scrcpy 2.7 sends the size once, so touches are
+misplaced after rotation until the Node parses the new SPS.
+
+## iOS (Built, macOS hosts)
+
+| Aspect    | Design                                                                                                                                                                                                                                     |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Discovery | `idevice_id -l` every 3 s; `ideviceinfo` once per new device                                                                                                                                                                               |
+| Capture   | `XenonCapture.app` (`native/ios-capture`): CoreMediaIO opt-in, `AVCaptureDevice` of the iPhone, `AVCaptureVideoDataOutput` scaled to ≤ 1280 long edge, VideoToolbox H.264 (keyframe ≤ 2 s / 120 frames)                                    |
+| Launch    | `open -n -g -W XenonCapture.app --args serve --device-name <name> --connect 127.0.0.1:<port> --token <t>` — LaunchServices gives it its own camera permission                                                                              |
+| Transport | localhost TCP to the Node, token line first, then codec meta and frames                                                                                                                                                                    |
+| Input     | the input runner: `xcodebuild test-without-building` + `iproxy`, started per stream; touches collected into tap / touch-and-hold / swipe, sent on release; Home → `/wda/homescreen`, app switcher → `/wda/appSwitcher`, text → `/wda/type` |
+| Measured  | 50–60 fps at 588×1280; swipe visible ~180 ms after the request; runner ready in ~10 s                                                                                                                                                      |
+
+Hard-won rules:
+
+- **Never poll `xcrun devicectl`** while capturing: macOS drops the capture device.
+- **Do not call `ideviceinfo` during capture**: it blocks.
+- **Pick the capture device in the capturing process**: it is briefly unavailable after another
+  process enumerates it.
+- Capture-device ↔ UDID mapping is by device name; iPhones on one Mac need unique names.
+- Camera permission is tied to the helper's signature: an ad-hoc rebuild asks again. Production
+  needs a Developer ID–signed helper.
+- Stream start takes several seconds; the Hub allows 45 s.
+
+## Input authorisation
+
+- Viewing needs `streams:view` in the device's organisation (cookie or API key; ADR-0011).
+- A viewer connects with `session=<id>`; the Hub forwards its input only when the caller has
+  `devices:control`, the session belongs to the caller's organisation (an engineer's own session) and
+  holds the device's ownership lease (re-checked at most every 2 s), attaching the lease's fencing token.
+- The Node applies input only when the token is the device's current lease token.
+- Inputs from one viewer are handled in order.
+
+## Planned
+
+| Item                  | Notes                                                                                                                |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Recording             | Node remuxes the H.264 stream to MP4 (`ffmpeg -c copy`) and uploads it via a Hub-issued presigned URL; per execution |
+| Dashboard screenshots | from the decoded frame or a still from the Node                                                                      |
+| Quality controls      | per-viewer max size / bitrate through `stream.open` params                                                           |
+| Rotation              | parse SPS on config change, update the size, emit a new `stream.meta`                                                |
+| Live iOS drag         | held touches across several synthesized records                                                                      |
+| WebRTC                | only when sub-150 ms control over the public internet or audio is required                                           |
+| Multi-iPhone hosts    | measure several captures on one Mac; USB bandwidth limits                                                            |

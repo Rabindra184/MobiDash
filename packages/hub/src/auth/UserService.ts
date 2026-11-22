@@ -1,0 +1,361 @@
+import { createLogger } from '@xenon/core';
+import { checkPasswordPolicy, hashPassword, normalizeEmail } from './passwords';
+
+/** Roles a membership or service account can hold; platform admin is a user flag instead. */
+export const MEMBERSHIP_ROLES = ['org_admin', 'engineer', 'viewer'] as const;
+export type MembershipRole = (typeof MEMBERSHIP_ROLES)[number];
+
+const log = createLogger('UserService');
+
+/** Why a user's existing sign-ins are being ended; decides which live connections survive. */
+export type RevokeReason = 'password' | 'role' | 'membership' | 'status';
+
+export interface RevokeOptions {
+  /** A session to keep: the one that made the change (a password change by its own user). */
+  exceptSessionId?: string;
+}
+
+export interface UserServiceOptions {
+  /**
+   * Called after anything that should end the user's existing sign-ins: a role change, a removed
+   * membership, a status change or a new password. Session revocation hooks in here. The change is
+   * already committed when it runs, so a failure is logged and never thrown to the caller.
+   */
+  onRevoke?: (userId: string, reason: RevokeReason, opts?: RevokeOptions) => Promise<void>;
+}
+
+function assertRole(role: string): asserts role is MembershipRole {
+  if (!(MEMBERSHIP_ROLES as readonly string[]).includes(role)) {
+    throw new Error(`Invalid role "${role}": use ${MEMBERSHIP_ROLES.join(', ')}`);
+  }
+}
+
+/** A change that would leave an organisation without an org admin, or the Hub without an active
+ * platform admin. The routes answer 409 with the message. */
+export class LastAdminError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LastAdminError';
+  }
+}
+
+export const LAST_ORG_ADMIN = 'organization needs at least one org admin';
+export const LAST_PLATFORM_ADMIN = 'the Hub needs at least one active platform admin';
+
+/*
+ * Lock order, the same in every path so no two transactions wait on each other in a cycle:
+ *   1. the platform-admin advisory lock (setStatus disable, setPlatformAdmin only);
+ *   2. the user row being changed (FOR UPDATE: it also waits out a concurrent membership insert,
+ *      whose foreign key takes KEY SHARE on that row);
+ *   3. organisation rows, in id order.
+ * Everything that decides is read after the locks it depends on are held (READ COMMITTED: each
+ * statement sees what committed before it started).
+ */
+
+/** Advisory lock key serialising every change to who is an active platform admin. */
+export const PLATFORM_ADMIN_LOCK_KEY = 7243100516;
+
+async function lockPlatformAdmins(tx: any): Promise<void> {
+  await tx.$queryRawUnsafe(
+    `SELECT pg_advisory_xact_lock(${PLATFORM_ADMIN_LOCK_KEY})::text AS locked`,
+  );
+}
+
+async function lockUser(tx: any, userId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+}
+
+/**
+ * Takes the organisation's row lock for the rest of the transaction, so every change to its
+ * org admins is serialised: the count read after it cannot be overtaken by a concurrent demotion.
+ */
+async function lockOrganization(tx: any, orgId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${orgId} FOR UPDATE`;
+}
+
+/** Refuses unless the organisation keeps an active org admin other than `userId`. */
+async function assertAnotherOrgAdmin(tx: any, orgId: string, userId: string): Promise<void> {
+  const others = await tx.membership.count({
+    where: {
+      organizationId: orgId,
+      role: 'org_admin',
+      userId: { not: userId },
+      user: { status: 'active' },
+    },
+  });
+  if (others === 0) throw new LastAdminError(LAST_ORG_ADMIN);
+}
+
+/**
+ * Before disabling `userId`, whose row the caller has locked: locks every organisation they
+ * administer (in id order) and refuses when one of them would keep no active org admin. The list
+ * is read after the user lock, so a promotion (which locks the same user row first) either
+ * committed before and is in it, or waits until this transaction ends.
+ */
+async function assertOrgsKeepAnAdmin(tx: any, userId: string): Promise<void> {
+  const administered = await tx.membership.findMany({
+    where: { userId, role: 'org_admin' },
+    select: { organizationId: true },
+    orderBy: { organizationId: 'asc' },
+  });
+  for (const { organizationId } of administered) {
+    await lockOrganization(tx, organizationId);
+    // Re-read under the lock: a concurrent change may have demoted this user meanwhile.
+    const still = await tx.membership.findUnique({
+      where: { userId_organizationId: { userId, organizationId } },
+    });
+    if (still?.role === 'org_admin') await assertAnotherOrgAdmin(tx, organizationId, userId);
+  }
+}
+
+/**
+ * Refuses when `userId` is an active platform admin and no other active one exists. The caller
+ * holds the platform-admin advisory lock, so the count cannot be overtaken by a concurrent change.
+ */
+async function assertAnotherPlatformAdmin(tx: any, userId: string): Promise<void> {
+  const target = await tx.user.findUnique({ where: { id: userId } });
+  if (!target || !target.platformAdmin || target.status !== 'active') return;
+  const others = await tx.user.count({
+    where: { platformAdmin: true, status: 'active', id: { not: userId } },
+  });
+  if (others === 0) throw new LastAdminError(LAST_PLATFORM_ADMIN);
+}
+
+function isUniqueViolation(err: any): boolean {
+  return err?.code === 'P2002';
+}
+
+/** Users, their memberships and service accounts. Emails are folded to lowercase on every path. */
+export class UserService {
+  private readonly onRevoke: NonNullable<UserServiceOptions['onRevoke']>;
+
+  constructor(
+    private readonly db: any,
+    options: UserServiceOptions = {},
+  ) {
+    this.onRevoke = options.onRevoke ?? (async () => undefined);
+  }
+
+  private async revoke(userId: string, reason: RevokeReason, opts?: RevokeOptions): Promise<void> {
+    try {
+      await this.onRevoke(userId, reason, opts);
+    } catch (err) {
+      // The database change is committed; the caller must not see it as failed.
+      log.error(
+        `Revoking the sign-ins of user ${userId} (${reason}) failed: ${(err as Error)?.message}`,
+      );
+    }
+  }
+
+  async createUser(input: {
+    email: string;
+    name?: string;
+    password?: string;
+    platformAdmin?: boolean;
+  }) {
+    const email = normalizeEmail(input.email);
+    if (!email || !email.includes('@')) throw new Error('A valid email address is required');
+    let passwordHash: string | null = null;
+    if (input.password !== undefined) {
+      const problem = checkPasswordPolicy(input.password);
+      if (problem) throw new Error(problem);
+      passwordHash = await hashPassword(input.password);
+    }
+    if (await this.db.user.findUnique({ where: { email } })) {
+      throw new Error(`A user with email ${email} already exists`);
+    }
+    try {
+      return await this.db.user.create({
+        data: {
+          email,
+          name: input.name?.trim() || email.split('@')[0],
+          passwordHash,
+          platformAdmin: input.platformAdmin === true,
+          ...(passwordHash ? { passwordChangedAt: new Date() } : {}),
+        },
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw new Error(`A user with email ${email} already exists`);
+      throw err;
+    }
+  }
+
+  async findByEmail(email: string) {
+    return (await this.db.user.findUnique({ where: { email: normalizeEmail(email) } })) ?? null;
+  }
+
+  /**
+   * Sets a new password. Every sign-in session created before the change is refused from then on
+   * (`UserSessionService.verify` compares it with `passwordChangedAt`), so the other sessions end
+   * even if the revocation hook fails. `opts.exceptSessionId`, the session making the change, is
+   * re-stamped in the same transaction and stays valid.
+   */
+  async setPassword(userId: string, password: string, opts?: RevokeOptions): Promise<void> {
+    const problem = checkPasswordPolicy(password);
+    if (problem) throw new Error(problem);
+    const passwordHash = await hashPassword(password);
+    const changedAt = new Date();
+    await this.db.$transaction(async (tx: any) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash, passwordChangedAt: changedAt },
+      });
+      if (opts?.exceptSessionId) {
+        await tx.userSession.updateMany({
+          where: { id: opts.exceptSessionId, userId, revokedAt: null },
+          data: { createdAt: changedAt },
+        });
+      }
+    });
+    await this.revoke(userId, 'password', opts);
+  }
+
+  /**
+   * Sets the password only if the account has none yet (one conditional UPDATE), so two callers
+   * racing to claim a passwordless account cannot both win. False when it already had one.
+   * Nothing is revoked: an account without a password has no sign-ins.
+   */
+  async setInitialPassword(userId: string, password: string): Promise<boolean> {
+    const problem = checkPasswordPolicy(password);
+    if (problem) throw new Error(problem);
+    const passwordHash = await hashPassword(password);
+    const { count } = await this.db.user.updateMany({
+      where: { id: userId, passwordHash: null },
+      data: { passwordHash, passwordChangedAt: new Date() },
+    });
+    return count === 1;
+  }
+
+  async addMembership(userId: string, orgId: string, role: MembershipRole) {
+    assertRole(role);
+    try {
+      return await this.db.membership.create({
+        data: { userId, organizationId: orgId, role },
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) throw new Error('User is already a member of this organisation');
+      throw err;
+    }
+  }
+
+  /** Refuses (LastAdminError) to demote the organisation's last org admin. */
+  async changeRole(orgId: string, userId: string, role: MembershipRole): Promise<void> {
+    assertRole(role);
+    await this.db.$transaction(async (tx: any) => {
+      await lockUser(tx, userId);
+      await lockOrganization(tx, orgId);
+      const member = await tx.membership.findUnique({
+        where: { userId_organizationId: { userId, organizationId: orgId } },
+      });
+      if (!member) throw new Error('User is not a member of this organisation');
+      if (member.role === 'org_admin' && role !== 'org_admin') {
+        await assertAnotherOrgAdmin(tx, orgId, userId);
+      }
+      await tx.membership.update({
+        where: { userId_organizationId: { userId, organizationId: orgId } },
+        data: { role },
+      });
+    });
+    await this.revoke(userId, 'role');
+  }
+
+  /** Refuses (LastAdminError) to remove the organisation's last org admin. */
+  async removeMembership(orgId: string, userId: string): Promise<void> {
+    await this.db.$transaction(async (tx: any) => {
+      await lockUser(tx, userId);
+      await lockOrganization(tx, orgId);
+      const member = await tx.membership.findUnique({
+        where: { userId_organizationId: { userId, organizationId: orgId } },
+      });
+      if (!member) throw new Error('User is not a member of this organisation');
+      if (member.role === 'org_admin') await assertAnotherOrgAdmin(tx, orgId, userId);
+      await tx.membership.delete({
+        where: { userId_organizationId: { userId, organizationId: orgId } },
+      });
+    });
+    await this.revoke(userId, 'membership');
+  }
+
+  /**
+   * Refuses (LastAdminError) to disable the last active platform admin, or the last active org
+   * admin of any organisation the user administers.
+   */
+  async setStatus(userId: string, status: 'active' | 'disabled'): Promise<void> {
+    if (status !== 'active' && status !== 'disabled') {
+      throw new Error(`Invalid status "${status}": use active or disabled`);
+    }
+    await this.db.$transaction(async (tx: any) => {
+      if (status === 'disabled') {
+        // The lock order above: platform admins, this user, then their organisations.
+        await lockPlatformAdmins(tx);
+        await lockUser(tx, userId);
+        await assertOrgsKeepAnAdmin(tx, userId);
+        await assertAnotherPlatformAdmin(tx, userId);
+      }
+      await tx.user.update({ where: { id: userId }, data: { status } });
+    });
+    await this.revoke(userId, 'status');
+  }
+
+  /**
+   * Grants or withdraws the platform admin flag; refuses (LastAdminError) to withdraw it from the
+   * last active platform admin. Withdrawing ends the user's sign-ins (their rights shrink).
+   */
+  async setPlatformAdmin(userId: string, platformAdmin: boolean): Promise<void> {
+    await this.db.$transaction(async (tx: any) => {
+      await lockPlatformAdmins(tx);
+      await lockUser(tx, userId);
+      if (!platformAdmin) await assertAnotherPlatformAdmin(tx, userId);
+      await tx.user.update({ where: { id: userId }, data: { platformAdmin } });
+    });
+    if (!platformAdmin) await this.revoke(userId, 'role');
+  }
+
+  async createServiceAccount(orgId: string, name: string, role: MembershipRole, createdBy: string) {
+    assertRole(role);
+    return this.db.serviceAccount.create({
+      data: { organizationId: orgId, name, role, createdBy },
+    });
+  }
+
+  async listServiceAccounts(orgId: string) {
+    return this.db.serviceAccount.findMany({
+      where: { organizationId: orgId },
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  /**
+   * Changes a service account's role or disables / re-enables it. Null when no such account exists
+   * in `orgId`. Its keys pick the change up on their next request (they are verified every time).
+   */
+  async updateServiceAccount(
+    orgId: string,
+    id: string,
+    change: { role?: MembershipRole; disabled?: boolean },
+  ) {
+    if (change.role !== undefined) assertRole(change.role);
+    const data: Record<string, unknown> = {};
+    if (change.role !== undefined) data.role = change.role;
+    if (change.disabled !== undefined) data.disabledAt = change.disabled ? new Date() : null;
+    const { count } = await this.db.serviceAccount.updateMany({
+      where: { id, organizationId: orgId },
+      data,
+    });
+    if (count === 0) return null;
+    return this.db.serviceAccount.findUnique({ where: { id } });
+  }
+
+  /** Whether an active user with a password is a platform admin or an org admin somewhere. */
+  async hasUsableAdminUser(): Promise<boolean> {
+    const found = await this.db.user.findFirst({
+      where: {
+        status: 'active',
+        passwordHash: { not: null },
+        OR: [{ platformAdmin: true }, { memberships: { some: { role: 'org_admin' } } }],
+      },
+      select: { id: true },
+    });
+    return found !== null && found !== undefined;
+  }
+}

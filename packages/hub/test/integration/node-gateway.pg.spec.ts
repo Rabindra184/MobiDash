@@ -1,0 +1,526 @@
+/**
+ * Node gateway, device registry and lease-backed sessions against a real Postgres, driven by
+ * the fake Node. Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
+ */
+import { expect } from 'chai';
+import { once } from 'events';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import { DeviceState } from '@xenon/core';
+import express from 'express';
+import request from 'supertest';
+import type { Principal } from '../../src/auth/principal';
+import { DeviceAdminService, DeviceNotFoundError } from '../../src/device/DeviceAdminService';
+import { makeV1DeviceRouter } from '../../src/routers/v1-device.router';
+import { LeaseService } from '../../src/lease/LeaseService';
+import { CommandError, NodeGateway } from '../../src/node-gateway/NodeGateway';
+import { LeasedSessionService } from '../../src/session/LeasedSessionService';
+import { SessionQueue } from '../../src/session/SessionQueue';
+import type { AllocatedSession } from '../../src/session/LeasedSessionService';
+import { FakeNode, HubRefused } from '../support/FakeNode';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+
+const ORG = DEFAULT_ORG_ID;
+/** Who creates the sessions in this suite. */
+const ME = { orgId: ORG, actor: { type: 'user' as const, id: 'tester' } };
+
+const ENROLLMENT_TOKEN = 'test-enrollment-token';
+
+(TEST_DATABASE_URL ? describe : describe.skip)('Node gateway v1 (real Postgres)', function () {
+  this.timeout(120_000);
+
+  let testDb: TestDb;
+  let db: any;
+  let server: http.Server;
+  let gateway: NodeGateway;
+  let leases: LeaseService;
+  let sessions: LeasedSessionService;
+  let url: string;
+  const nodes: FakeNode[] = [];
+
+  const newNode = (): FakeNode => {
+    const node = new FakeNode(url);
+    nodes.push(node);
+    return node;
+  };
+
+  /** Enroll a node and report devices; resolves once the Hub has stored the inventory. */
+  async function enrolled(name: string, udids: string[]): Promise<FakeNode> {
+    const node = newNode();
+    await node.connect({ name, enrollmentToken: ENROLLMENT_TOKEN });
+    await report(node, udids);
+    return node;
+  }
+
+  async function report(node: FakeNode, udids: string[]): Promise<void> {
+    const stored = once(gateway, 'inventory');
+    node.inventory(udids.map((udid) => ({ udid })));
+    await stored;
+  }
+
+  const stateOf = async (udid: string): Promise<string | undefined> =>
+    (await db.device.findFirst({ where: { udid } }))?.lifecycleState;
+
+  async function error<T>(promise: Promise<T>): Promise<any> {
+    return promise.then(
+      () => undefined,
+      (e) => e,
+    );
+  }
+
+  before(() => {
+    testDb = createTestDb('gateway_test');
+    db = testDb.db;
+  });
+
+  after(async () => {
+    if (testDb) await testDb.drop();
+  });
+
+  beforeEach(async () => {
+    await db.sessionRequest.deleteMany();
+    await db.deviceLease.deleteMany();
+    await db.device.deleteMany();
+    await db.node.deleteMany();
+    server = http.createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws/nodes`;
+    gateway = new NodeGateway({
+      db,
+      enrollmentToken: ENROLLMENT_TOKEN,
+      deadAfterMs: 600,
+      ackTimeoutMs: 300,
+      helloTimeoutMs: 400,
+    });
+    gateway.attach(server);
+    leases = new LeaseService(db);
+    sessions = new LeasedSessionService({
+      leases,
+      queue: new SessionQueue(db),
+      gateway,
+      commandTimeoutMs: 1_000,
+      maxGrantAttempts: 1,
+    });
+  });
+
+  afterEach(async () => {
+    for (const node of nodes.splice(0)) await node.crash();
+    await gateway.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  describe('enrollment and identity', () => {
+    it('issues a credential on enrollment and stores only its hash', async () => {
+      const node = newNode();
+      const welcome = await node.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      expect(welcome.credential).to.be.a('string').with.length.greaterThan(30);
+      const row = await db.node.findUnique({ where: { id: welcome.node_id } });
+      expect(row.status).to.equal('ONLINE');
+      expect(row.credentialHash).to.not.equal(welcome.credential);
+      expect(JSON.stringify(row)).to.not.include(welcome.credential!);
+    });
+
+    it('reconnects with the credential and keeps the same node id', async () => {
+      const node = newNode();
+      const first = await node.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      await node.disconnect();
+      const second = await node.reconnect('mac-1');
+      expect(second.node_id).to.equal(first.node_id);
+      expect(second.credential).to.equal(undefined);
+    });
+
+    it('refuses a wrong enrollment token, a wrong credential and an unknown node', async () => {
+      const bad = await error(newNode().connect({ name: 'x', enrollmentToken: 'nope' }));
+      expect(bad).to.be.instanceOf(HubRefused);
+      expect(bad.payload.code).to.equal('unauthorized');
+
+      const node = newNode();
+      await node.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      const wrong = await error(
+        newNode().connect({ name: 'mac-1', nodeId: node.nodeId!, credential: 'guess' }),
+      );
+      expect(wrong.payload.code).to.equal('unauthorized');
+      const unknown = await error(
+        newNode().connect({ name: 'ghost', nodeId: 'no-such-node', credential: 'x' }),
+      );
+      expect(unknown.payload.code).to.equal('unauthorized');
+      expect(await db.node.count()).to.equal(1);
+    });
+
+    it('re-enrolling a name locks out the previous credential', async () => {
+      const original = newNode();
+      await original.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      const oldCredential = original.credential!;
+      const replacement = newNode();
+      await replacement.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      expect(replacement.nodeId).to.equal(original.nodeId);
+      const stale = await error(
+        newNode().connect({ name: 'mac-1', nodeId: original.nodeId!, credential: oldCredential }),
+      );
+      expect(stale.payload.code).to.equal('unauthorized');
+    });
+
+    it('closes a connection that sends a malformed or out-of-order message', async () => {
+      const early = newNode();
+      const refused = error(early.connect({ name: 'never-says-hello' }));
+      expect((await refused).payload.code).to.equal('unauthorized');
+
+      const node = newNode();
+      await node.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      // Wait for the Hub's own record of the disconnect, not just the client socket closing.
+      const down = once(gateway, 'node:down');
+      node.sendRaw('{"protocol_version":1,"seq":5,"type":"node.shell","payload":{}}');
+      await node.whenClosed();
+      await down;
+      expect(gateway.isConnected(node.nodeId!)).to.equal(false);
+    });
+  });
+
+  describe('organisation', () => {
+    const ORG_B = 'org_b';
+    const orgOf = async (udid: string) =>
+      (await db.device.findFirst({ where: { udid } }))?.organizationId;
+
+    beforeEach(async () => {
+      await db.organization.upsert({
+        where: { id: ORG_B },
+        create: { id: ORG_B, name: 'Org B', slug: 'org-b' },
+        update: {},
+      });
+    });
+
+    it('puts an enrolled Node and its devices in the default organisation', async () => {
+      const node = await enrolled('mac-1', ['pixel-1']);
+      expect((await db.node.findUnique({ where: { id: node.nodeId } })).organizationId).to.equal(
+        ORG,
+      );
+      expect(await orgOf('pixel-1')).to.equal(ORG);
+    });
+
+    it("moves a Node's devices with it on the next inventory, new ones included", async () => {
+      const node = await enrolled('mac-1', ['pixel-1']);
+      await db.node.update({ where: { id: node.nodeId }, data: { organizationId: ORG_B } });
+      await report(node, ['pixel-1', 'pixel-2']);
+      expect(await orgOf('pixel-1')).to.equal(ORG_B);
+      expect(await orgOf('pixel-2')).to.equal(ORG_B);
+
+      // Re-enrolling the name does not move the Node back: only a direct update changes it.
+      await node.disconnect();
+      const again = newNode();
+      await again.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      await report(again, ['pixel-1']);
+      expect((await db.node.findUnique({ where: { id: node.nodeId } })).organizationId).to.equal(
+        ORG_B,
+      );
+      expect(await orgOf('pixel-1')).to.equal(ORG_B);
+    });
+
+    /** GET /xenon/api/v1/devices as a caller in `orgId`. */
+    async function listedFor(orgId: string): Promise<string[]> {
+      const app = express();
+      app.use((req, _res, next) => {
+        req.principal = {
+          orgId,
+          actor: { type: 'user', id: 'tester' },
+          role: 'org_admin',
+          platformAdmin: false,
+          scopes: 'all',
+          via: 'key',
+        } as Principal;
+        next();
+      });
+      app.use('/devices', makeV1DeviceRouter(db, gateway));
+      const res = await request(app).get('/devices').expect(200);
+      return res.body.map((d: any) => d.udid).sort();
+    }
+
+    it('moves an unplugged device with its Node too', async () => {
+      const node = await enrolled('mac-1', ['pixel-1', 'pixel-2']);
+      await report(node, ['pixel-1']);
+      expect(await stateOf('pixel-2')).to.equal(DeviceState.DISCONNECTED);
+
+      await db.node.update({ where: { id: node.nodeId }, data: { organizationId: ORG_B } });
+      await report(node, ['pixel-1']);
+      expect(await orgOf('pixel-2')).to.equal(ORG_B);
+      expect(await listedFor(ORG)).to.deep.equal([]);
+      expect(await listedFor(ORG_B)).to.deep.equal(['pixel-1', 'pixel-2']);
+      const admin = new DeviceAdminService(db);
+      expect(await error(admin.enterMaintenance(ORG, 'pixel-2'))).to.be.instanceOf(
+        DeviceNotFoundError,
+      );
+      expect(await stateOf('pixel-2')).to.equal(DeviceState.DISCONNECTED);
+    });
+
+    it("ends the old organisation's leases and reservations when the Node moves", async () => {
+      const node = await enrolled('mac-1', ['pixel-1', 'pixel-2', 'pixel-3']);
+      const reservation = await leases.reserve({
+        organizationId: ORG,
+        udid: 'pixel-1',
+        reservedBy: 'alice',
+        ttlMs: 60_000,
+      });
+      const session = await leases.acquire({
+        organizationId: ORG,
+        owner: { type: 'session', id: 's-1' },
+        ttlMs: 60_000,
+        udid: 'pixel-2',
+      });
+      // Reserved while unplugged: the reservation must end too.
+      const unplugged = await leases.reserve({
+        organizationId: ORG,
+        udid: 'pixel-3',
+        reservedBy: 'alice',
+        ttlMs: 60_000,
+      });
+      await report(node, ['pixel-1', 'pixel-2']);
+      expect(await stateOf('pixel-1')).to.equal(DeviceState.RESERVED);
+      expect(await stateOf('pixel-2')).to.equal(DeviceState.LEASED);
+      expect(await stateOf('pixel-3')).to.equal(DeviceState.DISCONNECTED);
+
+      await db.node.update({ where: { id: node.nodeId }, data: { organizationId: ORG_B } });
+      await report(node, ['pixel-1', 'pixel-2']);
+
+      for (const held of [reservation, session, unplugged]) {
+        const row = await db.deviceLease.findUnique({ where: { id: held!.lease.id } });
+        expect(row).to.include({ state: 'RELEASED', releaseReason: 'organization_changed' });
+      }
+      expect(await leases.listActive(ORG, 'RESERVATION')).to.deep.equal([]);
+      expect(await stateOf('pixel-1')).to.equal(DeviceState.AVAILABLE);
+      expect(await stateOf('pixel-2')).to.equal(DeviceState.AVAILABLE);
+      // No active lease is left whose organisation differs from its device's.
+      const mismatched = await db.$queryRawUnsafe(
+        `SELECT l.id FROM device_leases l JOIN "Device" d ON d.id = l.device_id
+          WHERE l.state = 'ACTIVE' AND l.organization_id <> d.organization_id`,
+      );
+      expect(mismatched).to.deep.equal([]);
+
+      // The device is org B's to reserve now; and the unplugged one returns free, not RESERVED.
+      const ofB = await leases.reserve({
+        organizationId: ORG_B,
+        udid: 'pixel-1',
+        reservedBy: 'bob',
+        ttlMs: 60_000,
+      });
+      expect(ofB).to.not.equal(null);
+      await report(node, ['pixel-1', 'pixel-2', 'pixel-3']);
+      expect(await stateOf('pixel-3')).to.equal(DeviceState.AVAILABLE);
+    });
+  });
+
+  describe('inventory and liveness', () => {
+    it('registers reported devices as AVAILABLE, and not-ready ones as REGISTERED', async () => {
+      const node = newNode();
+      await node.connect({ name: 'mac-1', enrollmentToken: ENROLLMENT_TOKEN });
+      const stored = once(gateway, 'inventory');
+      node.inventory([
+        { udid: 'pixel', os_version: '17' },
+        { udid: 'locked', ready: false },
+      ]);
+      await stored;
+      const pixel = await db.device.findFirst({ where: { udid: 'pixel' } });
+      expect(pixel).to.include({ lifecycleState: 'AVAILABLE', host: 'mac-1', sdk: '17' });
+      expect(pixel.nodeId).to.equal(node.nodeId);
+      expect(await stateOf('locked')).to.equal(DeviceState.REGISTERED);
+    });
+
+    it('marks a device missing from the next snapshot DISCONNECTED, then recovers it', async () => {
+      const node = await enrolled('mac-1', ['a', 'b']);
+      await report(node, ['a']);
+      expect(await stateOf('b')).to.equal(DeviceState.DISCONNECTED);
+      expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+      await report(node, ['a', 'b']);
+      expect(await stateOf('b')).to.equal(DeviceState.AVAILABLE);
+    });
+
+    it('a Node crash makes its devices unreachable and the Node OFFLINE', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      const other = await enrolled('linux-1', ['z']);
+      const down = once(gateway, 'node:down');
+      await node.crash();
+      await down;
+      expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);
+      expect(await stateOf('z')).to.equal(DeviceState.AVAILABLE);
+      expect((await db.node.findUnique({ where: { id: node.nodeId } })).status).to.equal('OFFLINE');
+      expect(gateway.isConnected(other.nodeId!)).to.equal(true);
+      expect(
+        await leases.acquire({
+          organizationId: ORG,
+          owner: { type: 'session', id: 's' },
+          ttlMs: 60_000,
+          udid: 'a',
+        }),
+      ).to.equal(null);
+    });
+
+    it('drops a Node that stops sending heartbeats', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      const [event] = await once(gateway, 'node:down');
+      expect(event.nodeId).to.equal(node.nodeId);
+      expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);
+    });
+
+    it('keeps a Node that heartbeats alive past the dead-after window', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      for (let i = 0; i < 6; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        node.heartbeat();
+      }
+      expect(gateway.isConnected(node.nodeId!)).to.equal(true);
+      expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+    });
+
+    it('a leased device stays owned across a Node reconnect', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      const session = (await sessions.create(ME, { platformName: 'Android' })) as AllocatedSession;
+      expect(session.status).to.equal('ALLOCATED');
+
+      const down = once(gateway, 'node:down');
+      await node.crash();
+      await down;
+      expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);
+
+      await node.reconnect('mac-1');
+      await report(node, ['a']);
+      expect(await stateOf('a')).to.equal(DeviceState.LEASED);
+      expect(await leases.isCurrent(session.device.id, BigInt(session.fencingToken))).to.equal(
+        true,
+      );
+      expect((await sessions.create(ME, { platformName: 'Android' })).status).to.equal('QUEUED');
+    });
+  });
+
+  describe('commands', () => {
+    const command = (node: FakeNode, extra: object = {}) =>
+      gateway.sendCommand(node.nodeId!, {
+        commandType: 'lease.grant',
+        deviceUdid: 'a',
+        fencingToken: 10n,
+        timeoutMs: 800,
+        ...extra,
+      });
+
+    it('returns the result of an acknowledged command', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      expect(await command(node)).to.deep.equal({ echoed: 'lease.grant' });
+      expect(node.commands[0]).to.include({ device_udid: 'a', fencing_token: '10' });
+    });
+
+    it('reports rejection, failure, silence and a missing result as distinct errors', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      const outcome = async (behaviour: FakeNode['behaviour'], token: bigint) => {
+        node.behaviour = behaviour;
+        // Shorter than the gateway's dead-after window, so the Node is not dropped first.
+        const e = await error(command(node, { fencingToken: token, timeoutMs: 350 }));
+        expect(e).to.be.instanceOf(CommandError);
+        return [e.code, e.outcomeUnknown];
+      };
+      expect(await outcome('reject', 11n)).to.deep.equal(['rejected', false]);
+      expect(await outcome('error', 12n)).to.deep.equal(['failed', false]);
+      expect(await outcome('silent', 13n)).to.deep.equal(['not_acknowledged', true]);
+      expect(await outcome('ack-only', 14n)).to.deep.equal(['timeout', true]);
+    });
+
+    it('fails fast for an offline Node and when the Node drops mid-command', async () => {
+      const offline = await error(command({ nodeId: 'not-connected' } as FakeNode));
+      expect([offline.code, offline.outcomeUnknown]).to.deep.equal(['node_offline', false]);
+
+      const node = await enrolled('mac-1', ['a']);
+      node.behaviour = 'ack-only';
+      const inFlight = error(command(node, { timeoutMs: 5_000 }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await node.crash();
+      const dropped = await inFlight;
+      expect([dropped.code, dropped.outcomeUnknown]).to.deep.equal(['node_disconnected', true]);
+    });
+
+    it('a Node runs a re-sent command id once and refuses an older fencing token', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      await command(node, { commandId: 'same', fencingToken: 20n });
+      await command(node, { commandId: 'same', fencingToken: 20n });
+      expect(node.executed).to.have.length(1);
+
+      const stale = await error(command(node, { fencingToken: 19n }));
+      expect(stale.code).to.equal('rejected');
+      expect(stale.message).to.equal('stale_fencing_token');
+    });
+  });
+
+  describe('lease-backed sessions', () => {
+    it('leases a device and tells its Node, with the fencing token', async () => {
+      const mac = await enrolled('mac-1', ['iphone']);
+      const linux = await enrolled('linux-1', ['pixel']);
+      await db.device.updateMany({ where: { udid: 'iphone' }, data: { platform: 'ios' } });
+
+      const session = (await sessions.create(ME, { platformName: 'iOS' })) as AllocatedSession;
+      expect(session.status).to.equal('ALLOCATED');
+      expect(session.device).to.include({ udid: 'iphone', nodeId: mac.nodeId });
+      expect(linux.commands).to.have.length(0);
+      const grant = mac.commands[0];
+      expect(grant).to.include({
+        command_type: 'lease.grant',
+        device_udid: 'iphone',
+        fencing_token: session.fencingToken,
+      });
+      expect(grant.params).to.include({ lease_id: session.leaseId, owner_id: session.sessionId });
+      expect(await stateOf('iphone')).to.equal(DeviceState.LEASED);
+    });
+
+    it('queues when nothing matches', async () => {
+      await enrolled('mac-1', ['pixel']);
+      expect((await sessions.create(ME, { platformName: 'iOS' })).status).to.equal('QUEUED');
+    });
+
+    it('releases the lease when the Node refuses or never answers', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      for (const [behaviour, reason] of [
+        ['reject', 'rejected'],
+        ['silent', 'not_acknowledged'],
+      ] as const) {
+        node.behaviour = behaviour;
+        const outcome = await sessions.create(ME, { platformName: 'Android' });
+        expect(outcome).to.include({ status: 'FAILED', reason });
+        expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+      }
+      expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(0);
+
+      // The device is usable again, and the new grant fences out the abandoned ones.
+      node.behaviour = 'ok';
+      const next = (await sessions.create(ME, { platformName: 'Android' })) as AllocatedSession;
+      expect(next.status).to.equal('ALLOCATED');
+      expect(node.newestToken.get('a')).to.equal(BigInt(next.fencingToken));
+    });
+
+    it('renew extends the session and end frees the device and tells the Node', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      const session = (await sessions.create(
+        ME,
+        { platformName: 'Android' },
+        { ttlMs: 2_000 },
+      )) as AllocatedSession;
+      const renewed = await sessions.renew(session.sessionId, ORG, 60_000);
+      expect(Date.parse(renewed!)).to.be.greaterThan(Date.parse(session.expiresAt) + 30_000);
+
+      expect(await sessions.end(session.sessionId, ORG)).to.equal(true);
+      expect(await stateOf('a')).to.equal(DeviceState.AVAILABLE);
+      expect(node.commands.map((c) => c.command_type)).to.deep.equal(['lease.grant', 'lease.end']);
+      expect(node.commands[1].fencing_token).to.equal(session.fencingToken);
+
+      expect(await sessions.end(session.sessionId, ORG)).to.equal(false);
+      expect(await sessions.renew(session.sessionId, ORG)).to.equal(null);
+    });
+
+    it('ending a session still frees the device when its Node is gone', async () => {
+      const node = await enrolled('mac-1', ['a']);
+      const session = (await sessions.create(ME, { platformName: 'Android' })) as AllocatedSession;
+      const down = once(gateway, 'node:down');
+      await node.crash();
+      await down;
+      expect(await sessions.end(session.sessionId, ORG)).to.equal(true);
+      expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(0);
+      // Unplugged, so not available until the Node reports it again.
+      expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);
+    });
+  });
+});

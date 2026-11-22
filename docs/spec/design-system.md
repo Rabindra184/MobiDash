@@ -1,0 +1,169 @@
+# Dashboard design system
+
+Status: adopted 2026-11-21. Applies to every screen in `packages/hub/web` and to any report or
+status page the Hub serves. New UI follows this document; existing screens move to it as they are
+touched (see "Migration").
+
+## Sources and what we take from each
+
+| Source (kept by the product owner, not in the repo) | What we take                                                                                                                                                                                   | What we leave out                                                                                                                                                                                                                          |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Geist design-language analysis (`DESIGN-vercel.md`) | The foundation: near-white canvas and near-black ink, grey text ladder, 1px hairlines before shadows, Geist Sans and Geist Mono, tight display tracking, 4px spacing, 6px controls, 12px cards | The hero mesh gradient and the develop/preview/ship gradients (marketing decoration; we are an app), marketing pill buttons, logo strips and CTA bands                                                                                     |
+| Vercel report-website guidance (`vercel-skill.md`)  | Judgement for evidence and reports: hierarchy before surfaces, monochrome by default, color only with meaning plus a non-color cue, table and chart rules, stillness, accessibility checklist  | Everything that marks Vercel authorship: the Vercel wordmark and triangle, the `vercel-brand.css` foundation and its `vbg-*` classes, and the authorship shell. MobiDash is not a Vercel product and must not use Vercel's marks or assets |
+| InsightDeck (`insightdeck-DESIGN.md`)               | The data palette (teal, purple, pink plus semantic colors) for charts and status, "every chart has a title and a one-line insight", at most 5 colors per chart, a presentation mode            | Teal as the color of chrome (buttons, navigation): chrome stays ink                                                                                                                                                                        |
+
+## Decisions where the sources disagree
+
+| Question                    | Decision                                                                                                                                                   | Why                                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Chrome color                | Ink (`#171717` light, `#ededed` dark). No brand accent on buttons, nav or borders                                                                          | Geist and the report guidance agree; InsightDeck's teal-for-actions would compete with data color          |
+| Where color lives           | Only in data (charts) and state (device, session, node status, errors), always with a text label or shape                                                  | Keeps status readable at a glance on a wall of devices; color alone fails colour-blind users and dark mode |
+| Themes                      | Light and dark, following the operating system (`prefers-color-scheme`). No visible switcher                                                               | Report guidance; labs run dashboards on wall screens in dark rooms, engineers on light desktops            |
+| Section labels              | No all-caps or tracked eyebrows. Sentence-case headings that say what the section shows                                                                    | The report guidance rejects eyebrows; the Geist analysis's mono eyebrows are marketing styling             |
+| Geist Mono                  | Only for identifiers and machine text: UDIDs, serials, session and lease ids, key prefixes, fencing tokens, paths, commands, log lines, timestamps in logs | Matches both sources and suits a device farm, where identifiers are copied and compared                    |
+| Button shape                | 6px radius for every control. No pills                                                                                                                     | We have no marketing surface                                                                               |
+| Status chips                | A small dot plus a text label, not a filled pill                                                                                                           | Report guidance avoids pills for ordinary labels; dot + word keeps a colour-independent cue                |
+| Decorative gradients, glows | None. A gradient appears only as a labelled continuous data scale (e.g. a heatmap legend)                                                                  | Both sources                                                                                               |
+
+## Tokens
+
+Defined once as CSS variables in `packages/hub/web/src/tokens.css` and mirrored in
+`tailwind.config.js`. Names below are the token names to use; never hard-code hex values in
+components.
+
+### Surfaces, text and lines
+
+| Token              | Light     | Dark      | Use                                                 |
+| ------------------ | --------- | --------- | --------------------------------------------------- |
+| `--surface-canvas` | `#fafafa` | `#0a0a0a` | page background                                     |
+| `--surface-raised` | `#ffffff` | `#111111` | cards, tables, inputs, menus                        |
+| `--surface-inset`  | `#f2f2f2` | `#1a1a1a` | wells, code blocks, selected rows, the device frame |
+| `--text-primary`   | `#171717` | `#ededed` | headings, values, primary button fill               |
+| `--text-secondary` | `#4d4d4d` | `#a1a1a1` | body copy, nav links                                |
+| `--text-muted`     | `#8f8f8f` | `#878787` | captions, metadata                                  |
+| `--text-faint`     | `#a1a1a1` | `#5c5c5c` | placeholders, disabled                              |
+| `--line`           | `#ebebeb` | `#262626` | every 1px border and divider                        |
+| `--line-strong`    | `#d4d4d4` | `#3d3d3d` | focused or hovered borders                          |
+| `--on-primary`     | `#ffffff` | `#0a0a0a` | text on the ink button                              |
+| `--focus`          | `#0070f3` | `#3291ff` | focus ring and inline links only                    |
+
+### State (always paired with a word or icon)
+
+| Token           | Light     | Dark      | Device / session meaning          |
+| --------------- | --------- | --------- | --------------------------------- |
+| `--state-ok`    | `#10b981` | `#34d399` | Available, connected, passed      |
+| `--state-busy`  | `#0d9488` | `#2dd4bf` | Leased, executing, streaming      |
+| `--state-held`  | `#9333ea` | `#c084fc` | Reserved                          |
+| `--state-warn`  | `#f59e0b` | `#fbbf24` | Maintenance, degraded, recovering |
+| `--state-error` | `#ef4444` | `#f87171` | Quarantined, failed, errors       |
+| `--state-off`   | `#8f8f8f` | `#5c5c5c` | Disconnected, offline, ended      |
+
+### Data series (charts)
+
+`--chart-1` teal `#0d9488` · `--chart-2` purple `#9333ea` · `--chart-3` pink `#ec4899` ·
+`--chart-4` blue `#3b82f6` · `--chart-5` amber `#f59e0b`. Dark mode uses the lighter step of each
+(`#2dd4bf`, `#c084fc`, `#f472b6`, `#60a5fa`, `#fbbf24`). At most five series per chart; beyond that,
+group or split the chart.
+
+### Type
+
+Geist Sans for everything except identifiers; Geist Mono for identifiers (see decisions). Load both
+from Google Fonts (`Geist:wght@400..600`, `Geist+Mono:wght@400..600`); fall back to `Inter` and
+`ui-monospace`.
+
+| Role      | Size / line | Weight | Tracking | Use                                   |
+| --------- | ----------- | ------ | -------- | ------------------------------------- |
+| `display` | 32 / 40     | 600    | -1.28px  | one page-defining number or statement |
+| `title`   | 24 / 32     | 600    | -0.96px  | page title                            |
+| `heading` | 20 / 28     | 600    | -0.4px   | section heading                       |
+| `subhead` | 16 / 24     | 600    | -0.32px  | card or panel heading                 |
+| `body`    | 14 / 20     | 400    | 0        | default text, table cells             |
+| `label`   | 14 / 20     | 500    | -0.28px  | control labels, emphasised names      |
+| `caption` | 12 / 16     | 400    | 0        | metadata, chart captions, helper text |
+| `mono`    | 13 / 20     | 400    | 0        | identifiers, logs, code               |
+
+Weights are 400, 500 and 600 only. Numbers that line up (tables, stats, counters) use
+`font-variant-numeric: tabular-nums`.
+
+### Space, radius, depth
+
+- Spacing steps of 4px: 4, 8, 12, 16, 24, 32, 40, 64. Within a group 8–16, between groups 24–32,
+  between page sections 40–64.
+- Radius: 6px controls and inputs, 12px cards and panels, full circle for avatars and status dots.
+- Depth: a 1px `--line` border first. Menus, popovers and dialogs add one soft layered shadow
+  (`0 2px 2px rgb(0 0 0 / 4%), 0 8px 16px -4px rgb(0 0 0 / 8%)`; in dark mode, a lighter border
+  instead of a shadow). No other shadows.
+
+## Components
+
+- **Buttons.** Primary: ink fill, `--on-primary` text. Secondary: `--surface-raised` with a `--line`
+  border. Destructive: `--state-error` text on a raised button; a filled red button only inside the
+  confirming dialog. Height 32px (36px in forms), 6px radius, label weight 500.
+- **Inputs.** Raised surface, 1px line, 6px radius, visible label above, helper or error below in
+  caption size. Errors use `--state-error` text and an icon, and keep the entered value.
+- **Status.** Dot (8px circle in the state color) followed by the state word. Never color alone.
+- **Tables.** Semantic `<table>`, full width of their section, row label column wide enough not to
+  wrap, numeric columns and their headers right-aligned with tabular numerals, identifiers in mono,
+  body cells aligned to the first text baseline, no zebra stripes (hover and selection use
+  `--surface-inset`).
+- **Charts.** Every chart has a title stating the insight and a caption saying what it does not show.
+  Direct labels over legends; zero baselines for bars; one shared scale for peer bars; color only
+  to separate series or show a state. Provide a table or text alternative.
+- **Device tiles** (Remote control, Devices). The device screen sits in an inset frame with its
+  real aspect ratio; name and OS in body, UDID in mono caption, status dot and word. The "live"
+  marker is a static dot and the word Live, not a pulsing animation.
+- **Empty, loading and error states.** One sentence saying what is missing and the one action that
+  fixes it. Loading uses skeleton blocks in `--surface-inset`, no spinners longer than 300ms of
+  wait. Permission gaps (403) say who can grant access, as the "Needs a platform administrator"
+  state does.
+- **Icons.** One line icon set (lucide, already installed) at 16px, in the text color, only where
+  they make an action faster to recognise. No icon tiles or colored icon backgrounds.
+
+## Layout
+
+- App shell: left sidebar for navigation, top bar for search, organisation and account. Content
+  area on `--surface-canvas`, max width 1440px for reading screens; device walls may use the full
+  width.
+- Content grid: 12 columns desktop, 6 tablet, 4 mobile. Prose blocks span 6–7 columns; tables,
+  charts and device walls span 12.
+- Pages are one continuous canvas. Earn a card only for a real group (a device, a form, a chart),
+  never to wrap every section. No cards inside cards.
+
+## Motion
+
+Still by default. Motion only explains a change (a row appearing, a panel opening) and lasts at
+most 150ms with ease-out. Respect `prefers-reduced-motion`. No auto-scrolling, typing effects,
+parallax or pulsing indicators.
+
+## Presentation mode
+
+A wall view for lab screens (from InsightDeck): hides the sidebar and top bar, enlarges device
+tiles or charts to fill the screen, keeps the status dots and words. Planned; not built yet.
+
+## Accessibility
+
+WCAG AA contrast in both themes, visible focus (2px `--focus` ring with 2px offset), keyboard
+access to every control, semantic headings and landmarks, text alternatives for charts and device
+screens, never color alone.
+
+## Migration from the current dashboard
+
+The current dashboard is dark-only with an emerald accent and Inter / JetBrains Mono. Move in this
+order so each step ships on its own:
+
+1. Replace the tokens in `tokens.css` and `tailwind.config.js` with the tokens above (light and
+   dark), keeping old token names as aliases until screens move.
+2. Switch fonts to Geist Sans and Geist Mono.
+3. Restyle shared primitives in `src/primitives.tsx` and `src/shell.tsx` (buttons, inputs, status,
+   tables, cards) — most screens follow automatically.
+4. Rework screens one by one, starting with Remote control and Devices (most used), then
+   Account and Organization, then the legacy screens as XEN-070 replaces them.
+
+## Checklist for every UI change
+
+- Chrome is ink and grey; color appears only for data or state, with a word or shape beside it.
+- Works in light and dark; no hard-coded colors.
+- Identifiers in Geist Mono, everything else Geist Sans; weights 400/500/600 only.
+- Borders before shadows; no gradients, glows, pills for labels, eyebrows or nested cards.
+- Tables and charts follow the rules above.
+- Keyboard, focus and contrast checked.

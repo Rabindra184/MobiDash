@@ -1,7 +1,7 @@
 // App shell: sidebar navigation, topbar, routing, tweaks panel.
 // Owns the page-level state and renders the selected screen.
 
-import { useEffect, useState, Fragment } from 'react';
+import { useEffect, useRef, useState, Fragment } from 'react';
 import type { ComponentType, CSSProperties, ReactNode } from 'react';
 
 import {
@@ -9,6 +9,7 @@ import {
   Monitor,
   Hammer,
   Smartphone,
+  MonitorSmartphone,
   Server,
   CalendarClock,
   Box,
@@ -20,10 +21,16 @@ import {
   SlidersHorizontal,
   Code,
   X,
+  ChevronDown,
+  Check,
+  LogOut,
+  UserRound,
+  Building2,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { StatusDot, Btn, Toggle } from './primitives';
 import { getApiKey, setApiKey } from './api';
+import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
 import type { Density, Theme, FleetState } from './types';
 
@@ -46,6 +53,7 @@ export const ROUTES: readonly Route[] = [
   { key: 'sessions', label: 'Sessions', icon: Monitor, group: 'monitor' },
   { key: 'builds', label: 'Builds', icon: Hammer, group: 'monitor' },
   { key: 'devices', label: 'Devices', icon: Smartphone, group: 'fleet' },
+  { key: 'remote', label: 'Remote control', icon: MonitorSmartphone, group: 'fleet' },
   { key: 'nodes', label: 'Nodes', icon: Server, group: 'fleet' },
   { key: 'reservations', label: 'Reservations', icon: CalendarClock, group: 'fleet' },
   { key: 'apps', label: 'Apps', icon: Box, group: 'assets' },
@@ -420,6 +428,7 @@ export interface TweaksPanelProps {
 }
 
 export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps) => {
+  const { mode } = useMe();
   if (!open) return null;
   return (
     <div
@@ -456,7 +465,7 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
           Tweaks
         </span>
         <button onClick={onClose} aria-label="Close tweaks panel" style={{ color: 'var(--fg-2)' }}>
-          <IconX size={13} />
+          <X size={13} />
         </button>
       </div>
       <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -505,9 +514,12 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
         <TweakRow label="Live updates">
           <Toggle checked={state.live} onChange={(v) => setState({ ...state, live: v })} />
         </TweakRow>
-        <TweakRow label="API key">
-          <ApiKeyField />
-        </TweakRow>
+        {mode === 'key' && (
+          // Only under key sign-in: a cookie session keeps no secret in this browser.
+          <TweakRow label="API key">
+            <ApiKeyField />
+          </TweakRow>
+        )}
       </div>
     </div>
   );
@@ -517,6 +529,7 @@ const ApiKeyField = () => {
   const [val, setVal] = useState<string>(() => getApiKey() ?? '');
   const save = () => {
     setApiKey(val || null);
+    window.location.reload(); // the transport and socket pick the key up on load
   };
   return (
     <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -598,3 +611,157 @@ const SegGroup = <T extends string>({ value, options, onChange }: SegGroupProps<
     ))}
   </div>
 );
+
+// =============== Account menu ===============
+const ROLE_LABEL: Record<string, string> = {
+  org_admin: 'Org admin',
+  engineer: 'Engineer',
+  viewer: 'Viewer',
+  platform_admin: 'Platform admin',
+};
+
+export const roleLabel = (role: string | undefined): string =>
+  (role && ROLE_LABEL[role]) ?? role ?? '';
+
+export interface AccountMenuProps {
+  onNav: (route: 'account' | 'organization') => void;
+}
+
+/** Who is signed in, the organisation switcher, and sign out. */
+export const AccountMenu = ({ onNav }: AccountMenuProps) => {
+  const { me, mode, can } = useMe();
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const who =
+    me.email ??
+    (me.actor.type === 'bootstrap'
+      ? mode === 'open'
+        ? 'Open dev mode'
+        : 'Bootstrap key'
+      : me.actor.type === 'service_account'
+        ? 'Service account'
+        : me.actor.id);
+  const orgName = me.organization?.name ?? me.organization?.id;
+  const canSwitch = mode === 'cookie' && (me.organizations?.length ?? 0) > 1;
+  const showOrg = can('members:manage') || can('keys:manage');
+
+  const switchTo = async (id: string) => {
+    setError(null);
+    try {
+      await selectOrganization(id);
+    } catch (err: any) {
+      setError(err?.message ?? 'Could not switch organisation');
+    }
+  };
+
+  const item =
+    'w-full flex items-center gap-2 px-3 py-2 text-left text-xs text-text-secondary hover:bg-hover hover:text-text-primary transition-colors';
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className="flex items-center gap-2 pl-2 pr-1.5 py-1 rounded-lg hover:bg-hover transition-colors text-left"
+      >
+        <div className="w-7 h-7 rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+          <UserRound size={14} />
+        </div>
+        <div className="leading-tight max-w-[160px]">
+          <div className="text-xs text-text-primary font-medium truncate">{who}</div>
+          <div className="text-[10px] text-text-muted truncate">
+            {orgName} · {roleLabel(me.role)}
+          </div>
+        </div>
+        <ChevronDown size={13} className="text-text-muted" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          className="absolute right-0 mt-2 w-64 bg-elevated border border-border-subtle rounded-lg shadow-xl overflow-hidden z-50"
+        >
+          <div className="px-3 py-2.5 border-b border-border-subtle">
+            <div className="text-xs text-text-primary font-medium truncate">{who}</div>
+            <div className="text-[10px] text-text-muted mt-0.5">
+              {mode === 'cookie'
+                ? 'Signed in with password'
+                : mode === 'key'
+                  ? 'Signed in with an API key'
+                  : 'No XENON_API_KEY set: everyone is admin'}
+            </div>
+          </div>
+          {canSwitch && (
+            <div className="py-1 border-b border-border-subtle">
+              <div className="px-3 pt-1 pb-1 text-[10px] uppercase tracking-[0.1em] text-text-muted">
+                Organisation
+              </div>
+              {me.organizations.map((o) => {
+                const current = o.id === me.organization?.id;
+                return (
+                  <button
+                    key={o.id}
+                    role="menuitem"
+                    className={item}
+                    disabled={current}
+                    onClick={() => void switchTo(o.id)}
+                  >
+                    <span className="w-3.5 flex-none">
+                      {current && <Check size={13} className="text-emerald-400" />}
+                    </span>
+                    <span className="flex-1 truncate">{o.name}</span>
+                    <span className="text-[10px] text-text-muted">{roleLabel(o.role)}</span>
+                  </button>
+                );
+              })}
+              {error && <div className="px-3 py-1 text-[11px] text-red-400">{error}</div>}
+            </div>
+          )}
+          <div className="py-1">
+            <button
+              role="menuitem"
+              className={item}
+              onClick={() => {
+                setOpen(false);
+                onNav('account');
+              }}
+            >
+              <UserRound size={13} /> Account
+            </button>
+            {showOrg && (
+              <button
+                role="menuitem"
+                className={item}
+                onClick={() => {
+                  setOpen(false);
+                  onNav('organization');
+                }}
+              >
+                <Building2 size={13} /> Organisation
+              </button>
+            )}
+            <button role="menuitem" className={item} onClick={() => void signOut(mode)}>
+              <LogOut size={13} /> {mode === 'open' ? 'Sign in' : 'Sign out'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,625 @@
+import { randomUUID } from 'crypto';
+import type http from 'http';
+import { WebSocket, WebSocketServer } from 'ws';
+import { createLogger, nodeProtocol } from '@xenon/core';
+import type { LeaseService } from '../lease/LeaseService';
+import type { NodeGateway } from '../node-gateway/NodeGateway';
+import { safeEqual } from '../auth/secrets';
+import type { PrincipalResolver } from '../auth/PrincipalResolver';
+import { extractCredential, type Credential } from '../auth/credentials';
+import { actsOnOthersSessions, mayActOnSession } from '../auth/sessionOwnership';
+import { originAllowed } from '../auth/origin';
+import { can, type Principal } from '../auth/principal';
+import { hashCredential } from '../node-gateway/NodeGateway';
+
+const log = createLogger('StreamRelay');
+
+/** Browser viewers connect here: /xenon/api/v1/devices/:udid/screen?apiKey=...&session=... */
+const VIEWER_PATH = /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/;
+/** A viewer this far behind is dropped rather than buffered without bound. */
+const MAX_VIEWER_BUFFER_BYTES = 8 * 1024 * 1024;
+/** Frames kept since the last keyframe, so a late viewer can start decoding at once. */
+const MAX_GOP_FRAMES = 900;
+const LEASE_CHECK_TTL_MS = 2_000;
+/** Close codes for a viewer whose credential stopped resolving, or that lost access. */
+export const VIEWER_CLOSE_UNAUTHORIZED = 4401;
+export const VIEWER_CLOSE_FORBIDDEN = 4403;
+
+export interface StreamRelayOptions {
+  db: any;
+  gateway: Pick<NodeGateway, 'sendCommand' | 'isConnected'>;
+  leases: Pick<LeaseService, 'findActiveByOwner'>;
+  /** Authenticates viewers: header, cookie or `?apiKey=` (browsers cannot set WebSocket headers). */
+  resolver: PrincipalResolver;
+  /**
+   * XENON_ALLOWED_ORIGINS. A viewer signed in by cookie must come from the Hub's own origin or one
+   * of these; key-authenticated viewers are not checked.
+   */
+  allowedOrigins?: readonly string[];
+  /** XENON_TRUST_PROXY: the own-origin check may use X-Forwarded-Host. */
+  trustProxy?: boolean;
+  maxSize?: number;
+  /** How long a stream stays open after its last viewer leaves. */
+  idleCloseMs?: number;
+  /** How long the Node has to open its media channel after stream.open. */
+  openTimeoutMs?: number;
+  /**
+   * How often a viewer's credential is resolved again (a revoked key or ended sign-in closes the
+   * viewer) and how long its lease check is trusted before it is re-read.
+   */
+  leaseCheckTtlMs?: number;
+}
+
+interface Viewer {
+  ws: WebSocket;
+  /** Who opened this viewer; replaced by every re-check. */
+  principal: Principal;
+  /** What the viewer authenticated with, to resolve it again. Never logged. */
+  credential: Credential | null;
+  /** Re-resolves the credential and the lease every `leaseCheckTtlMs`. */
+  recheckTimer: NodeJS.Timeout | null;
+  /** Session id whose lease allows input; null for a read-only viewer. */
+  session: string | null;
+  checkedAt: number;
+  /** The last credential and lease check, shared by inputs that arrive while it is still running. */
+  check: Promise<string | null>;
+  /** True while `check` is still running; the periodic re-check skips a tick meanwhile. */
+  checking: boolean;
+  /** Inputs are handled one at a time so they reach the device in the order sent. */
+  queue: Promise<void>;
+  warnedReadOnly: boolean;
+  /** Sent the stream's meta and cached frames; only then does it get live frames. */
+  primed: boolean;
+}
+
+interface Stream {
+  id: string;
+  deviceId: string;
+  udid: string;
+  nodeId: string;
+  media: WebSocket | null;
+  meta: nodeProtocol.MediaMeta | null;
+  gop: Buffer[];
+  viewers: Set<Viewer>;
+  idleTimer: NodeJS.Timeout | null;
+  ready: Promise<void>;
+  resolveReady: () => void;
+  rejectReady: (err: Error) => void;
+}
+
+/**
+ * Live device screens through the Hub. A Node opens one outbound media channel per stream and
+ * the Hub fans its H.264 frames out to any number of browser viewers, so viewers never need to
+ * reach the Node. Input from a viewer is forwarded only while that viewer's session holds the
+ * device's lease, and carries the lease's fencing token for the Node to check again.
+ */
+export class StreamRelay {
+  private readonly db: any;
+  private readonly gateway: StreamRelayOptions['gateway'];
+  private readonly leases: StreamRelayOptions['leases'];
+  private readonly resolver: PrincipalResolver;
+  private readonly allowedOrigins: readonly string[];
+  private readonly trustProxy: boolean;
+  private readonly maxSize: number;
+  private readonly idleCloseMs: number;
+  private readonly openTimeoutMs: number;
+  private readonly leaseCheckTtlMs: number;
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+  /** By device id: one stream per device, shared by all its viewers. */
+  private readonly streams = new Map<string, Stream>();
+  private server: http.Server | null = null;
+  private readonly onUpgrade = (req: http.IncomingMessage, socket: any, head: Buffer) => {
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://hub');
+    } catch {
+      // No upgrade handler can serve a URL that does not parse; never let it throw here.
+      return this.refuse(socket, 400, 'Bad request');
+    }
+    const decode = (s: string): string | null => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return null;
+      }
+    };
+    if (url.pathname.startsWith(nodeProtocol.NODE_MEDIA_WS_PREFIX)) {
+      const streamId = decode(url.pathname.slice(nodeProtocol.NODE_MEDIA_WS_PREFIX.length));
+      if (streamId === null) return this.refuse(socket, 400, 'Bad request');
+      void this.acceptMedia(req, socket, head, streamId);
+      return;
+    }
+    const viewer = VIEWER_PATH.exec(url.pathname);
+    if (viewer) {
+      const udid = decode(viewer[1]);
+      if (udid === null) return this.refuse(socket, 400, 'Bad request');
+      void this.acceptViewer(req, socket, head, udid, url.searchParams);
+    }
+  };
+
+  constructor(options: StreamRelayOptions) {
+    this.db = options.db;
+    this.gateway = options.gateway;
+    this.leases = options.leases;
+    this.resolver = options.resolver;
+    this.allowedOrigins = options.allowedOrigins ?? [];
+    this.trustProxy = options.trustProxy === true;
+    this.maxSize = options.maxSize ?? 1280;
+    this.idleCloseMs = options.idleCloseMs ?? 10_000;
+    // iOS needs the longest: finding the capture device and the first frame take several seconds.
+    this.openTimeoutMs = options.openTimeoutMs ?? 45_000;
+    this.leaseCheckTtlMs = options.leaseCheckTtlMs ?? LEASE_CHECK_TTL_MS;
+  }
+
+  attach(server: http.Server): void {
+    this.server = server;
+    server.on('upgrade', this.onUpgrade);
+  }
+
+  async close(): Promise<void> {
+    this.server?.off('upgrade', this.onUpgrade);
+    for (const stream of [...this.streams.values()]) this.end(stream, 'hub shutting down');
+    for (const client of this.wss.clients) client.terminate();
+    await new Promise<void>((resolve) => this.wss.close(() => resolve()));
+  }
+
+  /** Stream ids currently open, for diagnostics and tests. */
+  openStreams(): { deviceId: string; udid: string; viewers: number; streaming: boolean }[] {
+    return [...this.streams.values()].map((s) => ({
+      deviceId: s.deviceId,
+      udid: s.udid,
+      viewers: s.viewers.size,
+      streaming: s.media !== null,
+    }));
+  }
+
+  private refuse(socket: any, status: number, message: string): void {
+    socket.write(
+      `HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\n${message}`,
+    );
+    socket.destroy();
+  }
+
+  // ── Viewers ────────────────────────────────────────────────────────────────
+
+  private async acceptViewer(
+    req: http.IncomingMessage,
+    socket: any,
+    head: Buffer,
+    udid: string,
+    params: URLSearchParams,
+  ): Promise<void> {
+    try {
+      const credential = extractCredential(req);
+      let principal: Principal | null;
+      try {
+        principal = await this.resolver.resolve(credential);
+      } catch (err) {
+        // The message only: a verifier error must never echo the credential back into logs.
+        log.error(`Authentication unavailable for a viewer: ${(err as Error)?.message}`);
+        return this.refuse(socket, 503, 'Authentication unavailable');
+      }
+      if (!principal) return this.refuse(socket, 401, 'Unauthorized');
+      if (
+        principal.via === 'cookie' &&
+        !originAllowed(req, this.allowedOrigins, { trustProxy: this.trustProxy })
+      ) {
+        return this.refuse(socket, 403, 'Forbidden origin');
+      }
+      if (!can(principal, 'streams:view')) return this.refuse(socket, 403, 'Forbidden');
+
+      const device = await this.db.device.findFirst({
+        // Another organisation's device is unknown to this viewer.
+        where: { udid, nodeId: { not: null }, organizationId: principal.orgId },
+        orderBy: { updatedAt: 'desc' },
+      });
+      if (!device) return this.refuse(socket, 404, 'Unknown device');
+      if (!this.gateway.isConnected(device.nodeId)) return this.refuse(socket, 409, 'Node offline');
+
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        const viewer: Viewer = {
+          ws,
+          principal,
+          credential,
+          recheckTimer: null,
+          session: params.get('session') || null,
+          checkedAt: 0,
+          check: Promise.resolve(null),
+          checking: false,
+          queue: Promise.resolve(),
+          warnedReadOnly: false,
+          primed: false,
+        };
+        void this.join(device, viewer);
+      });
+    } catch (err) {
+      log.error(`Viewer for ${udid} failed: ${(err as Error).message}`);
+      this.refuse(socket, 500, 'Internal error');
+    }
+  }
+
+  private async join(device: { id: string; udid: string; nodeId: string }, viewer: Viewer) {
+    const send = (message: object) =>
+      viewer.ws.readyState === WebSocket.OPEN && viewer.ws.send(JSON.stringify(message));
+    let stream = this.streams.get(device.id);
+    const fresh = !stream;
+    if (!stream) {
+      stream = this.create(device);
+      this.streams.set(device.id, stream);
+    }
+    stream.viewers.add(viewer);
+    if (stream.idleTimer) clearTimeout(stream.idleTimer);
+    stream.idleTimer = null;
+
+    viewer.ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      const text = data.toString();
+      viewer.queue = viewer.queue
+        .then(() => this.onViewerInput(stream!, viewer, text))
+        .catch((err) => log.warn(`Input from a viewer of ${stream!.udid} failed: ${err}`));
+    });
+    viewer.ws.on('close', () => this.leave(stream!, viewer));
+    viewer.ws.on('error', () => this.leave(stream!, viewer));
+    // Every viewer, read-only ones included, is re-checked so a revoked key loses the picture too.
+    // A slow database must not pile re-checks up: a tick is skipped while one is still running.
+    viewer.recheckTimer = setInterval(() => {
+      if (viewer.checking) return;
+      void this.recheck(stream!, viewer).catch(() => undefined);
+    }, this.leaseCheckTtlMs);
+    viewer.recheckTimer.unref();
+
+    send({
+      type: 'status',
+      state: stream.media ? 'streaming' : 'starting',
+      control: viewer.session !== null && can(viewer.principal, 'devices:control'),
+    });
+    if (fresh) void this.open(stream);
+    try {
+      await stream.ready;
+    } catch {
+      // fail() or end() has already told this viewer why and closed it.
+      return;
+    }
+    if (viewer.ws.readyState !== WebSocket.OPEN) return;
+    // Nothing is awaited from here on, so no frame can be broadcast in between.
+    if (stream.meta) send({ type: 'meta', width: stream.meta.width, height: stream.meta.height });
+    for (const frame of stream.gop) viewer.ws.send(frame);
+    viewer.primed = true;
+  }
+
+  private leave(stream: Stream, viewer: Viewer): void {
+    if (viewer.recheckTimer) clearInterval(viewer.recheckTimer);
+    viewer.recheckTimer = null;
+    if (!stream.viewers.delete(viewer)) return;
+    if (
+      stream.viewers.size === 0 &&
+      !stream.idleTimer &&
+      this.streams.get(stream.deviceId) === stream
+    ) {
+      stream.idleTimer = setTimeout(() => this.end(stream, 'no viewers'), this.idleCloseMs);
+      stream.idleTimer.unref();
+    }
+  }
+
+  private async onViewerInput(stream: Stream, viewer: Viewer, raw: string): Promise<void> {
+    let message: any;
+    try {
+      message = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    const event = toInputEvent(message);
+    if (!event) return;
+
+    const token = await this.controlToken(stream, viewer);
+    if (!token) {
+      if (!viewer.warnedReadOnly && viewer.ws.readyState === WebSocket.OPEN) {
+        viewer.warnedReadOnly = true;
+        viewer.ws.send(
+          JSON.stringify({
+            type: 'error',
+            message: 'Read-only: take control of the device to send input',
+          }),
+        );
+      }
+      return;
+    }
+    if (stream.media?.readyState !== WebSocket.OPEN) return;
+    const input: nodeProtocol.MediaInput = { type: 'input', fencing_token: token, event };
+    stream.media.send(JSON.stringify(input));
+  }
+
+  /** The fencing token this viewer may send input with; null when it may not control. */
+  private controlToken(stream: Stream, viewer: Viewer): Promise<string | null> {
+    if (!viewer.session) return Promise.resolve(null);
+    // Touch moves arrive many times a second; the check is re-run at most every leaseCheckTtlMs,
+    // and never while one is still running.
+    if (viewer.checking || Date.now() - viewer.checkedAt < this.leaseCheckTtlMs) {
+      return viewer.check;
+    }
+    return this.recheck(stream, viewer);
+  }
+
+  /**
+   * Resolve the viewer's credential again, then its right to control. Closes the viewer when the
+   * credential no longer resolves (4401) or no longer allows watching (4403). A viewer that may
+   * watch but not control, or whose credential cannot be checked right now, keeps its picture;
+   * its token is null.
+   */
+  private recheck(stream: Stream, viewer: Viewer): Promise<string | null> {
+    viewer.checkedAt = Date.now();
+    viewer.checking = true;
+    const check = (async () => {
+      let principal: Principal | null;
+      try {
+        principal = await this.resolver.resolve(viewer.credential);
+      } catch (err) {
+        // A transient failure (the database is down, say) keeps the picture but not control,
+        // until a later re-check succeeds. Only a credential that no longer resolves closes it.
+        log.warn(`Could not re-check a viewer's credential: ${(err as Error)?.message}`);
+        return null;
+      }
+      if (!principal) {
+        this.dropViewer(viewer, VIEWER_CLOSE_UNAUTHORIZED, 'credential no longer valid');
+        return null;
+      }
+      // The device was found in the first principal's organisation; it must stay the same.
+      if (principal.orgId !== viewer.principal.orgId || !can(principal, 'streams:view')) {
+        this.dropViewer(viewer, VIEWER_CLOSE_FORBIDDEN, 'no longer allowed to view');
+        return null;
+      }
+      viewer.principal = principal;
+      const token = await this.controlTokenFor(stream, viewer, principal).catch(() => null);
+      if (token) viewer.warnedReadOnly = false;
+      return token;
+    })().finally(() => {
+      if (viewer.check === check) viewer.checking = false;
+    });
+    viewer.check = check;
+    return check;
+  }
+
+  /**
+   * Control needs `devices:control`, the session's lease on this device in the viewer's
+   * organisation and, unless the role may act on others' sessions (`auth/sessionOwnership.ts`:
+   * org admins, platform admins, the bootstrap principal), being the one who created it.
+   */
+  private async controlTokenFor(
+    stream: Stream,
+    viewer: Viewer,
+    principal: Principal,
+  ): Promise<string | null> {
+    const session = viewer.session;
+    if (!session || !can(principal, 'devices:control')) return null;
+    const held = await this.leases.findActiveByOwner(principal.orgId, {
+      type: 'session',
+      id: session,
+    });
+    if (!held || held.device.id !== stream.deviceId) return null;
+    if (!actsOnOthersSessions(principal)) {
+      const request = await this.db.sessionRequest.findFirst({
+        where: { id: session, organizationId: principal.orgId },
+        select: { createdByType: true, createdById: true },
+      });
+      if (!mayActOnSession(principal, request)) return null;
+    }
+    return held.lease.fencingToken.toString();
+  }
+
+  /**
+   * Closes every viewer opened by this user (code 4401, reason `revoked`), except those that
+   * authenticated with `exceptSessionId`. With `cookieOnly`, viewers authenticated by an API key
+   * stay: a key keeps working after a password change. Returns how many were closed.
+   */
+  closeForActor(
+    actorId: string,
+    opts: { exceptSessionId?: string; cookieOnly?: boolean } = {},
+  ): number {
+    let closed = 0;
+    for (const stream of this.streams.values()) {
+      for (const viewer of [...stream.viewers]) {
+        const p = viewer.principal;
+        if (p.actor.type !== 'user' || p.actor.id !== actorId) continue;
+        if (opts.cookieOnly && p.via !== 'cookie') continue;
+        if (opts.exceptSessionId && p.sessionId === opts.exceptSessionId) continue;
+        this.dropViewer(viewer, VIEWER_CLOSE_UNAUTHORIZED, 'revoked');
+        closed++;
+      }
+    }
+    return closed;
+  }
+
+  private dropViewer(viewer: Viewer, code: number, reason: string): void {
+    if (viewer.recheckTimer) clearInterval(viewer.recheckTimer);
+    viewer.recheckTimer = null;
+    if (viewer.ws.readyState === WebSocket.OPEN) {
+      viewer.ws.send(JSON.stringify({ type: 'ended', reason }));
+      viewer.ws.close(code, reason);
+    }
+  }
+
+  // ── Streams ────────────────────────────────────────────────────────────────
+
+  private create(device: { id: string; udid: string; nodeId: string }): Stream {
+    let resolveReady!: () => void;
+    let rejectReady!: (err: Error) => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+    ready.catch(() => undefined); // observed by each viewer
+    return {
+      id: randomUUID(),
+      deviceId: device.id,
+      udid: device.udid,
+      nodeId: device.nodeId,
+      media: null,
+      meta: null,
+      gop: [],
+      viewers: new Set(),
+      idleTimer: null,
+      ready,
+      resolveReady,
+      rejectReady,
+    };
+  }
+
+  private async open(stream: Stream): Promise<void> {
+    // Runs until the first frame metadata arrives, not just until the Node answers: a Node can
+    // accept stream.open and still never open its media channel.
+    const timer = setTimeout(
+      () => this.fail(stream, `Node did not start the stream within ${this.openTimeoutMs} ms`),
+      this.openTimeoutMs,
+    );
+    stream.ready.then(
+      () => clearTimeout(timer),
+      () => clearTimeout(timer),
+    );
+    try {
+      await this.gateway.sendCommand(stream.nodeId, {
+        commandType: 'stream.open',
+        deviceUdid: stream.udid,
+        fencingToken: 0n,
+        timeoutMs: this.openTimeoutMs,
+        params: { stream_id: stream.id, max_size: this.maxSize },
+      });
+    } catch (err) {
+      this.fail(stream, `Node could not start the stream: ${(err as Error).message}`);
+    }
+  }
+
+  private fail(stream: Stream, reason: string): void {
+    log.warn(`Stream for ${stream.udid}: ${reason}`);
+    for (const viewer of stream.viewers) {
+      if (viewer.ws.readyState === WebSocket.OPEN) {
+        viewer.ws.send(JSON.stringify({ type: 'error', message: reason }));
+      }
+    }
+    stream.rejectReady(new Error(reason));
+    this.end(stream, reason);
+  }
+
+  /** Stop a stream: tell the Node, close its media channel and every viewer. */
+  private end(stream: Stream, reason: string): void {
+    if (this.streams.get(stream.deviceId) !== stream) return;
+    this.streams.delete(stream.deviceId);
+    if (stream.idleTimer) clearTimeout(stream.idleTimer);
+    stream.rejectReady(new Error(reason));
+    void this.gateway
+      .sendCommand(stream.nodeId, {
+        commandType: 'stream.close',
+        deviceUdid: stream.udid,
+        fencingToken: 0n,
+        timeoutMs: 5_000,
+        params: { stream_id: stream.id },
+      })
+      .catch(() => undefined);
+    stream.media?.close(1000, 'stream closed');
+    for (const viewer of stream.viewers) {
+      if (viewer.ws.readyState === WebSocket.OPEN) {
+        viewer.ws.send(JSON.stringify({ type: 'ended', reason }));
+        viewer.ws.close(1000, 'stream ended');
+      }
+    }
+    log.info(`Stream for ${stream.udid} closed (${reason})`);
+  }
+
+  // ── Media channel from the Node ────────────────────────────────────────────
+
+  private async acceptMedia(
+    req: http.IncomingMessage,
+    socket: any,
+    head: Buffer,
+    streamId: string,
+  ) {
+    try {
+      const nodeId = req.headers['x-xenon-node-id'];
+      const credential = req.headers['x-xenon-node-credential'];
+      if (typeof nodeId !== 'string' || typeof credential !== 'string') {
+        return this.refuse(socket, 401, 'Unauthorized');
+      }
+      const node = await this.db.node.findUnique({ where: { id: nodeId } });
+      if (!node?.credentialHash || !safeEqual(hashCredential(credential), node.credentialHash)) {
+        return this.refuse(socket, 401, 'Unauthorized');
+      }
+      const stream = [...this.streams.values()].find((s) => s.id === streamId);
+      // A Node may only feed a stream the Hub asked it for, on one of its own devices.
+      if (!stream || stream.nodeId !== nodeId) return this.refuse(socket, 404, 'Unknown stream');
+      if (stream.media) return this.refuse(socket, 409, 'Stream already connected');
+
+      this.wss.handleUpgrade(req, socket, head, (ws) => this.onMedia(stream, ws));
+    } catch (err) {
+      log.error(`Media channel ${streamId} failed: ${(err as Error).message}`);
+      this.refuse(socket, 500, 'Internal error');
+    }
+  }
+
+  private onMedia(stream: Stream, ws: WebSocket): void {
+    stream.media = ws;
+    ws.on('message', (data, isBinary) => {
+      const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+      if (!isBinary) {
+        try {
+          const meta = JSON.parse(buffer.toString());
+          if (meta?.type === 'stream.meta' && meta.width > 0 && meta.height > 0) {
+            stream.meta = meta;
+            stream.resolveReady();
+            this.broadcast(
+              stream,
+              JSON.stringify({ type: 'meta', width: meta.width, height: meta.height }),
+            );
+          }
+        } catch {
+          /* ignore malformed text */
+        }
+        return;
+      }
+      if (buffer.length < nodeProtocol.MEDIA_HEADER_BYTES) return;
+      const flags = buffer[0];
+      if (flags & nodeProtocol.MEDIA_FLAG_CONFIG) stream.gop = [buffer];
+      else if (flags & nodeProtocol.MEDIA_FLAG_KEYFRAME) {
+        stream.gop = stream.gop.filter((f) => f[0] & nodeProtocol.MEDIA_FLAG_CONFIG);
+        stream.gop.push(buffer);
+      } else if (stream.gop.length < MAX_GOP_FRAMES) stream.gop.push(buffer);
+      this.broadcast(stream, buffer);
+    });
+    ws.on('close', () => {
+      if (stream.media === ws) stream.media = null;
+      this.end(stream, 'device stream stopped');
+    });
+    ws.on('error', (err) => log.warn(`Media channel for ${stream.udid}: ${err.message}`));
+    log.info(`Stream for ${stream.udid} connected`);
+  }
+
+  private broadcast(stream: Stream, data: Buffer | string): void {
+    for (const viewer of stream.viewers) {
+      if (!viewer.primed || viewer.ws.readyState !== WebSocket.OPEN) continue;
+      if (viewer.ws.bufferedAmount > MAX_VIEWER_BUFFER_BYTES) {
+        log.warn(`Viewer of ${stream.udid} too slow; disconnecting it`);
+        viewer.ws.close(1013, 'viewer too slow');
+        continue;
+      }
+      viewer.ws.send(data);
+    }
+  }
+}
+
+/** Translate a browser message into a protocol input event; null for anything else. */
+export function toInputEvent(message: any): nodeProtocol.InputEvent | null {
+  if (message?.t === 'touch') {
+    const action = ({ 0: 'down', 1: 'up', 2: 'move' } as Record<number, 'down' | 'up' | 'move'>)[
+      message.a
+    ];
+    const x = Number(message.x);
+    const y = Number(message.y);
+    if (!action || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { kind: 'touch', action, x, y };
+  }
+  if (message?.t === 'key' && Number.isInteger(message.code) && message.code >= 0) {
+    return { kind: 'key', keycode: message.code };
+  }
+  if (message?.t === 'text' && typeof message.s === 'string' && message.s.length > 0) {
+    return { kind: 'text', text: message.s.slice(0, 300) };
+  }
+  return null;
+}

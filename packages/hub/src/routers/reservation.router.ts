@@ -1,16 +1,22 @@
 // packages/hub/src/routers/reservation.router.ts
 import { Router, Request, Response } from 'express';
-import { ReservationManager } from '../reservation/ReservationManager';
+import { ReservationManager, ReservationOwnerError } from '../reservation/ReservationManager';
 import { createLogger } from '@xenon/core';
+import { requirePermission } from '../auth/middleware';
+import { can } from '../auth/principal';
 const log = createLogger('ReservationRouter');
 
 export function createReservationRouter(manager: ReservationManager): Router {
   const router = Router();
+  const canReserve = requirePermission('reservations:own');
 
-  // GET /xenon/api/reservation — list all active reservations
-  router.get('/', async (_req: Request, res: Response) => {
+  // Everything here is within the caller's organisation; another one's device is "not found".
+  // Listing needs `devices:read`; reserving and releasing need `reservations:own`.
+
+  // GET /xenon/api/reservation — list the organisation's active reservations
+  router.get('/', requirePermission('devices:read'), async (req: Request, res: Response) => {
     try {
-      const reservations = await manager.listReservations();
+      const reservations = await manager.listReservations(req.principal!.orgId);
       res.json({
         success: true,
         reservations: reservations.map((d: any) => ({
@@ -31,22 +37,24 @@ export function createReservationRouter(manager: ReservationManager): Router {
   });
 
   // POST /xenon/api/reservation/:udid/reserve
-  router.post('/:udid/reserve', async (req: Request, res: Response) => {
+  router.post('/:udid/reserve', canReserve, async (req: Request, res: Response) => {
     const { udid } = req.params;
-    const { reservedBy, duration, reason } = req.body;
+    // The owner is the caller. A `reservedBy` in the body is accepted for older clients and ignored.
+    const { duration, reason } = req.body ?? {};
+    const owner = req.principal!.actor.id;
 
-    if (!reservedBy || !duration) {
+    if (!duration) {
       return res.status(400).json({
         success: false,
-        error: 'Missing required fields: reservedBy, duration',
+        error: 'Missing required field: duration',
       });
     }
 
     try {
-      const device = await manager.reserve(udid, reservedBy, duration, reason);
+      const device = await manager.reserve(req.principal!.orgId, udid, owner, duration, reason);
       res.json({
         success: true,
-        message: `Device ${udid} reserved for ${reservedBy}`,
+        message: `Device ${udid} reserved for ${owner}`,
         reservation: {
           udid: device.udid,
           reservedBy: device.reservedBy,
@@ -57,24 +65,39 @@ export function createReservationRouter(manager: ReservationManager): Router {
       });
     } catch (err: any) {
       log.error(`Failed to reserve device ${udid}: ${err.message}`);
-      const status = err.message.includes('not found') ? 404
-        : err.message.includes('already reserved') || err.message.includes('busy') ? 409
-        : 500;
+      const status = err.message.includes('not found')
+        ? 404
+        : err.message.includes('already reserved') || err.message.includes('busy')
+          ? 409
+          : err.message.includes('Invalid duration')
+            ? 400
+            : 500;
       res.status(status).json({ success: false, error: err.message });
     }
   });
 
   // POST /xenon/api/reservation/:udid/release
-  router.post('/:udid/release', async (req: Request, res: Response) => {
+  router.post('/:udid/release', canReserve, async (req: Request, res: Response) => {
     const { udid } = req.params;
     try {
-      await manager.release(udid);
+      // Releasing your own needs `reservations:own`; someone else's also needs `devices:maintain`.
+      await manager.release(
+        req.principal!.orgId,
+        udid,
+        req.principal!.actor.id,
+        can(req.principal!, 'devices:maintain'),
+      );
       res.json({ success: true, message: `Reservation released for device ${udid}` });
     } catch (err: any) {
       log.error(`Failed to release reservation for ${udid}: ${err.message}`);
-      const status = err.message.includes('not found') ? 404
-        : err.message.includes('not reserved') ? 400
-        : 500;
+      if (err instanceof ReservationOwnerError) {
+        return res.status(403).json({ success: false, error: err.message });
+      }
+      const status = err.message.includes('not found')
+        ? 404
+        : err.message.includes('not reserved')
+          ? 400
+          : 500;
       res.status(status).json({ success: false, error: err.message });
     }
   });

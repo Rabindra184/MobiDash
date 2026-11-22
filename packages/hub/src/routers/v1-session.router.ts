@@ -1,0 +1,114 @@
+import { Router } from 'express';
+import type { Request, Response } from 'express';
+import { requirePermission } from '../auth/middleware';
+import { SESSION_OWNED_BY_ANOTHER, mayActOnSession } from '../auth/sessionOwnership';
+import { ReservationOwnerError } from '../reservation/ReservationManager';
+import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
+
+const MAX_WAIT_MS = 120_000;
+
+const HTTP_STATUS: Record<SessionOutcome['status'], number> = {
+  ALLOCATED: 201,
+  QUEUED: 202,
+  FAILED: 503,
+  TIMED_OUT: 408,
+  CANCELLED: 200,
+  ENDED: 200,
+  EXPIRED: 200,
+};
+
+const optionalNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+/**
+ * Lease-backed sessions on the Node protocol v1 path. Mounted at /xenon/api/v1/sessions.
+ *
+ *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }
+ *   GET    /:sessionId       poll a queued request, or read an allocated one
+ *   POST   /:sessionId/renew { ttlMs? }
+ *   DELETE /:sessionId       cancel a queued request or end an allocated session
+ *                            (?result=failed&reason=... records a failed run)
+ *
+ * Creating, renewing and ending need `sessions:create`; reading needs only membership of the
+ * session's organisation, so a viewer can follow a run. Renewing and ending are bound to the
+ * session's creator: someone else's session of the organisation answers 403 unless the caller's
+ * role may act on others' sessions (`auth/sessionOwnership.ts`); another organisation's 404.
+ */
+export function makeV1SessionRouter(sessions: LeasedSessionService): Router {
+  const router = Router();
+  const canCreate = requirePermission('sessions:create');
+
+  /** Answers 404 or 403 and returns false unless the caller may act on this session. */
+  async function mayAct(req: Request, res: Response): Promise<boolean> {
+    const p = req.principal!;
+    const creator = await sessions.creatorOf(req.params.sessionId, p.orgId);
+    if (!creator) {
+      res.status(404).json({ error: 'unknown session' });
+      return false;
+    }
+    if (!mayActOnSession(p, creator)) {
+      res.status(403).json({ error: SESSION_OWNED_BY_ANOTHER });
+      return false;
+    }
+    return true;
+  }
+
+  router.post('/', canCreate, async (req, res) => {
+    try {
+      const body = req.body ?? {};
+      const waitMs = optionalNumber(body.waitMs);
+      const outcome = await sessions.create(req.principal!, body.capabilities ?? {}, {
+        ttlMs: optionalNumber(body.ttlMs),
+        queueTimeoutMs: optionalNumber(body.queueTimeoutMs),
+        priority: optionalNumber(body.priority),
+        waitMs: waitMs === undefined ? undefined : Math.min(waitMs, MAX_WAIT_MS),
+      });
+      res.status(HTTP_STATUS[outcome.status]).json(outcome);
+    } catch (err: any) {
+      if (err instanceof ReservationOwnerError) return res.status(403).json({ error: err.message });
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.get('/:sessionId', async (req, res) => {
+    try {
+      // Another organisation's session answers 404, like an unknown one.
+      const outcome = await sessions.get(req.params.sessionId, req.principal!.orgId);
+      if (!outcome) return res.status(404).json({ error: 'unknown session' });
+      res.json(outcome);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/:sessionId/renew', canCreate, async (req, res) => {
+    try {
+      const orgId = req.principal!.orgId;
+      if (!(await mayAct(req, res))) return;
+      const expiresAt = await sessions.renew(
+        req.params.sessionId,
+        orgId,
+        optionalNumber(req.body?.ttlMs),
+      );
+      if (!expiresAt) return res.status(409).json({ error: 'lease is no longer held' });
+      res.json({ sessionId: req.params.sessionId, expiresAt });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.delete('/:sessionId', canCreate, async (req, res) => {
+    try {
+      if (!(await mayAct(req, res))) return;
+      // ?result=failed&reason=... lets a test runner record its outcome in session history.
+      const result = req.query.result === 'failed' ? 'failed' : 'success';
+      const reason = typeof req.query.reason === 'string' ? req.query.reason : 'ended_by_client';
+      const ended = await sessions.end(req.params.sessionId, req.principal!.orgId, reason, result);
+      res.status(ended ? 204 : 404).end();
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  return router;
+}

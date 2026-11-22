@@ -36,7 +36,7 @@ import {
 import type { Session, CommandLogEntry, DeviceLogEntry, Platform as PlatformType } from '../types';
 import { formatDur, formatTime, relTime } from '../format';
 import { useDashboardEvent, DashboardEvents } from '../realtime';
-import { fetchSessionCommandLog, getApiKey } from '../api';
+import { fetchSessionCommandLog, mediaUrl } from '../api';
 
 interface SessionDetailScreenProps {
   session: Session;
@@ -397,8 +397,8 @@ interface VideoPanelProps {
 
 const LiveMjpegFrame = ({ udid }: { udid: string }) => {
   const [errored, setErrored] = useState(false);
-  const key = getApiKey();
-  const src = `/xenon/api/control/${encodeURIComponent(udid)}/stream${key ? `?apiKey=${encodeURIComponent(key)}` : ''}`;
+  // A cookie session sends its cookie; only key sign-in puts the key in the URL.
+  const src = mediaUrl(`/control/${encodeURIComponent(udid)}/stream`);
   if (errored) {
     return (
       <div style={{ color: 'var(--fg-3)', fontSize: 11, textAlign: 'center', padding: 20 }}>

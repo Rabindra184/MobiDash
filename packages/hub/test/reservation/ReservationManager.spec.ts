@@ -3,99 +3,144 @@ import { expect } from 'chai';
 import * as sinon from 'sinon';
 import { ReservationManager } from '../../src/reservation/ReservationManager';
 
+/** Any organisation: the manager passes the caller's through to every lookup. */
+const ORG = 'org_b';
+const UNTIL = new Date('2026-04-10T14:00:00Z');
+
+function held(ownerId: string, note: string | null = null) {
+  return {
+    lease: { id: 'lease-1', fencingToken: 7n, ownerId, expiresAt: UNTIL, note },
+    device: { id: 'd-1', udid: 'dev-1', host: 'node-1', name: 'Pixel', platform: 'android' },
+  };
+}
+
+async function failure(promise: Promise<unknown>): Promise<string> {
+  return promise.then(
+    () => 'did not throw',
+    (err) => err.message,
+  );
+}
+
 describe('ReservationManager', () => {
   let manager: ReservationManager;
-  let prismaStub: any;
-  let clock: sinon.SinonFakeTimers;
+  let leases: any;
+  let prisma: any;
 
   beforeEach(() => {
-    clock = sinon.useFakeTimers(new Date('2026-04-10T12:00:00Z').getTime());
-    prismaStub = {
-      device: {
-        findFirst: sinon.stub(),
-        update: sinon.stub(),
-        findMany: sinon.stub().resolves([]),
-        updateMany: sinon.stub().resolves({ count: 0 }),
-      },
+    leases = {
+      listActive: sinon.stub().resolves([]),
+      reserve: sinon.stub().resolves(null),
+      renew: sinon.stub(),
+      annotate: sinon.stub().resolves(),
+      release: sinon.stub().resolves(true),
+      expireDue: sinon.stub().resolves(0),
     };
-    manager = new ReservationManager(prismaStub);
+    prisma = { device: { findFirst: sinon.stub().resolves(null) } };
+    manager = new ReservationManager(leases, prisma);
   });
 
-  afterEach(() => {
-    clock.restore();
-    manager.stopSweep();
-  });
+  afterEach(() => manager.stopSweep());
 
   it('should reserve a device with TTL', async () => {
-    const device = { udid: 'dev-1', host: 'node-1', reservedBy: null, reservedUntil: null, busy: false, session_id: null };
-    prismaStub.device.findFirst.resolves(device);
-    prismaStub.device.update.resolves({ ...device, reservedBy: 'alice', reservedUntil: Date.now() + 3600000 });
-
-    const result = await manager.reserve('dev-1', 'alice', '1h', 'manual testing');
-    expect(result.reservedBy).to.equal('alice');
-    expect(prismaStub.device.update.calledOnce).to.be.true;
+    leases.reserve.resolves(held('alice', 'debugging'));
+    const reservation = await manager.reserve(ORG, 'dev-1', 'alice', '2h', 'debugging');
+    expect(leases.reserve.firstCall.args[0]).to.deep.equal({
+      organizationId: ORG,
+      udid: 'dev-1',
+      reservedBy: 'alice',
+      ttlMs: 2 * 60 * 60 * 1000,
+      note: 'debugging',
+    });
+    expect(reservation).to.deep.equal({
+      udid: 'dev-1',
+      host: 'node-1',
+      name: 'Pixel',
+      platform: 'android',
+      reservedBy: 'alice',
+      reservedUntil: UNTIL.getTime(),
+      reservationReason: 'debugging',
+    });
   });
 
   it('should reject reservation if device is already reserved by another user', async () => {
-    const device = { udid: 'dev-1', reservedBy: 'bob', reservedUntil: Date.now() + 3600000, busy: false };
-    prismaStub.device.findFirst.resolves(device);
+    leases.listActive.resolves([held('bob')]);
+    const message = await failure(manager.reserve(ORG, 'dev-1', 'alice', '1h'));
+    expect(message).to.include('already reserved by bob until 2026-04-10T14:00:00.000Z');
+    expect(leases.reserve.called).to.equal(false);
+  });
 
-    try {
-      await manager.reserve('dev-1', 'alice', '1h');
-      expect.fail('Should have thrown');
-    } catch (err: any) {
-      expect(err.message).to.include('already reserved');
-    }
+  it('should extend the reservation when the same user reserves again', async () => {
+    leases.listActive.resolves([held('alice', 'old reason')]);
+    leases.renew.resolves({ ...held('alice', 'old reason').lease });
+    const reservation = await manager.reserve(ORG, 'dev-1', 'alice', 60_000, 'new reason');
+    expect(leases.renew.firstCall.args).to.deep.equal(['lease-1', 7n, 60_000]);
+    expect(leases.annotate.firstCall.args).to.deep.equal(['lease-1', 7n, 'new reason']);
+    expect(reservation.reservationReason).to.equal('new reason');
+    expect(leases.reserve.called).to.equal(false);
   });
 
   it('should reject reservation if device is busy with a session', async () => {
-    const device = { udid: 'dev-1', reservedBy: null, busy: true, session_id: 'sess-123' };
-    prismaStub.device.findFirst.resolves(device);
+    prisma.device.findFirst.resolves({ udid: 'dev-1', lifecycleState: 'LEASED' });
+    const message = await failure(manager.reserve(ORG, 'dev-1', 'alice', '1h'));
+    expect(message).to.equal('Device dev-1 is busy (leased). Cannot reserve.');
+  });
 
-    try {
-      await manager.reserve('dev-1', 'alice', '1h');
-      expect.fail('Should have thrown');
-    } catch (err: any) {
-      expect(err.message).to.include('busy');
+  it('should report an unknown device', async () => {
+    expect(await failure(manager.reserve(ORG, 'nope', 'alice', '1h'))).to.equal(
+      'Device not found: nope',
+    );
+    expect(await failure(manager.release(ORG, 'nope', 'alice'))).to.equal('Device not found: nope');
+    // The device lookup is in the caller's organisation: another one's udid is "not found".
+    for (const call of prisma.device.findFirst.getCalls()) {
+      expect(call.args[0].where).to.deep.equal({ udid: 'nope', organizationId: ORG });
     }
+    expect(leases.listActive.alwaysCalledWith(ORG)).to.equal(true);
+  });
+
+  it('should report who won when two users reserve at the same moment', async () => {
+    prisma.device.findFirst.resolves({ udid: 'dev-1', lifecycleState: 'RESERVED' });
+    leases.listActive
+      .onFirstCall()
+      .resolves([])
+      .onSecondCall()
+      .resolves([held('bob')]);
+    const message = await failure(manager.reserve(ORG, 'dev-1', 'alice', '1h'));
+    expect(message).to.include('already reserved by bob');
   });
 
   it('should release a reservation', async () => {
-    const device = { udid: 'dev-1', reservedBy: 'alice', reservedUntil: Date.now() + 3600000 };
-    prismaStub.device.findFirst.resolves(device);
-    prismaStub.device.update.resolves({ ...device, reservedBy: null, reservedUntil: null });
+    leases.listActive.resolves([held('alice')]);
+    await manager.release(ORG, 'dev-1', 'alice');
+    expect(leases.release.firstCall.args).to.deep.equal(['lease-1', 7n, 'reservation_released']);
+  });
 
-    await manager.release('dev-1');
-    expect(prismaStub.device.update.calledOnce).to.be.true;
-    const updateArg = prismaStub.device.update.firstCall.args[0];
-    expect(updateArg.data.reservedBy).to.be.null;
-    expect(updateArg.data.reservedUntil).to.be.null;
+  it('should refuse to release a device that is not reserved', async () => {
+    prisma.device.findFirst.resolves({ udid: 'dev-1' });
+    expect(await failure(manager.release(ORG, 'dev-1', 'alice'))).to.equal(
+      'Device dev-1 is not reserved',
+    );
   });
 
   it('should list all active reservations', async () => {
-    const reserved = [
-      { udid: 'dev-1', reservedBy: 'alice', reservedUntil: Date.now() + 3600000 },
-      { udid: 'dev-2', reservedBy: 'bob', reservedUntil: Date.now() + 7200000 },
-    ];
-    prismaStub.device.findMany.resolves(reserved);
-
-    const list = await manager.listReservations();
-    expect(list).to.have.length(2);
+    leases.listActive.resolves([held('alice', 'why'), held('bob')]);
+    const list = await manager.listReservations(ORG);
+    expect(leases.listActive.firstCall.args).to.deep.equal([ORG, 'RESERVATION']);
+    expect(list.map((r) => [r.reservedBy, r.reservationReason])).to.deep.equal([
+      ['alice', 'why'],
+      ['bob', null],
+    ]);
   });
 
   it('should parse duration strings correctly', () => {
-    expect(manager.parseDuration('1h')).to.equal(3600000);
-    expect(manager.parseDuration('2h')).to.equal(7200000);
-    expect(manager.parseDuration('4h')).to.equal(14400000);
-    expect(manager.parseDuration('8h')).to.equal(28800000);
-    expect(manager.parseDuration(7200000 as any)).to.equal(7200000);
+    expect(manager.parseDuration('1h')).to.equal(3_600_000);
+    expect(manager.parseDuration('8h')).to.equal(28_800_000);
+    expect(manager.parseDuration(5000)).to.equal(5000);
+    expect(() => manager.parseDuration('3d')).to.throw('Invalid duration');
+    expect(() => manager.parseDuration(0)).to.throw('Invalid duration');
   });
 
   it('should auto-expire reservations past TTL', async () => {
-    prismaStub.device.updateMany.resolves({ count: 2 });
-
-    const expired = await manager.sweepExpired();
-    expect(expired).to.equal(2);
-    expect(prismaStub.device.updateMany.calledOnce).to.be.true;
+    leases.expireDue.resolves(2);
+    expect(await manager.sweepExpired()).to.equal(2);
   });
 });

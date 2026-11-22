@@ -1,0 +1,124 @@
+//! Contract test: the shared protocol fixtures, also run by the TypeScript Hub's tests.
+
+use serde_json::Value;
+use std::path::PathBuf;
+use xenon_proto::{encode, parse, parse_hub_message, Body, ProtocolError};
+
+fn fixtures(name: &str) -> Vec<Value> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../proto/node-v1/fixtures")
+        .join(name);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn accepts_every_valid_fixture_and_round_trips_it() {
+    let valid = fixtures("valid.json");
+    assert!(valid.len() >= 10);
+    for (index, fixture) in valid.iter().enumerate() {
+        let parsed = parse(&fixture.to_string())
+            .unwrap_or_else(|e| panic!("valid fixture {index} rejected: {e}"));
+        assert_eq!(parsed.body.type_name(), fixture["type"], "fixture {index}");
+        let again = parse(&encode(parsed.seq, &parsed.body)).unwrap();
+        assert_eq!(again, parsed, "fixture {index} does not round-trip");
+    }
+}
+
+#[test]
+fn rejects_every_invalid_fixture() {
+    for fixture in fixtures("invalid.json") {
+        let why = fixture["why"].as_str().unwrap();
+        assert!(
+            parse(&fixture["message"].to_string()).is_err(),
+            "accepted: {why}"
+        );
+    }
+}
+
+#[test]
+fn reports_an_unsupported_version_distinctly() {
+    let text = r#"{"protocol_version":2,"seq":0,"type":"node.heartbeat","payload":{}}"#;
+    assert_eq!(parse(text), Err(ProtocolError::UnsupportedVersion(2)));
+}
+
+#[test]
+fn keeps_a_64_bit_fencing_token_exact() {
+    let command = fixtures("valid.json")
+        .into_iter()
+        .find(|m| m["type"] == "command")
+        .unwrap();
+    match parse_hub_message(&command.to_string()).unwrap().body {
+        Body::Command(c) => assert_eq!(c.fencing_token(), 9_007_199_254_740_993),
+        other => panic!("expected a command, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_node_refuses_messages_only_a_node_may_send() {
+    let text = r#"{"protocol_version":1,"seq":0,"type":"node.heartbeat","payload":{}}"#;
+    assert!(parse_hub_message(text).is_err());
+}
+
+#[test]
+fn media_channel_messages_match_the_schema_shape() {
+    use xenon_proto::{encode_media_frame, InputEvent, MediaInput, MediaMeta, TouchAction};
+    let meta = serde_json::to_value(MediaMeta {
+        codec: "h264".into(),
+        width: 576,
+        height: 1280,
+    })
+    .unwrap();
+    assert_eq!(
+        meta,
+        serde_json::json!({"type": "stream.meta", "codec": "h264", "width": 576, "height": 1280})
+    );
+
+    let touch: MediaInput = serde_json::from_str(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"touch","action":"move","x":10.5,"y":20}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        touch.event,
+        InputEvent::Touch {
+            action: TouchAction::Move,
+            x: 10.5,
+            y: 20.0
+        }
+    );
+    let key: MediaInput = serde_json::from_str(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"key","keycode":3}}"#,
+    )
+    .unwrap();
+    assert_eq!(key.event, InputEvent::Key { keycode: 3 });
+    assert!(serde_json::from_str::<MediaInput>(
+        r#"{"type":"input","fencing_token":"7","event":{"kind":"shell"}}"#
+    )
+    .is_err());
+
+    let frame = encode_media_frame(false, true, 0x0102, &[0, 0, 0, 1, 0x65]);
+    assert_eq!(frame, vec![0x02, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1, 0x65]);
+}
+
+#[test]
+fn tunnel_messages_match_the_schema_shape() {
+    use xenon_proto::{TunnelRequest, TunnelResponse};
+    let request: TunnelRequest = serde_json::from_str(
+        r#"{"type":"http.request","id":3,"method":"POST","path":"/session","body":"{}"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (request.id, request.method.as_str(), request.body.as_deref()),
+        (3, "POST", Some("{}"))
+    );
+    let response = serde_json::to_value(TunnelResponse {
+        id: 3,
+        status: 200,
+        body: "{\"value\":null}".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        response,
+        serde_json::json!({"type": "http.response", "id": 3, "status": 200, "body": "{\"value\":null}"})
+    );
+}

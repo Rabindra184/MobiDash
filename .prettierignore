@@ -8,3 +8,4 @@ packages/core/prisma/generated/
 *.d.ts
 CHANGELOG.md
 docker/
+packages/core/src/protocol/v1.generated.ts

@@ -1,0 +1,182 @@
+[
+  {
+    "protocol_version": 1,
+    "seq": 0,
+    "type": "node.hello",
+    "payload": {
+      "name": "mac-lab-01",
+      "enrollment_token": "bootstrap-secret",
+      "agent_version": "0.1.0",
+      "host_platform": "macos"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 0,
+    "type": "node.hello",
+    "payload": {
+      "name": "mac-lab-01",
+      "node_id": "9d1c7a52-0d0f-4f6e-9a55-6c1f2f3f8a10",
+      "credential": "q0hYcW5mZXhhbXBsZQ",
+      "agent_version": "0.1.0",
+      "host_platform": "macos"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 1,
+    "type": "node.inventory",
+    "payload": {
+      "devices": [
+        {
+          "udid": "00008150-000E78612168C01C",
+          "platform": "ios",
+          "os_version": "27.2",
+          "model": "iPhone18,2",
+          "name": "iPhone",
+          "device_type": "real",
+          "ready": true
+        },
+        {
+          "udid": "48241FDAS000BM",
+          "platform": "android",
+          "os_version": "17",
+          "ready": false
+        }
+      ]
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 2,
+    "type": "node.inventory",
+    "payload": {
+      "devices": []
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 3,
+    "type": "node.heartbeat",
+    "payload": {}
+  },
+  {
+    "protocol_version": 1,
+    "seq": 4,
+    "type": "command.ack",
+    "payload": {
+      "command_id": "cmd-1",
+      "accepted": true
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 5,
+    "type": "command.ack",
+    "payload": {
+      "command_id": "cmd-2",
+      "accepted": false,
+      "reason": "stale_fencing_token"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 6,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-1",
+      "status": "ok",
+      "result": {}
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 7,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-3",
+      "status": "error",
+      "error": {
+        "code": "device_unreachable",
+        "message": "adb: device offline"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 0,
+    "type": "hub.welcome",
+    "payload": {
+      "node_id": "9d1c7a52-0d0f-4f6e-9a55-6c1f2f3f8a10",
+      "credential": "q0hYcW5mZXhhbXBsZQ",
+      "heartbeat_interval_ms": 5000,
+      "dead_after_ms": 15000
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 0,
+    "type": "hub.error",
+    "payload": {
+      "code": "unauthorized",
+      "message": "unknown node or bad credential"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 1,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-1",
+      "command_type": "lease.grant",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "9007199254740993",
+      "deadline": "2026-11-21T12:00:00.000Z",
+      "params": {
+        "lease_id": "l-1",
+        "owner_type": "session",
+        "owner_id": "s-1",
+        "expires_at": "2026-11-21T12:30:00.000Z"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 9,
+    "type": "node.heartbeat",
+    "payload": {},
+    "added_in_a_later_minor": true
+  },
+  {
+    "protocol_version": 1,
+    "seq": 2,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-s1",
+      "command_type": "stream.open",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "0",
+      "deadline": "2026-11-21T12:00:00.000Z",
+      "params": {
+        "stream_id": "st-1",
+        "max_size": 1280
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 3,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-a1",
+      "command_type": "automation.start",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "7",
+      "deadline": "2026-11-21T12:00:00.000Z",
+      "params": {
+        "tunnel_id": "tn-1",
+        "platform": "android"
+      }
+    }
+  }
+]

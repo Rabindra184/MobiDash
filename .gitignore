@@ -9,3 +9,14 @@ coverage/
 .DS_Store
 .claude/
 eng.traineddata
+
+# Phase 0 spikes
+spikes/**/.build/
+spikes/**/target/
+selfIdentity.plist
+
+# Rust workspace build output
+/target/
+
+# Output of `xenon-node run-test`
+xenon-results/

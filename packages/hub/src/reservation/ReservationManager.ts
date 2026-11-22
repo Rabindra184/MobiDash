@@ -1,35 +1,51 @@
 // packages/hub/src/reservation/ReservationManager.ts
 import { createLogger } from '@xenon/core';
+import type { AcquireResult, LeaseService } from '../lease/LeaseService';
+
 const log = createLogger('ReservationManager');
 
 const DURATION_OPTIONS: Record<string, number> = {
-  '1h':  60 * 60 * 1000,
-  '2h':  2 * 60 * 60 * 1000,
-  '4h':  4 * 60 * 60 * 1000,
-  '8h':  8 * 60 * 60 * 1000,
+  '1h': 60 * 60 * 1000,
+  '2h': 2 * 60 * 60 * 1000,
+  '4h': 4 * 60 * 60 * 1000,
+  '8h': 8 * 60 * 60 * 1000,
 };
 
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000; // 1 minute
 
+export interface Reservation {
+  udid: string;
+  host: string;
+  name: string | null;
+  platform: string | null;
+  reservedBy: string;
+  /** Epoch milliseconds. */
+  reservedUntil: number;
+  reservationReason: string | null;
+}
+
+/**
+ * Device reservations, stored as RESERVATION leases (docs/adr/0004). A reserved device is held
+ * out of the general pool; only sessions that name the reservation owner can use it, and it
+ * returns to RESERVED between those sessions until the reservation is released or runs out.
+ */
 export class ReservationManager {
   private sweepTimer: NodeJS.Timeout | null = null;
 
   constructor(
-    private prisma: any,
-    private sweepIntervalMs: number = DEFAULT_SWEEP_INTERVAL_MS,
+    private readonly leases: LeaseService,
+    /** Prisma client, used only to tell "unknown device" from "device in use". */
+    private readonly prisma: any,
+    private readonly sweepIntervalMs: number = DEFAULT_SWEEP_INTERVAL_MS,
   ) {}
 
-  /**
-   * Start the periodic sweep that auto-expires reservations past their TTL.
-   */
+  /** Start the periodic sweep that ends reservations past their TTL. */
   startSweep(): void {
     if (this.sweepTimer) return;
     this.sweepTimer = setInterval(async () => {
       try {
         const count = await this.sweepExpired();
-        if (count > 0) {
-          log.info(`Reservation sweep: released ${count} expired reservation(s)`);
-        }
+        if (count > 0) log.info(`Reservation sweep: ended ${count} expired lease(s)`);
       } catch (err: any) {
         log.error(`Reservation sweep error: ${err.message}`);
       }
@@ -45,92 +61,101 @@ export class ReservationManager {
     }
   }
 
+  /**
+   * Reserve a device of `orgId`, or extend the reservation when the same owner already holds it.
+   * Throws with "not found" (also for another organisation's device), "already reserved" or
+   * "busy" in the message otherwise.
+   */
   async reserve(
+    orgId: string,
     udid: string,
-    reservedBy: string,
+    owner: string,
     duration: string | number,
     reason?: string,
-  ): Promise<any> {
-    const device = await this.prisma.device.findFirst({ where: { udid } });
-    if (!device) {
-      throw new Error(`Device not found: ${udid}`);
-    }
+  ): Promise<Reservation> {
+    const ttlMs = this.parseDuration(duration);
 
-    // Check if reserved by someone else (and not expired)
-    if (device.reservedBy && device.reservedBy !== reservedBy) {
-      if (device.reservedUntil && device.reservedUntil > Date.now()) {
-        throw new Error(
-          `Device ${udid} is already reserved by ${device.reservedBy} until ${new Date(device.reservedUntil).toISOString()}`,
-        );
+    const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
+    if (existing) {
+      if (existing.lease.ownerId !== owner) throw alreadyReserved(udid, existing);
+      const lease = await this.leases.renew(existing.lease.id, existing.lease.fencingToken, ttlMs);
+      if (reason !== undefined) {
+        await this.leases.annotate(lease.id, lease.fencingToken, reason);
+        lease.note = reason;
       }
+      return toReservation({ lease, device: existing.device });
     }
 
-    // Check if device is busy with a session
-    if (device.busy && device.session_id) {
-      throw new Error(`Device ${udid} is busy with session ${device.session_id}. Cannot reserve.`);
-    }
-
-    const durationMs = this.parseDuration(duration);
-    const reservedUntil = Date.now() + durationMs;
-
-    return this.prisma.device.update({
-      where: { id: device.id },
-      data: {
-        reservedBy,
-        reservedUntil,
-        reservationReason: reason ?? null,
-      },
+    const reserved = await this.leases.reserve({
+      organizationId: orgId,
+      udid,
+      reservedBy: owner,
+      ttlMs,
+      note: reason,
     });
-  }
+    if (reserved) return toReservation(reserved);
 
-  async release(udid: string): Promise<void> {
-    const device = await this.prisma.device.findFirst({ where: { udid } });
-    if (!device) {
-      throw new Error(`Device not found: ${udid}`);
-    }
-    if (!device.reservedBy) {
-      throw new Error(`Device ${udid} is not reserved`);
-    }
-
-    await this.prisma.device.update({
-      where: { id: device.id },
-      data: {
-        reservedBy: null,
-        reservedUntil: null,
-        reservationReason: null,
-      },
-    });
-  }
-
-  async listReservations(): Promise<any[]> {
-    return this.prisma.device.findMany({
-      where: {
-        reservedBy: { not: null },
-        reservedUntil: { gt: Date.now() },
-      },
-    });
+    // Not reservable: say why.
+    const device = await this.findInOrg(orgId, udid);
+    if (!device) throw new Error(`Device not found: ${udid}`);
+    const [winner] = await this.leases.listActive(orgId, 'RESERVATION', udid);
+    if (winner) throw alreadyReserved(udid, winner);
+    throw new Error(
+      `Device ${udid} is busy (${String(device.lifecycleState).toLowerCase()}). Cannot reserve.`,
+    );
   }
 
   /**
-   * Sweep expired reservations. Returns count of released devices.
+   * End the reservation on a device of `orgId`. `actor` is who asks: releasing a reservation held
+   * by anyone else throws ReservationOwnerError unless `mayReleaseOthers` (the caller's
+   * `devices:maintain` permission) is set.
    */
+  async release(
+    orgId: string,
+    udid: string,
+    actor: string,
+    mayReleaseOthers = false,
+  ): Promise<void> {
+    const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
+    if (!existing) {
+      const device = await this.findInOrg(orgId, udid);
+      if (!device) throw new Error(`Device not found: ${udid}`);
+      throw new Error(`Device ${udid} is not reserved`);
+    }
+    if (existing.lease.ownerId !== actor && !mayReleaseOthers) {
+      throw new ReservationOwnerError(
+        `Device ${udid} is reserved by another user; releasing it needs permission devices:maintain`,
+      );
+    }
+    await this.leases.release(
+      existing.lease.id,
+      existing.lease.fencingToken,
+      'reservation_released',
+    );
+  }
+
+  async listReservations(orgId: string): Promise<Reservation[]> {
+    return (await this.leases.listActive(orgId, 'RESERVATION')).map(toReservation);
+  }
+
+  /** End every lease past its TTL. Returns how many ended. */
   async sweepExpired(): Promise<number> {
-    const result = await this.prisma.device.updateMany({
-      where: {
-        reservedBy: { not: null },
-        reservedUntil: { lt: Date.now() },
-      },
-      data: {
-        reservedBy: null,
-        reservedUntil: null,
-        reservationReason: null,
-      },
+    return this.leases.expireDue();
+  }
+
+  /** Another organisation's udid is "not found", like one that does not exist. */
+  private findInOrg(orgId: string, udid: string): Promise<any> {
+    return this.prisma.device.findFirst({
+      where: { udid, organizationId: orgId },
+      orderBy: { updatedAt: 'desc' },
     });
-    return result.count;
   }
 
   parseDuration(duration: string | number): number {
-    if (typeof duration === 'number') return duration;
+    if (typeof duration === 'number') {
+      if (!(duration > 0)) throw new Error('Invalid duration: must be a positive number');
+      return duration;
+    }
     const ms = DURATION_OPTIONS[duration];
     if (!ms) {
       throw new Error(
@@ -139,4 +164,25 @@ export class ReservationManager {
     }
     return ms;
   }
+}
+
+/** The reservation belongs to someone else than the caller. */
+export class ReservationOwnerError extends Error {}
+
+function alreadyReserved(udid: string, held: AcquireResult): Error {
+  return new Error(
+    `Device ${udid} is already reserved by ${held.lease.ownerId} until ${held.lease.expiresAt.toISOString()}`,
+  );
+}
+
+function toReservation({ lease, device }: AcquireResult): Reservation {
+  return {
+    udid: device.udid,
+    host: device.host,
+    name: device.name,
+    platform: device.platform,
+    reservedBy: lease.ownerId,
+    reservedUntil: lease.expiresAt.getTime(),
+    reservationReason: lease.note,
+  };
 }

@@ -4,7 +4,15 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import { Server } from 'socket.io';
-import { NodeEvents, HubEvents, createLogger, EventBus, WebhookEventTypes } from '@xenon/core';
+import {
+  NodeEvents,
+  HubEvents,
+  createLogger,
+  EventBus,
+  WebhookEventTypes,
+  CONTROL_BASE_PATH,
+  getDbClient,
+} from '@xenon/core';
 import type {
   RegisterPayload,
   HeartbeatPayload,
@@ -17,17 +25,52 @@ import { DeviceAllocator } from './allocation/DeviceAllocator';
 import { SessionRouter } from './session/SessionRouter';
 import { BuildService } from './build/BuildService';
 import { mountRouters } from './routers';
-import { makeApiKeyMiddleware } from './auth/apiKeyMiddleware';
+import { ApiKeyService } from './auth/ApiKeyService';
+import { PrincipalResolver } from './auth/PrincipalResolver';
+import { csrfGuard, requireAuth } from './auth/middleware';
+import { LoginRateLimiter } from './auth/LoginRateLimiter';
+import { UserSessionService } from './auth/UserSessionService';
+import { UserService } from './auth/UserService';
+import { UserTokenService } from './auth/UserTokenService';
+import { Revocation, type StreamRelayCloser } from './auth/Revocation';
+import {
+  makeAuthRouter,
+  makeLoginRouter,
+  makeTokenRouter,
+  trustProxySetting,
+} from './routers/auth.router';
+import { makeIdentityRouter } from './routers/identity.router';
+import { restrictLegacyRoutes } from './auth/legacyGuard';
+import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
+import { SocketRecheck } from './auth/SocketRecheck';
+import { DEFAULT_ORG_ID } from './auth/principal';
+import { DashboardBroadcaster } from './dashboard/DashboardBroadcaster';
 
 const log = createLogger('HubServer');
 
 export async function createHubServer(config: HubConfig): Promise<http.Server> {
   const app = express();
   const server = http.createServer(app);
+  // Everything started below that outlives a request (intervals, sweeps, EventBus listeners) is
+  // undone here when the server closes, so a closed Hub leaves nothing running in the process.
+  const closers: Array<() => void> = [];
+  server.on('close', () => {
+    for (const close of closers.splice(0).reverse()) {
+      try {
+        close();
+      } catch (err) {
+        log.warn(`Shutting down a Hub component failed: ${(err as Error)?.message}`);
+      }
+    }
+  });
 
   // ── Middleware ───
+  // XENON_TRUST_PROXY: only then are X-Forwarded-For/-Proto believed (req.ip, req.secure).
+  app.set('trust proxy', trustProxySetting(config.trustProxy === true));
   app.use(helmet({ contentSecurityPolicy: false }));
-  app.use(express.json());
+  // The WebDriver endpoint parses its own bodies with a much larger limit (apps, files).
+  const jsonBody = express.json();
+  app.use((req, res, next) => (req.path.startsWith('/wd/hub') ? next() : jsonBody(req, res, next)));
   app.use(
     cors({
       origin: config.allowedOrigins.length > 0 ? config.allowedOrigins : false,
@@ -58,8 +101,129 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Redirect bare /xenon to /xenon/ so relative asset paths resolve.
   app.get('/xenon', (_req, res) => res.redirect('/xenon/'));
 
+  // ── Auth: one resolver for every surface (REST, /wd/hub, stream viewers, Socket.io) ───
+  // The database client is created on first use, so a Hub started without one still serves the
+  // bootstrap key.
+  // Resolves the Prisma client on each property access, so nothing connects before first use.
+  // Methods ($transaction, $queryRaw, ...) are bound to the client: they rely on `this`.
+  const lazyDb: any = new Proxy(
+    {},
+    {
+      get: (_target, prop) => {
+        const client = getDbClient() as any;
+        const value = client[prop];
+        return typeof value === 'function' ? value.bind(client) : value;
+      },
+    },
+  );
+  // Set once Socket.io exists below; until then (and if it never is) revoking only ends sessions.
+  const revocationRef: { current?: Revocation } = {};
+  // One instance for verification and the key management API (it keeps the last-used throttle).
+  const apiKeys = new ApiKeyService(lazyDb, {
+    onRevoke: (keyId) => revocationRef.current?.forKey(keyId),
+  });
+  const userSessions = new UserSessionService(lazyDb);
+  const userService = new UserService(lazyDb, {
+    onRevoke: async (userId, reason, opts) => {
+      if (revocationRef.current) await revocationRef.current.forUser(userId, { reason, ...opts });
+      else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
+    },
+  });
+  const resolver = new PrincipalResolver({
+    bootstrapKey: config.apiKey ?? null,
+    devMode: config.devMode,
+    keys: apiKeys,
+    sessions: userSessions,
+    // Open dev mode lasts only while nobody could sign in as an admin (a CLI-created one included).
+    adminExists:
+      config.adminExists ??
+      (async () => (await apiKeys.hasUsableAdminKey()) || (await userService.hasUsableAdminUser())),
+    openCheckTtlMs: config.openCheckTtlMs,
+  });
+  if (!config.apiKey && config.devMode) {
+    // Decide at boot, so the log says straight away whether this Hub is open.
+    resolver.isOpen().then(
+      (open) => {
+        if (open) {
+          log.warn(
+            'Open dev mode: no XENON_API_KEY and no admin yet, so every request is the default ' +
+              "organisation's admin until an admin key or admin user is created.",
+          );
+        }
+      },
+      (err: Error) =>
+        log.warn(`Open dev mode could not be checked (requests refused): ${err?.message}`),
+    );
+  }
+  // Exposed so admin surfaces and tests change users through the instance that closes sockets.
+  (server as any).userService = userService;
+  const userTokens = new UserTokenService(lazyDb, {
+    users: userService,
+    publicUrl: config.publicUrl,
+  });
+  (server as any).userTokens = userTokens;
+  const loginLimiter = config.loginLimiter ?? new LoginRateLimiter();
+  const authDeps = {
+    db: lazyDb,
+    sessions: userSessions,
+    users: userService,
+    limiter: loginLimiter,
+  };
+  const csrf = csrfGuard(userSessions);
+  // Signing in needs no principal yet: the one route mounted ahead of the guard. Logout and
+  // password change are mounted behind it (and behind csrfGuard) below.
+  app.use('/xenon/api/v1/auth', makeLoginRouter(authDeps));
+  // The one-time-link endpoints (invite, reset) are public too: the token is the credential.
+  app.use(
+    '/xenon/api/v1/auth',
+    makeTokenRouter({
+      db: lazyDb,
+      sessions: userSessions,
+      users: userService,
+      tokens: userTokens,
+      accountLimiter: loginLimiter,
+      limiter: config.tokenLimiter,
+    }),
+  );
+  // Mounted on the whole prefix before any router and outside every try block, so a lazily
+  // imported router that fails to load can never leave a /xenon/api route open. `?apiKey=` is a
+  // credential only on the media paths <img>/<video> load (QUERY_KEY_PATHS in auth/credentials.ts).
+  const apiAuth = requireAuth(resolver);
+  app.use('/xenon/api', apiAuth);
+  // Legacy instance-wide routes need `legacy:access` (platform admins); the organisation-scoped
+  // ones are exempted by path inside the guard. Unknown paths are restricted by default.
+  app.use('/xenon/api', restrictLegacyRoutes);
+  // Cookie-authenticated POST/PUT/PATCH/DELETE need X-Xenon-CSRF; API-key requests are exempt.
+  app.use('/xenon/api', csrf);
+  app.use('/xenon/api/v1/auth', makeAuthRouter(authDeps));
+  // Identity management (/me, organisation switch, keys, members, service accounts, organisations).
+  app.use(
+    '/xenon/api/v1',
+    makeIdentityRouter({
+      db: lazyDb,
+      sessions: userSessions,
+      users: userService,
+      tokens: userTokens,
+      keys: apiKeys,
+    }),
+  );
+
   // ── Socket.io ───
   const io = new Server(server, { cors: { origin: config.allowedOrigins } });
+  // Cookie sign-ins must come from the Hub's own origin or XENON_ALLOWED_ORIGINS.
+  const socketGuard = socketAuth(resolver, {
+    allowedOrigins: config.allowedOrigins,
+    trustProxy: config.trustProxy === true,
+  });
+  // The root namespace has no handlers; guard it anyway so nothing is reachable without a principal.
+  io.use(socketGuard);
+  // The stream relay (multi-node only) fills this in; revocation closes its viewers through it.
+  let streamRelay: { closeForActor: StreamRelayCloser } | undefined;
+  revocationRef.current = new Revocation({
+    sessions: userSessions,
+    streams: { closeForActor: (...args) => streamRelay?.closeForActor(...args) ?? 0 },
+    io,
+  });
 
   // ── Core services ───
   const nodeRegistry = new NodeRegistry();
@@ -89,14 +253,25 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     buildService = new BuildService();
   }
 
+  // The organisation owning a session row; undefined (the default organisation) when unknown.
+  const sessionOrgId = async (sessionId: string): Promise<string | undefined> => {
+    try {
+      const { getDbClient } = await import('@xenon/core');
+      const row = await (getDbClient() as any).session.findUnique({
+        where: { id: sessionId },
+        select: { organizationId: true },
+      });
+      return row?.organizationId;
+    } catch {
+      return undefined;
+    }
+  };
+
   // ── /nodes namespace (Hub ↔ Node) ───
   const nodesNs = io.of('/nodes');
 
   if (config.isMultiNode && config.nodeToken) {
-    nodesNs.use((socket, next) => {
-      if (socket.handshake.auth?.token === config.nodeToken) return next();
-      next(new Error('UNAUTHORIZED'));
-    });
+    nodesNs.use(nodeTokenAuth(config.nodeToken));
   }
 
   nodesNs.on('connection', (socket) => {
@@ -117,13 +292,15 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
     socket.on(
       NodeEvents.SESSION_ENDED,
-      (payload: SessionEndedPayload & { deviceUdid?: string }) => {
+      async (payload: SessionEndedPayload & { deviceUdid?: string }) => {
         allocator.release(payload.deviceUdid ?? '');
+        const orgId = await sessionOrgId(payload.sessionId);
         const eventType =
           payload.status === 'FAILED'
             ? WebhookEventTypes.SESSION_FAIL
             : WebhookEventTypes.SESSION_END;
         EventBus.emit(eventType, {
+          orgId,
           sessionId: payload.sessionId,
           status: payload.status,
           failureReason: payload.reason,
@@ -196,33 +373,91 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
   // ── /dashboard namespace (Hub ↔ Browser) ───
   const dashboardNs = io.of('/dashboard');
-  if (config.apiKey) {
-    dashboardNs.use((socket, next) => {
-      const provided = socket.handshake.auth?.key;
-      if (provided === config.apiKey) return next();
-      next(new Error('UNAUTHORIZED'));
-    });
-  }
-
-  // Hub-wide REST auth middleware — reused across all dashboard/feature routers.
-  const apiAuth = makeApiKeyMiddleware(config.apiKey);
+  dashboardNs.use(socketGuard);
+  // Every socket's credential is resolved again periodically: a revoked key, an ended or expired
+  // sign-in or a disabled service account closes it, whichever process made the change.
+  const socketRecheck = new SocketRecheck(resolver, config.socketRecheckMs);
+  dashboardNs.on('connection', (socket) => socketRecheck.watch(socket));
+  closers.push(() => socketRecheck.stop());
 
   // ── Node dead handler ───
   nodeRegistry.on('node:dead', (node) => {
     log.error(`Node declared dead: ${node.nodeId}`);
-    io.of('/dashboard').emit('node:dead', { nodeId: node.nodeId, host: node.host });
+    // Legacy NodeRegistry Nodes all belong to the default organisation.
+    new DashboardBroadcaster(io).emitNodeDead(DEFAULT_ORG_ID, {
+      nodeId: node.nodeId,
+      host: node.host,
+    });
   });
 
   nodeRegistry.start();
+  closers.push(() => nodeRegistry.stop());
 
   // ── REST API ───
-  mountRouters(app, { nodeRegistry, sessionRouter, buildService, apiKey: config.apiKey });
+  mountRouters(app, { nodeRegistry, sessionRouter, buildService });
+
+  // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
+  // Runs beside the Socket.io /nodes namespace until the Rust Node replaces the TypeScript one.
+  if (config.isMultiNode) {
+    try {
+      const { getDbClient } = await import('@xenon/core');
+      const { LeaseService } = await import('./lease/LeaseService');
+      const { NodeGateway } = await import('./node-gateway/NodeGateway');
+      const { LeasedSessionService } = await import('./session/LeasedSessionService');
+      const { SessionQueue } = await import('./session/SessionQueue');
+      const { DeviceAdminService } = await import('./device/DeviceAdminService');
+      const { SessionHistory } = await import('./session/SessionHistory');
+      const { StreamRelay } = await import('./stream/StreamRelay');
+      const { makeV1DeviceRouter } = await import('./routers/v1-device.router');
+      const { AutomationService } = await import('./automation/AutomationService');
+      const { makeWebDriverRouter } = await import('./routers/webdriver.router');
+      const { makeV1SessionRouter } = await import('./routers/v1-session.router');
+      const db = getDbClient();
+      const leases = new LeaseService(db as any);
+      const gateway = new NodeGateway({ db, enrollmentToken: config.nodeToken });
+      gateway.attach(server);
+      leases.startSweep();
+      const sessions = new LeasedSessionService({
+        leases,
+        queue: new SessionQueue(db as any),
+        deviceAdmin: new DeviceAdminService(db as any),
+        history: new SessionHistory(db),
+        gateway,
+      });
+      sessions.start(gateway);
+      const relay = new StreamRelay({
+        db,
+        gateway,
+        leases,
+        resolver,
+        allowedOrigins: config.allowedOrigins,
+        trustProxy: config.trustProxy === true,
+      });
+      relay.attach(server);
+      streamRelay = relay;
+      const automation = new AutomationService({ db, gateway, sessions });
+      automation.attach(server);
+      app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
+      app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
+      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
+      closers.push(() => {
+        leases.stopSweep();
+        sessions.stop();
+        void relay.close();
+        void automation.close();
+        void gateway.close();
+      });
+      log.info('Node protocol v1 gateway listening on /ws/nodes');
+    } catch (err: any) {
+      log.warn('Node protocol v1 gateway not started: ' + err.message);
+    }
+  }
 
   // ── Dashboard services + router ───
   try {
     const { getDbClient } = await import('@xenon/core');
     const { createDashboardRouter } = await import('./routers/dashboard.router');
-    const { DashboardBroadcaster } = await import('./dashboard/DashboardBroadcaster');
+    const { joinOrgRoom } = await import('./dashboard/DashboardBroadcaster');
     const { DashboardEventHandler } = await import('./dashboard/DashboardEventHandler');
     const { FailureAnalysisService } = await import('./dashboard/FailureAnalysisService');
     const { MetricsService } = await import('./dashboard/services/metrics-service');
@@ -241,7 +476,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     });
     const failureAnalysis = new FailureAnalysisService(prisma, aiService);
 
-    app.use('/xenon/api/dashboard', apiAuth, createDashboardRouter(prisma));
+    app.use('/xenon/api/dashboard', createDashboardRouter(prisma));
     // Services retained for event handler + future wiring
     void configService;
 
@@ -254,9 +489,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       failureAnalysis,
     );
 
-    // Allow browser clients to join the dashboard room
+    // Browser clients join their own organisation's room
     io.of('/dashboard').on('connection', (socket) => {
-      socket.join('dashboard');
+      joinOrgRoom(socket);
       log.info(`Dashboard client connected: ${socket.id}`);
     });
 
@@ -282,13 +517,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         return nodeRegistry.getAll().some((n) => n.nodeId === nodeId);
       },
       markSessionFailed: async (sessionId: string, reason: string) => {
-        await prisma.session
+        const row = await prisma.session
           .update({
             where: { id: sessionId },
             data: { status: 'failed', failureReason: reason, endTime: new Date() },
           })
-          .catch(() => {});
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { sessionId, failureReason: reason });
+          .catch(() => null);
+        EventBus.emit(WebhookEventTypes.SESSION_FAIL, {
+          orgId: row?.organizationId,
+          sessionId,
+          failureReason: reason,
+        });
       },
       markSessionRecovered: async (_sessionId: string) => {
         /* no-op: session is still running */
@@ -329,21 +568,27 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
           : { isHealthy: false, errorType: 'DEAD_DRIVER', message: 'Node socket unreachable' };
       },
       onSessionDead: async (sessionId, reason) => {
-        await prisma.session
+        const row = await prisma.session
           .update({
             where: { id: sessionId },
             data: { status: 'failed', failureReason: reason, endTime: new Date() },
           })
-          .catch((err: any) =>
-            log.warn(`Failed to mark session ${sessionId} dead: ${err.message}`),
-          );
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { sessionId, failureReason: reason });
+          .catch((err: any) => {
+            log.warn(`Failed to mark session ${sessionId} dead: ${err.message}`);
+            return null;
+          });
+        EventBus.emit(WebhookEventTypes.SESSION_FAIL, {
+          orgId: row?.organizationId,
+          sessionId,
+          failureReason: reason,
+        });
       },
       thresholdDegraded: 1,
       thresholdSuspect: 3,
       thresholdDead: 6,
     });
     heartbeatMonitor.start();
+    closers.push(() => heartbeatMonitor.stop());
     log.info('SessionHeartbeatMonitor started (Prisma-backed)');
 
     // QueueProcessor — Prisma-backed
@@ -396,6 +641,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       },
     });
     queueProcessor.start();
+    closers.push(() => queueProcessor.stop());
     log.info('QueueProcessor started (Prisma-backed)');
   } catch (err: any) {
     log.warn('Session lifecycle wiring failed: ' + err.message);
@@ -426,7 +672,6 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     const appRepo = new AppRepository(prisma, appsPath);
     app.use(
       '/xenon/api/apps',
-      apiAuth,
       fileUpload({
         useTempFiles: true,
         tempFileDir: path.join(appsPath, '.tmp'),
@@ -505,16 +750,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     };
     const installer = new AppInstaller(appRepo, nodeLookup, controlProxyAdapter);
     const hubBaseUrl = `http://localhost:${config.port}`;
-    app.use('/xenon/api/control', apiAuth, createAppInstallRouter(installer, hubBaseUrl));
+    app.use(CONTROL_BASE_PATH, createAppInstallRouter(installer, hubBaseUrl));
 
     // ReservationManager + router + sweep
-    const reservationManager = new ReservationManager(prisma);
+    const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
+    const reservationManager = new ReservationManager(new ReservationLeases(prisma as any), prisma);
     reservationManager.startSweep();
-    app.use('/xenon/api/reservation', apiAuth, createReservationRouter(reservationManager));
+    closers.push(() => reservationManager.stopSweep());
+    app.use('/xenon/api/reservation', createReservationRouter(reservationManager));
 
     // DeviceBlockManager + router
     const deviceBlockManager = new DeviceBlockManager(prisma);
-    app.use('/xenon/api/devices', apiAuth, createDeviceMgmtRouter(deviceBlockManager));
+    app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager));
 
     // Webhook dispatcher subscription to EventBus
     const webhookRegistry = new WebhookRegistry(prisma);
@@ -527,15 +774,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
     // Webhook REST router
     const { createWebhookRouter } = await import('./routers/webhook.router');
-    app.use('/xenon/api/webhooks', apiAuth, createWebhookRouter(webhookRegistry, dispatcher));
+    app.use('/xenon/api/webhooks', createWebhookRouter(webhookRegistry, dispatcher));
 
     const allEvents = Object.values(WebhookEventTypes);
     for (const eventType of allEvents) {
-      EventBus.on(eventType as string, (payload: any) => {
+      const onEvent = (payload: any) => {
         dispatcher.dispatch(eventType as string, payload).catch((err: any) => {
           log.warn(`Webhook dispatch failed for ${eventType}: ${err.message}`);
         });
-      });
+      };
+      EventBus.on(eventType as string, onEvent);
+      closers.push(() => EventBus.off(eventType as string, onEvent));
     }
 
     log.info(
@@ -550,7 +799,6 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   try {
     const axios = await import('axios');
     const { createControlProxyRouter } = await import('./routers/control-proxy');
-    const { CONTROL_BASE_PATH } = await import('@xenon/core');
 
     const controlProxyRouter = createControlProxyRouter({
       nodeRegistry: {
@@ -568,7 +816,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         post: (url: string, data?: any, config?: any) => axios.default.post(url, data, config),
       },
     });
-    app.use(CONTROL_BASE_PATH, controlProxyRouter);
+    // Already behind the /xenon/api guard; named again so the proxy never depends on mount order.
+    app.use(CONTROL_BASE_PATH, apiAuth, controlProxyRouter);
     log.info('Control proxy mounted at ' + CONTROL_BASE_PATH);
   } catch (err: any) {
     log.warn('Failed to mount control proxy: ' + err.message);

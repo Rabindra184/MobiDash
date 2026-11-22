@@ -1,3 +1,5 @@
+import { DEFAULT_ORG_ID } from '../auth/principal';
+
 export interface WebhookConfigRecord {
   id: string;
   url: string;
@@ -5,6 +7,7 @@ export interface WebhookConfigRecord {
   events: string;
   active: boolean;
   payloadTemplate?: string | null;
+  organizationId?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -17,6 +20,7 @@ export class WebhookRegistry {
     events: string[],
     type: string = 'generic',
     payloadTemplate?: string,
+    organizationId: string = DEFAULT_ORG_ID,
   ): Promise<WebhookConfigRecord> {
     if (!url || !events || events.length === 0) {
       throw new Error('url and at least one event are required');
@@ -29,34 +33,48 @@ export class WebhookRegistry {
         type,
         payloadTemplate: payloadTemplate ?? null,
         active: true,
+        organizationId,
       },
     });
   }
 
-  async list(): Promise<WebhookConfigRecord[]> {
+  /** Without `organizationId`, every organisation's hooks (internal use only). */
+  async list(organizationId?: string): Promise<WebhookConfigRecord[]> {
     return this.prisma.webhookConfig.findMany({
+      where: organizationId ? { organizationId } : undefined,
       orderBy: { createdAt: 'desc' },
     });
   }
 
-  async getById(id: string): Promise<WebhookConfigRecord | null> {
-    return this.prisma.webhookConfig.findUnique({ where: { id } });
+  /** Null when the hook does not exist in that organisation. */
+  async getById(id: string, organizationId: string): Promise<WebhookConfigRecord | null> {
+    return this.prisma.webhookConfig.findFirst({ where: { id, organizationId } });
   }
 
-  async delete(id: string): Promise<void> {
-    await this.prisma.webhookConfig.delete({ where: { id } });
+  /** Deletes within one organisation; false when no such hook is in it. */
+  async delete(id: string, organizationId?: string): Promise<boolean> {
+    const { count } = await this.prisma.webhookConfig.deleteMany({
+      where: organizationId ? { id, organizationId } : { id },
+    });
+    return count > 0;
   }
 
-  async toggleActive(id: string, active: boolean): Promise<WebhookConfigRecord> {
-    return this.prisma.webhookConfig.update({
-      where: { id },
+  /** Null when the hook does not exist in that organisation. */
+  async toggleActive(
+    id: string,
+    active: boolean,
+    organizationId: string,
+  ): Promise<WebhookConfigRecord | null> {
+    const { count } = await this.prisma.webhookConfig.updateMany({
+      where: { id, organizationId },
       data: { active },
     });
+    return count > 0 ? this.getById(id, organizationId) : null;
   }
 
-  async findByEvent(eventType: string): Promise<WebhookConfigRecord[]> {
+  async findByEvent(eventType: string, organizationId?: string): Promise<WebhookConfigRecord[]> {
     const allActive = await this.prisma.webhookConfig.findMany({
-      where: { active: true },
+      where: organizationId ? { active: true, organizationId } : { active: true },
     });
 
     return allActive.filter((config: WebhookConfigRecord) => {

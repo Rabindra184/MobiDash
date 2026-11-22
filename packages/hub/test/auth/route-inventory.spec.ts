@@ -1,0 +1,308 @@
+/**
+ * Every route the Hub mounts under /xenon/api must refuse a request without credentials (401),
+ * including when a lazily imported subsystem fails to load. The test walks the real Express
+ * router stack of `createHubServer`, so a newly mounted router is covered without editing it,
+ * and it fails (rather than skipping) on a mount it cannot understand.
+ */
+import http from 'http';
+import type { AddressInfo } from 'net';
+import path from 'path';
+import { expect } from 'chai';
+import request from 'supertest';
+import { disconnectDb } from '@xenon/core';
+import { createHubServer } from '../../src/server';
+import type { HubConfig } from '../../src/config';
+
+const KEY = 'k';
+
+const baseConfig: HubConfig = {
+  port: 0,
+  dbProvider: 'postgresql',
+  databaseUrl: 'postgresql://unused',
+  nodeToken: null,
+  apiKey: KEY,
+  allowedOrigins: [],
+  isMultiNode: false,
+  devMode: false,
+};
+
+/**
+ * Builds the Hub, listening on 127.0.0.1 (binding there explicitly cannot share a port with
+ * another process the way supertest's own `::` listener can on macOS), and returns its base URL
+ * together with the Express app inside it.
+ */
+async function boot(config: HubConfig): Promise<{ server: http.Server; app: any; base: string }> {
+  const original = http.createServer;
+  let app: any;
+  (http as any).createServer = (handler: any) => {
+    app = handler;
+    return original(handler);
+  };
+  try {
+    const server = await createHubServer(config);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    return { server, app, base };
+  } finally {
+    (http as any).createServer = original;
+  }
+}
+
+/** Mount path of a router layer, from the regexp Express 4 compiled for `app.use(path, ...)`. */
+function mountPath(layer: any): string {
+  if (layer.keys?.length) throw new Error(`mount with parameters: ${layer.regexp}`);
+  const src: string = layer.regexp.source;
+  if (src === '^\\/?(?=\\/|$)') return '';
+  const m = /^\^(.*)\\\/\?\(\?=\\\/\|\$\)$/.exec(src);
+  if (!m) throw new Error(`cannot read mount path from ${src}`);
+  const p = m[1].replace(/\\\//g, '/');
+  if (/[\\()[\]?*+^$|]/.test(p)) throw new Error(`cannot read mount path from ${src}`);
+  return p;
+}
+
+interface Probe {
+  method: string;
+  path: string;
+}
+
+/** Concrete requests for every route reachable through the stack; params become `probe`. */
+function walk(stack: any[], prefix: string, out: Probe[], mounts: Set<string>): void {
+  for (const layer of stack) {
+    if (layer.route) {
+      const paths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
+      for (const p of paths) {
+        const full = typeof p === 'string' ? prefix + p : null;
+        if (full === null) {
+          if (prefix.startsWith('/xenon/api')) throw new Error(`regexp route under ${prefix}`);
+          continue;
+        }
+        const concrete = full.replace(/:[A-Za-z0-9_]+\??/g, 'probe').replace(/\*/g, 'probe');
+        for (const method of Object.keys(layer.route.methods)) {
+          out.push({ method: method === '_all' ? 'get' : method, path: concrete });
+        }
+      }
+    } else if (layer.handle?.stack) {
+      const p = prefix + mountPath(layer);
+      mounts.add(p);
+      walk(layer.handle.stack, p, out, mounts);
+    }
+  }
+}
+
+/** The only routes under /xenon/api reachable without a principal: signing in needs none yet. */
+const UNAUTHENTICATED = new Set([
+  'POST /xenon/api/v1/auth/login',
+  'POST /xenon/api/v1/auth/token',
+  'POST /xenon/api/v1/auth/accept-invite',
+  'POST /xenon/api/v1/auth/reset-password',
+]);
+const isUnauthenticated = (p: Probe) => UNAUTHENTICATED.has(`${p.method.toUpperCase()} ${p.path}`);
+
+async function expectAllRefused(base: string, probes: Probe[]): Promise<void> {
+  const open: string[] = [];
+  for (const { method, path: p } of probes.filter((x) => !isUnauthenticated(x))) {
+    const res = await (request(base) as any)[method](p);
+    if (res.status !== 401) open.push(`${method.toUpperCase()} ${p} -> ${res.status}`);
+  }
+  expect(open, 'routes answering without credentials').to.deep.equal([]);
+}
+
+describe('route inventory: no /xenon/api route without a principal', function () {
+  this.timeout(60_000);
+
+  describe('full Hub', () => {
+    let server: http.Server;
+    let app: any;
+    let base: string;
+
+    before(async () => {
+      ({ server, app, base } = await boot(baseConfig));
+    });
+
+    after(async () => {
+      await new Promise((resolve) => server.close(resolve));
+      await disconnectDb();
+    });
+
+    it('finds the routers it expects, so the walk is not vacuous', () => {
+      const probes: Probe[] = [];
+      const mounts = new Set<string>();
+      walk(app._router.stack, '', probes, mounts);
+      for (const expected of [
+        '/xenon/api/devices',
+        '/xenon/api/nodes',
+        '/xenon/api/session',
+        '/xenon/api/builds',
+        '/xenon/api/dashboard',
+        '/xenon/api/apps',
+        '/xenon/api/control',
+        '/xenon/api/reservation',
+        '/xenon/api/webhooks',
+      ]) {
+        expect([...mounts], expected).to.include(expected);
+      }
+    });
+
+    it('mounts nothing outside /xenon/api except the known open paths', () => {
+      const probes: Probe[] = [];
+      const mounts = new Set<string>();
+      walk(app._router.stack, '', probes, mounts);
+      // /xenon is the dashboard redirect, /xenon/health is open by design, /wd/hub authenticates
+      // itself (WebDriver-shaped 401). Anything else must sit under the /xenon/api guard.
+      const allowed = (p: string) =>
+        p === '/xenon' ||
+        p.startsWith('/xenon/api/') ||
+        p === '/xenon/api' ||
+        p.startsWith('/xenon/health') ||
+        p.startsWith('/wd/hub');
+      const outside = [...mounts, ...probes.map((x) => x.path)].filter((p) => !allowed(p));
+      expect(outside).to.deep.equal([]);
+    });
+
+    it('answers 401 on every walked route under /xenon/api', async () => {
+      const probes: Probe[] = [];
+      walk(app._router.stack, '', probes, new Set());
+      const api = probes.filter((p) => p.path.startsWith('/xenon/api'));
+      expect(api.length).to.be.greaterThan(20);
+      await expectAllRefused(base, api);
+    });
+
+    it('leaves exactly the sign-in and one-time-link routes open, and nothing else under /v1/auth', async () => {
+      const probes: Probe[] = [];
+      walk(app._router.stack, '', probes, new Set());
+      const open = probes.filter(isUnauthenticated).map((p) => `${p.method} ${p.path}`);
+      expect(open).to.deep.equal([
+        'post /xenon/api/v1/auth/login',
+        'post /xenon/api/v1/auth/token',
+        'post /xenon/api/v1/auth/accept-invite',
+        'post /xenon/api/v1/auth/reset-password',
+      ]);
+      // Without a body each is refused before anything else happens.
+      await request(base).post('/xenon/api/v1/auth/login').expect(400);
+      await request(base).post('/xenon/api/v1/auth/accept-invite').expect(400);
+      await request(base).post('/xenon/api/v1/auth/reset-password').expect(400);
+      await request(base).post('/xenon/api/v1/auth/token').expect(400);
+      await expectAllRefused(base, [
+        { method: 'post', path: '/xenon/api/v1/auth/logout' },
+        { method: 'post', path: '/xenon/api/v1/auth/password' },
+        { method: 'get', path: '/xenon/api/v1/auth/login' },
+      ]);
+    });
+
+    it('answers 401 on the control proxy, v1 routes and unknown /xenon/api paths', async () => {
+      await expectAllRefused(base, [
+        { method: 'get', path: '/xenon/api/control/some-udid/info' },
+        { method: 'post', path: '/xenon/api/control/some-udid/tap' },
+        { method: 'get', path: '/xenon/api/v1/devices' },
+        { method: 'post', path: '/xenon/api/v1/sessions' },
+        { method: 'get', path: '/xenon/api/no-such-route' },
+      ]);
+    });
+
+    it('refuses a wrong key', async () => {
+      await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'wrong').expect(401);
+    });
+
+    it('lets the bootstrap key through by header and bearer', async () => {
+      await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', KEY).expect(200);
+      await request(base).get('/xenon/api/nodes').set('Authorization', `Bearer ${KEY}`).expect(200);
+    });
+
+    it('ignores ?apiKey= everywhere except the media paths <img>/<video> load', async () => {
+      // Identity, legacy and mutating routes: the query key is not a credential there.
+      await request(base).get(`/xenon/api/nodes?apiKey=${KEY}`).expect(401);
+      await request(base).get(`/xenon/api/v1/me?apiKey=${KEY}`).expect(401);
+      await request(base)
+        .post(`/xenon/api/v1/api-keys?apiKey=${KEY}`)
+        .send({ name: 'x', scopes: 'all' })
+        .expect(401);
+      await request(base).get(`/xenon/api/control/u1/stream/status?apiKey=${KEY}`).expect(401);
+      await request(base).post(`/xenon/api/control/u1/stream?apiKey=${KEY}`).send({}).expect(401);
+      await request(base).get(`/xenon/api/control/u1/stream/?apiKey=${KEY}`).expect(401);
+      // Media: authenticated (whatever the route then answers, it is not 401).
+      for (const media of [
+        '/xenon/api/control/u1/stream',
+        '/xenon/api/dashboard/session/s1/video',
+      ]) {
+        const res = await request(base).get(`${media}?apiKey=${KEY}`);
+        expect(res.status, media).to.not.equal(401);
+        await request(base).get(media).expect(401);
+      }
+    });
+
+    it('leaves /xenon/health open', async () => {
+      await request(base).get('/xenon/health').expect(200);
+    });
+  });
+
+  describe('with no API key', () => {
+    it('admits every REST request in dev mode, as before, even with a stale key', async () => {
+      // No database here: no admin exists, so the Hub stays open.
+      const { server, base } = await boot({
+        ...baseConfig,
+        apiKey: null,
+        devMode: true,
+        adminExists: async () => false,
+      });
+      try {
+        await request(base).get('/xenon/api/nodes').expect(200);
+        await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'stale').expect(200);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+        await disconnectDb();
+      }
+    });
+
+    it('refuses every REST request outside dev mode', async () => {
+      const { server, base } = await boot({ ...baseConfig, apiKey: null, devMode: false });
+      try {
+        await request(base).get('/xenon/api/nodes').expect(401);
+        await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'any').expect(401);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+        await disconnectDb();
+      }
+    });
+  });
+
+  describe('when the app-install router fails to import', () => {
+    const modulePath = require.resolve(
+      path.join(__dirname, '../../src/routers/app-install.router'),
+    );
+    let saved: NodeModule | undefined;
+    let server: http.Server;
+    let base: string;
+
+    before(async () => {
+      saved = require.cache[modulePath];
+      require.cache[modulePath] = {
+        id: modulePath,
+        filename: modulePath,
+        loaded: true,
+        exports: new Proxy(
+          {},
+          {
+            get() {
+              throw new Error('stubbed import failure');
+            },
+          },
+        ),
+      } as any;
+      ({ server, base } = await boot(baseConfig));
+    });
+
+    after(async () => {
+      if (saved) require.cache[modulePath] = saved;
+      else delete require.cache[modulePath];
+      await new Promise((resolve) => server.close(resolve));
+      await disconnectDb();
+    });
+
+    it('still answers 401 on the control proxy', async () => {
+      await expectAllRefused(base, [
+        { method: 'get', path: '/xenon/api/control/some-udid/info' },
+        { method: 'post', path: '/xenon/api/control/some-udid/tap' },
+      ]);
+    });
+  });
+});

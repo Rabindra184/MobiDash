@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Sidebar, Topbar, TweaksPanel } from './shell';
+import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
 import { SessionsScreen } from './screens/Sessions';
 import { SessionDetailScreen } from './screens/SessionDetail';
@@ -12,6 +12,11 @@ import {
 } from './screens/Other';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
+import { RemoteControlScreen } from './screens/RemoteControl';
+import { AccountScreen } from './screens/Account';
+import { OrganizationScreen } from './screens/Organization';
+import { NeedsPlatformAdmin } from './primitives';
+import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import type { Session, Density, Theme, FleetState } from './types';
@@ -21,11 +26,14 @@ type RouteKey =
   | 'sessions'
   | 'builds'
   | 'devices'
+  | 'remote'
   | 'nodes'
   | 'reservations'
   | 'apps'
   | 'webhooks'
-  | 'settings';
+  | 'settings'
+  | 'account'
+  | 'organization';
 
 interface Tweaks {
   density: Density;
@@ -48,17 +56,35 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   sessions: ['Xenon', 'Sessions'],
   builds: ['Xenon', 'Builds'],
   devices: ['Xenon', 'Devices'],
+  remote: ['Xenon', 'Remote control'],
   nodes: ['Xenon', 'Nodes'],
   reservations: ['Xenon', 'Reservations'],
   apps: ['Xenon', 'Apps'],
   webhooks: ['Xenon', 'Webhooks'],
   settings: ['Xenon', 'Settings'],
+  account: ['Xenon', 'Account'],
+  organization: ['Xenon', 'Organisation'],
 };
 
+/** Screens that read instance-wide (legacy) Hub routes: only a platform administrator sees them. */
+const LEGACY_ROUTES: ReadonlySet<RouteKey> = new Set([
+  'overview',
+  'sessions',
+  'builds',
+  'devices',
+  'nodes',
+  'apps',
+  'webhooks',
+]);
+
 export function App() {
-  const [route, setRoute] = useState<RouteKey>(
-    () => (localStorage.getItem('xenon.route') as RouteKey) || 'overview',
-  );
+  const { can } = useMe();
+  const legacy = can('legacy:access');
+  const [route, setRoute] = useState<RouteKey>(() => {
+    const saved = localStorage.getItem('xenon.route') as RouteKey | null;
+    if (saved && saved in BREADCRUMBS && (legacy || !LEGACY_ROUTES.has(saved))) return saved;
+    return legacy ? 'overview' : 'remote';
+  });
   const [selectedSession, setSelectedSession] = useState<Session | null>(null);
   const [tweaks, setTweaks] = useState<Tweaks>(() => {
     try {
@@ -70,10 +96,11 @@ export function App() {
   });
   const [tweaksOpen, setTweaksOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const counts = useSidebarCounts();
+  // Instance-wide counts and sessions would only 403 without `legacy:access`.
+  const counts = useSidebarCounts(undefined, legacy);
 
   // Sessions used to compute live active/queue in Topbar.
-  const { data: sessions } = useResource(fetchSessions);
+  const { data: sessions } = useResource(fetchSessions, { enabled: legacy });
   const activeCount = sessions.filter((s) => s.status === 'running').length;
   const queueCount = sessions.filter((s) => s.status === 'pending').length;
 
@@ -105,29 +132,37 @@ export function App() {
     setRoute(r);
   };
 
-  const screen = selectedSession ? (
-    <SessionDetailScreen
-      session={selectedSession}
-      onBack={() => setSelectedSession(null)}
-      live={tweaks.live}
-    />
-  ) : (
-    (
-      {
-        overview: (
-          <OverviewScreen fleetState={tweaks.fleetState} onNav={(k) => goTo(k as RouteKey)} />
-        ),
-        sessions: <SessionsScreen onOpenSession={setSelectedSession} />,
-        builds: <BuildsScreen />,
-        devices: <DevicesScreen />,
-        nodes: <NodesScreen />,
-        webhooks: <WebhooksScreen />,
-        reservations: <ReservationsScreen />,
-        apps: <AppsScreen />,
-        settings: <SettingsScreen />,
-      } as Record<RouteKey, JSX.Element>
-    )[route]
-  );
+  const screen =
+    !selectedSession && !legacy && LEGACY_ROUTES.has(route) ? (
+      <div style={{ flex: 1, overflow: 'auto', display: 'grid', placeItems: 'center' }}>
+        <NeedsPlatformAdmin />
+      </div>
+    ) : selectedSession ? (
+      <SessionDetailScreen
+        session={selectedSession}
+        onBack={() => setSelectedSession(null)}
+        live={tweaks.live}
+      />
+    ) : (
+      (
+        {
+          overview: (
+            <OverviewScreen fleetState={tweaks.fleetState} onNav={(k) => goTo(k as RouteKey)} />
+          ),
+          sessions: <SessionsScreen onOpenSession={setSelectedSession} />,
+          builds: <BuildsScreen />,
+          devices: <DevicesScreen />,
+          remote: <RemoteControlScreen />,
+          nodes: <NodesScreen />,
+          webhooks: <WebhooksScreen />,
+          reservations: <ReservationsScreen />,
+          apps: <AppsScreen />,
+          settings: <SettingsScreen />,
+          account: <AccountScreen />,
+          organization: <OrganizationScreen />,
+        } as Record<RouteKey, JSX.Element>
+      )[route]
+    );
 
   return (
     <div
@@ -160,6 +195,7 @@ export function App() {
           }}
           active={activeCount}
           queue={queueCount}
+          right={<AccountMenu onNav={goTo} />}
         />
         {screen}
       </main>

@@ -1,0 +1,1073 @@
+/**
+ * Note: the /dashboard and webhook rows exercise the delivery path (broadcaster rooms, EventBus →
+ * WebhookDispatcher), not v1 emit sites: no v1 code emits dashboard or webhook events yet.
+ *
+ * The cross-organisation isolation matrix, on the real Hub (multi-node, real Postgres, two fake
+ * Nodes). Two organisations, A and B, neither of them the default one, each with an org-admin key
+ * (scopes 'all', so a refusal is never a missing permission). For every route in the table, org B
+ * acting on org A's resource gets 404, the same answer as for an id that does not exist, and org A
+ * then succeeds on the same resource, which also proves B's attempt changed nothing.
+ *
+ * The table must name every route mounted under /xenon/api/v1: a guard walks the Express stack and
+ * fails on a route the table does not list (or a listed route that no longer exists), so a new
+ * route cannot ship without an isolation row. The /wd/hub endpoint, the stream WebSocket, the
+ * /dashboard Socket.io namespace and webhook delivery have their own rows.
+ *
+ * Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
+ */
+import { expect } from 'chai';
+import { randomUUID } from 'crypto';
+import express from 'express';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import request from 'supertest';
+import { WebSocket } from 'ws';
+import { Server as SocketIOServer } from 'socket.io';
+import { io as clientIo, type Socket as ClientSocket } from 'socket.io-client';
+import { EventBus, WebhookEventTypes } from '@xenon/core';
+import { ApiKeyService } from '../../src/auth/ApiKeyService';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+import { UserService } from '../../src/auth/UserService';
+import { DashboardBroadcaster } from '../../src/dashboard/DashboardBroadcaster';
+import { createHubServer } from '../../src/server';
+import { FakeNode } from '../support/FakeNode';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const ORG_A = 'org_a';
+const ORG_B = 'org_b';
+const PASSWORD = 'isolation matrix password';
+const V1 = '/xenon/api/v1';
+/** The token at the end of an invite or reset link (`<base>/xenon/#/<route>/<token>`). */
+const tokenOf = (url: string) => url.split('/').pop()!;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+type Method = 'get' | 'post' | 'patch' | 'delete';
+type Headers = Record<string, string>;
+
+/**
+ * - `by-id`: the path names one of A's resources; B gets the same 404 as for an unknown id.
+ * - `collection`: B's list holds none of A's resources; A's holds them.
+ * - `create`: what B creates lands in B, even when the body names A's resources.
+ * - `self`: answers about the caller only.
+ * - `not-tenant-scoped`: no organisation's resource is addressed (sign-in, bearer links, the
+ *   platform-only organisation list); `why` says so and the check pins the expected answer.
+ */
+type Kind = 'by-id' | 'collection' | 'create' | 'self' | 'not-tenant-scoped';
+
+interface Row {
+  method: Method;
+  /** Express path template, exactly as mounted (e.g. /xenon/api/v1/members/:userId). */
+  path: string;
+  kind: Kind;
+  why?: string;
+  check: () => Promise<void>;
+}
+
+/** Mount path of a router layer, from the regexp Express 4 compiled for `app.use(path, ...)`. */
+function mountPath(layer: any): string {
+  if (layer.keys?.length) throw new Error(`mount with parameters: ${layer.regexp}`);
+  const src: string = layer.regexp.source;
+  if (src === '^\\/?(?=\\/|$)') return '';
+  const m = /^\^(.*)\\\/\?\(\?=\\\/\|\$\)$/.exec(src);
+  if (!m) throw new Error(`cannot read mount path from ${src}`);
+  return m[1].replace(/\\\//g, '/');
+}
+
+/** `METHOD /path/:template` for every route reachable through the stack. */
+function walkRoutes(stack: any[], prefix: string, out: string[]): void {
+  for (const layer of stack) {
+    if (layer.route) {
+      const paths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
+      for (const p of paths) {
+        if (typeof p !== 'string') {
+          if (prefix.startsWith(V1)) throw new Error(`regexp route under ${prefix}`);
+          continue;
+        }
+        const full = (prefix + p).replace(/\/$/, '') || '/';
+        for (const method of Object.keys(layer.route.methods)) {
+          out.push(`${method.toUpperCase()} ${full}`);
+        }
+      }
+    } else if (layer.handle?.stack) {
+      walkRoutes(layer.handle.stack, prefix + mountPath(layer), out);
+    }
+  }
+}
+
+(TEST_DATABASE_URL ? describe : describe.skip)(
+  'Cross-organisation isolation matrix (real Hub, real Postgres)',
+  function () {
+    this.timeout(180_000);
+
+    let testDb: TestDb;
+    let db: any;
+    let users: UserService;
+    let keys: ApiKeyService;
+    let server: http.Server;
+    let app: any;
+    let io: SocketIOServer;
+    let port: number;
+    let nodeA: FakeNode;
+    let nodeB: FakeNode;
+    let asA: Headers;
+    let asB: Headers;
+    let n = 0;
+    const sockets: ClientSocket[] = [];
+
+    const until = async (what: string, check: () => Promise<boolean>, tries = 200) => {
+      for (let i = 0; i < tries && !(await check()); i++) await sleep(25);
+      expect(await check(), what).to.equal(true);
+    };
+
+    const call = (method: Method, path: string, headers: Headers, body?: object) => {
+      const r = (request(server) as any)[method](path).set(headers);
+      return body === undefined ? r : r.send(body);
+    };
+
+    /** B's answer on A's id must equal B's answer on an id that never existed. */
+    async function expectHiddenFromB(
+      method: Method,
+      pathFor: (id: string) => string,
+      idOfA: string,
+      body?: object,
+    ) {
+      const missing = `missing-${randomUUID()}`;
+      const onA = await call(method, pathFor(idOfA), asB, body);
+      const onNothing = await call(method, pathFor(missing), asB, body);
+      expect(onA.status, `${method} ${pathFor(idOfA)} as B`).to.equal(404);
+      // Bodies may echo the id they were asked about; otherwise they must be identical.
+      const shape = (b: unknown, id: string) => JSON.stringify(b).split(id).join('<id>');
+      expect(shape(onA.body, idOfA), 'same body as an unknown id').to.equal(
+        shape(onNothing.body, missing),
+      );
+    }
+
+    // ── fixtures, one fresh resource per row ───
+    async function member(orgId: string, role: 'org_admin' | 'engineer' | 'viewer' = 'engineer') {
+      n++;
+      const u = await users.createUser({
+        email: `m${n}@example.com`,
+        name: `Member ${n}`,
+        password: PASSWORD,
+      });
+      await users.addMembership(u.id, orgId, role);
+      return u;
+    }
+    async function serviceAccount(orgId: string, role = 'engineer') {
+      return db.serviceAccount.create({
+        data: { organizationId: orgId, name: `sa-${++n}`, role, createdBy: 'test' },
+      });
+    }
+    async function keyOf(orgId: string, role = 'org_admin') {
+      const sa = await serviceAccount(orgId, role);
+      return keys.create({
+        orgId,
+        owner: { type: 'service_account', id: sa.id },
+        name: `key-${++n}`,
+        scopes: 'all',
+      });
+    }
+    async function signIn(email: string) {
+      const res = await call('post', `${V1}/auth/login`, {}, { email, password: PASSWORD });
+      expect(res.status, `sign-in ${email}`).to.equal(200);
+      const cookie = String(res.headers['set-cookie'][0]).split(';')[0];
+      return { headers: { Cookie: cookie, 'X-Xenon-CSRF': res.body.csrfToken } as Headers };
+    }
+    /** An allocated v1 session of org A on pixel-a. */
+    async function sessionOfA(): Promise<string> {
+      const res = await call('post', `${V1}/sessions`, asA, {
+        capabilities: { platformName: 'Android', 'appium:udid': 'pixel-a' },
+        waitMs: 10_000,
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body.sessionId;
+    }
+    async function endSession(id: string, headers = asA) {
+      await call('delete', `${V1}/sessions/${id}`, headers);
+    }
+    async function invite(orgId: string, email: string) {
+      const res = await call('post', `${V1}/members/invite`, orgId === ORG_A ? asA : asB, {
+        email,
+        role: 'engineer',
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+      return tokenOf(res.body.url);
+    }
+
+    /** The table. Every route under /xenon/api/v1 must appear here (see the guard below). */
+    const ROUTES: Row[] = [
+      // ── devices and sessions ───
+      {
+        method: 'get',
+        path: `${V1}/devices`,
+        kind: 'collection',
+        check: async () => {
+          const names = async (h: Headers) =>
+            (await call('get', `${V1}/devices`, h).expect(200)).body
+              .map((d: any) => `${d.udid}@${d.nodeName}`)
+              .sort();
+          expect(await names(asB)).to.deep.equal(['pixel-b@mac-b', 'shared@mac-b']);
+          expect(await names(asA)).to.deep.equal(['pixel-a@mac-a', 'shared@mac-a']);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions`,
+        kind: 'create',
+        check: async () => {
+          // Naming A's device by udid never reaches it: B waits for a device of its own.
+          const aimed = await call('post', `${V1}/sessions`, asB, {
+            capabilities: { platformName: 'Android', 'appium:udid': 'pixel-a' },
+            queueTimeoutMs: 300,
+            waitMs: 2_000,
+          });
+          expect(aimed.status, JSON.stringify(aimed.body)).to.equal(408);
+          // The shared udid is B's own device on B's Node.
+          const own = await call('post', `${V1}/sessions`, asB, {
+            capabilities: { platformName: 'Android', 'appium:udid': 'shared' },
+            waitMs: 10_000,
+          });
+          expect(own.status, JSON.stringify(own.body)).to.equal(201);
+          expect(own.body.device.udid).to.equal('shared');
+          const lease = await db.deviceLease.findFirst({
+            where: { ownerId: own.body.sessionId },
+            include: { device: true },
+          });
+          expect(lease.organizationId).to.equal(ORG_B);
+          expect(lease.device).to.include({ organizationId: ORG_B, host: 'mac-b' });
+          const req = await db.sessionRequest.findUnique({ where: { id: own.body.sessionId } });
+          expect(req.organizationId).to.equal(ORG_B);
+          await endSession(own.body.sessionId, asB);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}`, id);
+          expect((await call('get', `${V1}/sessions/${id}`, asA).expect(200)).body.status).to.equal(
+            'ALLOCATED',
+          );
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/renew`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/renew`, id, {});
+          await call('post', `${V1}/sessions/${id}/renew`, asA, {}).expect(200);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/sessions/:sessionId`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('delete', (x) => `${V1}/sessions/${x}`, id);
+          expect((await call('get', `${V1}/sessions/${id}`, asA).expect(200)).body.status).to.equal(
+            'ALLOCATED',
+          );
+          await call('delete', `${V1}/sessions/${id}`, asA).expect(204);
+        },
+      },
+
+      // ── identity: me and organisation switch ───
+      {
+        method: 'get',
+        path: `${V1}/me`,
+        kind: 'self',
+        check: async () => {
+          expect((await call('get', `${V1}/me`, asB).expect(200)).body.organization.id).to.equal(
+            ORG_B,
+          );
+          expect((await call('get', `${V1}/me`, asA).expect(200)).body.organization.id).to.equal(
+            ORG_A,
+          );
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/session/organization`,
+        kind: 'by-id',
+        check: async () => {
+          // Cookie sign-ins only. A member of B alone cannot switch into A: 404 like a made-up id.
+          const ofB = await member(ORG_B);
+          const b = await signIn(ofB.email);
+          const intoA = await call('post', `${V1}/session/organization`, b.headers, {
+            orgId: ORG_A,
+          });
+          const intoNothing = await call('post', `${V1}/session/organization`, b.headers, {
+            orgId: `org_${randomUUID()}`,
+          });
+          expect(intoA.status).to.equal(404);
+          expect(intoA.body).to.deep.equal(intoNothing.body);
+          expect(
+            (await call('get', `${V1}/me`, b.headers).expect(200)).body.organization.id,
+          ).to.equal(ORG_B);
+          // A member of both can.
+          const both = await member(ORG_B);
+          await users.addMembership(both.id, ORG_A, 'viewer');
+          const s = await signIn(both.email);
+          const switched = await call('post', `${V1}/session/organization`, s.headers, {
+            orgId: ORG_A,
+          }).expect(200);
+          expect(switched.body.organization.id).to.equal(ORG_A);
+          expect(switched.body.role).to.equal('viewer');
+        },
+      },
+
+      // ── API keys ───
+      {
+        method: 'get',
+        path: `${V1}/api-keys`,
+        kind: 'collection',
+        check: async () => {
+          const ofA = await keyOf(ORG_A, 'engineer');
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/api-keys`, h).expect(200)).body.keys.map((k: any) => k.id);
+          expect(await ids(asB)).to.not.include(ofA.record.id);
+          expect(await ids(asA)).to.include(ofA.record.id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/api-keys`,
+        kind: 'create',
+        check: async () => {
+          // A key for A's service account: that account does not exist for B.
+          const saA = await serviceAccount(ORG_A);
+          const forA = await call('post', `${V1}/api-keys`, asB, {
+            name: 'x',
+            scopes: 'all',
+            serviceAccountId: saA.id,
+          });
+          const forNothing = await call('post', `${V1}/api-keys`, asB, {
+            name: 'x',
+            scopes: 'all',
+            serviceAccountId: randomUUID(),
+          });
+          expect(forA.status).to.equal(404);
+          expect(forA.body).to.deep.equal(forNothing.body);
+          expect(await db.apiKey.count({ where: { ownerId: saA.id } })).to.equal(0);
+          // B's own key lands in B, A's in A.
+          const own = await call('post', `${V1}/api-keys`, asB, { name: 'own', scopes: 'all' });
+          expect(own.status).to.equal(201);
+          expect(
+            (await db.apiKey.findUnique({ where: { id: own.body.record.id } })).organizationId,
+          ).to.equal(ORG_B);
+          const forOwnA = await call('post', `${V1}/api-keys`, asA, {
+            name: 'x',
+            scopes: 'all',
+            serviceAccountId: saA.id,
+          }).expect(201);
+          expect(
+            (await db.apiKey.findUnique({ where: { id: forOwnA.body.record.id } })).organizationId,
+          ).to.equal(ORG_A);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/api-keys/:id`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = await keyOf(ORG_A, 'engineer');
+          await expectHiddenFromB('delete', (x) => `${V1}/api-keys/${x}`, ofA.record.id);
+          // Still works: B's attempt did not revoke it.
+          await call('get', `${V1}/me`, { 'X-Xenon-API-Key': ofA.key }).expect(200);
+          await call('delete', `${V1}/api-keys/${ofA.record.id}`, asA).expect(204);
+          await call('get', `${V1}/me`, { 'X-Xenon-API-Key': ofA.key }).expect(401);
+        },
+      },
+
+      // ── members ───
+      {
+        method: 'get',
+        path: `${V1}/members`,
+        kind: 'collection',
+        check: async () => {
+          const ofA = await member(ORG_A);
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/members`, h).expect(200)).body.members.map((m: any) => m.id);
+          expect(await ids(asB)).to.not.include(ofA.id);
+          expect(await ids(asA)).to.include(ofA.id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/members/invite`,
+        kind: 'create',
+        check: async () => {
+          // An organisation id in the body is ignored: the invite is to the caller's organisation.
+          const email = `invitee${++n}@example.com`;
+          await call('post', `${V1}/members/invite`, asB, {
+            email,
+            role: 'engineer',
+            orgId: ORG_A,
+            organizationId: ORG_A,
+          }).expect(200);
+          const user = await db.user.findUnique({ where: { email } });
+          const tokens = await db.userToken.findMany({ where: { userId: user.id } });
+          expect(tokens.map((t: any) => t.organizationId)).to.deep.equal([ORG_B]);
+          // Inviting a member of A from B is not a conflict there: B cannot see A's members.
+          const ofA = await member(ORG_A);
+          await call('post', `${V1}/members/invite`, asB, {
+            email: ofA.email,
+            role: 'viewer',
+          }).expect(200);
+          await call('post', `${V1}/members/invite`, asA, {
+            email: ofA.email,
+            role: 'viewer',
+          }).expect(409);
+        },
+      },
+      {
+        method: 'patch',
+        path: `${V1}/members/:userId`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = await member(ORG_A);
+          await expectHiddenFromB('patch', (x) => `${V1}/members/${x}`, ofA.id, {
+            role: 'viewer',
+          });
+          const row = { userId_organizationId: { userId: ofA.id, organizationId: ORG_A } };
+          expect((await db.membership.findUnique({ where: row })).role).to.equal('engineer');
+          const res = await call('patch', `${V1}/members/${ofA.id}`, asA, {
+            role: 'viewer',
+          }).expect(200);
+          expect(res.body.member.role).to.equal('viewer');
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/members/:userId`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = await member(ORG_A);
+          await expectHiddenFromB('delete', (x) => `${V1}/members/${x}`, ofA.id);
+          const row = { userId_organizationId: { userId: ofA.id, organizationId: ORG_A } };
+          expect(await db.membership.findUnique({ where: row })).to.not.equal(null);
+          await call('delete', `${V1}/members/${ofA.id}`, asA).expect(204);
+          expect(await db.membership.findUnique({ where: row })).to.equal(null);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/members/:userId/reset-link`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = await member(ORG_A);
+          await expectHiddenFromB('post', (x) => `${V1}/members/${x}/reset-link`, ofA.id, {});
+          expect(await db.userToken.count({ where: { userId: ofA.id } })).to.equal(0);
+          const res = await call('post', `${V1}/members/${ofA.id}/reset-link`, asA, {}).expect(200);
+          expect(res.body.url).to.be.a('string');
+        },
+      },
+
+      // ── service accounts ───
+      {
+        method: 'get',
+        path: `${V1}/service-accounts`,
+        kind: 'collection',
+        check: async () => {
+          const ofA = await serviceAccount(ORG_A);
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/service-accounts`, h).expect(200)).body.serviceAccounts.map(
+              (s: any) => s.id,
+            );
+          expect(await ids(asB)).to.not.include(ofA.id);
+          expect(await ids(asA)).to.include(ofA.id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/service-accounts`,
+        kind: 'create',
+        check: async () => {
+          const res = await call('post', `${V1}/service-accounts`, asB, {
+            name: 'ci',
+            role: 'engineer',
+            orgId: ORG_A,
+            organizationId: ORG_A,
+          }).expect(201);
+          const row = await db.serviceAccount.findUnique({
+            where: { id: res.body.serviceAccount.id },
+          });
+          expect(row.organizationId).to.equal(ORG_B);
+        },
+      },
+      {
+        method: 'patch',
+        path: `${V1}/service-accounts/:id`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = await serviceAccount(ORG_A);
+          await expectHiddenFromB('patch', (x) => `${V1}/service-accounts/${x}`, ofA.id, {
+            disabled: true,
+          });
+          expect(
+            (await db.serviceAccount.findUnique({ where: { id: ofA.id } })).disabledAt,
+          ).to.equal(null);
+          await call('patch', `${V1}/service-accounts/${ofA.id}`, asA, { disabled: true }).expect(
+            200,
+          );
+          expect(
+            (await db.serviceAccount.findUnique({ where: { id: ofA.id } })).disabledAt,
+          ).to.not.equal(null);
+        },
+      },
+
+      // ── organisations (platform admins only) ───
+      {
+        method: 'get',
+        path: `${V1}/organizations`,
+        kind: 'not-tenant-scoped',
+        why: 'lists every organisation; platform admins only, so an org admin of either org gets 403',
+        check: async () => {
+          await call('get', `${V1}/organizations`, asB).expect(403);
+          await call('get', `${V1}/organizations`, asA).expect(403);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/organizations`,
+        kind: 'not-tenant-scoped',
+        why: 'creates an organisation; platform admins only',
+        check: async () => {
+          await call('post', `${V1}/organizations`, asB, { name: 'Sneaky' }).expect(403);
+          expect(await db.organization.count({ where: { name: 'Sneaky' } })).to.equal(0);
+        },
+      },
+
+      // ── sign-in and one-time links ───
+      {
+        method: 'post',
+        path: `${V1}/auth/login`,
+        kind: 'not-tenant-scoped',
+        why: 'signs a user in; the session lands in an organisation the user is a member of',
+        check: async () => {
+          const ofB = await member(ORG_B);
+          const b = await signIn(ofB.email);
+          expect(
+            (await call('get', `${V1}/me`, b.headers).expect(200)).body.organization.id,
+          ).to.equal(ORG_B);
+          const sessions = await db.userSession.findMany({ where: { userId: ofB.id } });
+          expect(sessions.map((s: any) => s.organizationId)).to.deep.equal([ORG_B]);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/logout`,
+        kind: 'self',
+        check: async () => {
+          const a = await signIn((await member(ORG_A)).email);
+          const b = await signIn((await member(ORG_B)).email);
+          await call('post', `${V1}/auth/logout`, b.headers, {}).expect(204);
+          await call('get', `${V1}/me`, b.headers).expect(401);
+          await call('get', `${V1}/me`, a.headers).expect(200);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/password`,
+        kind: 'self',
+        check: async () => {
+          // Only the caller's own password, and only a user has one.
+          await call('post', `${V1}/auth/password`, asB, { current: 'x', next: 'y' }).expect(403);
+          const ofB = await member(ORG_B);
+          const b = await signIn(ofB.email);
+          await call('post', `${V1}/auth/password`, b.headers, {
+            current: PASSWORD,
+            next: 'a brand new long password',
+          }).expect(204);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/token`,
+        kind: 'not-tenant-scoped',
+        why: 'inspects a one-time link; the link itself is the credential, no caller is involved',
+        check: async () => {
+          const token = await invite(ORG_A, `peek${++n}@example.com`);
+          const res = await call('post', `${V1}/auth/token`, {}, { token }).expect(200);
+          expect(res.body.organization.id).to.equal(ORG_A);
+          await call('post', `${V1}/auth/token`, {}, { token: `${token}x` }).expect(404);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/accept-invite`,
+        kind: 'not-tenant-scoped',
+        why: 'redeems a one-time link; membership goes to the inviting organisation only',
+        check: async () => {
+          const email = `join${++n}@example.com`;
+          const token = await invite(ORG_B, email);
+          const res = await call(
+            'post',
+            `${V1}/auth/accept-invite`,
+            {},
+            { token, password: PASSWORD },
+          );
+          expect(res.status, JSON.stringify(res.body)).to.equal(200);
+          const user = await db.user.findUnique({ where: { email } });
+          const orgs = (await db.membership.findMany({ where: { userId: user.id } })).map(
+            (m: any) => m.organizationId,
+          );
+          expect(orgs).to.deep.equal([ORG_B]);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/reset-password`,
+        kind: 'not-tenant-scoped',
+        why: 'redeems a one-time link for one user; no organisation resource is addressed',
+        check: async () => {
+          const ofA = await member(ORG_A);
+          const link = await call('post', `${V1}/members/${ofA.id}/reset-link`, asA, {}).expect(
+            200,
+          );
+          const token = tokenOf(link.body.url);
+          await call(
+            'post',
+            `${V1}/auth/reset-password`,
+            {},
+            {
+              token,
+              password: 'another long password here',
+            },
+          ).expect(200);
+          await call(
+            'post',
+            `${V1}/auth/reset-password`,
+            {},
+            {
+              token,
+              password: 'another long password here',
+            },
+          ).expect(404);
+        },
+      },
+    ];
+
+    /**
+     * Legacy-prefixed routes that are organisation-scoped (exempt from the legacy restriction, see
+     * legacyGuard.ts). Not walked by the guard: they sit outside /xenon/api/v1.
+     */
+    const LEGACY_SCOPED: Row[] = [
+      ...(
+        [
+          // [action, state A puts the device in first, state after B's attempt, state after A's]
+          ['block', null, 'AVAILABLE', 'MAINTENANCE'],
+          ['unblock', 'block', 'MAINTENANCE', null],
+          ['quarantine', null, 'AVAILABLE', 'QUARANTINED'],
+          ['unquarantine', 'quarantine', 'QUARANTINED', null],
+          ['tags', null, 'AVAILABLE', 'AVAILABLE'],
+        ] as const
+      ).map(
+        ([action, setUp, afterB, afterA]): Row => ({
+          method: 'post',
+          path: `/xenon/api/devices/:udid/${action}`,
+          kind: 'by-id',
+          check: async () => {
+            const bodyOf = (a: string) => (a === 'tags' ? { tags: ['x'] } : { reason: 'matrix' });
+            const device = async () =>
+              db.device.findUnique({ where: { udid_host: { udid: 'pixel-a', host: 'mac-a' } } });
+            if (setUp) {
+              await call('post', `/xenon/api/devices/pixel-a/${setUp}`, asA, bodyOf(setUp)).expect(
+                200,
+              );
+            }
+            await expectHiddenFromB(
+              'post',
+              (x) => `/xenon/api/devices/${x}/${action}`,
+              'pixel-a',
+              bodyOf(action),
+            );
+            expect((await device()).lifecycleState, 'after B').to.equal(afterB);
+            expect((await device()).tags, 'tags after B').to.equal(null);
+            await call('post', `/xenon/api/devices/pixel-a/${action}`, asA, bodyOf(action)).expect(
+              200,
+            );
+            const after = await device();
+            if (afterA) expect(after.lifecycleState, 'after A').to.equal(afterA);
+            else expect(after.lifecycleState, 'after A').to.not.equal(afterB);
+            if (action === 'tags') {
+              expect(after.tags).to.contain('x');
+              await db.device.update({ where: { id: after.id }, data: { tags: null } });
+            }
+          },
+        }),
+      ),
+      {
+        method: 'get',
+        path: '/xenon/api/devices/:udid/tags',
+        kind: 'by-id',
+        check: async () => {
+          await expectHiddenFromB('get', (x) => `/xenon/api/devices/${x}/tags`, 'pixel-a');
+          await call('get', '/xenon/api/devices/pixel-a/tags', asA).expect(200);
+        },
+      },
+      {
+        method: 'post',
+        path: '/xenon/api/reservation/:udid/reserve',
+        kind: 'by-id',
+        check: async () => {
+          await expectHiddenFromB('post', (x) => `/xenon/api/reservation/${x}/reserve`, 'pixel-a', {
+            duration: '1h',
+          });
+          await call('post', '/xenon/api/reservation/pixel-a/reserve', asA, {
+            duration: '1h',
+          }).expect(200);
+          // Reserved in A is still "not found" to B, for reserve and release alike.
+          await expectHiddenFromB(
+            'post',
+            (x) => `/xenon/api/reservation/${x}/release`,
+            'pixel-a',
+            {},
+          );
+          const listed = async (h: Headers) =>
+            (await call('get', '/xenon/api/reservation', h).expect(200)).body.reservations.map(
+              (r: any) => r.udid,
+            );
+          expect(await listed(asB)).to.deep.equal([]);
+          expect(await listed(asA)).to.deep.equal(['pixel-a']);
+          await call('post', '/xenon/api/reservation/pixel-a/release', asA, {}).expect(200);
+        },
+      },
+    ];
+
+    before(async () => {
+      testDb = createTestDb('isolation_matrix_test');
+      db = testDb.db;
+      users = new UserService(db);
+      keys = new ApiKeyService(db);
+      await db.organization.create({ data: { id: ORG_A, name: 'Org A', slug: 'org-a' } });
+      await db.organization.create({ data: { id: ORG_B, name: 'Org B', slug: 'org-b' } });
+      asA = { 'X-Xenon-API-Key': (await keyOf(ORG_A)).key };
+      asB = { 'X-Xenon-API-Key': (await keyOf(ORG_B)).key };
+
+      // Keep the Express app and the Socket.io server createHubServer builds, so the guard can walk
+      // the routes and the /dashboard row can broadcast through the Hub's own namespace.
+      const createServer = http.createServer;
+      const of = SocketIOServer.prototype.of;
+      (http as any).createServer = (handler: any) => {
+        app = handler;
+        return createServer(handler);
+      };
+      SocketIOServer.prototype.of = function (this: SocketIOServer, ...args: any[]) {
+        io = this;
+        return (of as any).apply(this, args);
+      } as any;
+      try {
+        server = await createHubServer({
+          port: 0,
+          dbProvider: 'postgresql',
+          databaseUrl: process.env.DATABASE_URL!,
+          nodeToken: 'enroll-me',
+          apiKey: `bootstrap-${randomUUID()}`, // set, never used: both orgs use real keys
+          allowedOrigins: [],
+          isMultiNode: true,
+          devMode: false,
+        });
+      } finally {
+        (http as any).createServer = createServer;
+        SocketIOServer.prototype.of = of;
+      }
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      port = (server.address() as AddressInfo).port;
+
+      nodeA = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      nodeB = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      await nodeA.connect({ name: 'mac-a', enrollmentToken: 'enroll-me' });
+      await nodeB.connect({ name: 'mac-b', enrollmentToken: 'enroll-me' });
+      await db.node.update({ where: { id: nodeA.nodeId }, data: { organizationId: ORG_A } });
+      await db.node.update({ where: { id: nodeB.nodeId }, data: { organizationId: ORG_B } });
+      // The same udid on both Nodes: a udid is unique only per host.
+      nodeA.inventory([{ udid: 'pixel-a' }, { udid: 'shared' }]);
+      nodeB.inventory([{ udid: 'pixel-b' }, { udid: 'shared' }]);
+      await until('devices in their organisations', async () => {
+        const [a, b] = await Promise.all([
+          db.device.count({ where: { organizationId: ORG_A } }),
+          db.device.count({ where: { organizationId: ORG_B } }),
+        ]);
+        return a === 2 && b === 2;
+      });
+    });
+
+    after(async () => {
+      sockets.forEach((s) => s.close());
+      await nodeA?.crash();
+      await nodeB?.crash();
+      const settled = async () =>
+        (await db.node.count({ where: { status: 'ONLINE' } })) === 0 &&
+        (await db.device.count({ where: { lifecycleState: { not: 'DISCONNECTED' } } })) === 0;
+      for (let i = 0; i < 50 && !(await settled()); i++) await sleep(20);
+      if (server) await new Promise((resolve) => server.close(resolve));
+      if (testDb) await testDb.drop();
+    });
+
+    afterEach(async () => {
+      // Every row starts from free devices.
+      await until('no session left running', async () => {
+        const open = await db.deviceLease.count({ where: { state: 'ACTIVE', kind: 'OWNERSHIP' } });
+        return open === 0;
+      });
+      // A row that failed half-way may leave a reservation behind.
+      await db.deviceLease.updateMany({
+        where: { state: 'ACTIVE', kind: 'RESERVATION' },
+        data: { state: 'RELEASED', releasedAt: new Date() },
+      });
+      await db.device.updateMany({
+        where: { lifecycleState: { in: ['RESERVED', 'MAINTENANCE', 'QUARANTINED'] } },
+        data: { lifecycleState: 'AVAILABLE' },
+      });
+    });
+
+    describe('guard', () => {
+      it('lists every route mounted under /xenon/api/v1, and no route that is gone', () => {
+        const mounted: string[] = [];
+        walkRoutes(app._router.stack, '', mounted);
+        const v1 = [...new Set(mounted.filter((r) => r.split(' ')[1].startsWith(`${V1}/`)))].sort();
+        expect(v1.length, 'the walk is not vacuous').to.be.greaterThan(20);
+        const listed = ROUTES.map((r) => `${r.method.toUpperCase()} ${r.path}`).sort();
+        expect(new Set(listed).size, 'no route listed twice').to.equal(listed.length);
+        expect(v1, 'v1 routes without an isolation row (left) vs. rows for no route').to.deep.equal(
+          listed,
+        );
+      });
+
+      it('lists the organisation-scoped legacy-prefixed routes it claims to cover', () => {
+        const mounted: string[] = [];
+        walkRoutes(app._router.stack, '', mounted);
+        for (const row of LEGACY_SCOPED) {
+          expect(mounted).to.include(`${row.method.toUpperCase()} ${row.path}`);
+        }
+      });
+
+      it('gives every not-tenant-scoped row a reason', () => {
+        for (const row of ROUTES.filter((r) => r.kind === 'not-tenant-scoped')) {
+          expect(row.why, `${row.method} ${row.path}`).to.be.a('string').and.not.equal('');
+        }
+      });
+    });
+
+    describe('REST /xenon/api/v1', () => {
+      for (const row of ROUTES) {
+        it(`${row.method.toUpperCase()} ${row.path} (${row.kind})`, () => row.check());
+      }
+    });
+
+    describe('REST, legacy-prefixed but organisation-scoped', () => {
+      for (const row of LEGACY_SCOPED) {
+        it(`${row.method.toUpperCase()} ${row.path} (${row.kind})`, () => row.check());
+      }
+    });
+
+    describe('/wd/hub', () => {
+      const keyOfHeaders = (h: Headers) => h['X-Xenon-API-Key'];
+      const basic = (h: Headers) =>
+        `Basic ${Buffer.from(`xenon:${keyOfHeaders(h)}`).toString('base64')}`;
+      const wd = (method: Method, path: string, h: Headers, body?: object) => {
+        const r = (request(server) as any)[method](`/wd/hub${path}`).set('Authorization', basic(h));
+        return body === undefined ? r : r.send(body);
+      };
+      const android = (extra: object = {}) => ({
+        capabilities: { alwaysMatch: { platformName: 'Android', ...extra }, firstMatch: [{}] },
+      });
+
+      it('POST /wd/hub/session: a new session never lands on the other organisation’s device', async () => {
+        const before = nodeA.tunnelRequests.length;
+        const created = await wd(
+          'post',
+          '/session',
+          asB,
+          android({ 'appium:udid': 'pixel-a', 'xenon:queueTimeoutMs': 300 }),
+        );
+        expect(created.status, JSON.stringify(created.body)).to.equal(500);
+        expect(created.body.value.error).to.equal('session not created');
+        expect(nodeA.tunnelRequests.length).to.equal(before);
+
+        const own = await wd('post', '/session', asB, android()).expect(200);
+        expect(own.body.value.capabilities['appium:udid']).to.be.oneOf(['pixel-b', 'shared']);
+        const lease = await db.deviceLease.findFirst({
+          where: { state: 'ACTIVE', kind: 'OWNERSHIP' },
+          include: { device: true },
+        });
+        expect(lease.organizationId).to.equal(ORG_B);
+        expect(lease.device.host).to.equal('mac-b');
+        await wd('delete', `/session/${own.body.value.sessionId}`, asB).expect(200);
+      });
+
+      it('/wd/hub/session/:id/*: another organisation’s session is an invalid session id', async () => {
+        const created = await wd('post', '/session', asA, android()).expect(200);
+        const id = created.body.value.sessionId;
+        const seen = nodeA.tunnelRequests.length;
+
+        for (const [method, path] of [
+          ['get', `/session/${id}/source`],
+          ['post', `/session/${id}/element`],
+          ['delete', `/session/${id}`],
+        ] as const) {
+          const body = method === 'post' ? { using: 'id', value: 'x' } : undefined;
+          const res = await wd(method, path, asB, body);
+          const unknown = await wd(method, path.replace(id, `missing-${randomUUID()}`), asB, body);
+          expect(res.status, `${method} ${path} as B`).to.equal(404);
+          expect(res.body.value.error).to.equal('invalid session id');
+          expect(res.body.value.error).to.equal(unknown.body.value.error);
+        }
+        // Nothing of B's reached A's Appium, and A's session runs on.
+        expect(nodeA.tunnelRequests.length).to.equal(seen);
+        await wd('get', `/session/${id}/source`, asA).expect(200);
+        await wd('delete', `/session/${id}`, asA).expect(200);
+      });
+    });
+
+    describe('stream WebSocket /xenon/api/v1/devices/:udid/screen', () => {
+      const screen = (udid: string, h: Headers) =>
+        new Promise<string>((resolve) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${port}${V1}/devices/${udid}/screen`, {
+            headers: h,
+          });
+          ws.on('unexpected-response', (_req, res) => resolve(String(res.statusCode)));
+          ws.on('open', () => {
+            ws.close();
+            resolve('open');
+          });
+          ws.on('error', () => resolve('error'));
+        });
+
+      it("refuses the upgrade for another organisation's device, like an unknown one", async () => {
+        expect(await screen('pixel-a', asB)).to.equal('404');
+        expect(await screen(`missing-${randomUUID()}`, asB)).to.equal('404');
+        expect(await screen('pixel-a', asA)).to.equal('open');
+        expect(await screen('pixel-b', asA)).to.equal('404');
+        expect(await screen('pixel-b', asB)).to.equal('open');
+      });
+
+      it('opens the caller’s own device when both organisations have the udid', async () => {
+        const opened = (node: FakeNode) =>
+          node.commands.filter(
+            (c) => c.command_type === 'stream.open' && c.device_udid === 'shared',
+          ).length;
+        const [beforeA, beforeB] = [opened(nodeA), opened(nodeB)];
+        expect(await screen('shared', asB)).to.equal('open');
+        await until('Node B asked to stream', async () => opened(nodeB) > beforeB);
+        expect(opened(nodeA), "A's Node was asked to stream for B").to.equal(beforeA);
+      });
+    });
+
+    describe('/dashboard Socket.io', () => {
+      const connect = (h: Headers) =>
+        new Promise<ClientSocket>((resolve, reject) => {
+          const s = clientIo(`http://127.0.0.1:${port}/dashboard`, {
+            transports: ['websocket'],
+            reconnection: false,
+            auth: { key: h['X-Xenon-API-Key'] },
+          });
+          sockets.push(s);
+          s.on('connect', () => resolve(s));
+          s.on('connect_error', reject);
+        });
+
+      it("delivers an organisation's events to its own sockets only", async () => {
+        const a = await connect(asA);
+        const b = await connect(asB);
+        const got: Record<string, string[]> = { a: [], b: [] };
+        a.on('device_status_changed', (d: any) => got.a.push(d.udid));
+        b.on('device_status_changed', (d: any) => got.b.push(d.udid));
+        await sleep(100); // let both sockets join their rooms
+
+        const broadcaster = new DashboardBroadcaster(io);
+        broadcaster.emitDeviceStatusChanged(ORG_A, { udid: 'pixel-a' });
+        broadcaster.emitDeviceStatusChanged(ORG_B, { udid: 'pixel-b' });
+        broadcaster.emitDeviceStatusChanged(DEFAULT_ORG_ID, { udid: 'default-device' });
+        await until('both events arrived', async () => got.a.length > 0 && got.b.length > 0);
+        await sleep(200);
+        expect(got).to.deep.equal({ a: ['pixel-a'], b: ['pixel-b'] });
+      });
+    });
+
+    describe('webhook delivery', () => {
+      let receiver: http.Server;
+      const hits: Record<string, any[]> = { a: [], b: [] };
+
+      before(async () => {
+        const hooks = express();
+        hooks.use(express.json());
+        hooks.post('/:who', (req, res) => {
+          hits[req.params.who]?.push(req.body);
+          res.status(200).end();
+        });
+        receiver = http.createServer(hooks);
+        await new Promise<void>((resolve) => receiver.listen(0, '127.0.0.1', resolve));
+        const base = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}`;
+        const events = JSON.stringify([WebhookEventTypes.SESSION_FAIL]);
+        await db.webhookConfig.create({
+          data: { url: `${base}/a`, type: 'generic', events, organizationId: ORG_A },
+        });
+        await db.webhookConfig.create({
+          data: { url: `${base}/b`, type: 'generic', events, organizationId: ORG_B },
+        });
+      });
+
+      after(async () => {
+        if (receiver) await new Promise((resolve) => receiver.close(resolve));
+      });
+
+      it("delivers an organisation's events to its own hooks only", async () => {
+        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { orgId: ORG_A, sessionId: 'run-of-a' });
+        await until('A hook called', async () => hits.a.length > 0);
+        await sleep(300);
+        expect(hits.b, "B's hook heard A's event").to.deep.equal([]);
+        expect(JSON.stringify(hits.a)).to.contain('run-of-a');
+
+        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { orgId: ORG_B, sessionId: 'run-of-b' });
+        await until('B hook called', async () => hits.b.length > 0);
+        await sleep(300);
+        expect(JSON.stringify(hits.a)).to.not.contain('run-of-b');
+        expect(JSON.stringify(hits.b)).to.contain('run-of-b');
+        expect(JSON.stringify(hits.b)).to.not.contain('run-of-a');
+      });
+    });
+
+    describe('nothing written through v1 fell back to the default organisation', () => {
+      it('has no tenant rows in org_default', async () => {
+        const where = { organizationId: DEFAULT_ORG_ID };
+        const counts = {
+          sessionRequests: await db.sessionRequest.count({ where }),
+          deviceLeases: await db.deviceLease.count({ where }),
+          sessions: await db.session.count({ where }),
+          builds: await db.build.count({ where }),
+          serviceAccounts: await db.serviceAccount.count({ where }),
+          apiKeys: await db.apiKey.count({ where }),
+          memberships: await db.membership.count({ where }),
+          userTokens: await db.userToken.count({ where }),
+          userSessions: await db.userSession.count({ where }),
+          devices: await db.device.count({ where }),
+        };
+        expect(counts).to.deep.equal({
+          sessionRequests: 0,
+          deviceLeases: 0,
+          sessions: 0,
+          builds: 0,
+          serviceAccounts: 0,
+          apiKeys: 0,
+          memberships: 0,
+          userTokens: 0,
+          userSessions: 0,
+          devices: 0,
+        });
+        expect(await db.sessionRequest.count(), 'the matrix did create v1 rows').to.be.greaterThan(
+          0,
+        );
+      });
+    });
+  },
+);

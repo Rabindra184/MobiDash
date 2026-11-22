@@ -1,0 +1,25 @@
+# XcodeGen spec for the Xenon iOS agent (ADR-0009). Generated into build/ by build.sh; the
+# generated .xcodeproj is not checked in.
+name: XenonAgent
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  XenonAgent:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${XENON_AGENT_BUNDLE_ID}
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ${XENON_DEVELOPMENT_TEAM}
+schemes:
+  XenonAgent:
+    build:
+      targets:
+        XenonAgent: [test]
+    test:
+      targets: [XenonAgent]

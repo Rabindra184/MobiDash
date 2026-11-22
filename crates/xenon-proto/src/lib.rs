@@ -1,0 +1,458 @@
+//! Hub <-> Node protocol v1 (docs/adr/0003-node-protocol-v1.md).
+//!
+//! `proto/node-v1/protocol.schema.json` is the source of truth. These types mirror it by hand;
+//! `tests/fixtures.rs` runs the shared fixtures in `proto/node-v1/fixtures` through them, the
+//! same fixtures the TypeScript Hub is tested against, so the two cannot drift silently.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::fmt;
+
+pub const PROTOCOL_VERSION: u64 = 1;
+pub const NODE_WS_PATH: &str = "/ws/nodes";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Android,
+    Ios,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostPlatform {
+    Macos,
+    Linux,
+    Windows,
+}
+
+impl HostPlatform {
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            HostPlatform::Macos
+        } else if cfg!(target_os = "windows") {
+            HostPlatform::Windows
+        } else {
+            HostPlatform::Linux
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceType {
+    Real,
+    Simulator,
+    Emulator,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedDevice {
+    pub udid: String,
+    pub platform: Platform,
+    pub os_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_type: Option<DeviceType>,
+    /// False while the Node can see the device but cannot use it (unauthorized, offline).
+    pub ready: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeHello {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrollment_token: Option<String>,
+    pub agent_version: String,
+    pub host_platform: HostPlatform,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeInventory {
+    pub devices: Vec<ReportedDevice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandAck {
+    pub command_id: String,
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommandStatus {
+    Ok,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandResult {
+    pub command_id: String,
+    pub status: CommandStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<CommandError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Map<String, Value>>,
+}
+
+impl CommandResult {
+    pub fn ok(command_id: &str, result: Map<String, Value>) -> Self {
+        CommandResult {
+            command_id: command_id.to_string(),
+            status: CommandStatus::Ok,
+            error: None,
+            result: Some(result),
+        }
+    }
+
+    pub fn error(command_id: &str, code: &str, message: impl Into<String>) -> Self {
+        CommandResult {
+            command_id: command_id.to_string(),
+            status: CommandStatus::Error,
+            error: Some(CommandError {
+                code: code.to_string(),
+                message: message.into(),
+            }),
+            result: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWelcome {
+    pub node_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    pub heartbeat_interval_ms: u64,
+    pub dead_after_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubErrorCode {
+    Unauthorized,
+    UnsupportedVersion,
+    InvalidMessage,
+    HelloRequired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubError {
+    pub code: HubErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandType {
+    #[serde(rename = "lease.grant")]
+    LeaseGrant,
+    #[serde(rename = "lease.end")]
+    LeaseEnd,
+    #[serde(rename = "stream.open")]
+    StreamOpen,
+    #[serde(rename = "stream.close")]
+    StreamClose,
+    #[serde(rename = "automation.start")]
+    AutomationStart,
+    #[serde(rename = "automation.stop")]
+    AutomationStop,
+}
+
+impl CommandType {
+    /// Lease commands move the device's fencing token. Stream commands carry token 0 and are not
+    /// fenced; automation.start must carry the current lease's token but does not change it.
+    pub fn is_fenced(self) -> bool {
+        matches!(self, CommandType::LeaseGrant | CommandType::LeaseEnd)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Command {
+    /// Idempotency key: the Node runs a repeated command_id once.
+    pub command_id: String,
+    pub command_type: CommandType,
+    pub device_udid: String,
+    /// Decimal string of a 64-bit integer. Use [`Command::fencing_token`] to read it.
+    pub fencing_token: String,
+    /// RFC 3339 UTC time after which the command must not start.
+    pub deadline: String,
+    pub params: Map<String, Value>,
+}
+
+impl Command {
+    pub fn fencing_token(&self) -> u64 {
+        // Validated in `parse`, so this cannot fail for a parsed message.
+        self.fencing_token.parse().unwrap_or(0)
+    }
+}
+
+/// Media channel path a Node opens per stream; append the stream id.
+pub const NODE_MEDIA_WS_PREFIX: &str = "/ws/nodes/media/";
+/// Tunnel channel path a Node opens per automation session; append the tunnel id.
+pub const NODE_TUNNEL_WS_PREFIX: &str = "/ws/nodes/tunnel/";
+
+/// One HTTP request for the Node's Appium server, Hub to Node over a tunnel channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "http.request")]
+pub struct TunnelRequest {
+    pub id: u64,
+    pub method: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+/// Appium's answer to the TunnelRequest with the same id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "http.response")]
+pub struct TunnelResponse {
+    pub id: u64,
+    pub status: u16,
+    pub body: String,
+}
+
+/// Bits of the flags byte that starts every binary media frame.
+pub const MEDIA_FLAG_CONFIG: u8 = 0x01;
+pub const MEDIA_FLAG_KEYFRAME: u8 = 0x02;
+
+/// First text frame on a media channel, Node to Hub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "stream.meta")]
+pub struct MediaMeta {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One input event, Hub to Node over a media channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "input")]
+pub struct MediaInput {
+    /// Must be the token of the lease the device is currently under.
+    pub fencing_token: String,
+    pub event: InputEvent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TouchAction {
+    Down,
+    Move,
+    Up,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum InputEvent {
+    Touch { action: TouchAction, x: f64, y: f64 },
+    Key { keycode: u32 },
+    Text { text: String },
+}
+
+/// Build one binary media frame: flags, big-endian presentation time, then the access unit.
+pub fn encode_media_frame(config: bool, keyframe: bool, pts_us: u64, data: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(9 + data.len());
+    let mut flags = 0u8;
+    if config {
+        flags |= MEDIA_FLAG_CONFIG;
+    }
+    if keyframe {
+        flags |= MEDIA_FLAG_KEYFRAME;
+    }
+    frame.push(flags);
+    frame.extend_from_slice(&pts_us.to_be_bytes());
+    frame.extend_from_slice(data);
+    frame
+}
+
+/// Every message body, by its `type`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    NodeHello(NodeHello),
+    NodeInventory(NodeInventory),
+    NodeHeartbeat,
+    CommandAck(CommandAck),
+    CommandResult(CommandResult),
+    HubWelcome(HubWelcome),
+    HubError(HubError),
+    Command(Command),
+}
+
+impl Body {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Body::NodeHello(_) => "node.hello",
+            Body::NodeInventory(_) => "node.inventory",
+            Body::NodeHeartbeat => "node.heartbeat",
+            Body::CommandAck(_) => "command.ack",
+            Body::CommandResult(_) => "command.result",
+            Body::HubWelcome(_) => "hub.welcome",
+            Body::HubError(_) => "hub.error",
+            Body::Command(_) => "command",
+        }
+    }
+
+    pub fn sent_by_node(&self) -> bool {
+        matches!(
+            self,
+            Body::NodeHello(_)
+                | Body::NodeInventory(_)
+                | Body::NodeHeartbeat
+                | Body::CommandAck(_)
+                | Body::CommandResult(_)
+        )
+    }
+
+    fn payload(&self) -> Value {
+        let value = match self {
+            Body::NodeHello(p) => serde_json::to_value(p),
+            Body::NodeInventory(p) => serde_json::to_value(p),
+            Body::NodeHeartbeat => Ok(json!({})),
+            Body::CommandAck(p) => serde_json::to_value(p),
+            Body::CommandResult(p) => serde_json::to_value(p),
+            Body::HubWelcome(p) => serde_json::to_value(p),
+            Body::HubError(p) => serde_json::to_value(p),
+            Body::Command(p) => serde_json::to_value(p),
+        };
+        value.expect("protocol types always serialize")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub seq: u64,
+    pub body: Body,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtocolError {
+    UnsupportedVersion(u64),
+    Invalid(String),
+}
+
+impl fmt::Display for ProtocolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProtocolError::UnsupportedVersion(v) => {
+                write!(
+                    f,
+                    "protocol version {v} is not supported (expected {PROTOCOL_VERSION})"
+                )
+            }
+            ProtocolError::Invalid(why) => write!(f, "invalid message: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ProtocolError {}
+
+fn invalid(why: impl Into<String>) -> ProtocolError {
+    ProtocolError::Invalid(why.into())
+}
+
+/// Serialize a message. Each sender numbers its own messages from 0 per connection.
+pub fn encode(seq: u64, body: &Body) -> String {
+    json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "seq": seq,
+        "type": body.type_name(),
+        "payload": body.payload(),
+    })
+    .to_string()
+}
+
+/// Parse and validate any protocol message. Unknown extra properties are ignored.
+pub fn parse(text: &str) -> Result<Message, ProtocolError> {
+    let value: Value = serde_json::from_str(text).map_err(|_| invalid("not valid JSON"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("message must be a JSON object"))?;
+
+    let version = object
+        .get("protocol_version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("protocol_version must be an integer"))?;
+    if version != PROTOCOL_VERSION {
+        return Err(ProtocolError::UnsupportedVersion(version));
+    }
+    let seq = object
+        .get("seq")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| invalid("seq must be a non-negative integer"))?;
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("type must be a string"))?;
+    let payload = object
+        .get("payload")
+        .filter(|p| p.is_object())
+        .cloned()
+        .ok_or_else(|| invalid("payload must be an object"))?;
+
+    fn from<T: serde::de::DeserializeOwned>(
+        kind: &str,
+        payload: Value,
+    ) -> Result<T, ProtocolError> {
+        serde_json::from_value(payload).map_err(|e| invalid(format!("invalid {kind}: {e}")))
+    }
+
+    let body = match kind {
+        "node.hello" => {
+            let hello: NodeHello = from(kind, payload)?;
+            if hello.name.is_empty() {
+                return Err(invalid("node.hello name must not be empty"));
+            }
+            Body::NodeHello(hello)
+        }
+        "node.inventory" => Body::NodeInventory(from(kind, payload)?),
+        "node.heartbeat" => Body::NodeHeartbeat,
+        "command.ack" => Body::CommandAck(from(kind, payload)?),
+        "command.result" => Body::CommandResult(from(kind, payload)?),
+        "hub.welcome" => Body::HubWelcome(from(kind, payload)?),
+        "hub.error" => Body::HubError(from(kind, payload)?),
+        "command" => {
+            let command: Command = from(kind, payload)?;
+            if command.fencing_token.is_empty()
+                || !command.fencing_token.bytes().all(|b| b.is_ascii_digit())
+                || command.fencing_token.parse::<u64>().is_err()
+            {
+                return Err(invalid(
+                    "fencing_token must be a decimal 64-bit integer string",
+                ));
+            }
+            if command.command_id.is_empty() || command.device_udid.is_empty() {
+                return Err(invalid("command_id and device_udid must not be empty"));
+            }
+            Body::Command(command)
+        }
+        other => return Err(invalid(format!("unknown message type {other:?}"))),
+    };
+    Ok(Message { seq, body })
+}
+
+/// Parse a message a Node received. Rejects types only a Node may send.
+pub fn parse_hub_message(text: &str) -> Result<Message, ProtocolError> {
+    let message = parse(text)?;
+    if message.body.sent_by_node() {
+        return Err(invalid(format!(
+            "{} cannot be sent by the Hub",
+            message.body.type_name()
+        )));
+    }
+    Ok(message)
+}

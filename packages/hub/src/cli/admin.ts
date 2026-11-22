@@ -1,0 +1,303 @@
+import { ApiKeyService } from '../auth/ApiKeyService';
+import { UserService } from '../auth/UserService';
+import { UserTokenService } from '../auth/UserTokenService';
+import { ALL_PERMISSIONS, type Permission, type Role } from '../auth/principal';
+
+/** Roles a service account can hold; platform admin is a user flag, not a role to hand out. */
+const ASSIGNABLE_ROLES = ['org_admin', 'engineer', 'viewer'] as const;
+
+const USAGE =
+  'Usage: xenon-hub admin create-key --org <id> --role <org_admin|engineer|viewer> ' +
+  '--name <name> [--scopes a,b]\n' +
+  '       xenon-hub admin create-user --email <email> --org <id> ' +
+  '--role <org_admin|engineer|viewer> [--platform-admin] [--name <name>]\n' +
+  '       xenon-hub admin reset-link --email <email>  (needs XENON_PUBLIC_URL)\n' +
+  '       (create-user reads the password from a prompt, or XENON_ADMIN_PASSWORD when stdin ' +
+  'is not a terminal)';
+
+export interface CreateKeyArgs {
+  command: 'create-key';
+  orgId: string;
+  role: Role;
+  name: string;
+  scopes: Permission[] | 'all';
+}
+
+const OPTIONS: Record<string, 'org' | 'role' | 'name' | 'scopes'> = {
+  '--org': 'org',
+  '--role': 'role',
+  '--name': 'name',
+  '--scopes': 'scopes',
+};
+
+export function parseAdminArgs(argv: string[]): CreateKeyArgs {
+  const [command, ...rest] = argv;
+  if (!command) throw new Error(USAGE);
+  if (command !== 'create-key') throw new Error(`Unknown admin command: ${command}\n${USAGE}`);
+
+  const values: Partial<Record<'org' | 'role' | 'name' | 'scopes', string>> = {};
+  for (let i = 0; i < rest.length; i++) {
+    const eq = rest[i].indexOf('=');
+    const flag = eq < 0 ? rest[i] : rest[i].slice(0, eq);
+    const field = OPTIONS[flag];
+    if (!field) throw new Error(`Unknown option: ${flag}\n${USAGE}`);
+    const value = eq < 0 ? rest[++i] : rest[i].slice(eq + 1);
+    if (value === undefined || value === '') throw new Error(`Option ${flag} needs a value`);
+    values[field] = value;
+  }
+
+  for (const [field, flag] of [
+    ['org', '--org'],
+    ['role', '--role'],
+    ['name', '--name'],
+  ] as const) {
+    if (!values[field]) throw new Error(`Missing ${flag}\n${USAGE}`);
+  }
+  if (!(ASSIGNABLE_ROLES as readonly string[]).includes(values.role!)) {
+    throw new Error(`Invalid role "${values.role}": use ${ASSIGNABLE_ROLES.join(', ')}`);
+  }
+  let scopes: Permission[] | 'all' = 'all';
+  if (values.scopes !== undefined) {
+    const list = values.scopes
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const bad = list.find((s) => !ALL_PERMISSIONS.includes(s as Permission));
+    if (bad) throw new Error(`Invalid scope "${bad}": use ${ALL_PERMISSIONS.join(', ')}`);
+    if (list.length === 0) throw new Error('Option --scopes needs a value');
+    scopes = list as Permission[];
+  }
+  return {
+    command,
+    orgId: values.org!,
+    role: values.role as Role,
+    name: values.name!,
+    scopes,
+  };
+}
+
+export interface CreateUserArgs {
+  command: 'create-user';
+  email: string;
+  orgId: string;
+  role: Role;
+  name?: string;
+  platformAdmin: boolean;
+}
+
+const USER_OPTIONS: Record<string, 'email' | 'org' | 'role' | 'name'> = {
+  '--email': 'email',
+  '--org': 'org',
+  '--role': 'role',
+  '--name': 'name',
+};
+
+export function parseCreateUserArgs(argv: string[]): CreateUserArgs {
+  const [command, ...rest] = argv;
+  if (command !== 'create-user') throw new Error(USAGE);
+  const values: Partial<Record<'email' | 'org' | 'role' | 'name', string>> = {};
+  let platformAdmin = false;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--platform-admin') {
+      platformAdmin = true;
+      continue;
+    }
+    const eq = rest[i].indexOf('=');
+    const flag = eq < 0 ? rest[i] : rest[i].slice(0, eq);
+    const field = USER_OPTIONS[flag];
+    if (!field) throw new Error(`Unknown option: ${flag}\n${USAGE}`);
+    const value = eq < 0 ? rest[++i] : rest[i].slice(eq + 1);
+    if (value === undefined || value === '') throw new Error(`Option ${flag} needs a value`);
+    values[field] = value;
+  }
+  for (const [field, flag] of [
+    ['email', '--email'],
+    ['org', '--org'],
+    ['role', '--role'],
+  ] as const) {
+    if (!values[field]) throw new Error(`Missing ${flag}\n${USAGE}`);
+  }
+  if (!(ASSIGNABLE_ROLES as readonly string[]).includes(values.role!)) {
+    throw new Error(`Invalid role "${values.role}": use ${ASSIGNABLE_ROLES.join(', ')}`);
+  }
+  return {
+    command,
+    email: values.email!,
+    orgId: values.org!,
+    role: values.role as Role,
+    name: values.name,
+    platformAdmin,
+  };
+}
+
+export interface PasswordSource {
+  isTTY: boolean;
+  env: Record<string, string | undefined>;
+  /** Asks for one line without echoing it. */
+  prompt: (question: string) => Promise<string>;
+}
+
+/** From a prompt (asked twice) on a terminal, else XENON_ADMIN_PASSWORD; never from arguments. */
+export async function readAdminPassword(source: PasswordSource): Promise<string> {
+  if (source.isTTY) {
+    const first = await source.prompt('Password: ');
+    const second = await source.prompt('Repeat password: ');
+    if (first !== second) throw new Error('Passwords do not match');
+    return first;
+  }
+  const fromEnv = source.env.XENON_ADMIN_PASSWORD;
+  if (!fromEnv) {
+    throw new Error(
+      'No password: run in a terminal to be prompted, or set XENON_ADMIN_PASSWORD when stdin is not a terminal',
+    );
+  }
+  return fromEnv;
+}
+
+/** Reads one line from the terminal without echoing it. Prompt goes to stderr. */
+function promptHidden(question: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const stdin = process.stdin;
+    process.stderr.write(question);
+    let value = '';
+    const finish = (fn: () => void) => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdin.removeListener('data', onData);
+      process.stderr.write('\n');
+      fn();
+    };
+    const onData = (chunk: Buffer) => {
+      for (const ch of chunk.toString('utf8')) {
+        if (ch === '\r' || ch === '\n' || ch === '\u0004') return finish(() => resolve(value));
+        if (ch === '\u0003') return finish(() => reject(new Error('Cancelled')));
+        if (ch === '\u007f' || ch === '\b') value = value.slice(0, -1);
+        else value += ch;
+      }
+    };
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.on('data', onData);
+  });
+}
+
+export interface RunAdminIo {
+  /** Password for create-user; the CLI entry point reads it before calling. */
+  password?: string;
+  /** XENON_PUBLIC_URL, the base of the reset link. */
+  publicUrl?: string;
+}
+
+/** Creates a user with one membership and returns its id. Nothing is left behind on failure. */
+async function runCreateUser(argv: string[], db: any, password: string): Promise<string> {
+  const args = parseCreateUserArgs(argv);
+  if (!(await db.organization.findUnique({ where: { id: args.orgId } }))) {
+    throw new Error(`Organisation "${args.orgId}" does not exist`);
+  }
+  const users = new UserService(db);
+  const user = await users.createUser({
+    email: args.email,
+    name: args.name,
+    password,
+    platformAdmin: args.platformAdmin,
+  });
+  try {
+    await users.addMembership(
+      user.id,
+      args.orgId,
+      args.role as 'org_admin' | 'engineer' | 'viewer',
+    );
+  } catch (err) {
+    await db.user.delete({ where: { id: user.id } }).catch(() => undefined);
+    throw err;
+  }
+  return user.id;
+}
+
+/** Prints one password-reset link for the user: the whole of stdout. */
+async function runResetLink(
+  argv: string[],
+  db: any,
+  publicUrl: string | undefined,
+): Promise<string> {
+  let email: string | undefined;
+  for (let i = 1; i < argv.length; i++) {
+    const eq = argv[i].indexOf('=');
+    const flag = eq < 0 ? argv[i] : argv[i].slice(0, eq);
+    if (flag !== '--email') throw new Error(`Unknown option: ${flag}\n${USAGE}`);
+    email = eq < 0 ? argv[++i] : argv[i].slice(eq + 1);
+    if (!email) throw new Error('Option --email needs a value');
+  }
+  if (!email) throw new Error(`Missing --email\n${USAGE}`);
+  if (!publicUrl) {
+    throw new Error("XENON_PUBLIC_URL must be set: the link is built on the Hub's public address");
+  }
+  const user = await new UserService(db).findByEmail(email);
+  if (!user) throw new Error(`No user with email ${email.trim().toLowerCase()}`);
+  const { url } = await new UserTokenService(db, { publicUrl }).createReset(user.id);
+  return url;
+}
+
+/** Creates a service account in the organisation and returns its first key, the only copy. */
+export async function runAdmin(argv: string[], db: any, io: RunAdminIo = {}): Promise<string> {
+  if (argv[0] === 'create-user') {
+    if (io.password === undefined) throw new Error('A password is required');
+    return runCreateUser(argv, db, io.password);
+  }
+  if (argv[0] === 'reset-link') return runResetLink(argv, db, io.publicUrl);
+  const args = parseAdminArgs(argv);
+  if (!(await db.organization.findUnique({ where: { id: args.orgId } }))) {
+    throw new Error(`Organisation "${args.orgId}" does not exist`);
+  }
+  const account = await db.serviceAccount.create({
+    data: { organizationId: args.orgId, name: args.name, role: args.role, createdBy: 'cli' },
+  });
+  try {
+    const { key } = await new ApiKeyService(db).create({
+      orgId: args.orgId,
+      owner: { type: 'service_account', id: account.id },
+      name: args.name,
+      scopes: args.scopes,
+    });
+    return key;
+  } catch (err) {
+    await db.serviceAccount.delete({ where: { id: account.id } }).catch(() => undefined);
+    throw err;
+  }
+}
+
+/** Entry point for `xenon-hub admin ...`: one line on stdout, errors on stderr, exit code. */
+export async function runAdminCli(argv: string[]): Promise<number> {
+  try {
+    const { getDbClient, disconnectDb } = await import('@xenon/core');
+    // Validate before touching the database so a typo never needs DATABASE_URL.
+    const isUser = argv[0] === 'create-user';
+    const isLink = argv[0] === 'reset-link';
+    if (isUser) parseCreateUserArgs(argv);
+    else if (!isLink) parseAdminArgs(argv);
+    let password: string | undefined;
+    if (isUser) {
+      password = await readAdminPassword({
+        isTTY: process.stdin.isTTY === true,
+        env: process.env,
+        prompt: promptHidden,
+      });
+    }
+    if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL environment variable is required');
+    const db = getDbClient();
+    try {
+      process.stdout.write(
+        `${await runAdmin(argv, db, {
+          password,
+          publicUrl: process.env.XENON_PUBLIC_URL?.trim() || undefined,
+        })}\n`,
+      );
+    } finally {
+      await disconnectDb();
+    }
+    return 0;
+  } catch (err) {
+    process.stderr.write(`${(err as Error).message}\n`);
+    return 1;
+  }
+}

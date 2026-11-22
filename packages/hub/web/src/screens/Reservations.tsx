@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Btn, Panel, Tag, Platform as PlatformBadge, IconReserve, IconPlus } from '../primitives';
+import {
+  Btn,
+  Panel,
+  Tag,
+  Platform as PlatformBadge,
+  IconReserve,
+  IconPlus,
+  LoadError,
+} from '../primitives';
+import { useMe } from '../LoginGate';
 import { fetchReservations, reserveDevice, releaseReservation, useResource } from '../api';
 import type { Reservation } from '../types';
 
@@ -18,6 +27,8 @@ export const ReservationsScreen = () => {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  // Hidden without the permission; the Hub refuses it anyway.
+  const canReserve = useMe().can('reservations:own');
 
   const release = async (udid: string) => {
     setBusy(udid);
@@ -38,21 +49,19 @@ export const ReservationsScreen = () => {
         title="Reservations"
         subtitle={loading ? 'Loading…' : `${reservations.length} active`}
         right={
-          <Btn
-            variant="primary"
-            size="sm"
-            icon={<IconPlus size={12} />}
-            onClick={() => setDialogOpen(true)}
-          >
-            Reserve device
-          </Btn>
+          canReserve ? (
+            <Btn
+              variant="primary"
+              size="sm"
+              icon={<IconPlus size={12} />}
+              onClick={() => setDialogOpen(true)}
+            >
+              Reserve device
+            </Btn>
+          ) : undefined
         }
       >
-        {error && (
-          <div style={{ padding: 16, color: 'var(--fail)', fontSize: 12 }}>
-            Failed to load: {error.message}
-          </div>
-        )}
+        {error && <LoadError error={error} />}
         {actionErr && (
           <div style={{ padding: '6px 16px', color: 'var(--fail)', fontSize: 12 }}>{actionErr}</div>
         )}
@@ -73,7 +82,11 @@ export const ReservationsScreen = () => {
           </div>
         )}
         {reservations.length > 0 && (
-          <ReservationTable rows={reservations} onRelease={release} busyUdid={busy} />
+          <ReservationTable
+            rows={reservations}
+            onRelease={canReserve ? release : null}
+            busyUdid={busy}
+          />
         )}
       </Panel>
       {dialogOpen && (
@@ -95,7 +108,7 @@ function ReservationTable({
   busyUdid,
 }: {
   rows: Reservation[];
-  onRelease: (udid: string) => void;
+  onRelease: ((udid: string) => void) | null;
   busyUdid: string | null;
 }) {
   const cell: React.CSSProperties = {
@@ -141,14 +154,16 @@ function ReservationTable({
             </td>
             <td style={{ ...cell, color: 'var(--fg-2)' }}>{r.reservationReason ?? '—'}</td>
             <td style={{ ...cell, textAlign: 'right' }}>
-              <Btn
-                variant="outline"
-                size="sm"
-                disabled={busyUdid === r.udid}
-                onClick={() => onRelease(r.udid)}
-              >
-                {busyUdid === r.udid ? '…' : 'Release'}
-              </Btn>
+              {onRelease && (
+                <Btn
+                  variant="outline"
+                  size="sm"
+                  disabled={busyUdid === r.udid}
+                  onClick={() => onRelease(r.udid)}
+                >
+                  {busyUdid === r.udid ? '…' : 'Release'}
+                </Btn>
+              )}
             </td>
           </tr>
         ))}

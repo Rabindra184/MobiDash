@@ -1,0 +1,75 @@
+[
+  {
+    "why": "wrong protocol version",
+    "message": { "protocol_version": 2, "seq": 0, "type": "node.heartbeat", "payload": {} }
+  },
+  {
+    "why": "missing seq",
+    "message": { "protocol_version": 1, "type": "node.heartbeat", "payload": {} }
+  },
+  {
+    "why": "unknown type",
+    "message": { "protocol_version": 1, "seq": 0, "type": "node.shell", "payload": {} }
+  },
+  {
+    "why": "hello without a name",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.hello",
+      "payload": { "agent_version": "0.1.0", "host_platform": "macos" }
+    }
+  },
+  {
+    "why": "unknown platform",
+    "message": {
+      "protocol_version": 1,
+      "seq": 1,
+      "type": "node.inventory",
+      "payload": {
+        "devices": [{ "udid": "x", "platform": "tizen", "os_version": "1", "ready": true }]
+      }
+    }
+  },
+  {
+    "why": "fencing token sent as a number",
+    "message": {
+      "protocol_version": 1,
+      "seq": 1,
+      "type": "command",
+      "payload": {
+        "command_id": "c",
+        "command_type": "lease.grant",
+        "device_udid": "d",
+        "fencing_token": 42,
+        "deadline": "2026-11-21T12:00:00.000Z",
+        "params": {}
+      }
+    }
+  },
+  {
+    "why": "unknown command type",
+    "message": {
+      "protocol_version": 1,
+      "seq": 1,
+      "type": "command",
+      "payload": {
+        "command_id": "c",
+        "command_type": "shell.exec",
+        "device_udid": "d",
+        "fencing_token": "42",
+        "deadline": "2026-11-21T12:00:00.000Z",
+        "params": {}
+      }
+    }
+  },
+  {
+    "why": "ack without accepted",
+    "message": {
+      "protocol_version": 1,
+      "seq": 4,
+      "type": "command.ack",
+      "payload": { "command_id": "cmd-1" }
+    }
+  }
+]
