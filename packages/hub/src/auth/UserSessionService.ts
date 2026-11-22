@@ -1,3 +1,4 @@
+import type { AuditSink } from '../audit/AuditService';
 import { createLogger } from '@xenon/core';
 import type { CsrfTokenSource } from './middleware';
 import type { ResolveOptions, SessionVerifier } from './PrincipalResolver';
@@ -14,6 +15,8 @@ const TOUCH_INTERVAL_MS = 60_000;
 export interface UserSessionServiceOptions {
   /** The clock every expiry decision uses; injectable so tests need not sleep. */
   now?: () => Date;
+  /** Where sign-ins and sign-outs are audited. */
+  audit?: AuditSink;
 }
 
 /**
@@ -29,12 +32,15 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
     options: UserSessionServiceOptions = {},
   ) {
     this.now = options.now ?? (() => new Date());
+    this.audit = options.audit;
   }
+
+  private readonly audit?: AuditSink;
 
   async create(
     userId: string,
     orgId: string,
-    meta: { userAgent?: string; ip?: string },
+    meta: { userAgent?: string; ip?: string; method?: 'password' | 'invite' },
   ): Promise<{ token: string; csrfToken: string; expiresAt: Date }> {
     const token = randomToken();
     const csrfToken = randomToken();
@@ -52,6 +58,14 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
         userAgent: meta.userAgent ? meta.userAgent.slice(0, 512) : null,
         ipHash: meta.ip ? sha256Hex(meta.ip) : null,
       },
+    });
+    await this.audit?.record({
+      orgId,
+      action: 'auth.sign_in',
+      actor: { type: 'user', id: userId },
+      target: { type: 'user', id: userId },
+      ...(meta.ip ? { ip: meta.ip } : {}),
+      detail: { method: meta.method ?? 'password' },
     });
     return { token, csrfToken, expiresAt };
   }
@@ -110,11 +124,22 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
     return row.csrfToken;
   }
 
+  /** Ends one session: the user signing out. */
   async revoke(sessionId: string): Promise<void> {
-    await this.db.userSession.updateMany({
+    const { count } = await this.db.userSession.updateMany({
       where: { id: sessionId, revokedAt: null },
       data: { revokedAt: this.now() },
     });
+    if (count > 0 && this.audit) {
+      const row = await this.db.userSession.findUnique({ where: { id: sessionId } });
+      if (row) {
+        await this.audit.record({
+          orgId: row.organizationId,
+          action: 'auth.sign_out',
+          target: { type: 'user', id: row.userId },
+        });
+      }
+    }
   }
 
   /** Ends every live session of the user, except `exceptSessionId` when given. */

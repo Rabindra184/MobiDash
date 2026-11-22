@@ -13,6 +13,9 @@ jobs:
   release:
     name: Publish to NPM & Create GitHub Release
     runs-on: ubuntu-latest
+    # Without an NPM_TOKEN secret the publish steps are skipped; the GitHub release is still made.
+    env:
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
 
     steps:
       - name: Checkout
@@ -68,16 +71,19 @@ jobs:
         run: pnpm turbo run test
 
       - name: Publish @xenon/core to NPM
+        if: env.HAS_NPM_TOKEN == 'true'
         run: pnpm --filter @xenon/core publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish @xenon/hub to NPM
+        if: env.HAS_NPM_TOKEN == 'true'
         run: pnpm --filter @xenon/hub publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish @xenon/node to NPM
+        if: env.HAS_NPM_TOKEN == 'true'
         run: pnpm --filter @xenon/node publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -153,10 +159,13 @@ jobs:
           path: dist/xenon-node-${{ matrix.platform }}.tar.gz
           if-no-files-found: error
 
-  # After the release exists, so the two jobs never race to create it.
+  # Waits for the release job, so the two never race to create the release, but does not need it
+  # to succeed: the Node archives ship even when the npm side fails (the action creates the release
+  # if that job did not).
   node-release-assets:
     name: Attach Node archives to the release
     needs: [release, node-archives]
+    if: ${{ !cancelled() && needs.node-archives.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download archives

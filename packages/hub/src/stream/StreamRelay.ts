@@ -12,6 +12,9 @@ import { originAllowed } from '../auth/origin';
 import { can, type Principal } from '../auth/principal';
 import { hashCredential } from '../node-gateway/NodeGateway';
 
+import type { AuditSink } from '../audit/AuditService';
+import { actorOf, upgradeIp } from '../audit/context';
+
 const log = createLogger('StreamRelay');
 
 /** Browser viewers connect here: /xenon/api/v1/devices/:udid/screen?apiKey=...&session=... */
@@ -48,6 +51,8 @@ export interface StreamRelayOptions {
    * viewer) and how long its lease check is trusted before it is re-read.
    */
   leaseCheckTtlMs?: number;
+  /** Where remote-control take and release are audited (never each input). */
+  audit?: AuditSink;
 }
 
 interface Viewer {
@@ -70,6 +75,10 @@ interface Viewer {
   warnedReadOnly: boolean;
   /** Sent the stream's meta and cached frames; only then does it get live frames. */
   primed: boolean;
+  /** The viewer's address at upgrade, for the audit trail. */
+  ip: string | null;
+  /** Audited control state: none yet, holding control, or refused (recorded once). */
+  control: 'none' | 'held' | 'refused';
 }
 
 interface Stream {
@@ -149,6 +158,29 @@ export class StreamRelay {
     // iOS needs the longest: finding the capture device and the first frame take several seconds.
     this.openTimeoutMs = options.openTimeoutMs ?? 45_000;
     this.leaseCheckTtlMs = options.leaseCheckTtlMs ?? LEASE_CHECK_TTL_MS;
+    this.audit = options.audit;
+  }
+
+  private readonly audit?: AuditSink;
+
+  /** Records a change of the viewer's control state; inputs in between are not audited. */
+  private auditControl(stream: Stream, viewer: Viewer, next: Viewer['control']): void {
+    const before = viewer.control;
+    if (before === next) return;
+    viewer.control = next;
+    const take = next !== 'none' && !(before === 'held' && next === 'refused');
+    void this.audit?.record({
+      orgId: viewer.principal.orgId,
+      action: take ? 'control.take' : 'control.release',
+      actor: actorOf(viewer.principal),
+      ip: viewer.ip,
+      target: { type: 'device', id: stream.udid },
+      outcome: next === 'refused' && before === 'none' ? 'failure' : 'success',
+      ...(next === 'refused' && before === 'none'
+        ? { reason: 'no lease of this session on the device, or not its creator' }
+        : {}),
+      detail: { session: viewer.session },
+    });
   }
 
   attach(server: http.Server): void {
@@ -229,6 +261,8 @@ export class StreamRelay {
           queue: Promise.resolve(),
           warnedReadOnly: false,
           primed: false,
+          ip: upgradeIp(req, this.trustProxy),
+          control: 'none',
         };
         void this.join(device, viewer);
       });
@@ -291,6 +325,7 @@ export class StreamRelay {
     if (viewer.recheckTimer) clearInterval(viewer.recheckTimer);
     viewer.recheckTimer = null;
     if (!stream.viewers.delete(viewer)) return;
+    if (viewer.control === 'held') this.auditControl(stream, viewer, 'none');
     if (
       stream.viewers.size === 0 &&
       !stream.idleTimer &&
@@ -312,6 +347,8 @@ export class StreamRelay {
     if (!event) return;
 
     const token = await this.controlToken(stream, viewer);
+    // Only a viewer that asked for control (named a session) takes or loses it.
+    if (viewer.session) this.auditControl(stream, viewer, token ? 'held' : 'refused');
     if (!token) {
       if (!viewer.warnedReadOnly && viewer.ws.readyState === WebSocket.OPEN) {
         viewer.warnedReadOnly = true;

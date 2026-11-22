@@ -2,6 +2,8 @@
 import { createLogger } from '@xenon/core';
 import type { AcquireResult, LeaseService } from '../lease/LeaseService';
 
+import { audited, type AuditSink } from '../audit/AuditService';
+
 const log = createLogger('ReservationManager');
 
 const DURATION_OPTIONS: Record<string, number> = {
@@ -37,6 +39,8 @@ export class ReservationManager {
     /** Prisma client, used only to tell "unknown device" from "device in use". */
     private readonly prisma: any,
     private readonly sweepIntervalMs: number = DEFAULT_SWEEP_INTERVAL_MS,
+    /** Where reservations and releases, refused ones included, are audited. */
+    private readonly audit?: AuditSink,
   ) {}
 
   /** Start the periodic sweep that ends reservations past their TTL. */
@@ -73,6 +77,38 @@ export class ReservationManager {
     duration: string | number,
     reason?: string,
   ): Promise<Reservation> {
+    let extended = false;
+    return audited(
+      this.audit,
+      {
+        orgId,
+        action: 'reservation.create',
+        target: { type: 'device', id: udid },
+        detail: { owner, duration: String(duration).slice(0, 40), note: reason ?? null },
+      },
+      async () => {
+        const r = await this.reserveOrExtend(orgId, udid, owner, duration, reason);
+        extended = r.extended;
+        return r.reservation;
+      },
+      (r) => ({
+        action: extended ? 'reservation.extend' : 'reservation.create',
+        detail: {
+          owner,
+          note: reason ?? null,
+          until: new Date(r.reservedUntil).toISOString(),
+        },
+      }),
+    );
+  }
+
+  private async reserveOrExtend(
+    orgId: string,
+    udid: string,
+    owner: string,
+    duration: string | number,
+    reason?: string,
+  ): Promise<{ reservation: Reservation; extended: boolean }> {
     const ttlMs = this.parseDuration(duration);
 
     const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
@@ -83,7 +119,7 @@ export class ReservationManager {
         await this.leases.annotate(lease.id, lease.fencingToken, reason);
         lease.note = reason;
       }
-      return toReservation({ lease, device: existing.device });
+      return { reservation: toReservation({ lease, device: existing.device }), extended: true };
     }
 
     const reserved = await this.leases.reserve({
@@ -93,7 +129,7 @@ export class ReservationManager {
       ttlMs,
       note: reason,
     });
-    if (reserved) return toReservation(reserved);
+    if (reserved) return { reservation: toReservation(reserved), extended: false };
 
     // Not reservable: say why.
     const device = await this.findInOrg(orgId, udid);
@@ -116,6 +152,24 @@ export class ReservationManager {
     actor: string,
     mayReleaseOthers = false,
   ): Promise<void> {
+    let owner: string | null = null;
+    await audited(
+      this.audit,
+      { orgId, action: 'reservation.release', target: { type: 'device', id: udid } },
+      async () => {
+        owner = await this.releaseHeld(orgId, udid, actor, mayReleaseOthers);
+      },
+      () => ({ detail: { owner } }),
+    );
+  }
+
+  /** Returns the owner of the reservation it ended. */
+  private async releaseHeld(
+    orgId: string,
+    udid: string,
+    actor: string,
+    mayReleaseOthers: boolean,
+  ): Promise<string> {
     const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
     if (!existing) {
       const device = await this.findInOrg(orgId, udid);
@@ -132,6 +186,7 @@ export class ReservationManager {
       existing.lease.fencingToken,
       'reservation_released',
     );
+    return existing.lease.ownerId;
   }
 
   async listReservations(orgId: string): Promise<Reservation[]> {

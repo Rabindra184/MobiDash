@@ -1,3 +1,4 @@
+import type { AuditSink } from '../audit/AuditService';
 import { createLogger } from '@xenon/core';
 import type { KeyVerifier } from './PrincipalResolver';
 import type { Permission, Principal, Role } from './principal';
@@ -83,6 +84,7 @@ export class ApiKeyService implements KeyVerifier {
     private readonly options: {
       /** Called after a key is revoked here (the Hub closes its open sockets); never throws. */
       onRevoke?: (keyId: string) => Promise<void> | void;
+      audit?: AuditSink;
     } = {},
   ) {}
 
@@ -102,6 +104,18 @@ export class ApiKeyService implements KeyVerifier {
             scopes,
             name: input.name,
             expiresAt: input.expiresAt ?? null,
+          },
+        });
+        await this.options.audit?.record({
+          orgId: input.orgId,
+          action: 'api_key.create',
+          target: { type: 'api_key', id: row.id },
+          detail: {
+            name: input.name,
+            ownerType: input.owner.type,
+            ownerId: input.owner.id,
+            scopes: input.scopes === 'all' ? 'all' : input.scopes.join(' '),
+            expiresAt: input.expiresAt ? input.expiresAt.toISOString() : null,
           },
         });
         return { key, record: toRecord(row) };
@@ -150,6 +164,12 @@ export class ApiKeyService implements KeyVerifier {
       data: { revokedAt: new Date() },
     });
     this.lastTouched.delete(id);
+    await this.options.audit?.record({
+      orgId,
+      action: 'api_key.revoke',
+      target: { type: 'api_key', id },
+      ...(count > 0 ? {} : { outcome: 'failure', reason: 'no live key with this id' }),
+    });
     if (count > 0 && this.options.onRevoke) {
       try {
         await this.options.onRevoke(id);

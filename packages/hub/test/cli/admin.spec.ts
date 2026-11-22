@@ -5,6 +5,7 @@ import {
   readAdminPassword,
   runAdmin,
 } from '../../src/cli/admin';
+import { currentAuditContext } from '../../src/audit/context';
 
 function fakeDb(orgs: string[] = ['org_default']) {
   const created: any = { accounts: [], keys: [], deleted: [] };
@@ -130,6 +131,27 @@ describe('admin CLI', () => {
       expect(created.keys[0]).to.include({ ownerType: 'service_account', ownerId: 'sa_1' });
       expect(created.keys[0].scopes).to.deep.equal(['devices:read']);
       expect(created.keys[0].hash).to.match(/^[0-9a-f]{64}$/);
+    });
+
+    it('audits what it creates as the system actor cli, without the key', async () => {
+      const { db } = fakeDb();
+      const seen: any[] = [];
+      const audit = {
+        record: async (event: any) => {
+          seen.push({ ...event, actor: event.actor ?? currentAuditContext()?.actor });
+        },
+      };
+      const key = await runAdmin(
+        ['create-key', '--org', 'org_default', '--role', 'engineer', '--name', 'ci'],
+        db,
+        { audit },
+      );
+      expect(seen.map((e) => e.action)).to.deep.equal(['api_key.create', 'service_account.create']);
+      for (const e of seen) {
+        expect(e.actor).to.deep.equal({ type: 'system', id: 'cli' });
+        expect(e.orgId).to.equal('org_default');
+      }
+      expect(JSON.stringify(seen)).to.not.include(key);
     });
 
     it('refuses an unknown organisation without creating anything', async () => {
