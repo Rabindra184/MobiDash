@@ -312,21 +312,21 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 
 ## 13. Artifacts and evidence
 
-| Id      | Feature                       | Pri | Status |
-| ------- | ----------------------------- | --- | ------ |
-| ART-001 | Screenshot storage            | P0  | ⬜     |
-| ART-002 | Video storage                 | P0  | ⬜     |
-| ART-003 | Device log storage            | P0  | ⬜     |
-| ART-004 | Evidence linked to executions | P0  | ⬜     |
-| ART-005 | Secure downloads              | P0  | ⬜     |
-| ART-006 | Retention policies            | P1  | ⬜     |
-| ART-007 | Automatic cleanup             | P1  | ⬜     |
-| ART-008 | Large / resumable uploads     | P1  | ⬜     |
-| ART-009 | Search                        | P1  | ⬜     |
-| ART-010 | Sharing                       | P1  | ⬜     |
-| ART-011 | Evidence export               | P1  | ⬜     |
-| ART-012 | Quotas and usage              | P1  | ⬜     |
-| ART-013 | Customer-managed storage      | P2  | ⬜     |
+| Id      | Feature                       | Pri | Status | Notes                                                                             |
+| ------- | ----------------------------- | --- | ------ | --------------------------------------------------------------------------------- |
+| ART-001 | Screenshot storage            | P0  | 🟡     | storage and Node upload path built (ADR-0012); no producer yet (XEN-113, XEN-123) |
+| ART-002 | Video storage                 | P0  | 🟡     | as ART-001; single PUT up to `XENON_ARTIFACT_MAX_BYTES`; recording is XEN-053     |
+| ART-003 | Device log storage            | P0  | 🟡     | as ART-001; log collection is XEN-123                                             |
+| ART-004 | Evidence linked to executions | P0  | 🟡     | artifacts link to a v1 session and device; executions ⬜ (XEN-121)                |
+| ART-005 | Secure downloads              | P0  | ✅     | organisation-checked, 60 s presigned GET, no Xenon credential in the URL          |
+| ART-006 | Retention policies            | P1  | ⬜     | `expires_at` column reserved (XEN-067)                                            |
+| ART-007 | Automatic cleanup             | P1  | ⬜     | abandoned `PENDING` uploads are not cleaned up yet                                |
+| ART-008 | Large / resumable uploads     | P1  | ⬜     |                                                                                   |
+| ART-009 | Search                        | P1  | 🟡     | list filtered by session, device, kind                                            |
+| ART-010 | Sharing                       | P1  | ⬜     |                                                                                   |
+| ART-011 | Evidence export               | P1  | ⬜     |                                                                                   |
+| ART-012 | Quotas and usage              | P1  | ⬜     |                                                                                   |
+| ART-013 | Customer-managed storage      | P2  | ⬜     |                                                                                   |
 
 ## 14. CI/CD and developer integrations
 
@@ -377,12 +377,12 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | ------- | ------------------------------------ | --- | ------ | ------------------------------------------------------------------------------------------------------------------ |
 | SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                                                                   |
 | SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                                                                    |
-| SEC-003 | Encrypted artifact storage           | P0  | ⬜     |                                                                                                                    |
+| SEC-003 | Encrypted artifact storage           | P0  | ✅     | SSE-S3 (or SSE-KMS) signed into every upload and verified before an artifact is available (ADR-0012)               |
 | SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                           |
 | SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only |
 | SEC-006 | Device access audit                  | P1  | ⬜     |                                                                                                                    |
 | SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                    |
-| SEC-008 | Artifact access control              | P0  | ⬜     |                                                                                                                    |
+| SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                            |
 | SEC-009 | Secure device reset between sessions | P0  | ⬜     |                                                                                                                    |
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                    |
 | SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                    |

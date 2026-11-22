@@ -1,0 +1,385 @@
+/**
+ * Artifact storage end to end (docs/adr/0012-artifact-storage.md), on the real Hub with real
+ * Postgres and a real S3 store (MinIO): a Node asks for an upload over its control channel, PUTs
+ * the bytes to the presigned URL, reports completion; the organisation lists it and downloads it
+ * through a short-lived signed URL; another organisation sees nothing and gets 404.
+ *
+ * Skipped unless both XENON_TEST_DATABASE_URL and XENON_TEST_S3_ENDPOINT are set, e.g.
+ *
+ *   docker run -d --rm --name xenon-test-minio -p 59000:9000 \
+ *     -e MINIO_ROOT_USER=xenontest -e MINIO_ROOT_PASSWORD=xenontest-secret \
+ *     -e MINIO_KMS_SECRET_KEY="xenon-key:$(head -c32 /dev/urandom | base64)" \
+ *     cgr.dev/chainguard/minio server /data
+ *   XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 XENON_TEST_DATABASE_URL=... pnpm --filter @xenon/hub test
+ *
+ * MinIO needs a KMS key (MINIO_KMS_SECRET_KEY) for SSE-S3, which every artifact is written with.
+ */
+import { expect } from 'chai';
+import { createHash, randomUUID } from 'crypto';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import request from 'supertest';
+import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { ApiKeyService } from '../../src/auth/ApiKeyService';
+import { createHubServer } from '../../src/server';
+import type { ArtifactStorageConfig } from '../../src/artifacts/config';
+import { FakeNode } from '../support/FakeNode';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const S3_ENDPOINT = process.env.XENON_TEST_S3_ENDPOINT;
+const S3_KEY_ID = process.env.XENON_TEST_S3_ACCESS_KEY_ID ?? 'xenontest';
+const S3_SECRET = process.env.XENON_TEST_S3_SECRET_ACCESS_KEY ?? 'xenontest-secret';
+const ORG_A = 'org_art_a';
+const ORG_B = 'org_art_b';
+const V1 = '/xenon/api/v1';
+const DOWNLOAD_TTL_S = 2;
+const MAX_BYTES = 1024 * 1024;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+
+(TEST_DATABASE_URL && S3_ENDPOINT ? describe : describe.skip)(
+  'Artifact storage (real Hub, real Postgres, MinIO)',
+  function () {
+    this.timeout(120_000);
+
+    let testDb: TestDb;
+    let db: any;
+    let server: http.Server;
+    let nodeA: FakeNode;
+    let nodeB: FakeNode;
+    let asA: Record<string, string>;
+    let asB: Record<string, string>;
+    let sessionA: string;
+    let s3: S3Client;
+    const bucket = `xenon-test-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    let n = 0;
+
+    const storage: ArtifactStorageConfig = {
+      bucket,
+      region: 'us-east-1',
+      endpoint: S3_ENDPOINT,
+      publicEndpoint: S3_ENDPOINT,
+      accessKeyId: S3_KEY_ID,
+      secretAccessKey: S3_SECRET,
+      forcePathStyle: true,
+      sse: 'AES256',
+      uploadTtlSeconds: 300,
+      downloadTtlSeconds: DOWNLOAD_TTL_S,
+      maxBytes: MAX_BYTES,
+      createBucket: true,
+    };
+
+    const until = async (what: string, check: () => Promise<boolean>, tries = 200) => {
+      for (let i = 0; i < tries && !(await check()); i++) await sleep(25);
+      expect(await check(), what).to.equal(true);
+    };
+
+    async function keyOf(orgId: string) {
+      const sa = await db.serviceAccount.create({
+        data: { organizationId: orgId, name: `sa-${++n}`, role: 'org_admin', createdBy: 'test' },
+      });
+      return (
+        await new ApiKeyService(db).create({
+          orgId,
+          owner: { type: 'service_account', id: sa.id },
+          name: `key-${n}`,
+          scopes: 'all',
+        })
+      ).key;
+    }
+
+    /** Request, PUT and complete one upload from `node`; returns the artifact id. */
+    async function upload(
+      node: FakeNode,
+      body: Buffer,
+      extra: Partial<{ device_udid: string; session_id: string; kind: any; name: string }> = {},
+    ): Promise<string> {
+      const granted = await node.requestUpload({
+        request_id: `req-${++n}`,
+        device_udid: 'pixel-a',
+        session_id: sessionA,
+        kind: 'screenshot',
+        content_type: 'image/png',
+        size_bytes: body.length,
+        sha256: sha256(body),
+        name: 'failure step 3.png',
+        ...extra,
+      });
+      expect(granted.status, JSON.stringify(granted.error)).to.equal('ok');
+      const put = await FakeNode.putUpload(granted.upload!, body);
+      expect(put.status, put.body).to.equal(200);
+      const done = await node.completeUpload({
+        request_id: granted.request_id,
+        artifact_id: granted.artifact_id!,
+      });
+      expect(done, JSON.stringify(done.error)).to.include({ status: 'ok', state: 'available' });
+      return granted.artifact_id!;
+    }
+
+    before(async () => {
+      testDb = createTestDb('artifacts_test');
+      db = testDb.db;
+      await db.organization.create({ data: { id: ORG_A, name: 'Org A', slug: 'org-art-a' } });
+      await db.organization.create({ data: { id: ORG_B, name: 'Org B', slug: 'org-art-b' } });
+      asA = { 'X-Xenon-API-Key': await keyOf(ORG_A) };
+      asB = { 'X-Xenon-API-Key': await keyOf(ORG_B) };
+      s3 = new S3Client({
+        endpoint: S3_ENDPOINT,
+        region: 'us-east-1',
+        forcePathStyle: true,
+        credentials: { accessKeyId: S3_KEY_ID, secretAccessKey: S3_SECRET },
+      });
+
+      server = await createHubServer({
+        port: 0,
+        dbProvider: 'postgresql',
+        databaseUrl: process.env.DATABASE_URL!,
+        nodeToken: 'enroll-me',
+        apiKey: `bootstrap-${randomUUID()}`,
+        allowedOrigins: [],
+        isMultiNode: true,
+        devMode: false,
+        artifacts: storage,
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as AddressInfo).port;
+      nodeA = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      nodeB = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+      await nodeA.connect({ name: 'art-mac-a', enrollmentToken: 'enroll-me' });
+      await nodeB.connect({ name: 'art-mac-b', enrollmentToken: 'enroll-me' });
+      await db.node.update({ where: { id: nodeA.nodeId }, data: { organizationId: ORG_A } });
+      await db.node.update({ where: { id: nodeB.nodeId }, data: { organizationId: ORG_B } });
+      nodeA.inventory([{ udid: 'pixel-a' }]);
+      nodeB.inventory([{ udid: 'pixel-b' }]);
+      await until('devices in their organisations', async () => {
+        const [a, b] = await Promise.all([
+          db.device.count({ where: { organizationId: ORG_A } }),
+          db.device.count({ where: { organizationId: ORG_B } }),
+        ]);
+        return a === 1 && b === 1;
+      });
+      // The bucket is created on start (createBucket); wait for it before the first PUT.
+      await until('bucket created', async () => {
+        try {
+          await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: 'probe' }));
+          return true;
+        } catch (err: any) {
+          return err?.$metadata?.httpStatusCode === 404 && err?.name === 'NotFound';
+        }
+      });
+      const res = await request(server)
+        .post(`${V1}/sessions`)
+        .set(asA)
+        .send({
+          capabilities: { platformName: 'Android', 'appium:udid': 'pixel-a' },
+          waitMs: 10_000,
+        });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      sessionA = res.body.sessionId;
+    });
+
+    after(async () => {
+      if (sessionA) await request(server).delete(`${V1}/sessions/${sessionA}`).set(asA);
+      await nodeA?.crash();
+      await nodeB?.crash();
+      // Let the gateway record both disconnects before the schema goes away.
+      const settled = async () =>
+        (await db.node.count({ where: { status: 'ONLINE' } })) === 0 &&
+        (await db.device.count({ where: { lifecycleState: { not: 'DISCONNECTED' } } })) === 0;
+      for (let i = 0; i < 100 && !(await settled()); i++) await sleep(20);
+      if (server) await new Promise((resolve) => server.close(resolve));
+      s3?.destroy();
+      if (testDb) await testDb.drop();
+    });
+
+    it('uploads from a Node, lists, downloads through a signed URL, and hides it from another organisation', async () => {
+      const body = Buffer.from(`png bytes ${randomUUID()}`);
+      const id = await upload(nodeA, body);
+
+      // Stored under the organisation's prefix, encrypted at rest.
+      const row = await db.artifact.findUnique({ where: { id } });
+      expect(row).to.include({
+        organizationId: ORG_A,
+        status: 'AVAILABLE',
+        objectKey: `orgs/${ORG_A}/artifacts/${id}`,
+        sessionId: sessionA,
+        name: 'failure step 3.png',
+      });
+      const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: row.objectKey }));
+      expect(head.ServerSideEncryption).to.equal('AES256');
+
+      // A lists it; B's list is empty.
+      const listed = await request(server).get(`${V1}/artifacts?sessionId=${sessionA}`).set(asA);
+      expect(listed.status).to.equal(200);
+      expect(listed.body.items.map((a: any) => a.id)).to.include(id);
+      const item = listed.body.items.find((a: any) => a.id === id);
+      expect(item).to.include({ kind: 'screenshot', sizeBytes: body.length, sha256: sha256(body) });
+      expect(item).to.not.have.property('objectKey');
+      const ofB = await request(server).get(`${V1}/artifacts`).set(asB).expect(200);
+      expect(ofB.body.items).to.deep.equal([]);
+      const filtered = await request(server).get(`${V1}/artifacts?sessionId=${sessionA}`).set(asB);
+      expect(filtered.body.items).to.deep.equal([]);
+
+      // A downloads through a short-lived signed URL that carries no Xenon credential.
+      const dl = await request(server).get(`${V1}/artifacts/${id}/download`).set(asA).expect(200);
+      expect(dl.headers['cache-control']).to.equal('no-store');
+      const url: string = dl.body.url;
+      expect(url.startsWith(`${S3_ENDPOINT}/${bucket}/orgs/${ORG_A}/artifacts/${id}?`)).to.equal(
+        true,
+      );
+      expect(url).to.not.match(/xk_|apiKey|api_key/i);
+      expect(url).to.not.include(asA['X-Xenon-API-Key']);
+      expect(url).to.not.include(S3_SECRET);
+      expect(new Date(dl.body.expiresAt).getTime() - Date.now()).to.be.at.most(
+        DOWNLOAD_TTL_S * 1000,
+      );
+      const fetched = await fetch(url);
+      expect(fetched.status).to.equal(200);
+      expect(Buffer.from(await fetched.arrayBuffer()).equals(body)).to.equal(true);
+      expect(fetched.headers.get('content-disposition')).to.match(/^attachment;/);
+
+      // B: 404 on A's id, exactly as on an id that does not exist.
+      const missing = randomUUID();
+      for (const path of [
+        (x: string) => `${V1}/artifacts/${x}`,
+        (x: string) => `${V1}/artifacts/${x}/download`,
+      ]) {
+        const onA = await request(server).get(path(id)).set(asB);
+        const onNothing = await request(server).get(path(missing)).set(asB);
+        expect(onA.status).to.equal(404);
+        expect(onA.body).to.deep.equal(onNothing.body);
+      }
+
+      // The signature covers one object: pointed at another key, the URL is refused.
+      const other = await upload(nodeA, Buffer.from('another object'));
+      const swapped = url.replace(`/artifacts/${id}?`, `/artifacts/${other}?`);
+      expect((await fetch(swapped)).status).to.equal(403);
+
+      // And it expires.
+      await sleep(DOWNLOAD_TTL_S * 1000 + 1_500);
+      expect((await fetch(url)).status).to.equal(403);
+    });
+
+    it('the store refuses an upload without encryption, of other content, or of another size', async () => {
+      const body = Buffer.from('exactly these bytes');
+      const granted = await nodeA.requestUpload({
+        request_id: `req-${++n}`,
+        device_udid: 'pixel-a',
+        kind: 'device_log',
+        content_type: 'text/plain',
+        size_bytes: body.length,
+        sha256: sha256(body),
+      });
+      expect(granted.status).to.equal('ok');
+      expect(granted.upload!.url).to.not.match(/xk_/);
+      const { 'x-amz-server-side-encryption': _sse, ...unencrypted } = granted.upload!.headers;
+      expect((await FakeNode.putUpload(granted.upload!, body, unencrypted)).status).to.be.oneOf([
+        400, 403,
+      ]);
+      const tampered = Buffer.from('exactly those bytes');
+      expect(tampered.length).to.equal(body.length);
+      expect((await FakeNode.putUpload(granted.upload!, tampered)).status).to.equal(400);
+      expect((await FakeNode.putUpload(granted.upload!, Buffer.from('short'))).status).to.be.oneOf([
+        400, 403,
+      ]);
+      // Nothing stored yet: completion is refused and the artifact is not listed.
+      const early = await nodeA.completeUpload({
+        request_id: granted.request_id,
+        artifact_id: granted.artifact_id!,
+      });
+      expect(early.error?.code).to.equal('not_uploaded');
+      const listed = await request(server).get(`${V1}/artifacts`).set(asA).expect(200);
+      expect(listed.body.items.map((a: any) => a.id)).to.not.include(granted.artifact_id);
+      // The right bytes still go through on the same URL.
+      expect((await FakeNode.putUpload(granted.upload!, body)).status).to.equal(200);
+      const done = await nodeA.completeUpload({
+        request_id: granted.request_id,
+        artifact_id: granted.artifact_id!,
+      });
+      expect(done.state).to.equal('available');
+      expect(
+        (
+          await nodeA.completeUpload({
+            request_id: granted.request_id,
+            artifact_id: granted.artifact_id!,
+          })
+        ).state,
+        'completion is idempotent',
+      ).to.equal('available');
+    });
+
+    it('refuses a Node another Node’s device or session, and oversized files', async () => {
+      const body = Buffer.from('x');
+      const base = {
+        kind: 'screenshot' as const,
+        content_type: 'image/png',
+        size_bytes: 1,
+        sha256: sha256(body),
+      };
+      const notItsDevice = await nodeB.requestUpload({
+        ...base,
+        request_id: `req-${++n}`,
+        device_udid: 'pixel-a',
+      });
+      expect(notItsDevice.error?.code).to.equal('unknown_device');
+      const notItsSession = await nodeB.requestUpload({
+        ...base,
+        request_id: `req-${++n}`,
+        device_udid: 'pixel-b',
+        session_id: sessionA,
+      });
+      expect(notItsSession.error?.code).to.equal('unknown_session');
+      const tooLarge = await nodeA.requestUpload({
+        ...base,
+        request_id: `req-${++n}`,
+        device_udid: 'pixel-a',
+        size_bytes: MAX_BYTES + 1,
+      });
+      expect(tooLarge.error?.code).to.equal('too_large');
+      expect(
+        await db.artifact.count({ where: { organizationId: ORG_B } }),
+        'nothing written for B',
+      ).to.equal(0);
+    });
+
+    it('answers a repeated request_id with the same artifact, and refuses it for other content', async () => {
+      const body = Buffer.from('retry me');
+      const req = {
+        request_id: `req-${++n}`,
+        device_udid: 'pixel-a',
+        kind: 'other' as const,
+        content_type: 'application/octet-stream',
+        size_bytes: body.length,
+        sha256: sha256(body),
+      };
+      const first = await nodeA.requestUpload(req);
+      const again = await nodeA.requestUpload(req);
+      expect(again.artifact_id).to.equal(first.artifact_id);
+      expect(again.upload?.url).to.be.a('string');
+      const changed = await nodeA.requestUpload({ ...req, sha256: sha256(Buffer.from('other')) });
+      expect(changed.error?.code).to.equal('invalid_request');
+    });
+
+    it('a Node cannot complete another Node’s upload', async () => {
+      const body = Buffer.from('mine');
+      const granted = await nodeA.requestUpload({
+        request_id: `req-${++n}`,
+        device_udid: 'pixel-a',
+        kind: 'other',
+        content_type: 'application/octet-stream',
+        size_bytes: body.length,
+        sha256: sha256(body),
+      });
+      await FakeNode.putUpload(granted.upload!, body);
+      const byB = await nodeB.completeUpload({
+        request_id: granted.request_id,
+        artifact_id: granted.artifact_id!,
+      });
+      expect(byB.error?.code).to.equal('unknown_artifact');
+      expect(
+        (await db.artifact.findUnique({ where: { id: granted.artifact_id } })).status,
+      ).to.equal('PENDING');
+    });
+  },
+);

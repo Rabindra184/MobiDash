@@ -163,16 +163,26 @@ code writes default to `org_default`; `device_leases` and `session_requests` hav
 code must always say which organisation. `session_requests` also gains `created_by_type` /
 `created_by_id`, the principal that made the request.
 
+### `artifacts` (`Artifact`)
+
+Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required), `kind`
+(`screenshot` / `video` / `device_log` / `other`), `status` (`PENDING` while an upload URL is out,
+`AVAILABLE` once the Hub verified the object, `FAILED`), `object_key` (unique,
+`orgs/<organization_id>/artifacts/<id>`, built by the Hub), `content_type`, `size_bytes` (BigInt),
+`sha256` (hex), `name` (display only), `session_id` (a `session_requests.id`, no FK), `device_id`
+(`Device.id`), `node_id` + `node_request_id` (unique together: idempotent Node retries),
+`created_by_type` / `created_by_id` (`node` today), `failure_reason`, `created_at`, `completed_at`,
+`expires_at` (for retention, XEN-067; unused yet). Bytes are only in the bucket.
+
 ## Planned entities
 
-| Table               | Purpose                                                                     |
-| ------------------- | --------------------------------------------------------------------------- |
-| `teams`, `projects` | finer tenancy inside an organisation                                        |
-| `audit_events`      | who did what to which resource                                              |
-| `executions`        | a test run grouping sessions and evidence                                   |
-| `artifacts`         | video, screenshots, logs in object storage (key, size, checksum, retention) |
-| `node_heartbeats`   | health history (CPU, memory, USB)                                           |
-| `policies`          | allocation and access rules                                                 |
+| Table               | Purpose                                   |
+| ------------------- | ----------------------------------------- |
+| `teams`, `projects` | finer tenancy inside an organisation      |
+| `audit_events`      | who did what to which resource            |
+| `executions`        | a test run grouping sessions and evidence |
+| `node_heartbeats`   | health history (CPU, memory, USB)         |
+| `policies`          | allocation and access rules               |
 
 Every new table carries `organization_id` from the start.
 
@@ -192,6 +202,7 @@ Every new table carries `organization_id` from the start.
 | `20261121020000_lease_note`              | `device_leases.note`                                                            |
 | `20261121030000_device_admin_state`      | `state_reason`, `reported_ready`, `grant_failures`                              |
 | `20261122000000_identity_and_tenancy`    | identity tables, default organisation, required `organization_id` + backfill    |
+| `20261122010000_artifacts`               | `artifacts`                                                                     |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

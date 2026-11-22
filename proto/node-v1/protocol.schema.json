@@ -27,6 +27,15 @@
     },
     {
       "$ref": "#/definitions/Command"
+    },
+    {
+      "$ref": "#/definitions/ArtifactUploadRequest"
+    },
+    {
+      "$ref": "#/definitions/ArtifactUploadComplete"
+    },
+    {
+      "$ref": "#/definitions/HubArtifact"
     }
   ],
   "definitions": {
@@ -537,6 +546,189 @@
         },
         "body": {
           "type": "string"
+        }
+      }
+    },
+    "ArtifactUploadRequest": {
+      "title": "ArtifactUploadRequest",
+      "description": "Node asks the Hub where to upload a file it produced (docs/adr/0012-artifact-storage.md). The Hub answers with hub.artifact.",
+      "type": "object",
+      "required": ["protocol_version", "seq", "type", "payload"],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "artifact.upload_request"
+        },
+        "payload": {
+          "title": "ArtifactUploadRequestPayload",
+          "type": "object",
+          "required": ["request_id", "device_udid", "kind", "content_type", "size_bytes", "sha256"],
+          "properties": {
+            "request_id": {
+              "description": "Chosen by the Node; a repeated id returns the same artifact.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "device_udid": {
+              "description": "The device the file came from; must be attached to this Node.",
+              "type": "string",
+              "minLength": 1
+            },
+            "session_id": {
+              "description": "The v1 session the file belongs to, if any; it must have run on this device.",
+              "type": "string",
+              "minLength": 1
+            },
+            "kind": {
+              "type": "string",
+              "enum": ["screenshot", "video", "device_log", "other"]
+            },
+            "content_type": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "size_bytes": {
+              "description": "Exact size; the upload URL accepts no other.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "sha256": {
+              "description": "Lowercase hex SHA-256 of the content; the store verifies it.",
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "name": {
+              "description": "Display file name; never part of the storage key.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          }
+        }
+      }
+    },
+    "ArtifactUploadComplete": {
+      "title": "ArtifactUploadComplete",
+      "description": "Node reports that its PUT to the upload URL succeeded. The Hub verifies the object and answers with hub.artifact.",
+      "type": "object",
+      "required": ["protocol_version", "seq", "type", "payload"],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "artifact.upload_complete"
+        },
+        "payload": {
+          "title": "ArtifactUploadCompletePayload",
+          "type": "object",
+          "required": ["request_id", "artifact_id"],
+          "properties": {
+            "request_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "artifact_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "HubArtifact": {
+      "title": "HubArtifact",
+      "description": "The Hub's answer to artifact.upload_request (with an upload target) or artifact.upload_complete.",
+      "type": "object",
+      "required": ["protocol_version", "seq", "type", "payload"],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "hub.artifact"
+        },
+        "payload": {
+          "title": "HubArtifactPayload",
+          "type": "object",
+          "required": ["request_id", "status"],
+          "properties": {
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "enum": ["ok", "error"]
+            },
+            "artifact_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "state": {
+              "type": "string",
+              "enum": ["pending", "available", "failed"]
+            },
+            "upload": {
+              "title": "ArtifactUploadTarget",
+              "description": "Present while the artifact is pending. A bearer secret until expires_at: never log it.",
+              "type": "object",
+              "required": ["url", "method", "headers", "expires_at"],
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "method": {
+                  "type": "string",
+                  "enum": ["PUT"]
+                },
+                "headers": {
+                  "description": "Send exactly these headers with the PUT; they are part of the signature.",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "expires_at": {
+                  "description": "RFC 3339.",
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "error": {
+              "title": "HubArtifactError",
+              "type": "object",
+              "required": ["code", "message"],
+              "properties": {
+                "code": {
+                  "description": "storage_unavailable, unknown_device, unknown_session, too_large, invalid_request, unknown_artifact, verification_failed, internal.",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
         }
       }
     }

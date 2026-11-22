@@ -25,7 +25,24 @@ export interface NodeGatewayOptions {
   /** How long a Node may take to acknowledge a command. */
   ackTimeoutMs?: number;
   helloTimeoutMs?: number;
+  /** Answers artifact upload requests (docs/adr/0012); without it Nodes get storage_unavailable. */
+  artifacts?: ArtifactUploads;
 }
+
+/** What the gateway needs from ArtifactService. */
+export interface ArtifactUploads {
+  requestUpload(
+    nodeId: string,
+    request: nodeProtocol.ArtifactUploadRequestPayload,
+  ): Promise<nodeProtocol.HubArtifactPayload>;
+  completeUpload(
+    nodeId: string,
+    done: nodeProtocol.ArtifactUploadCompletePayload,
+  ): Promise<nodeProtocol.HubArtifactPayload>;
+}
+
+/** Artifact requests one Node connection may have in flight; more are refused with `busy`. */
+const MAX_ARTIFACT_REQUESTS_IN_FLIGHT = 16;
 
 export type CommandErrorCode =
   | 'node_offline'
@@ -73,6 +90,7 @@ interface Connection {
   lastSeen: number;
   queue: Promise<void>;
   helloTimer: NodeJS.Timeout | null;
+  artifactRequests: number;
 }
 
 interface PendingCommand {
@@ -94,6 +112,7 @@ export class NodeGateway extends EventEmitter {
   private readonly deadAfterMs: number;
   private readonly ackTimeoutMs: number;
   private readonly helloTimeoutMs: number;
+  private readonly artifacts: ArtifactUploads | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   private readonly connections = new Map<string, Connection>();
   /** Every open socket, registered or not, so shutdown can wait for each to finish. */
@@ -115,6 +134,7 @@ export class NodeGateway extends EventEmitter {
     this.deadAfterMs = options.deadAfterMs ?? 15_000;
     this.ackTimeoutMs = options.ackTimeoutMs ?? 3_000;
     this.helloTimeoutMs = options.helloTimeoutMs ?? 5_000;
+    this.artifacts = options.artifacts ?? null;
     this.registry = new DeviceRegistry(options.db);
   }
 
@@ -221,6 +241,7 @@ export class NodeGateway extends EventEmitter {
       lastSeen: Date.now(),
       queue: Promise.resolve(),
       helloTimer: null,
+      artifactRequests: 0,
     };
     this.sockets.add(connection);
     connection.helloTimer = setTimeout(
@@ -327,7 +348,45 @@ export class NodeGateway extends EventEmitter {
         }
         break;
       }
+      case 'artifact.upload_request':
+      case 'artifact.upload_complete':
+        this.onArtifactMessage(connection, connection.nodeId, message);
+        break;
     }
+  }
+
+  /**
+   * Answered off the connection's message queue: a storage round trip must not hold up the Node's
+   * heartbeats and command results. Bounded per connection.
+   */
+  private onArtifactMessage(
+    connection: Connection,
+    nodeId: string,
+    message: nodeProtocol.ArtifactUploadRequest | nodeProtocol.ArtifactUploadComplete,
+  ): void {
+    const requestId = message.payload.request_id;
+    const refuse = (code: string, text: string) =>
+      this.send(connection, 'hub.artifact', {
+        request_id: requestId,
+        status: 'error',
+        error: { code, message: text },
+      });
+    if (!this.artifacts) return refuse('storage_unavailable', 'the Hub stores no artifacts');
+    if (connection.artifactRequests >= MAX_ARTIFACT_REQUESTS_IN_FLIGHT) {
+      return refuse('busy', 'too many artifact requests in flight; retry later');
+    }
+    connection.artifactRequests++;
+    const work =
+      message.type === 'artifact.upload_request'
+        ? this.artifacts.requestUpload(nodeId, message.payload)
+        : this.artifacts.completeUpload(nodeId, message.payload);
+    work
+      .then((answer) => this.send(connection, 'hub.artifact', answer))
+      .catch((err) => {
+        log.error(`artifact ${message.type} from ${nodeId} failed: ${err?.message ?? err}`);
+        refuse('internal', 'the Hub could not handle the request');
+      })
+      .finally(() => connection.artifactRequests--);
   }
 
   private async onHello(

@@ -29,16 +29,19 @@ The Hub accepts a media or tunnel connection only for an id it issued, to the No
 
 ## Messages
 
-| Type             | Direction       | Payload                                                                                                         |
-| ---------------- | --------------- | --------------------------------------------------------------------------------------------------------------- |
-| `node.hello`     | N→H, first      | `name`, `agent_version`, `host_platform`, and `enrollment_token` or `node_id` + `credential`                    |
-| `hub.welcome`    | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                          |
-| `hub.error`      | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                              |
-| `node.inventory` | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `name?`, `device_type?`, `ready` — a **full snapshot** |
-| `node.heartbeat` | N→H             | `{}`                                                                                                            |
-| `command`        | H→N             | `command_id`, `command_type`, `device_udid`, `fencing_token` (decimal string), `deadline` (RFC 3339), `params`  |
-| `command.ack`    | N→H             | `command_id`, `accepted`, `reason?`                                                                             |
-| `command.result` | N→H             | `command_id`, `status` `ok`/`error`, `result?`, `error?{code,message}`                                          |
+| Type                       | Direction       | Payload                                                                                                             |
+| -------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `node.hello`               | N→H, first      | `name`, `agent_version`, `host_platform`, and `enrollment_token` or `node_id` + `credential`                        |
+| `hub.welcome`              | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                              |
+| `hub.error`                | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                                  |
+| `node.inventory`           | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `name?`, `device_type?`, `ready` — a **full snapshot**     |
+| `node.heartbeat`           | N→H             | `{}`                                                                                                                |
+| `command`                  | H→N             | `command_id`, `command_type`, `device_udid`, `fencing_token` (decimal string), `deadline` (RFC 3339), `params`      |
+| `command.ack`              | N→H             | `command_id`, `accepted`, `reason?`                                                                                 |
+| `command.result`           | N→H             | `command_id`, `status` `ok`/`error`, `result?`, `error?{code,message}`                                              |
+| `artifact.upload_request`  | N→H             | `request_id`, `device_udid`, `session_id?`, `kind`, `content_type`, `size_bytes`, `sha256` (hex), `name?`           |
+| `artifact.upload_complete` | N→H             | `request_id`, `artifact_id`                                                                                         |
+| `hub.artifact`             | H→N             | `request_id`, `status` `ok`/`error`, `artifact_id?`, `state?` (`pending`/`available`/`failed`), `upload?`, `error?` |
 
 ## Commands
 
@@ -76,6 +79,37 @@ The Hub accepts a media or tunnel connection only for an id it issued, to the No
 - Error classes reported to callers: `node_offline`, `rejected`, `failed`, `not_acknowledged`,
   `timeout`, `node_disconnected`. Only `failed` counts against the device (quarantine).
 
+## Artifact uploads
+
+How a Node stores a file it produced (screenshot, recording, log) in the Hub's object storage
+(ADR-0012). Nodes hold no REST credential, so the request rides the control channel; the bytes go
+straight to the object store, never through the Hub.
+
+1. The Node sends `artifact.upload_request` with the exact size, the hex SHA-256 and a
+   `request_id` of its own. The device must be attached to this Node; a `session_id` must name a v1
+   session that ran on that device (its lease may have ended). The artifact belongs to the Node's
+   organisation.
+2. The Hub answers `hub.artifact` with `artifact_id`, `state: "pending"` and `upload`: `url`,
+   `method: "PUT"`, `headers` and `expires_at` (15 min by default). The Node PUTs the file to `url`
+   with exactly those headers (`content-type`, `x-amz-checksum-sha256`,
+   `x-amz-server-side-encryption`) and a `Content-Length` equal to `size_bytes`; all of them are
+   signed, so the store refuses any other size, content or an unencrypted write. The URL is a
+   bearer secret until it expires: never log it.
+3. After a `2xx`, the Node sends `artifact.upload_complete`. The Hub checks the stored object
+   (size, checksum, encryption) and answers `hub.artifact` with `state: "available"`, or an error.
+   A command that produced the file returns the `artifact_id` in its `command.result`.
+
+A repeated `request_id` returns the same artifact (and a fresh URL while pending); reusing it for
+different content is `invalid_request`. Completion is idempotent. Errors (`error.code`):
+`storage_unavailable` (no storage configured), `unknown_device`, `unknown_session`, `too_large`
+(above `XENON_ARTIFACT_MAX_BYTES`, 2 GiB by default), `invalid_request`, `unknown_artifact`,
+`not_uploaded` (complete before the object exists; PUT and complete again),
+`verification_failed` (the object was deleted; start over with a new `request_id`), `busy` (more
+than 16 requests in flight on the connection), `internal`.
+
+Built: the Hub side and the test Node (`FakeNode`). Not built: the Rust Node's uploader (it needs an
+HTTPS client; it comes with the first producer, XEN-053).
+
 ## Media channel
 
 Node → Hub: first a text frame `{"type":"stream.meta","codec":"h264","width":…,"height":…}`, then
@@ -96,6 +130,8 @@ answers anything else with `403`; `502` when Appium does not answer.
 ## Versioning
 
 - Additive changes (new optional fields, new message types a receiver may ignore) stay v1.
+- A Hub that does not know a Node-sent message type closes the connection with `invalid_message`,
+  so a Node sends `artifact.*` messages only to a Hub that stores artifacts (they ship together).
 - A Node that does not know a `command_type` cannot parse the command and ignores it; the Hub sees
   `not_acknowledged`. So the Hub must only send command types a Node supports. Today that holds
   because Hub and Node ship together; Planned: Nodes advertise supported command types in

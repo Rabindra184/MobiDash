@@ -7,9 +7,12 @@
 import Ajv, { type ValidateFunction } from 'ajv';
 import { NODE_PROTOCOL_V1_SCHEMA } from './v1.generated';
 import type {
+  ArtifactUploadComplete,
+  ArtifactUploadRequest,
   Command,
   CommandAck,
   CommandResult,
+  HubArtifact,
   HubError,
   HubWelcome,
   NodeHeartbeat,
@@ -39,8 +42,10 @@ export type NodeToHubMessage =
   | NodeInventory
   | NodeHeartbeat
   | CommandAck
-  | CommandResult;
-export type HubToNodeMessage = HubWelcome | HubError | Command;
+  | CommandResult
+  | ArtifactUploadRequest
+  | ArtifactUploadComplete;
+export type HubToNodeMessage = HubWelcome | HubError | Command | HubArtifact;
 
 export class ProtocolError extends Error {
   constructor(
@@ -61,6 +66,9 @@ const DEFINITION_BY_TYPE: Record<NodeProtocolV1Message['type'], string> = {
   'hub.welcome': 'HubWelcome',
   'hub.error': 'HubError',
   command: 'Command',
+  'artifact.upload_request': 'ArtifactUploadRequest',
+  'artifact.upload_complete': 'ArtifactUploadComplete',
+  'hub.artifact': 'HubArtifact',
 };
 
 const NODE_TYPES = new Set([
@@ -69,6 +77,8 @@ const NODE_TYPES = new Set([
   'node.heartbeat',
   'command.ack',
   'command.result',
+  'artifact.upload_request',
+  'artifact.upload_complete',
 ]);
 
 const ajv = new Ajv({ strict: false, allErrors: false });

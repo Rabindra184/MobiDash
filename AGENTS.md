@@ -85,6 +85,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `org_default`), so old installs keep working. A new `/xenon/api/v1` route must get a row in
   `test/integration/isolation-matrix.pg.spec.ts` (its guard fails otherwise) and stay covered by
   `test/auth/route-inventory.spec.ts`.
+- **Artifacts** (ADR-0012, `packages/hub/src/artifacts/`): rows in `artifacts`, bytes in one
+  S3/MinIO bucket under `orgs/<organization_id>/artifacts/<id>`. A Node asks for an upload over
+  `/ws/nodes` (`artifact.upload_request`), PUTs to the presigned URL (size, checksum and SSE are
+  signed), then sends `artifact.upload_complete`; the Hub verifies the object before it is
+  `AVAILABLE`. People read through `/xenon/api/v1/artifacts` (`artifacts:read`); downloads are 60 s
+  presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases.
 - **Legacy path**, kept working until `docs/spec/tasks.md` retires it, never extended: Socket.io
   `/nodes`, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`, the `packages/node` agent.
   See `docs/legacy-path.md`.
@@ -129,11 +135,17 @@ cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all --che
 cargo build --release -p xenon-node
 ```
 
-Real-Postgres suites (`*.pg.spec.ts`) are skipped unless `XENON_TEST_DATABASE_URL` is set:
+Real-Postgres suites (`*.pg.spec.ts`) are skipped unless `XENON_TEST_DATABASE_URL` is set; the
+artifact suite also needs MinIO (`XENON_TEST_S3_ENDPOINT`; the upstream `minio/minio` image is no
+longer published, so use Chainguard's, with a KMS key for SSE-S3):
 
 ```bash
 docker run -d --rm --name xenon-test-pg -e POSTGRES_PASSWORD=test -p 54329:5432 postgres:16-alpine
-XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres pnpm --filter @xenon/hub test
+docker run -d --rm --name xenon-test-minio -p 59000:9000 -e MINIO_ROOT_USER=xenontest \
+  -e MINIO_ROOT_PASSWORD=xenontest-secret -e MINIO_KMS_SECRET_KEY="xenon-key:$(head -c32 /dev/urandom | base64)" \
+  cgr.dev/chainguard/minio server /data
+XENON_TEST_DATABASE_URL=postgresql://postgres:test@localhost:54329/postgres \
+  XENON_TEST_S3_ENDPOINT=http://127.0.0.1:59000 pnpm --filter @xenon/hub test
 ```
 
 Hub admin CLI (needs `DATABASE_URL`; prints the secret or link once):
@@ -156,7 +168,13 @@ refuses to start unless an admin key or user exists, and dev mode is open until 
 `NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (Node enrollment, turns on
 the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
 hop: client address for rate limiting, HTTPS for the cookie; default off), `XENON_PUBLIC_URL` (base
-of invite and reset links).
+of invite and reset links). Artifact storage (ADR-0012), on when `XENON_S3_BUCKET` is set:
+`XENON_S3_ENDPOINT` (the Hub's own address for the store; unset for AWS),
+`XENON_S3_PUBLIC_ENDPOINT` (the address signed into URLs, reached by Nodes and browsers),
+`XENON_S3_REGION`, `XENON_S3_ACCESS_KEY_ID` / `XENON_S3_SECRET_ACCESS_KEY` (else the AWS credential
+chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
+`XENON_S3_KMS_KEY_ID`), `XENON_S3_CREATE_BUCKET` (development), `XENON_ARTIFACT_UPLOAD_TTL_S` (900),
+`XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
 
 Running things locally:
 

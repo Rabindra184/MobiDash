@@ -559,6 +559,7 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
           'members:manage',
           'devices:read',
           'streams:view',
+          'artifacts:read',
         ]);
         return { org, key };
       }
@@ -641,6 +642,7 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
             'members:manage',
             'devices:read',
             'streams:view',
+            'artifacts:read',
           ]);
           const otherPa = await person(DEFAULT_ORG_ID, 'viewer', { platformAdmin: true });
           const elsewhere = await orgWithAdmin();
@@ -695,6 +697,7 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
           'members:manage',
           'devices:read',
           'streams:view',
+          'artifacts:read',
         ]);
         const keyId = async (ownerType: 'user' | 'service_account', ownerId: string) =>
           (
