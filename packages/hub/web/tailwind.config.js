@@ -22,6 +22,8 @@ export default {
         'line-menu': v('line-menu'),
         ink: v('text-primary'),
         'on-primary': v('on-primary'),
+        'text-secondary': v('text-secondary'),
+        'text-muted': v('text-muted'),
         'text-faint': v('text-faint'),
         focus: v('focus'),
         'state-ok': v('state-ok'),
@@ -30,18 +32,6 @@ export default {
         'state-warn': v('state-warn'),
         'state-error': v('state-error'),
         'state-off': v('state-off'),
-
-        // Old names, kept as aliases until every screen has moved. Note `text-base` is
-        // therefore a color (the canvas), not a font size: use text-[16px].
-        base: v('surface-canvas'),
-        card: v('surface-raised'),
-        elevated: v('surface-inset'),
-        hover: v('surface-inset'),
-        'border-subtle': v('line'),
-        'border-medium': v('line-strong'),
-        'text-primary': v('text-primary'),
-        'text-secondary': v('text-secondary'),
-        'text-muted': v('text-muted'),
       },
       fontFamily: {
         sans: ['Geist', 'Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],

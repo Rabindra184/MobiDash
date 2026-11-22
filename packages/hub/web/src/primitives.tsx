@@ -319,8 +319,6 @@ export const StatusBadge = ({ status, size = 'md', style, children }: StatusBadg
 
 export interface StatusDotProps {
   color?: string;
-  /** Ignored: indicators are still (the spec allows no pulsing). Kept for older callers. */
-  pulse?: boolean;
   size?: number;
 }
 
@@ -888,20 +886,4 @@ export const Skeleton = ({ width = '100%', height = 14, style }: SkeletonProps) 
     aria-hidden="true"
     style={{ display: 'inline-block', width, height, ...style }}
   />
-);
-
-// Thin indeterminate progress line, useful in panel headers while loading.
-export const LoadingBar = ({ active }: { active: boolean }) => (
-  <div aria-hidden={!active} style={{ height: 2, overflow: 'hidden', flex: 'none' }}>
-    {active && (
-      <div
-        style={{
-          width: '30%',
-          height: '100%',
-          background: 'var(--text-faint)',
-          animation: 'xenon-loading 1.1s ease-in-out infinite',
-        }}
-      />
-    )}
-  </div>
 );

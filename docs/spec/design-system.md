@@ -160,8 +160,8 @@ order so each step ships on its own:
    Account and Organization, then the legacy screens as XEN-070 replaces them.
 
 All four steps are done: every dashboard screen, the legacy ones included, uses these tokens.
-The old token names in `tokens.css` remain only as aliases and can go once nothing references
-them.
+The old token names and the keyframe animations have been removed from `tokens.css` and
+`tailwind.config.js`; use only the names above.
 
 ## Checklist for every UI change
 

@@ -2,6 +2,7 @@
    Dashboard design tokens. The spec is docs/spec/design-system.md:
    ink-and-grey chrome in light and dark (following the operating
    system), color only for data and state, 1px lines before shadows.
+   Motion is still: there are no keyframe animations.
    ============================================================ */
 
 @tailwind base;
@@ -89,57 +90,6 @@
   }
 }
 
-/* ---------- Old names, kept as aliases until every screen has moved ---------- */
-:root {
-  --bg-0: var(--surface-canvas);
-  --bg-1: var(--surface-raised);
-  --bg-2: var(--surface-inset);
-  --bg-2-solid: var(--surface-inset);
-  --bg-3: var(--surface-inset);
-  --bg-4: var(--surface-raised);
-
-  --line-1: var(--line);
-  --line-2: var(--line-strong);
-  --line-3: var(--line-strong);
-
-  --fg-0: var(--text-primary);
-  --fg-1: var(--text-secondary);
-  --fg-2: var(--text-muted);
-  --fg-3: var(--text-muted);
-
-  /* The emerald accent is gone: chrome is ink. */
-  --acc-400: var(--text-primary);
-  --acc-500: var(--text-primary);
-  --acc-600: var(--text-primary);
-  --acc-700: var(--text-secondary);
-  --acc-900: var(--surface-inset);
-  --acc-glow: transparent;
-  --accent: var(--text-primary);
-
-  --ok: var(--state-ok);
-  --pass: var(--state-ok);
-  --run: var(--state-busy);
-  --warn: var(--state-warn);
-  --fail: var(--state-error);
-  --off: var(--state-off);
-  --heal: var(--state-held);
-  --ok-bg: color-mix(in srgb, var(--state-ok) 12%, transparent);
-  --run-bg: color-mix(in srgb, var(--state-busy) 12%, transparent);
-  --warn-bg: color-mix(in srgb, var(--state-warn) 12%, transparent);
-  --fail-bg: color-mix(in srgb, var(--state-error) 12%, transparent);
-  --off-bg: color-mix(in srgb, var(--state-off) 12%, transparent);
-  --heal-bg: color-mix(in srgb, var(--state-held) 12%, transparent);
-
-  --tier-1: var(--chart-4);
-  --tier-2: var(--chart-1);
-  --tier-3: var(--chart-5);
-  --tier-4: var(--chart-3);
-  --tier-5: var(--chart-2);
-
-  --shadow-1: 0 0 0 1px var(--line);
-  --shadow-2: var(--shadow-menu), 0 0 0 1px var(--line-menu);
-}
-
 /* Density modes */
 [data-density='compact'] {
   --row-h: 28px;
@@ -220,20 +170,6 @@ a {
 .mono {
   font-family: var(--font-mono);
 }
-.hairline {
-  border-color: var(--line);
-}
-.dim {
-  color: var(--text-muted);
-}
-.dimmer {
-  color: var(--text-faint);
-}
-/* Was an all-caps eyebrow; the spec has none, so it now only keeps the old class working. */
-.up {
-  text-transform: none;
-}
-
 /* Loading placeholder: a still block, no shimmer. */
 .skeleton {
   display: inline-block;
@@ -295,71 +231,6 @@ a {
 }
 .ds-table .primary {
   color: var(--text-primary);
-}
-
-/* ---------- Animations kept for legacy screens ---------- */
-@keyframes blink {
-  50% {
-    opacity: 0.3;
-  }
-}
-@keyframes stream-in {
-  from {
-    opacity: 0;
-    transform: translateY(-2px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@keyframes scan {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(100%);
-  }
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@keyframes kpi-enter {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-@keyframes xenon-loading {
-  0% {
-    transform: translateX(-100%);
-  }
-  50% {
-    transform: translateX(180%);
-  }
-  100% {
-    transform: translateX(-100%);
-  }
-}
-/* Status indicators are still (no pulsing); the name stays for screens not yet moved. */
-@keyframes pulse-dot {
-  0%,
-  100% {
-    opacity: 1;
-  }
-}
-.pulse,
-.animate-pulse-dot {
-  animation: none;
-}
-.blink {
-  animation: blink 1.2s steps(2, end) infinite;
 }
 
 /* SessionDetail two-column above 960px; stack below. */
