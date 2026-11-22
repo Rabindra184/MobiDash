@@ -1,0 +1,10 @@
+/opt/homebrew/Cellar/scrcpy/5.0.1/share/scrcpy/scrcpy-server: 1 file pushed, 0 skipped. 249.5 MB/s (733930 bytes in 0.003s)
+[server] INFO: Device: [samsung] samsung SM-G965F (Android 10)
+[server] WARN: Audio disabled: it is not supported before Android 11
+ERROR: "adb reverse --remove" exited unexpectedly
+ERROR: Could not retrieve device information
+ERROR: Server connection failed
+scrcpy 5.0.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:     -->   (usb)  381103b720057ece                device  SM_G965F
+INFO:           (usb)  48241FDAS000BM                  device  Pixel_9_Pro_XL

@@ -1,0 +1,4 @@
+- Actual mode = MODE_IN_COMMUNICATION
+AudioPlaybackConfiguration piid:4871 deviceIds:[2] type:android.media.AudioTrack u/pid:10368/24930 state:started attr:AudioAttributes: usage=USAGE_VOICE_COMMUNICATION content=CONTENT_TYPE_SPEECH flags=0xC00(FLAG_NO_MEDIA_PROJECTION+FLAG_MUTE_HAPTIC)  tags= bundle=null sessionId:6785 mutedState:none  FormatInfo{isSpatialized=false, channelMask=0x1, sampleRate=48000}
+Active communication device: AudioDeviceAttributes: role:output type:earpiece addr:
+voice_call_volume Current: 1 (earpiece): 15, 2 (speaker): 15, 40000000 (default): 5

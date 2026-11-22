@@ -1,0 +1,39 @@
+All files should be loaded. Notifying the device.
+All files should be loaded. Notifying the device.
+rep1 media-all playback 2289776B
+rep1 media-all output 2289776B
+rep1 media-all voice-call-downlink 41072B
+rep1 media-none playback 2285680B
+rep1 media-none output 2289776B
+rep1 media-none voice-call-downlink 41072B
+rep1 app-none playback 2277488B
+rep1 app-none output 2297968B
+rep1 app-none voice-call-downlink 2285680B
+rep2 media-all playback 2281584B
+rep2 media-all output 2277488B
+rep2 media-all voice-call-downlink 41072B
+rep2 media-none playback 2281584B
+rep2 media-none output 2273392B
+rep2 media-none voice-call-downlink 41072B
+rep2 app-none playback 2281584B
+rep2 app-none output 2289776B
+rep2 app-none voice-call-downlink 2293872B
+rep3 media-all playback 2289776B
+rep3 media-all output 2285680B
+rep3 media-all voice-call-downlink 41072B
+rep3 media-none playback 2289776B
+rep3 media-none output 2281584B
+rep3 media-none voice-call-downlink 41072B
+rep3 app-none playback 2281584B
+rep3 app-none output 2293872B
+rep3 app-none voice-call-downlink 2285680B
+All files should be loaded. Notifying the device.
+All files should be loaded. Notifying the device.
+./capture_android.sh: line 10: 39461 Segmentation fault: 11  scrcpy -s "$serial" --no-video --no-playback --no-control --no-window --audio-source="$source" --audio-codec=raw --record="$out" --time-limit="$secs" > "$out.log" 2>&1
+scrcpy exited 139 (see results/android/pixel9-a17-optout-controls/rep1-app-none-voice-call.wav.log)
+rep1 app-none voice-call 0B
+rep1 app-none mic 2297968B
+rep1 app-none voice-performance 2289776B
+rep2 app-none voice-call 2293872B
+rep2 app-none mic 2289776B
+rep2 app-none voice-performance 2293872B

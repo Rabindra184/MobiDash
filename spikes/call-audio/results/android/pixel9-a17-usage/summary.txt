@@ -1,0 +1,33 @@
+rep1-media-mic.wav -39.8 False 0.012 
+rep1-media-output.wav -40.9 True 0.903 159#
+rep1-media-playback.wav -1.9 True 1.0 159#
+rep1-media-voice-call-downlink.wav -240.0 False 0.0 
+rep1-media-voice-call.wav -240.0 False 0.0 
+rep1-media-voice-performance.wav -48.5 False 0.007 
+rep1-voice_communication-mic.wav -7.0 True 0.815 159#
+rep1-voice_communication-output.wav -240.0 False 0.0 
+rep1-voice_communication-playback.wav -1.9 True 1.0 159#
+rep1-voice_communication-voice-call.wav -240.0 False 0.0 
+rep1-voice_communication-voice-performance.wav -12.2 True 0.761 159#
+rep1-voice_communication_nocapture-mic.wav -6.9 True 0.768 159#
+rep1-voice_communication_nocapture-output.wav -240.0 False 0.0 
+rep1-voice_communication_nocapture-playback.wav -1.9 True 1.0 159
+rep1-voice_communication_nocapture-voice-call-downlink.wav -240.0 False 0.0 
+rep1-voice_communication_nocapture-voice-call.wav -240.0 False 0.0 
+rep1-voice_communication_nocapture-voice-performance.wav -12.1 True 0.868 159#
+rep2-media-mic.wav -34.9 False 0.012 
+rep2-media-output.wav -40.9 True 0.903 159#
+rep2-media-playback.wav -1.9 True 1.0 159#
+rep2-media-voice-call-downlink.wav -240.0 False 0.0 
+rep2-media-voice-performance.wav -41.6 False 0.008 
+rep2-voice_communication-mic.wav -7.0 True 0.77 159#
+rep2-voice_communication-output.wav -240.0 False 0.0 
+rep2-voice_communication-playback.wav -1.9 True 1.0 159#
+rep2-voice_communication-voice-call-downlink.wav -240.0 False 0.0 
+rep2-voice_communication-voice-performance.wav -12.1 True 0.868 159#
+rep2-voice_communication_nocapture-mic.wav -7.0 True 0.814 159#
+rep2-voice_communication_nocapture-output.wav -240.0 False 0.0 
+rep2-voice_communication_nocapture-playback.wav -1.9 True 1.0 159#
+rep2-voice_communication_nocapture-voice-call-downlink.wav -240.0 False 0.0 
+rep2-voice_communication_nocapture-voice-call.wav -240.0 False 0.0 
+rep2-voice_communication_nocapture-voice-performance.wav -12.3 True 0.872 159#
