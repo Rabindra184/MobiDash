@@ -9,6 +9,8 @@ import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import type { DeviceAdminService } from '../device/DeviceAdminService';
 import type { Principal } from '../auth/principal';
+import { audited, type AuditSink } from '../audit/AuditService';
+import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { SessionQueue, SessionRequest } from './SessionQueue';
 import type { SessionHistory, SessionResult } from './SessionHistory';
 
@@ -67,6 +69,8 @@ export interface LeasedSessionOptions {
   deviceAdmin?: Pick<DeviceAdminService, 'recordGrantFailure' | 'recordGrantSuccess'>;
   /** When given, allocated sessions are recorded as dashboard `Session` rows. */
   history?: Pick<SessionHistory, 'started' | 'ended'>;
+  /** Where session creation and ends are audited. */
+  audit?: AuditSink;
   defaultTtlMs?: number;
   defaultQueueTimeoutMs?: number;
   commandTimeoutMs?: number;
@@ -82,6 +86,7 @@ export class LeasedSessionService {
   private readonly gateway: Pick<NodeGateway, 'sendCommand'>;
   private readonly deviceAdmin: LeasedSessionOptions['deviceAdmin'];
   private readonly history: LeasedSessionOptions['history'];
+  private readonly audit: LeasedSessionOptions['audit'];
   private readonly defaultTtlMs: number;
   private readonly defaultQueueTimeoutMs: number;
   private readonly commandTimeoutMs: number;
@@ -98,6 +103,7 @@ export class LeasedSessionService {
     this.gateway = options.gateway;
     this.deviceAdmin = options.deviceAdmin;
     this.history = options.history;
+    this.audit = options.audit;
     this.defaultTtlMs = options.defaultTtlMs ?? 5 * 60_000;
     this.defaultQueueTimeoutMs = options.defaultQueueTimeoutMs ?? 5 * 60_000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 10_000;
@@ -112,11 +118,36 @@ export class LeasedSessionService {
    * served.
    */
   async create(
-    principal: Pick<Principal, 'orgId' | 'actor'>,
+    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'keyId'>>,
     capabilities: Record<string, unknown>,
     options: CreateSessionOptions = {},
   ): Promise<SessionOutcome> {
     const sessionId = randomUUID();
+    // Capabilities are never recorded: they may carry app credentials.
+    return audited(
+      this.audit,
+      {
+        orgId: principal.orgId,
+        action: 'session.create',
+        actor: actorOf(principal),
+        target: { type: 'session', id: sessionId },
+      },
+      () => this.createSession(sessionId, principal, capabilities, options),
+      (outcome) => ({
+        detail: {
+          status: outcome.status,
+          udid: outcome.status === 'ALLOCATED' ? outcome.device.udid : null,
+        },
+      }),
+    );
+  }
+
+  private async createSession(
+    sessionId: string,
+    principal: Pick<Principal, 'orgId' | 'actor'>,
+    capabilities: Record<string, unknown>,
+    options: CreateSessionOptions,
+  ): Promise<SessionOutcome> {
     const orgId = principal.orgId;
     // A reservation is the caller's own: naming someone else's is refused before anything is queued.
     // The bootstrap key (XENON_API_KEY) is the one subject of a pre-identity install, whose CI named
@@ -159,6 +190,13 @@ export class LeasedSessionService {
       if (held) return toAllocated(sessionId, held);
       if (await this.queue.finish(sessionId, ['ALLOCATED'], 'EXPIRED', 'lease expired')) {
         await this.history?.ended(sessionId, 'failed', 'lease expired');
+        await this.audit?.record({
+          orgId,
+          action: 'session.end',
+          actor: SYSTEM_ACTOR,
+          target: { type: 'session', id: sessionId },
+          detail: { reason: 'lease expired', result: 'failed' },
+        });
       }
       return { status: 'EXPIRED', sessionId, reason: 'lease expired' };
     }
@@ -214,13 +252,29 @@ export class LeasedSessionService {
     reason = 'session_ended',
     result: SessionResult = 'success',
   ): Promise<boolean> {
-    if (!(await this.queue.get(sessionId, orgId))) return false;
+    const audit = (outcome: 'success' | 'failure', detail: Record<string, string | null>) =>
+      this.audit?.record({
+        orgId,
+        action: 'session.end',
+        target: { type: 'session', id: sessionId },
+        outcome,
+        ...(outcome === 'failure' ? { reason: 'no such session, or nothing left to end' } : {}),
+        detail: { reason: reason.slice(0, 100), result, ...detail },
+      });
+    if (!(await this.queue.get(sessionId, orgId))) {
+      await audit('failure', {});
+      return false;
+    }
     if (await this.queue.finish(sessionId, ['QUEUED'], 'CANCELLED', reason)) {
       this.settled.emit(sessionId);
+      await audit('success', { state: 'CANCELLED' });
       return true;
     }
     const held = await this.leases.findActiveByOwner(orgId, { type: 'session', id: sessionId });
-    if (!held) return false;
+    if (!held) {
+      await audit('failure', {});
+      return false;
+    }
     const { lease, device } = held;
     if (device.nodeId) {
       // Best effort: the lease ends in the database whether or not the Node hears about it.
@@ -237,6 +291,7 @@ export class LeasedSessionService {
     const released = await this.leases.release(lease.id, lease.fencingToken, reason);
     await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
     await this.history?.ended(sessionId, result, reason);
+    await audit('success', { state: 'ENDED', udid: device.udid });
     // A device just came free: someone may be waiting for it.
     await this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`));
     return released;

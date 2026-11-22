@@ -115,23 +115,23 @@ engine or WDA screenshots.
 
 ## 5. Remote interaction and control
 
-| Id       | Feature                          | Pri | Status | Notes                                                   |
-| -------- | -------------------------------- | --- | ------ | ------------------------------------------------------- |
-| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                         |
-| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                     |
-| CTRL-003 | Long press                       | P1  | ✅     |                                                         |
-| CTRL-004 | Text input                       | P1  | ✅     |                                                         |
-| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace                            |
-| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                         |
-| CTRL-007 | Rotation                         | P1  | ⬜     |                                                         |
-| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                         |
-| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease                            |
-| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device |
-| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                    |
-| CTRL-012 | Audit manual interactions        | P1  | ⬜     |                                                         |
-| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                    |
-| CTRL-014 | Remote clipboard                 | P2  | ⬜     |                                                         |
-| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                         |
+| Id       | Feature                          | Pri | Status | Notes                                                                                        |
+| -------- | -------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------- |
+| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                                                              |
+| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                                                          |
+| CTRL-003 | Long press                       | P1  | ✅     |                                                                                              |
+| CTRL-004 | Text input                       | P1  | ✅     |                                                                                              |
+| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace                                                                 |
+| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                                                              |
+| CTRL-007 | Rotation                         | P1  | ⬜     |                                                                                              |
+| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                                                              |
+| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease                                                                 |
+| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device                                      |
+| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                         |
+| CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014); individual inputs are not recorded |
+| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                         |
+| CTRL-014 | Remote clipboard                 | P2  | ⬜     |                                                                                              |
+| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                              |
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 
@@ -377,33 +377,33 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | IAM-010 | API keys and service accounts    | P0  | ✅     | per-organisation keys owned by a user or service account; hashed, shown once, scoped, CLI `create-key`                                                |
 | IAM-011 | Token expiry and revocation      | P0  | ✅     | key expiry and revocation; sessions idle 12 h / absolute 7 days; revocation closes live sockets (not for CLI changes)                                 |
 | IAM-012 | Session management               | P1  | 🟡     | cookie sessions with timeouts and revocation on password/role change; no session list or sign-out-everywhere                                          |
-| IAM-013 | Audit logs                       | P1  | ⬜     |                                                                                                                                                       |
+| IAM-013 | Audit logs                       | P1  | ✅     | `audit_events`, append-only, per organisation: sign-in, keys, members, sessions, devices, reservations, control, legacy use, denials (ADR-0014)       |
 | IAM-014 | IP allowlisting                  | P1  | ⬜     |                                                                                                                                                       |
 | IAM-015 | Fine-grained policies            | P1  | ⬜     |                                                                                                                                                       |
 | IAM-016 | Multiple organisations / tenants | P1  | 🟡     | many organisations per Hub, users in several, organisation switch; shared Node pools ⬜                                                               |
 
 ## 16. Security, compliance and data governance
 
-| Id      | Feature                              | Pri | Status | Notes                                                                                                              |
-| ------- | ------------------------------------ | --- | ------ | ------------------------------------------------------------------------------------------------------------------ |
-| SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                                                                   |
-| SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                                                                    |
-| SEC-003 | Encrypted artifact storage           | P0  | ✅     | SSE-S3 (or SSE-KMS) signed into every upload and verified before an artifact is available (ADR-0012)               |
-| SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                           |
-| SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only |
-| SEC-006 | Device access audit                  | P1  | ⬜     |                                                                                                                    |
-| SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                    |
-| SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                            |
-| SEC-009 | Secure device reset between sessions | P0  | ⬜     |                                                                                                                    |
-| SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                    |
-| SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                    |
-| SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                    |
-| SEC-013 | Vulnerability / dependency scanning  | P1  | ⬜     |                                                                                                                    |
-| SEC-014 | SBOM                                 | P1  | ⬜     |                                                                                                                    |
-| SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                                                                    |
-| SEC-016 | Audit export                         | P1  | ⬜     |                                                                                                                    |
-| SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors                                               |
-| SEC-018 | Backup and disaster recovery         | P1  | ⬜     |                                                                                                                    |
+| Id      | Feature                              | Pri | Status | Notes                                                                                                                  |
+| ------- | ------------------------------------ | --- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| SEC-001 | TLS everywhere                       | P0  | 🟡     | supported (`wss`/`https`); terminated by a proxy                                                                       |
+| SEC-002 | mTLS Hub ↔ Node                      | P0  | ⬜     |                                                                                                                        |
+| SEC-003 | Encrypted artifact storage           | P0  | ✅     | SSE-S3 (or SSE-KMS) signed into every upload and verified before an artifact is available (ADR-0012)                   |
+| SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                               |
+| SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only     |
+| SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
+| SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
+| SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
+| SEC-009 | Secure device reset between sessions | P0  | ⬜     |                                                                                                                        |
+| SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
+| SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                        |
+| SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                        |
+| SEC-013 | Vulnerability / dependency scanning  | P1  | ⬜     |                                                                                                                        |
+| SEC-014 | SBOM                                 | P1  | ⬜     |                                                                                                                        |
+| SEC-015 | Security event monitoring            | P1  | ⬜     |                                                                                                                        |
+| SEC-016 | Audit export                         | P1  | ✅     | `GET /xenon/api/v1/audit/export` (NDJSON, `audit:read`, own organisation only); retention `XENON_AUDIT_RETENTION_DAYS` |
+| SEC-017 | Compliance evidence and reporting    | P1  | ⬜     | features support audits; certification needs processes and assessors                                                   |
+| SEC-018 | Backup and disaster recovery         | P1  | ⬜     |                                                                                                                        |
 
 ## 17. Analytics and administration
 

@@ -137,10 +137,12 @@ async function signIn(
   res: Response,
   user: { id: string; email: string; name: string },
   organizations: { id: string; name: string; role: string }[],
+  method: 'password' | 'invite' = 'password',
 ): Promise<void> {
   const session = await sessions.create(user.id, organizations[0].id, {
     userAgent: first(req.headers['user-agent']),
     ip: clientIp(req),
+    method,
   });
   await db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
   res.cookie(SESSION_COOKIE, session.token, {
@@ -191,10 +193,8 @@ export function makeLoginRouter({
 
       let user: any;
       try {
-        user = await users.findByEmail(normalizeEmail(email));
-        const hash: string = user?.passwordHash ?? (await dummyPasswordHash());
-        const matches = await verifyPassword(password, hash);
-        if (!user || !user.passwordHash || user.status !== 'active' || !matches) {
+        user = await users.verifyCredentials(normalizeEmail(email), password, dummyPasswordHash);
+        if (!user) {
           limiter.recordFailure(email, ip);
           res.status(401).json({ error: LOGIN_FAILED });
           return;
@@ -287,9 +287,12 @@ export function makeAuthRouter({ db, sessions, limiter, users: usersDep }: AuthR
         return;
       }
       // Ends the user's other sign-ins and their sockets, keeping this one.
-      await users.setPassword(user.id, next, {
-        exceptSessionId: p.via === 'cookie' ? p.sessionId : undefined,
-      });
+      await users.setPassword(
+        user.id,
+        next,
+        { exceptSessionId: p.via === 'cookie' ? p.sessionId : undefined },
+        'change',
+      );
       res.status(204).end();
     }),
   );
@@ -449,7 +452,7 @@ export function makeTokenRouter({
         if (!/already a member/.test((err as Error)?.message ?? '')) throw err;
       }
       const user = await db.user.findUnique({ where: { id: t.user.id } });
-      await signIn(db, sessions, req, res, user, await organizationsOf(db, user));
+      await signIn(db, sessions, req, res, user, await organizationsOf(db, user), 'invite');
     }),
   );
 

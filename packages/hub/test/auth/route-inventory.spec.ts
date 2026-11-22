@@ -199,6 +199,8 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/v1/sessions' },
         { method: 'get', path: '/xenon/api/v1/artifacts' },
         { method: 'get', path: '/xenon/api/v1/artifacts/some-id/download' },
+        { method: 'get', path: '/xenon/api/v1/audit' },
+        { method: 'get', path: '/xenon/api/v1/audit/export' },
         { method: 'get', path: '/xenon/api/no-such-route' },
       ]);
     });

@@ -86,6 +86,27 @@ links 1 hour; both work once.
 Roles are `org_admin`, `engineer`, `viewer`; `platform_admin` is a user flag set with the CLI. An
 organisation id in a request body is ignored: the caller's organisation is used.
 
+## Audit log — `/xenon/api/v1/audit` (Built)
+
+Both need `audit:read` (org admins; platform admins) and read the caller's organisation only, so
+another organisation's records never appear. There is no route that changes or deletes a record
+(ADR-0014).
+
+| Route                                                                                 | Answer                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /audit?action=&actorId=&targetType=&targetId=&outcome=&from=&to=&limit=&cursor=` | `{ events: [record], next }`, newest first; `limit` 1–500 (100); `next` is the `cursor` of the following page or null; `400` for an unknown action, a bad time or cursor                              |
+| `GET /audit/export` (same filters; `limit` up to 100 000)                             | `application/x-ndjson`, one record per line, newest first; when `limit` records were sent a last line `{ "next": "<cursor>" }` says where to continue. The export is itself recorded (`audit.export`) |
+
+A record: `{ id, orgId, occurredAt, actor: { type, id, keyId }, action, target: { type, id } | null,
+outcome: "success" | "failure", reason, ip, detail }`. `actor.type` is `user`, `service_account`,
+`bootstrap`, `system` (`hub`, or `cli` for the admin CLI) or `anonymous` (a failed sign-in).
+Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password_reset`,
+`api_key.create`, `api_key.revoke`, `service_account.create`, `service_account.update`,
+`member.invite`, `member.join`, `member.role_change`, `member.remove`, `session.create`,
+`session.end`, `device.maintenance_enter`, `device.maintenance_exit`, `device.quarantine`,
+`device.unquarantine`, `reservation.create`, `reservation.extend`, `reservation.release`,
+`control.take`, `control.release`, `legacy.access`, `permission.denied`, `audit.export`.
+
 ## v1 sessions — `/xenon/api/v1/sessions` (Built)
 
 A session is a lease on one device for one owner.
@@ -275,7 +296,7 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
 | `POST /api/v1/executions`, `GET /api/v1/executions/:id` | test runs and their evidence         |
 | `POST /api/v1/devices/:id/install`, `/reboot`           | direct device operations             |
 | `GET /api/v1/nodes`, `/nodes/:id/health`                | Node inventory on the v1 path        |
-| `/api/v1/audit`, OIDC sign-in                           | enterprise                           |
+| OIDC sign-in                                            | enterprise                           |
 | `/ws/events`                                            | live dashboard events on the v1 path |
 
 New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a

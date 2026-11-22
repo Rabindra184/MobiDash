@@ -1,5 +1,8 @@
 import { createLogger } from '@xenon/core';
-import { checkPasswordPolicy, hashPassword, normalizeEmail } from './passwords';
+import { audited, type AuditEventInput, type AuditSink } from '../audit/AuditService';
+import { currentAuditContext, type AuditActor } from '../audit/context';
+import { DEFAULT_ORG_ID } from './principal';
+import { checkPasswordPolicy, hashPassword, normalizeEmail, verifyPassword } from './passwords';
 
 /** Roles a membership or service account can hold; platform admin is a user flag instead. */
 export const MEMBERSHIP_ROLES = ['org_admin', 'engineer', 'viewer'] as const;
@@ -22,6 +25,8 @@ export interface UserServiceOptions {
    * already committed when it runs, so a failure is logged and never thrown to the caller.
    */
   onRevoke?: (userId: string, reason: RevokeReason, opts?: RevokeOptions) => Promise<void>;
+  /** Where membership, service-account, password and sign-in changes are audited. */
+  audit?: AuditSink;
 }
 
 function assertRole(role: string): asserts role is MembershipRole {
@@ -121,6 +126,15 @@ async function assertAnotherPlatformAdmin(tx: any, userId: string): Promise<void
   if (others === 0) throw new LastAdminError(LAST_PLATFORM_ADMIN);
 }
 
+/**
+ * The user as the actor when nobody signed in is acting: a one-time link (invite, reset) is
+ * redeemed by its own user. Otherwise undefined, so the request's actor is recorded.
+ */
+function selfWhenAnonymous(userId: string): AuditActor | undefined {
+  const actor = currentAuditContext()?.actor;
+  return !actor || actor.type === 'anonymous' ? { type: 'user', id: userId } : undefined;
+}
+
 function isUniqueViolation(err: any): boolean {
   return err?.code === 'P2002';
 }
@@ -128,12 +142,64 @@ function isUniqueViolation(err: any): boolean {
 /** Users, their memberships and service accounts. Emails are folded to lowercase on every path. */
 export class UserService {
   private readonly onRevoke: NonNullable<UserServiceOptions['onRevoke']>;
+  private readonly audit?: AuditSink;
 
   constructor(
     private readonly db: any,
     options: UserServiceOptions = {},
   ) {
     this.onRevoke = options.onRevoke ?? (async () => undefined);
+    this.audit = options.audit;
+  }
+
+  /**
+   * Records a change to a user that no one organisation owns (a password, a failed sign-in) in
+   * every organisation the user belongs to, so each one's admins see it.
+   */
+  private async auditForUser(userId: string, event: Omit<AuditEventInput, 'orgId'>) {
+    if (!this.audit) return;
+    try {
+      const memberships = await this.db.membership.findMany({ where: { userId } });
+      const orgs: string[] = memberships.map((m: any) => m.organizationId);
+      if (orgs.length === 0) {
+        const user = await this.db.user.findUnique({ where: { id: userId } });
+        // A platform admin without memberships works in the default organisation.
+        if (user?.platformAdmin) orgs.push(DEFAULT_ORG_ID);
+      }
+      for (const orgId of orgs) await this.audit.record({ ...event, orgId });
+    } catch (err) {
+      log.error(`Audit ${event.action} for a user not written: ${(err as Error)?.message}`);
+    }
+  }
+
+  /**
+   * The active user with this email and password, or null. Always does the same scrypt work
+   * (against `dummyHash()` for an unknown email or an account without a password). A failure for an
+   * existing account is audited; one for an unknown email is not (ADR-0014).
+   */
+  async verifyCredentials(
+    email: string,
+    password: string,
+    dummyHash: () => Promise<string>,
+  ): Promise<any | null> {
+    const user = await this.findByEmail(email);
+    const hash: string = user?.passwordHash ?? (await dummyHash());
+    const matches = await verifyPassword(password, hash);
+    if (user && user.passwordHash && user.status === 'active' && matches) return user;
+    if (user) {
+      const reason = !user.passwordHash
+        ? 'account has no password'
+        : user.status !== 'active'
+          ? 'account disabled'
+          : 'wrong password';
+      await this.auditForUser(user.id, {
+        action: 'auth.sign_in',
+        target: { type: 'user', id: user.id },
+        outcome: 'failure',
+        reason,
+      });
+    }
+    return null;
   }
 
   private async revoke(userId: string, reason: RevokeReason, opts?: RevokeOptions): Promise<void> {
@@ -190,7 +256,13 @@ export class UserService {
    * even if the revocation hook fails. `opts.exceptSessionId`, the session making the change, is
    * re-stamped in the same transaction and stays valid.
    */
-  async setPassword(userId: string, password: string, opts?: RevokeOptions): Promise<void> {
+  async setPassword(
+    userId: string,
+    password: string,
+    opts?: RevokeOptions,
+    /** For the audit trail: a change by the user, or a reset through a one-time link or the CLI. */
+    how: 'change' | 'reset' = opts?.exceptSessionId ? 'change' : 'reset',
+  ): Promise<void> {
     const problem = checkPasswordPolicy(password);
     if (problem) throw new Error(problem);
     const passwordHash = await hashPassword(password);
@@ -206,6 +278,11 @@ export class UserService {
           data: { createdAt: changedAt },
         });
       }
+    });
+    await this.auditForUser(userId, {
+      action: how === 'change' ? 'auth.password_change' : 'auth.password_reset',
+      target: { type: 'user', id: userId },
+      actor: selfWhenAnonymous(userId),
     });
     await this.revoke(userId, 'password', opts);
   }
@@ -228,51 +305,81 @@ export class UserService {
 
   async addMembership(userId: string, orgId: string, role: MembershipRole) {
     assertRole(role);
+    let membership;
     try {
-      return await this.db.membership.create({
+      membership = await this.db.membership.create({
         data: { userId, organizationId: orgId, role },
       });
     } catch (err) {
       if (isUniqueViolation(err)) throw new Error('User is already a member of this organisation');
       throw err;
     }
+    await this.audit?.record({
+      orgId,
+      action: 'member.join',
+      target: { type: 'user', id: userId },
+      actor: selfWhenAnonymous(userId),
+      detail: { role },
+    });
+    return membership;
   }
 
   /** Refuses (LastAdminError) to demote the organisation's last org admin. */
   async changeRole(orgId: string, userId: string, role: MembershipRole): Promise<void> {
     assertRole(role);
-    await this.db.$transaction(async (tx: any) => {
-      await lockUser(tx, userId);
-      await lockOrganization(tx, orgId);
-      const member = await tx.membership.findUnique({
-        where: { userId_organizationId: { userId, organizationId: orgId } },
-      });
-      if (!member) throw new Error('User is not a member of this organisation');
-      if (member.role === 'org_admin' && role !== 'org_admin') {
-        await assertAnotherOrgAdmin(tx, orgId, userId);
-      }
-      await tx.membership.update({
-        where: { userId_organizationId: { userId, organizationId: orgId } },
-        data: { role },
-      });
-    });
+    let from: string | undefined;
+    const event: AuditEventInput = {
+      orgId,
+      action: 'member.role_change',
+      target: { type: 'user', id: userId },
+      detail: { role },
+    };
+    await audited(
+      this.audit,
+      event,
+      () =>
+        this.db.$transaction(async (tx: any) => {
+          await lockUser(tx, userId);
+          await lockOrganization(tx, orgId);
+          const member = await tx.membership.findUnique({
+            where: { userId_organizationId: { userId, organizationId: orgId } },
+          });
+          if (!member) throw new Error('User is not a member of this organisation');
+          from = member.role;
+          if (member.role === 'org_admin' && role !== 'org_admin') {
+            await assertAnotherOrgAdmin(tx, orgId, userId);
+          }
+          await tx.membership.update({
+            where: { userId_organizationId: { userId, organizationId: orgId } },
+            data: { role },
+          });
+        }),
+      () => ({ detail: { role, from: from ?? null } }),
+    );
     await this.revoke(userId, 'role');
   }
 
   /** Refuses (LastAdminError) to remove the organisation's last org admin. */
   async removeMembership(orgId: string, userId: string): Promise<void> {
-    await this.db.$transaction(async (tx: any) => {
-      await lockUser(tx, userId);
-      await lockOrganization(tx, orgId);
-      const member = await tx.membership.findUnique({
-        where: { userId_organizationId: { userId, organizationId: orgId } },
-      });
-      if (!member) throw new Error('User is not a member of this organisation');
-      if (member.role === 'org_admin') await assertAnotherOrgAdmin(tx, orgId, userId);
-      await tx.membership.delete({
-        where: { userId_organizationId: { userId, organizationId: orgId } },
-      });
-    });
+    const event: AuditEventInput = {
+      orgId,
+      action: 'member.remove',
+      target: { type: 'user', id: userId },
+    };
+    await audited(this.audit, event, () =>
+      this.db.$transaction(async (tx: any) => {
+        await lockUser(tx, userId);
+        await lockOrganization(tx, orgId);
+        const member = await tx.membership.findUnique({
+          where: { userId_organizationId: { userId, organizationId: orgId } },
+        });
+        if (!member) throw new Error('User is not a member of this organisation');
+        if (member.role === 'org_admin') await assertAnotherOrgAdmin(tx, orgId, userId);
+        await tx.membership.delete({
+          where: { userId_organizationId: { userId, organizationId: orgId } },
+        });
+      }),
+    );
     await this.revoke(userId, 'membership');
   }
 
@@ -313,9 +420,16 @@ export class UserService {
 
   async createServiceAccount(orgId: string, name: string, role: MembershipRole, createdBy: string) {
     assertRole(role);
-    return this.db.serviceAccount.create({
+    const account = await this.db.serviceAccount.create({
       data: { organizationId: orgId, name, role, createdBy },
     });
+    await this.audit?.record({
+      orgId,
+      action: 'service_account.create',
+      target: { type: 'service_account', id: account.id },
+      detail: { name, role },
+    });
+    return account;
   }
 
   async listServiceAccounts(orgId: string) {
@@ -341,6 +455,13 @@ export class UserService {
     const { count } = await this.db.serviceAccount.updateMany({
       where: { id, organizationId: orgId },
       data,
+    });
+    await this.audit?.record({
+      orgId,
+      action: 'service_account.update',
+      target: { type: 'service_account', id },
+      detail: { role: change.role ?? null, disabled: change.disabled ?? null },
+      ...(count === 0 ? { outcome: 'failure' as const, reason: 'no such service account' } : {}),
     });
     if (count === 0) return null;
     return this.db.serviceAccount.findUnique({ where: { id } });
