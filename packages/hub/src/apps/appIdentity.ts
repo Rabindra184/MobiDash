@@ -50,9 +50,8 @@ export function validPackageId(platform: 'android' | 'ios', id: string): boolean
 function cleanVersion(value: unknown): string | null {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
   // eslint-disable-next-line no-control-regex
-  const text = String(value)
-    .replace(/[\x00-\x1f\x7f]/g, '')
-    .trim();
+  const controls = /[\x00-\x1f\x7f]/g;
+  const text = String(value).replace(controls, '').trim();
   return text === '' ? null : text.slice(0, 64);
 }
 
