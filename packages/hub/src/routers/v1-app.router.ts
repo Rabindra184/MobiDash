@@ -75,7 +75,8 @@ export function makeV1AppRouter(apps: AppLibraryService): Router {
         sha256: typeof body.sha256 === 'string' ? body.sha256 : '',
       });
       res.set('Cache-Control', 'no-store');
-      if (started.status === 'exists') return res.status(200).json({ app: started.app, upload: null });
+      if (started.status === 'exists')
+        return res.status(200).json({ app: started.app, upload: null });
       // The URL is a bearer secret for its lifetime: returned, never logged.
       res.status(201).json({
         uploadId: started.uploadId,
@@ -131,7 +132,12 @@ export function makeV1AppRouter(apps: AppLibraryService): Router {
       const sessionId = one(req.body?.sessionId);
       if (!sessionId) return res.status(400).json({ error: 'sessionId is required' });
       try {
-        const done = await apps.act(req.principal!, action as AppAction, req.params.appId, sessionId);
+        const done = await apps.act(
+          req.principal!,
+          action as AppAction,
+          req.params.appId,
+          sessionId,
+        );
         res.json({
           appId: done.app.id,
           packageId: done.app.packageId,

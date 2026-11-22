@@ -431,9 +431,15 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
             (await call('get', `${V1}/apps?limit=200`, h).expect(200)).body.items.map(
               (x: any) => x.id,
             );
-          expect(await ids(asB)).to.include(b.id).and.not.include(a.id);
-          expect(await ids(asA)).to.include(a.id).and.not.include(b.id);
-          expect((await call('get', `${V1}/apps?after=${a.id}`, asB).expect(200)).body.items).to.deep.equal([]);
+          expect(await ids(asB))
+            .to.include(b.id)
+            .and.not.include(a.id);
+          expect(await ids(asA))
+            .to.include(a.id)
+            .and.not.include(b.id);
+          expect(
+            (await call('get', `${V1}/apps?after=${a.id}`, asB).expect(200)).body.items,
+          ).to.deep.equal([]);
         },
       },
       {
@@ -513,10 +519,14 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
             const a = await appOf(ORG_A);
             const sessionId = await sessionOfA();
             try {
-              await expectHiddenFromB('post', (x) => `${V1}/apps/${x}/${action}`, a.id, { sessionId });
+              await expectHiddenFromB('post', (x) => `${V1}/apps/${x}/${action}`, a.id, {
+                sessionId,
+              });
               // B's own app on A's session: the session is unknown to B.
               const b = await appOf(ORG_B);
-              const onSession = await call('post', `${V1}/apps/${b.id}/${action}`, asB, { sessionId });
+              const onSession = await call('post', `${V1}/apps/${b.id}/${action}`, asB, {
+                sessionId,
+              });
               expect(onSession.status).to.equal(404);
               expect(onSession.body.error).to.equal('unknown_session');
               // A passes every check; the matrix Node lists no app commands, so it stops there.

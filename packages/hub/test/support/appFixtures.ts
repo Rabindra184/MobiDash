@@ -64,7 +64,13 @@ export function binaryManifest(attrs: {
     ...offsets,
     data,
   ]);
-  const resourceMap = Buffer.concat([u16(0x0180), u16(8), u32(16), u32(0x0101021b), u32(0x0101021c)]);
+  const resourceMap = Buffer.concat([
+    u16(0x0180),
+    u16(8),
+    u32(16),
+    u32(0x0101021b),
+    u32(0x0101021c),
+  ]);
 
   const attr = (ns: number, name: number, raw: number, type: number, value: number) =>
     Buffer.concat([u32(ns), u32(name), u32(raw), u16(8), Buffer.from([0, type]), u32(value)]);
@@ -209,7 +215,10 @@ export function zip(entries: { name: string; data: Buffer; stored?: boolean }[])
 export function apk(pkg: string, versionCode = 42, versionName = '1.2.3'): Buffer {
   return zip([
     { name: 'classes.dex', data: Buffer.from('dex\n035\0 pretend') },
-    { name: 'AndroidManifest.xml', data: binaryManifest({ package: pkg, versionCode, versionName }) },
+    {
+      name: 'AndroidManifest.xml',
+      data: binaryManifest({ package: pkg, versionCode, versionName }),
+    },
     { name: 'res/layout/main.xml', data: Buffer.alloc(64) },
   ]);
 }

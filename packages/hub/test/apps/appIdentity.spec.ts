@@ -94,9 +94,9 @@ describe('app identity from the stored file', () => {
     expect(await refusal(cut)).to.match(/AndroidManifest/);
     const garbled = Buffer.from(manifest);
     garbled.fill(0xff, 12, 40);
-    expect(
-      await refusal(zip([{ name: 'AndroidManifest.xml', data: garbled }])),
-    ).to.match(/AndroidManifest/);
+    expect(await refusal(zip([{ name: 'AndroidManifest.xml', data: garbled }]))).to.match(
+      /AndroidManifest/,
+    );
   });
 
   it('reads only the index and one entry, not the whole file', async () => {

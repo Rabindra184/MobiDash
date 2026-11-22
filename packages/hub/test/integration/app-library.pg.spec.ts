@@ -205,7 +205,9 @@ type Headers = Record<string, string>;
       // Stored once, under the organisation's prefix, encrypted.
       const artifact = await db.artifact.findUnique({ where: { id: done.body.app.artifactId } });
       expect(artifact).to.include({ organizationId: ORG_A, kind: 'app', status: 'AVAILABLE' });
-      const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: artifact.objectKey }));
+      const head = await s3.send(
+        new HeadObjectCommand({ Bucket: bucket, Key: artifact.objectKey }),
+      );
       expect(head.ServerSideEncryption).to.equal('AES256');
 
       // The same bytes again: nothing to upload, the same app.
@@ -234,7 +236,9 @@ type Headers = Record<string, string>;
         where: { organizationId: ORG_A, action: 'app.upload', targetId: appId },
       });
       expect(event).to.include({ outcome: 'success', targetType: 'app' });
-      expect(JSON.stringify(event, (_k, v) => (typeof v === "bigint" ? String(v) : v))).to.not.match(/X-Amz|https?:/);
+      expect(
+        JSON.stringify(event, (_k, v) => (typeof v === 'bigint' ? String(v) : v)),
+      ).to.not.match(/X-Amz|https?:/);
     });
 
     it('reads an IPA too, and hides the library from another organisation', async () => {
@@ -249,7 +253,11 @@ type Headers = Record<string, string>;
       }
       expect((await call('delete', `${V1}/apps/${id}`, asB)).status).to.equal(404);
       // B completing A's upload is an unknown upload.
-      const complete = await call('post', `${V1}/apps/uploads/${done.body.app.artifactId}/complete`, asB);
+      const complete = await call(
+        'post',
+        `${V1}/apps/uploads/${done.body.app.artifactId}/complete`,
+        asB,
+      );
       expect(complete.status).to.equal(404);
       expect((await call('get', `${V1}/apps/${id}`, asA)).status).to.equal(200);
     });
@@ -289,13 +297,16 @@ type Headers = Record<string, string>;
         { ...body, fileName: 'a.zip' },
       ];
       for (const b of bad) {
-        expect((await call('post', `${V1}/apps/uploads`, asA, b)).status, JSON.stringify(b)).to.equal(400);
+        expect(
+          (await call('post', `${V1}/apps/uploads`, asA, b)).status,
+          JSON.stringify(b),
+        ).to.equal(400);
       }
       const huge = { ...body, sizeBytes: storage.maxBytes + 1 };
       expect((await call('post', `${V1}/apps/uploads`, asA, huge)).status).to.equal(413);
     });
 
-    it('installs, launches, terminates and uninstalls on the session\'s device, fenced on its lease', async () => {
+    it("installs, launches, terminates and uninstalls on the session's device, fenced on its lease", async () => {
       const bytes = apk('com.example.install', 3, '3.0');
       const appId = (await upload(bytes, 'install.apk')).body.app.id;
       const sessionId = await session('pixel-a');
@@ -336,7 +347,9 @@ type Headers = Record<string, string>;
         'app.terminate',
         'app.uninstall',
       ]);
-      expect(JSON.stringify(events, (_k, v) => (typeof v === "bigint" ? String(v) : v))).to.not.include(download.url.split('?')[1]);
+      expect(
+        JSON.stringify(events, (_k, v) => (typeof v === 'bigint' ? String(v) : v)),
+      ).to.not.include(download.url.split('?')[1]);
 
       // Once the session is over there is no lease to act under.
       await end(sessionId);
@@ -355,11 +368,17 @@ type Headers = Record<string, string>;
       const theirs = await call('post', `${V1}/apps/${android}/launch`, asA2, { sessionId });
       expect(theirs.status).to.equal(403);
       // A viewer cannot control devices at all.
-      expect((await call('post', `${V1}/apps/${android}/launch`, viewerA, { sessionId })).status).to.equal(403);
+      expect(
+        (await call('post', `${V1}/apps/${android}/launch`, viewerA, { sessionId })).status,
+      ).to.equal(403);
       // Another organisation: neither the app nor the session exists.
-      expect((await call('post', `${V1}/apps/${android}/launch`, asB, { sessionId })).status).to.equal(404);
+      expect(
+        (await call('post', `${V1}/apps/${android}/launch`, asB, { sessionId })).status,
+      ).to.equal(404);
       // An unknown session.
-      const unknown = await call('post', `${V1}/apps/${android}/launch`, asA, { sessionId: randomUUID() });
+      const unknown = await call('post', `${V1}/apps/${android}/launch`, asA, {
+        sessionId: randomUUID(),
+      });
       expect(unknown.status).to.equal(404);
       expect((await call('post', `${V1}/apps/${android}/launch`, asA, {})).status).to.equal(400);
       // An iOS app on an Android device.
@@ -370,7 +389,9 @@ type Headers = Record<string, string>;
 
       // A Node that does not list the app commands is never sent one.
       const old = await session('old-node-pixel');
-      const unsupported = await call('post', `${V1}/apps/${android}/install`, asA, { sessionId: old });
+      const unsupported = await call('post', `${V1}/apps/${android}/install`, asA, {
+        sessionId: old,
+      });
       expect(unsupported.status).to.equal(501);
       expect(unsupported.body.error).to.equal('not_supported_by_node');
       expect(nodeB.commands.some((c) => c.command_type.startsWith('app.'))).to.equal(false);
@@ -378,19 +399,21 @@ type Headers = Record<string, string>;
 
     it("passes the Node's refusal on with its code", async () => {
       const appId = (await upload(apk('com.example.failing'), 'failing.apk')).body.app.id;
-      const sessionId = (await call('post', `${V1}/sessions`, asA, {
-        capabilities: { platformName: 'Android' },
-        waitMs: 10_000,
-      })).body.sessionId;
-      sessions.push({ id: sessionId, headers: asA });
+      // pixel-a is free again once the install test's session has been cleaned up.
+      const sessionId = await session('pixel-a');
       try {
         nodeA.appBehaviour = 'error';
         nodeA.appErrorCode = 'install_failed';
         const failed = await call('post', `${V1}/apps/${appId}/install`, asA, { sessionId });
         expect(failed.status).to.equal(422);
-        expect(failed.body).to.include({ error: 'install_failed', message: 'simulated app failure' });
+        expect(failed.body).to.include({
+          error: 'install_failed',
+          message: 'simulated app failure',
+        });
         nodeA.appErrorCode = 'unsupported';
-        expect((await call('post', `${V1}/apps/${appId}/launch`, asA, { sessionId })).status).to.equal(501);
+        expect(
+          (await call('post', `${V1}/apps/${appId}/launch`, asA, { sessionId })).status,
+        ).to.equal(501);
         const event = await db.auditEvent.findFirst({
           where: { action: 'app.install', targetId: appId, outcome: 'failure' },
         });
@@ -407,7 +430,9 @@ type Headers = Record<string, string>;
       expect((await call('delete', `${V1}/apps/${id}`, viewerA)).status).to.equal(403);
       expect((await call('delete', `${V1}/apps/${id}`, asA)).status).to.equal(204);
       expect((await call('get', `${V1}/apps/${id}`, asA)).status).to.equal(404);
-      expect((await call('get', `${V1}/artifacts/${artifactId}/download`, asA)).status).to.equal(404);
+      expect((await call('get', `${V1}/artifacts/${artifactId}/download`, asA)).status).to.equal(
+        404,
+      );
       let gone = false;
       try {
         await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: row.objectKey }));
@@ -415,7 +440,9 @@ type Headers = Record<string, string>;
         gone = err?.$metadata?.httpStatusCode === 404;
       }
       expect(gone, 'object deleted').to.equal(true);
-      const event = await db.auditEvent.findFirst({ where: { action: 'app.delete', targetId: id } });
+      const event = await db.auditEvent.findFirst({
+        where: { action: 'app.delete', targetId: id },
+      });
       expect(event).to.include({ outcome: 'success' });
     });
   },

@@ -46,15 +46,8 @@ export class AppInstaller {
     const appSource = options?.downloadUrl ?? app.filepath;
     const platform = app.platform ?? 'android';
 
-    log.info(
-      `Installing app ${app.name} (${appId}) on device ${udid} via node ${node.nodeId}`,
-    );
+    log.info(`Installing app ${app.name} (${appId}) on device ${udid} via node ${node.nodeId}`);
 
-    return this.controlProxy.sendInstallCommand(
-      node.socketId,
-      udid,
-      appSource,
-      platform,
-    );
+    return this.controlProxy.sendInstallCommand(node.socketId, udid, appSource, platform);
   }
 }

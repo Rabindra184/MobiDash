@@ -4,7 +4,11 @@ import { ArtifactStorageUnavailable, type ArtifactService } from '../artifacts/A
 import type { UploadTarget } from '../artifacts/ArtifactStore';
 import { NO_AUDIT, type AuditAction, type AuditSink } from '../audit/AuditService';
 import type { Principal } from '../auth/principal';
-import { SESSION_OWNED_BY_ANOTHER, mayActOnSession, type SessionCreator } from '../auth/sessionOwnership';
+import {
+  SESSION_OWNED_BY_ANOTHER,
+  mayActOnSession,
+  type SessionCreator,
+} from '../auth/sessionOwnership';
 import type { LeaseService } from '../lease/LeaseService';
 import { CommandError, type NodeGateway } from '../node-gateway/NodeGateway';
 import { AppIdentityError, readAppIdentity } from './appIdentity';
@@ -54,8 +58,7 @@ export interface UploadSpec {
 
 export type StartUpload =
   /** These bytes are already in the library: nothing to upload. */
-  | { status: 'exists'; app: AppView }
-  | { status: 'upload'; uploadId: string; upload: UploadTarget };
+  { status: 'exists'; app: AppView } | { status: 'upload'; uploadId: string; upload: UploadTarget };
 
 /** A refusal with the HTTP status the router answers and a stable code. */
 export class AppLibraryError extends Error {
@@ -200,7 +203,10 @@ export class AppLibraryService {
    * After the client's PUT: verify the stored object (size, SHA-256, encryption), read the app's
    * identity from it and add it to the library. Audited as `app.upload`.
    */
-  async completeUpload(p: Principal, uploadId: string): Promise<{ app: AppView; created: boolean }> {
+  async completeUpload(
+    p: Principal,
+    uploadId: string,
+  ): Promise<{ app: AppView; created: boolean }> {
     const row = await this.db.artifact.findFirst({
       where: { id: uploadId, organizationId: p.orgId, kind: 'app', nodeId: null },
     });
@@ -302,7 +308,10 @@ export class AppLibraryService {
   }
 
   /** A short-lived signed GET for the app's file. */
-  async downloadUrl(orgId: string, appId: string): Promise<{ url: string; expiresAt: Date } | null> {
+  async downloadUrl(
+    orgId: string,
+    appId: string,
+  ): Promise<{ url: string; expiresAt: Date } | null> {
     const app = await this.find(orgId, appId);
     if (!app) return null;
     const artifact = await this.db.artifact.findFirst({
@@ -373,7 +382,11 @@ export class AppLibraryService {
     }
     if (!this.devices.gateway.supports(nodeId, COMMAND[action])) {
       return refuse(
-        new AppLibraryError(501, 'not_supported_by_node', `the Node does not run ${COMMAND[action]}`),
+        new AppLibraryError(
+          501,
+          'not_supported_by_node',
+          `the Node does not run ${COMMAND[action]}`,
+        ),
       );
     }
 
@@ -454,7 +467,9 @@ function commandError(err: unknown): AppLibraryError {
       return new AppLibraryError(503, 'node_offline', err.message);
     default:
       // The Node may have done it anyway; never retried under a new command id.
-      return new AppLibraryError(504, err.code, err.message, { outcomeUnknown: err.outcomeUnknown });
+      return new AppLibraryError(504, err.code, err.message, {
+        outcomeUnknown: err.outcomeUnknown,
+      });
   }
 }
 

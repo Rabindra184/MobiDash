@@ -50,7 +50,9 @@ export function validPackageId(platform: 'android' | 'ios', id: string): boolean
 function cleanVersion(value: unknown): string | null {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
   // eslint-disable-next-line no-control-regex
-  const text = String(value).replace(/[\x00-\x1f\x7f]/g, '').trim();
+  const text = String(value)
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim();
   return text === '' ? null : text.slice(0, 64);
 }
 
@@ -139,8 +141,7 @@ async function entryBytes(read: RangeReader, size: number, entry: ZipEntry): Pro
   }
   const header = await read(entry.localHeaderOffset, 30);
   if (header.readUInt32LE(0) !== 0x04034b50) fail('broken zip archive');
-  const dataAt =
-    entry.localHeaderOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
+  const dataAt = entry.localHeaderOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
   if (dataAt + entry.compressedSize > size) fail('broken zip archive');
   const data = await read(dataAt, entry.compressedSize);
   if (entry.method === 0) return data;
@@ -211,7 +212,8 @@ export function manifestIdentity(buf: Buffer): AppIdentity {
         resourceIds = Array.from({ length: n }, (_, i) => buf.readUInt32LE(at + 8 + i * 4));
       } else if (type === RES_XML_START_ELEMENT) {
         const ext = at + buf.readUInt16LE(at + 2);
-        if (strings[buf.readUInt32LE(ext + 4)] !== 'manifest') fail('the first element is not <manifest>');
+        if (strings[buf.readUInt32LE(ext + 4)] !== 'manifest')
+          fail('the first element is not <manifest>');
         const attrStart = buf.readUInt16LE(ext + 8);
         const attrSize = buf.readUInt16LE(ext + 10);
         const attrCount = buf.readUInt16LE(ext + 12);
