@@ -431,7 +431,11 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
           as(k1).patch(`/members/${a2.id}`, { role: 'engineer' }),
           as(k2).patch(`/members/${a1.id}`, { role: 'engineer' }),
         ]);
-        expect(results.map((r) => r.status).sort()).to.deep.equal([200, 409]);
+        // The loser is refused either by the last-admin check (409) or, when the winner's demotion
+        // committed before the loser's request was authorised, for no longer being an admin (403).
+        const statuses = results.map((r) => r.status).sort();
+        expect(statuses[0]).to.equal(200);
+        expect([403, 409]).to.include(statuses[1]);
         expect(
           await db.membership.count({ where: { organizationId: org.id, role: 'org_admin' } }),
         ).to.equal(1);

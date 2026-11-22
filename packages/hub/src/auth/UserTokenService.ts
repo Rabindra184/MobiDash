@@ -1,3 +1,4 @@
+import type { AuditSink } from '../audit/AuditService';
 import type { Request } from 'express';
 import { normalizeEmail } from './passwords';
 import { randomToken, sha256Hex } from './secrets';
@@ -31,6 +32,8 @@ export interface UserTokenServiceOptions {
   /** Used to create the user a new email is invited as; defaults to a plain UserService. */
   users?: UserService;
   now?: () => Date;
+  /** Where invites are audited. */
+  audit?: AuditSink;
 }
 
 export interface LinkOptions {
@@ -69,7 +72,10 @@ export class UserTokenService {
     this.users = options.users ?? new UserService(db);
     this.publicUrl = options.publicUrl;
     this.now = options.now ?? (() => new Date());
+    this.audit = options.audit;
   }
+
+  private readonly audit?: AuditSink;
 
   /**
    * An invite link for `email` into `orgId` with `role`. Earlier unused invites for the same
@@ -106,7 +112,18 @@ export class UserTokenService {
     });
     if (member) throw new Error('User is already a member of this organisation');
     await this.voidUnused(user.id, 'invite', orgId);
-    return this.issue(base, user.id, 'invite', INVITE_TTL_MS, { organizationId: orgId, role });
+    const link = await this.issue(base, user.id, 'invite', INVITE_TTL_MS, {
+      organizationId: orgId,
+      role,
+    });
+    // The link is the credential: never recorded.
+    await this.audit?.record({
+      orgId,
+      action: 'member.invite',
+      target: { type: 'user', id: user.id },
+      detail: { role },
+    });
+    return link;
   }
 
   /** A password-reset link for the user. Earlier unused resets for them stop working. */
@@ -116,7 +133,13 @@ export class UserTokenService {
       throw new Error('No such user');
     }
     await this.voidUnused(userId, 'password_reset');
-    return this.issue(base, userId, 'password_reset', RESET_TTL_MS, {});
+    const link = await this.issue(base, userId, 'password_reset', RESET_TTL_MS, {});
+    // Who handed out the link; the link itself is never recorded.
+    await this.users.recordForUser(userId, {
+      action: 'auth.reset_link',
+      target: { type: 'user', id: userId },
+    });
+    return link;
   }
 
   /** The token's record and who it is for, if it is unused and unexpired; nothing is changed. */

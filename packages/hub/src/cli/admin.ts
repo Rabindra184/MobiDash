@@ -1,3 +1,5 @@
+import { AuditService, type AuditSink } from '../audit/AuditService';
+import { withAuditContext } from '../audit/context';
 import { ApiKeyService } from '../auth/ApiKeyService';
 import { UserService } from '../auth/UserService';
 import { UserTokenService } from '../auth/UserTokenService';
@@ -186,15 +188,24 @@ export interface RunAdminIo {
   password?: string;
   /** XENON_PUBLIC_URL, the base of the reset link. */
   publicUrl?: string;
+  /** Where the changes are audited, as the `system` actor `cli`; the CLI entry point passes it. */
+  audit?: AuditSink;
 }
 
+const CLI_ACTOR = { type: 'system' as const, id: 'cli' };
+
 /** Creates a user with one membership and returns its id. Nothing is left behind on failure. */
-async function runCreateUser(argv: string[], db: any, password: string): Promise<string> {
+async function runCreateUser(
+  argv: string[],
+  db: any,
+  password: string,
+  audit?: AuditSink,
+): Promise<string> {
   const args = parseCreateUserArgs(argv);
   if (!(await db.organization.findUnique({ where: { id: args.orgId } }))) {
     throw new Error(`Organisation "${args.orgId}" does not exist`);
   }
-  const users = new UserService(db);
+  const users = new UserService(db, { audit });
   const user = await users.createUser({
     email: args.email,
     name: args.name,
@@ -219,6 +230,7 @@ async function runResetLink(
   argv: string[],
   db: any,
   publicUrl: string | undefined,
+  audit?: AuditSink,
 ): Promise<string> {
   let email: string | undefined;
   for (let i = 1; i < argv.length; i++) {
@@ -232,19 +244,24 @@ async function runResetLink(
   if (!publicUrl) {
     throw new Error("XENON_PUBLIC_URL must be set: the link is built on the Hub's public address");
   }
-  const user = await new UserService(db).findByEmail(email);
+  const users = new UserService(db, { audit });
+  const user = await users.findByEmail(email);
   if (!user) throw new Error(`No user with email ${email.trim().toLowerCase()}`);
-  const { url } = await new UserTokenService(db, { publicUrl }).createReset(user.id);
+  const { url } = await new UserTokenService(db, { publicUrl, users, audit }).createReset(user.id);
   return url;
 }
 
 /** Creates a service account in the organisation and returns its first key, the only copy. */
-export async function runAdmin(argv: string[], db: any, io: RunAdminIo = {}): Promise<string> {
+export function runAdmin(argv: string[], db: any, io: RunAdminIo = {}): Promise<string> {
+  return withAuditContext({ actor: CLI_ACTOR, ip: null }, () => runAdminCommand(argv, db, io));
+}
+
+async function runAdminCommand(argv: string[], db: any, io: RunAdminIo): Promise<string> {
   if (argv[0] === 'create-user') {
     if (io.password === undefined) throw new Error('A password is required');
-    return runCreateUser(argv, db, io.password);
+    return runCreateUser(argv, db, io.password, io.audit);
   }
-  if (argv[0] === 'reset-link') return runResetLink(argv, db, io.publicUrl);
+  if (argv[0] === 'reset-link') return runResetLink(argv, db, io.publicUrl, io.audit);
   const args = parseAdminArgs(argv);
   if (!(await db.organization.findUnique({ where: { id: args.orgId } }))) {
     throw new Error(`Organisation "${args.orgId}" does not exist`);
@@ -253,11 +270,17 @@ export async function runAdmin(argv: string[], db: any, io: RunAdminIo = {}): Pr
     data: { organizationId: args.orgId, name: args.name, role: args.role, createdBy: 'cli' },
   });
   try {
-    const { key } = await new ApiKeyService(db).create({
+    const { key } = await new ApiKeyService(db, { audit: io.audit }).create({
       orgId: args.orgId,
       owner: { type: 'service_account', id: account.id },
       name: args.name,
       scopes: args.scopes,
+    });
+    await io.audit?.record({
+      orgId: args.orgId,
+      action: 'service_account.create',
+      target: { type: 'service_account', id: account.id },
+      detail: { name: args.name, role: args.role },
     });
     return key;
   } catch (err) {
@@ -290,6 +313,7 @@ export async function runAdminCli(argv: string[]): Promise<number> {
         `${await runAdmin(argv, db, {
           password,
           publicUrl: process.env.XENON_PUBLIC_URL?.trim() || undefined,
+          audit: new AuditService(db),
         })}\n`,
       );
     } finally {

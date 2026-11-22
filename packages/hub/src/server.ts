@@ -41,6 +41,9 @@ import {
 } from './routers/auth.router';
 import { makeIdentityRouter } from './routers/identity.router';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
+import { AuditService } from './audit/AuditService';
+import { bindAuditPrincipal, openAuditContext } from './audit/context';
+import { makeAuditRouter } from './routers/audit.router';
 import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
 import { SocketRecheck } from './auth/SocketRecheck';
 import { DEFAULT_ORG_ID } from './auth/principal';
@@ -118,12 +121,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   );
   // Set once Socket.io exists below; until then (and if it never is) revoking only ends sessions.
   const revocationRef: { current?: Revocation } = {};
+  // One audit trail for every service (ADR-0014); records are written through the lazy client.
+  const audit = new AuditService(lazyDb, { retentionDays: config.auditRetentionDays });
+  audit.startRetentionSweep();
+  closers.push(() => audit.stopRetentionSweep());
   // One instance for verification and the key management API (it keeps the last-used throttle).
   const apiKeys = new ApiKeyService(lazyDb, {
     onRevoke: (keyId) => revocationRef.current?.forKey(keyId),
+    audit,
   });
-  const userSessions = new UserSessionService(lazyDb);
+  const userSessions = new UserSessionService(lazyDb, { audit });
   const userService = new UserService(lazyDb, {
+    audit,
     onRevoke: async (userId, reason, opts) => {
       if (revocationRef.current) await revocationRef.current.forUser(userId, { reason, ...opts });
       else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
@@ -160,6 +169,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   const userTokens = new UserTokenService(lazyDb, {
     users: userService,
     publicUrl: config.publicUrl,
+    audit,
   });
   (server as any).userTokens = userTokens;
   const loginLimiter = config.loginLimiter ?? new LoginRateLimiter();
@@ -172,6 +182,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   const csrf = csrfGuard(userSessions);
   // Signing in needs no principal yet: the one route mounted ahead of the guard. Logout and
   // password change are mounted behind it (and behind csrfGuard) below.
+  // Every /xenon/api request runs in an audit context: anonymous here, the principal once known.
+  app.use('/xenon/api', openAuditContext(audit));
   app.use('/xenon/api/v1/auth', makeLoginRouter(authDeps));
   // The one-time-link endpoints (invite, reset) are public too: the token is the credential.
   app.use(
@@ -190,6 +202,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // credential only on the media paths <img>/<video> load (QUERY_KEY_PATHS in auth/credentials.ts).
   const apiAuth = requireAuth(resolver);
   app.use('/xenon/api', apiAuth);
+  app.use('/xenon/api', bindAuditPrincipal);
   // Legacy instance-wide routes need `legacy:access` (platform admins); the organisation-scoped
   // ones are exempted by path inside the guard. Unknown paths are restricted by default.
   app.use('/xenon/api', restrictLegacyRoutes);
@@ -207,6 +220,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       keys: apiKeys,
     }),
   );
+  // The audit trail: read and export only (audit:read), never change.
+  app.use('/xenon/api/v1/audit', makeAuditRouter(audit));
 
   // ── Socket.io ───
   const io = new Server(server, { cors: { origin: config.allowedOrigins } });
@@ -463,8 +478,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const sessions = new LeasedSessionService({
         leases,
         queue: new SessionQueue(db as any),
-        deviceAdmin: new DeviceAdminService(db as any),
+        deviceAdmin: new DeviceAdminService(db as any, { audit }),
         history: new SessionHistory(db),
+        audit,
         gateway,
         cleanup,
       });
@@ -480,6 +496,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         resolver,
         allowedOrigins: config.allowedOrigins,
         trustProxy: config.trustProxy === true,
+        audit,
       });
       relay.attach(server);
       streamRelay = relay;
@@ -709,6 +726,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     const { ReservationManager } = await import('./reservation/ReservationManager');
     const { createReservationRouter } = await import('./routers/reservation.router');
     const { DeviceBlockManager } = await import('./reservation/DeviceBlockManager');
+    const { DeviceAdminService: BlockAdmin } = await import('./device/DeviceAdminService');
     const { createDeviceMgmtRouter } = await import('./routers/device-mgmt.router');
     const { WebhookRegistry } = await import('./webhooks/WebhookRegistry');
     const { WebhookDispatcher } = await import('./webhooks/WebhookDispatcher');
@@ -804,13 +822,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
 
     // ReservationManager + router + sweep
     const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
-    const reservationManager = new ReservationManager(new ReservationLeases(prisma as any), prisma);
+    const reservationManager = new ReservationManager(
+      new ReservationLeases(prisma as any),
+      prisma,
+      undefined,
+      audit,
+    );
     reservationManager.startSweep();
     closers.push(() => reservationManager.stopSweep());
     app.use('/xenon/api/reservation', createReservationRouter(reservationManager));
 
     // DeviceBlockManager + router
-    const deviceBlockManager = new DeviceBlockManager(prisma);
+    const deviceBlockManager = new DeviceBlockManager(prisma, new BlockAdmin(prisma, { audit }));
     app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager));
 
     // Webhook dispatcher subscription to EventBus

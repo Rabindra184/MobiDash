@@ -97,6 +97,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   signed), then sends `artifact.upload_complete`; the Hub verifies the object before it is
   `AVAILABLE`. People read through `/xenon/api/v1/artifacts` (`artifacts:read`); downloads are 60 s
   presigned GETs. Signed URLs are bearer secrets: never log them. Uploads only read leases.
+- **Audit** (ADR-0014, `packages/hub/src/audit/`): services call `audit.record(...)` (or the
+  `audited(...)` helper) next to the change they make, never routers; the actor and address come
+  from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and
+  `/wd/hub`. `audit_events` is append-only (a trigger); reading and export
+  (`/xenon/api/v1/audit`) need `audit:read`. Never pass a secret, capabilities or a query string.
 - **Legacy path**, kept working until `docs/spec/tasks.md` retires it, never extended: Socket.io
   `/nodes`, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`, the `packages/node` agent.
   See `docs/legacy-path.md`.
@@ -180,8 +185,9 @@ of invite and reset links). Artifact storage (ADR-0012), on when `XENON_S3_BUCKE
 `XENON_S3_REGION`, `XENON_S3_ACCESS_KEY_ID` / `XENON_S3_SECRET_ACCESS_KEY` (else the AWS credential
 chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_S3_KMS_KEY_ID`), `XENON_S3_CREATE_BUCKET` (development), `XENON_ARTIFACT_UPLOAD_TTL_S` (900),
-`XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB). `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device,
-default 180000).
+`XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
+`XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
+`XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 
 Running things locally:
 

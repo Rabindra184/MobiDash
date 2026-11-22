@@ -244,6 +244,44 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(await nodes(asB)).to.deep.equal(['mac-b:2']);
         },
       },
+      // ── audit trail ───
+      {
+        method: 'get',
+        path: `${V1}/audit`,
+        kind: 'collection',
+        check: async () => {
+          // Something A did, that B's admin must never see.
+          await invite(ORG_A, `audit-a-${++n}@example.com`);
+          const orgs = async (h: Headers) =>
+            new Set(
+              (await call('get', `${V1}/audit?limit=500`, h).expect(200)).body.events.map(
+                (e: any) => e.orgId,
+              ),
+            );
+          expect([...(await orgs(asA))]).to.deep.equal([ORG_A]);
+          expect([...(await orgs(asB))]).to.not.include(ORG_A);
+          const invites = await call('get', `${V1}/audit?action=member.invite`, asB).expect(200);
+          expect(invites.body.events.every((e: any) => e.orgId === ORG_B)).to.equal(true);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/audit/export`,
+        kind: 'collection',
+        check: async () => {
+          await invite(ORG_A, `audit-x-${++n}@example.com`);
+          const lines = async (h: Headers) =>
+            String((await call('get', `${V1}/audit/export`, h).expect(200)).text)
+              .split('\n')
+              .filter(Boolean)
+              .map((l) => JSON.parse(l));
+          const ofA = await lines(asA);
+          expect(ofA.some((e) => e.action === 'member.invite')).to.equal(true);
+          expect(new Set(ofA.map((e) => e.orgId))).to.deep.equal(new Set([ORG_A]));
+          const ofB = await lines(asB);
+          expect(ofB.some((e) => e.orgId === ORG_A)).to.equal(false);
+        },
+      },
       {
         method: 'post',
         path: `${V1}/sessions`,

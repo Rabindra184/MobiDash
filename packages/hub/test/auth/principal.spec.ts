@@ -32,6 +32,7 @@ const TABLE: Array<[Permission, boolean, boolean, boolean, boolean]> = [
   ['keys:manage_own', false, true, true, true],
   ['keys:manage', false, false, true, true],
   ['members:manage', false, false, true, true],
+  ['audit:read', false, false, true, true],
   ['nodes:manage', false, false, false, true],
   ['orgs:manage', false, false, false, true],
   ['legacy:access', false, false, false, true],

@@ -558,3 +558,31 @@ model Artifact {
   @@index([organizationId, sessionId])
   @@map("artifacts")
 }
+
+/// Append-only audit trail of security-relevant actions, one row per action (ADR-0014). No foreign
+/// keys: rows outlive what they name. A trigger refuses UPDATE and TRUNCATE, and DELETE outside the
+/// retention sweep. Never holds secrets.
+model AuditEvent {
+  /// Monotonic; also the pagination cursor.
+  id             BigInt   @id @default(autoincrement())
+  organizationId String   @map("organization_id")
+  occurredAt     DateTime @default(now()) @map("occurred_at")
+  /// user, service_account, bootstrap, system or anonymous.
+  actorType      String   @map("actor_type")
+  actorId        String   @map("actor_id")
+  /// The API key that acted, by id (never the key).
+  keyId          String?  @map("key_id")
+  action         String
+  targetType     String?  @map("target_type")
+  targetId       String?  @map("target_id")
+  /// success or failure.
+  outcome        String
+  reason         String?
+  ip             String?
+  detail         Json?
+
+  @@index([organizationId, id])
+  @@index([organizationId, action, id])
+  @@index([occurredAt])
+  @@map("audit_events")
+}

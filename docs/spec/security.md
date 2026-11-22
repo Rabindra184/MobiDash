@@ -27,6 +27,7 @@ This document states what protects that today, what does not yet, and the target
 | Automation surface | the tunnel forwards only `/session…` and `/status` to Appium; no shell, no plugin admin                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Local helpers      | capture helper connects to the Node with a per-launch token; input runner and Appium bind to localhost                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | Process hygiene    | children killed on drop; port forwards removed on stop and SIGTERM                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Audit              | append-only `audit_events` (a trigger refuses UPDATE, TRUNCATE and DELETE outside the retention sweep); written by the services that make each change, with the principal's actor, key id and trust-proxy-aware address; read and exported only within the caller's organisation with `audit:read`; never holds keys, passwords, cookies, one-time tokens, capabilities or query strings                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Secrets in logs    | the logger redacts secrets; credentials, passwords and one-time tokens are never logged (auth routes log route patterns only)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 ## Known gaps (to fix before hosted use)
@@ -44,7 +45,11 @@ This document states what protects that today, what does not yet, and the target
    media clients. → short-lived signed stream tokens (XEN-065).
 3. **No TLS termination built in.** Deploy behind a TLS proxy; Nodes should use `wss://`/`https://`.
    The Hub warns once when a sign-in succeeds over plain HTTP from another machine.
-4. **No audit log** (IAM-013, XEN-064).
+4. ~~No audit log~~ — closed: an append-only, organisation-scoped `audit_events` trail with read
+   and NDJSON export for org admins (ADR-0014). Not yet recorded: failed sign-ins for unknown
+   emails (no organisation owns them), and leases or reservations ended by their sweeps. Legacy use
+   and permission denials are de-duplicated per Hub process (10 minutes). Someone with direct
+   database access can still drop the append-only trigger.
 5. ~~No tenant isolation~~ — closed for the v1 path: every v1 surface is organisation-scoped and
    covered by the isolation matrix; legacy routes are restricted to platform admins (XEN-070
    retires them).
@@ -113,7 +118,7 @@ are marked where they are.
 
 Built today (`auth/principal.ts`): viewer `devices:read`, `streams:view`, `artifacts:read`; engineer adds
 `sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`; org admin adds
-`devices:maintain`, `keys:manage`, `members:manage`; platform admin adds `nodes:manage`,
+`devices:maintain`, `keys:manage`, `members:manage`, `audit:read`; platform admin adds `nodes:manage`,
 `orgs:manage`, `legacy:access`. Teams, projects and policies are not built yet (IAM-004/005/015).
 
 Authorisation is enforced in the Hub at the API, in `LeaseService` (who may lease which device), in
@@ -143,9 +148,11 @@ Authorisation is enforced in the Hub at the API, in `LeaseService` (who may leas
 
 ### Audit
 
-`audit_events`: actor, organisation, action, resource, result, time, source IP. Covers sign-in, key
-changes, leases (manual control especially), reservations, maintenance/quarantine, Node enrollment.
-Retained per policy; exportable.
+`audit_events` (Built, ADR-0014): actor, organisation, action, resource, result, time, source IP.
+Covers sign-in, key and service-account changes, membership and role changes, sessions,
+maintenance/quarantine, reservations, remote-control take and release, legacy-route use and
+permission denials; retained `XENON_AUDIT_RETENTION_DAYS` (365); exportable as NDJSON. Node
+enrollment and per-organisation retention policies (XEN-067) are Planned.
 
 ## Threat model
 

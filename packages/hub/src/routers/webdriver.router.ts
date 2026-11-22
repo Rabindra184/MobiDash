@@ -5,6 +5,7 @@ import type { PrincipalResolver } from '../auth/PrincipalResolver';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
 import { csrfGuard, describeFailedRequest, type CsrfTokenSource } from '../auth/middleware';
 import { can } from '../auth/principal';
+import { bindAuditPrincipal } from '../audit/context';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
 import { webdriverError } from '../automation/AutomationService';
 
@@ -56,6 +57,9 @@ export function makeWebDriverRouter(
         send(res, webdriverError(503, 'unknown error', 'Authentication unavailable'));
       });
   });
+
+  // Session creation and ends are audited with this caller as the actor.
+  router.use(bindAuditPrincipal);
 
   const canDrive = (req: Request, res: Response, next: NextFunction) => {
     if (can(req.principal!, 'sessions:create')) return next();

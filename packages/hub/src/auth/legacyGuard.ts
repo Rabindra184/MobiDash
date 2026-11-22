@@ -1,5 +1,6 @@
 import type { RequestHandler } from 'express';
-import { requirePermission } from './middleware';
+import { maskedPath, requirePermission } from './middleware';
+import { currentAuditContext } from '../audit/context';
 
 /**
  * Paths under /xenon/api (as seen by a handler mounted on that prefix, so without it) that are
@@ -15,11 +16,23 @@ const EXEMPT: RegExp[] = [
 
 const legacyAccess = requirePermission('legacy:access');
 
-/** Mount right after `requireAuth` on `/xenon/api`. */
+/**
+ * Mount right after `requireAuth` on `/xenon/api`. Use of a legacy route is audited, at most once
+ * per actor and route every few minutes (the dashboard polls them); refusals are audited by
+ * `requirePermission`.
+ */
 export const restrictLegacyRoutes: RequestHandler = (req, res, next) => {
   if (EXEMPT.some((re) => re.test(req.path))) {
     next();
     return;
   }
-  legacyAccess(req, res, next);
+  legacyAccess(req, res, () => {
+    const p = req.principal!;
+    const route = `${req.method} ${maskedPath(req)}`;
+    void currentAuditContext()?.sink?.recordThrottled(
+      `legacy|${p.orgId}|${p.actor.type}:${p.actor.id}|${p.keyId ?? ''}|${route}`,
+      { orgId: p.orgId, action: 'legacy.access', target: { type: 'route', id: route } },
+    );
+    next();
+  });
 };
