@@ -199,7 +199,7 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
       // Let the gateway record both disconnects before the schema goes away.
       const settled = async () =>
         (await db.node.count({ where: { status: 'ONLINE' } })) === 0 &&
-        (await db.device.count({ where: { lifecycleState: { not: 'DISCONNECTED' } } })) === 0;
+        (await db.device.count({ where: { connectionState: { not: 'DISCONNECTED' } } })) === 0;
       for (let i = 0; i < 100 && !(await settled()); i++) await sleep(20);
       if (server) await new Promise((resolve) => server.close(resolve));
       s3?.destroy();

@@ -55,8 +55,11 @@ export function makeV1DeviceRouter(
           name: d.name,
           platform: d.platform,
           osVersion: d.sdk,
+          // Operational state; whether the device is reachable is connectionState (XEN-101).
           state: d.lifecycleState,
           stateReason: d.stateReason,
+          connectionState: d.connectionState,
+          connectionChangedAt: d.connectionChangedAt?.toISOString() ?? null,
           nodeId: d.nodeId,
           nodeName: nodeNames.get(d.nodeId) ?? null,
           nodeOnline: gateway.isConnected(d.nodeId),

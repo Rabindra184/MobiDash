@@ -41,11 +41,21 @@ export const DEVICE_STATE: Record<string, { tone: StateTone; label: string }> = 
   LEASED: { tone: 'busy', label: 'Leased' },
   EXECUTING: { tone: 'busy', label: 'Executing' },
   RESERVED: { tone: 'held', label: 'Reserved' },
+  CLEANUP: { tone: 'busy', label: 'Cleaning' },
   MAINTENANCE: { tone: 'warn', label: 'Maintenance' },
-  RECOVERING: { tone: 'warn', label: 'Recovering' },
   QUARANTINED: { tone: 'error', label: 'Quarantined' },
+  REGISTERED: { tone: 'off', label: 'Registered' },
+};
+
+/** Connection state → state color and word. Separate from the lifecycle (XEN-101). */
+export const CONNECTION_STATE: Record<string, { tone: StateTone; label: string }> = {
+  CONNECTED: { tone: 'ok', label: 'Connected' },
+  NOT_READY: { tone: 'warn', label: 'Not ready' },
   DISCONNECTED: { tone: 'off', label: 'Disconnected' },
 };
+
+export const connectionState = (state: string): { tone: StateTone; label: string } =>
+  CONNECTION_STATE[state] ?? CONNECTION_STATE.DISCONNECTED;
 
 export const deviceState = (state: string): { tone: StateTone; label: string } =>
   DEVICE_STATE[state] ?? {
@@ -55,10 +65,13 @@ export const deviceState = (state: string): { tone: StateTone; label: string } =
 
 const PLATFORM_LABEL: Record<string, string> = { android: 'Android', ios: 'iOS' };
 
+/** The connection the dashboard shows: a dropped Node makes every device unreachable at once. */
+const connectionOf = (d: FarmDevice) => (d.nodeOnline ? d.connectionState : 'DISCONNECTED');
+
 const viewable = (d: FarmDevice) =>
-  d.nodeOnline &&
+  connectionOf(d) === 'CONNECTED' &&
   (d.platform === 'android' || d.platform === 'ios') &&
-  !['DISCONNECTED', 'RECOVERING', 'DISCOVERED'].includes(d.state);
+  d.state !== 'DISCOVERED';
 
 export const RemoteControlScreen = () => {
   const { data: devices, refetch } = useResource(fetchFarmDevices);
@@ -100,6 +113,8 @@ export const RemoteControlScreen = () => {
           <ul aria-label="Devices" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
             {devices.map((d, i) => {
               const st = deviceState(d.state);
+              const conn = connectionOf(d);
+              const link = connectionState(conn);
               const isSelected = d.udid === selected;
               return (
                 <li key={d.id} style={{ borderTop: i === 0 ? 0 : '1px solid var(--line)' }}>
@@ -143,6 +158,11 @@ export const RemoteControlScreen = () => {
                       {PLATFORM_LABEL[d.platform ?? ''] ?? d.platform} {d.osVersion} ·{' '}
                       {d.nodeName ?? 'unknown Node'}
                     </span>
+                    {conn !== 'CONNECTED' && (
+                      <Status tone={link.tone} size="sm">
+                        {link.label}
+                      </Status>
+                    )}
                     <span
                       className="mono"
                       style={{

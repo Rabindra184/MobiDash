@@ -48,6 +48,8 @@ export interface DashboardDevice {
   reserved_until?: string | null;
   /** Lifecycle state from the v1 path (AVAILABLE, LEASED, MAINTENANCE, …); `status` buckets it. */
   state?: string | null;
+  /** Whether the Node can reach and use the device: CONNECTED, NOT_READY or DISCONNECTED. */
+  connection?: string | null;
 }
 
 export interface Session {

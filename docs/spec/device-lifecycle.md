@@ -105,16 +105,30 @@ report says the device is ready (`reported_ready`) and no cleanup is owed (other
 | Unplug or Node crash during cleanup            | `DISCONNECTED`; back through `CLEANUP`, never straight to pool   | `device-cleanup.pg.spec.ts`                      |
 | Hub dies mid-cleanup                           | claim runs out; another pass re-sends the same command id        | `device-cleanup.pg.spec.ts`                      |
 
-## Planned: separate connection and operational state
+## Connection state (XEN-101)
 
-The catalogue requires two independent states, because a connected phone is not necessarily healthy
-or available:
+A device has two independent states. `lifecycle_state` (above) is operational: what it is doing and
+who it is set aside for. `connection_state` says whether its Node can reach and use it, driven only
+by inventory reports and Node presence (`DeviceRegistry`):
 
-| Connection state                                                          | Operational state                                                                      |
-| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `CONNECTED`, `DISCONNECTED`, `UNSTABLE` (flapping, failing health checks) | `AVAILABLE`, `RESERVED`, `EXECUTING` (leased), `CLEANUP`, `MAINTENANCE`, `QUARANTINED` |
+| Connection     | Meaning                                                         |
+| -------------- | --------------------------------------------------------------- |
+| `CONNECTED`    | reported by its Node, attached and ready                        |
+| `NOT_READY`    | reported but unusable (unauthorized, untrusted, locked)         |
+| `DISCONNECTED` | missing from its Node's inventory, or the Node is gone / silent |
 
-Plan: add `connection_state` (driven by the Node registry and health checks) and keep
-`lifecycle_state` for the operational side. `DISCONNECTED` and `RECOVERING` move out of the
-operational machine; "leasable" becomes `connection = CONNECTED` and `operation = AVAILABLE` (or
-`RESERVED` for its owner). A device history table records every transition of both (DEV-010).
+`DISCONNECTED`, `RECOVERING`, `DISCONNECT`, `RECONNECT` and `RECOVERY_FAILED` left the operational
+machine: an unplugged leased device stays `LEASED`; leaving maintenance or quarantine goes straight
+to `AVAILABLE` (or `CLEANUP` via `CLEANUP_REQUIRED` when a wipe is owed). Leasable means
+`connection = CONNECTED` and operation `AVAILABLE` (or `RESERVED` for its owner); `acquire`,
+`reserve` and the cleanup claim all require `CONNECTED`. A device coming back `CONNECTED` while in
+`CLEANUP` gets a fresh cleanup round; a cleanup failure reported while it is unreachable keeps the
+round open instead of quarantining. `UNSTABLE` (flapping, failing health checks) is planned with
+XEN-105. The tables above that mention `DISCONNECTED`/`RECOVERING` predate this split and still need
+rewriting (follow-up).
+
+Every change of either state is recorded in `device_events` by the `device_state_history` trigger
+(DEV-010); writers name the cause, actor and reference with `deviceCauseTx`
+(`packages/hub/src/device/deviceHistory.ts`). Migration `20261122310000_device_connection_state`
+backfills: active ownership lease → `LEASED`, else `cleanup_id` → `CLEANUP`, else active
+reservation → `RESERVED`, else `AVAILABLE`.

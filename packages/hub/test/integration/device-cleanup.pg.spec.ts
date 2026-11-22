@@ -304,8 +304,15 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     void cleanup.sweep();
     const round = (await device('a')).cleanupId;
     await report([]);
-    expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);
+    // Still owed a cleanup; only unreachable.
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+    expect((await device('a')).connectionState).to.equal('DISCONNECTED');
     await cleanup.idle();
+    // Not sent again while unplugged.
+    const sent = node.cleanups.length;
+    await cleanup.sweep();
+    await cleanup.idle();
+    expect(node.cleanups).to.have.length(sent);
 
     node.cleanupBehaviour = 'ok';
     await report(['a']);
@@ -320,9 +327,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     await report(['a']);
     const session = (await sessions.create(ME, ANDROID)) as AllocatedSession;
     await report([]);
-    expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);
+    expect(await stateOf('a')).to.equal(DeviceState.LEASED);
+    expect((await device('a')).connectionState).to.equal('DISCONNECTED');
     await sessions.end(session.sessionId, ORG);
-    expect(await stateOf('a')).to.equal(DeviceState.DISCONNECTED);
+    expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);
+    await cleanup.sweep();
+    await cleanup.idle();
+    expect(node.cleanups).to.have.length(0);
 
     await report(['a']);
     expect(await stateOf('a')).to.equal(DeviceState.CLEANUP);

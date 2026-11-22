@@ -53,7 +53,7 @@ import {
 } from '../api';
 import { signOut, useMe } from '../LoginGate';
 import type { DashboardBuild, DashboardDevice, Webhook } from '../types';
-import { deviceState } from './RemoteControl';
+import { connectionState, deviceState } from './RemoteControl';
 import { FilterPill, PageTitle, stickyTh } from './Sessions';
 import type { FilterPillOption } from './Sessions';
 import { Page, sectionStyle } from './Account';
@@ -548,7 +548,7 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
       role="button"
       tabIndex={0}
       aria-pressed={selected}
-      aria-label={`${selected ? 'Deselect' : 'Select'} device ${d.name} · ${d.status}`}
+      aria-label={`${selected ? 'Deselect' : 'Select'} device ${d.name} · ${d.state ? deviceState(d.state).label : d.status}${d.connection ? ` · ${connectionState(d.connection).label}` : ''}`}
       onClick={onToggle}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -583,6 +583,15 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
           <StatusBadge status={d.status} size="sm" />
         )}
       </div>
+      {d.connection && (
+        // What the device is doing (above) and whether its Node can reach it are separate:
+        // a leased phone that is unplugged is still leased (XEN-101).
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Status tone={connectionState(d.connection).tone} size="sm">
+            {connectionState(d.connection).label}
+          </Status>
+        </div>
+      )}
       <div style={{ ...caption, display: 'flex', alignItems: 'center', gap: 6 }}>
         <Platform os={d.platform} size={12} />
         <span>

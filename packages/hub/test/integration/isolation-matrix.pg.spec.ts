@@ -980,7 +980,7 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       await nodeB?.crash();
       const settled = async () =>
         (await db.node.count({ where: { status: 'ONLINE' } })) === 0 &&
-        (await db.device.count({ where: { lifecycleState: { not: 'DISCONNECTED' } } })) === 0;
+        (await db.device.count({ where: { connectionState: { not: 'DISCONNECTED' } } })) === 0;
       for (let i = 0; i < 50 && !(await settled()); i++) await sleep(20);
       if (server) await new Promise((resolve) => server.close(resolve));
       if (testDb) await testDb.drop();

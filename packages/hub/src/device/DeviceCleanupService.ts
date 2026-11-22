@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import {
+  ConnectionState,
   DeviceEvent as E,
   DeviceState,
   canTransition,
@@ -10,11 +11,14 @@ import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import { CLEANUP_COMMAND, stateAfterCleanupTx } from '../lease/LeaseService';
 import type { LeaseDb, LeaseTx } from '../lease/LeaseService';
+import { deviceCauseTx } from './deviceHistory';
 
 const log = createLogger('DeviceCleanupService');
 const NOW = `(now() AT TIME ZONE 'utc')`;
 /** Added to the command timeout: a claim older than both belongs to a Hub that died. */
 const CLAIM_GRACE_MS = 30_000;
+/** Cleanup answers are the Hub's doing, even when a request's session end kicked the sweep. */
+const CLEANUP_ACTOR = { type: 'system', id: 'hub' };
 
 export interface DeviceCleanupOptions {
   db: LeaseDb;
@@ -141,6 +145,8 @@ export class DeviceCleanupService extends EventEmitter {
       `WITH due AS (
          SELECT id FROM "Device"
           WHERE lifecycle_state = $1
+            -- An unplugged or not-ready device waits; its Node reporting it back starts a new round.
+            AND connection_state = '${ConnectionState.CONNECTED}'
             AND (cleanup_not_before IS NULL OR cleanup_not_before <= ${NOW})
           ORDER BY "updatedAt" ASC
           LIMIT $2
@@ -202,7 +208,7 @@ export class DeviceCleanupService extends EventEmitter {
         case 'not_acknowledged':
           return { kind: 'retry', reason: `${err.code}: ${err.message}`, counts: true };
         default:
-          // The Node went away; its devices are DISCONNECTED and come back through cleanup.
+          // The Node went away; its devices are disconnected and are cleaned once reported back.
           return { kind: 'retry', reason: `${err.code}: ${err.message}`, counts: false };
       }
     }
@@ -211,9 +217,10 @@ export class DeviceCleanupService extends EventEmitter {
   private async finish(device: Claimed, outcome: Outcome): Promise<void> {
     const cleaned = await this.db.$transaction(async (tx) => {
       const rows = await tx.$queryRawUnsafe<
-        { state: DeviceState; cleanupId: string | null; attempts: number }[]
+        { state: DeviceState; cleanupId: string | null; attempts: number; connection: string }[]
       >(
-        `SELECT lifecycle_state AS state, cleanup_id AS "cleanupId", cleanup_attempts AS attempts
+        `SELECT lifecycle_state AS state, cleanup_id AS "cleanupId", cleanup_attempts AS attempts,
+                connection_state AS connection
            FROM "Device" WHERE id = $1 FOR UPDATE`,
         device.id,
       );
@@ -223,6 +230,16 @@ export class DeviceCleanupService extends EventEmitter {
 
       if (outcome.kind === 'clean') {
         const state = await stateAfterCleanupTx(tx, device.id, row.state);
+        await deviceCauseTx(tx, {
+          cause: 'cleanup.succeeded',
+          event:
+            state === DeviceState.RESERVED
+              ? `${E.CLEANUP_SUCCEEDED}+${E.RESERVE}`
+              : E.CLEANUP_SUCCEEDED,
+          actor: CLEANUP_ACTOR,
+          ref: device.cleanupId,
+          reason: outcome.detail,
+        });
         await this.update(tx, device.id, state, { cleanupId: null, attempts: 0, notBefore: null });
         log.info(`Device ${device.udid} cleaned (${outcome.detail}); ${row.state} -> ${state}`);
         return state;
@@ -241,10 +258,24 @@ export class DeviceCleanupService extends EventEmitter {
         }
         failure = `not confirmed after ${attempts} attempts (${outcome.reason})`;
       }
+      if (row.connection !== ConnectionState.CONNECTED) {
+        // The device went away while the Node was cleaning it, so the failure may be the unplug.
+        // The round stays open and starts again, with a fresh id, when it is reported back.
+        await this.update(tx, device.id, row.state, { attempts: 0, notBefore: null });
+        log.warn(`Device ${device.udid}: cleanup interrupted (${failure}); waiting for it`);
+        return null;
+      }
       // Failed: the data may still be there. The round stays open (cleanup_id kept), so the
       // device is cleaned again before it is ever used, e.g. after an operator unquarantines it.
       const quarantine = canTransition(row.state, E.CLEANUP_FAILED);
       const state = quarantine ? transition(row.state, E.CLEANUP_FAILED) : row.state;
+      await deviceCauseTx(tx, {
+        cause: 'cleanup.failed',
+        event: E.CLEANUP_FAILED,
+        actor: CLEANUP_ACTOR,
+        ref: device.cleanupId,
+        reason: failure,
+      });
       await this.update(tx, device.id, state, {
         attempts: 0,
         notBefore: null,

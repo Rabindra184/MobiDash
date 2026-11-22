@@ -1,4 +1,12 @@
-import { DeviceEvent, DeviceState, canTransition, createLogger, transition } from '@xenon/core';
+import {
+  ConnectionState,
+  DeviceEvent,
+  DeviceState,
+  canTransition,
+  createLogger,
+  transition,
+} from '@xenon/core';
+import { deviceCauseTx, type DeviceCause } from '../device/deviceHistory';
 
 const log = createLogger('LeaseService');
 
@@ -201,6 +209,8 @@ export class LeaseService {
           AND ($3::text IS NULL OR starts_with(d.sdk, $3))
           AND ($4::text IS NULL OR d.udid = $4)
           AND d.organization_id = $5
+          -- Unplugged, not ready, or its Node is gone: never handed out, whatever its lifecycle.
+          AND d.connection_state = '${ConnectionState.CONNECTED}'
           -- Still holds an earlier session's data (ADR-0013): never handed out.
           AND d.cleanup_id IS NULL
           AND ($6::text IS NULL OR CASE WHEN pg_input_is_valid(d.tags, 'jsonb')
@@ -237,6 +247,12 @@ export class LeaseService {
       request.organizationId,
       request.ttlMs,
     );
+    await deviceCauseTx(tx, {
+      cause: 'lease.acquired',
+      event: DeviceEvent.LEASE,
+      ref: lease.id,
+      reason: `${request.owner.type}:${request.owner.id}`,
+    });
     // Updating the device row in the same transaction is what makes a concurrent acquire,
     // which locked this row after we committed, re-check its state and skip it.
     await tx.$queryRawUnsafe(
@@ -265,6 +281,7 @@ export class LeaseService {
           `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name
              FROM "Device" d
             WHERE d.udid = $1 AND d.lifecycle_state = $2 AND d.organization_id = $3
+              AND d.connection_state = '${ConnectionState.CONNECTED}'
               AND d.cleanup_id IS NULL
               AND NOT EXISTS (SELECT 1 FROM device_leases l
                                WHERE l.device_id = d.id AND l.state = 'ACTIVE')
@@ -291,6 +308,12 @@ export class LeaseService {
           request.ttlMs,
           request.organizationId,
         );
+        await deviceCauseTx(tx, {
+          cause: 'reservation.created',
+          event: DeviceEvent.RESERVE,
+          ref: lease.id,
+          reason: request.note ?? null,
+        });
         await tx.$queryRawUnsafe(
           `UPDATE "Device" SET lifecycle_state = $2, "updatedAt" = ${NOW} WHERE id = $1`,
           device.id,
@@ -347,7 +370,12 @@ export class LeaseService {
         reason,
       );
       if (ended[0]) {
-        await this.freeDeviceTx(tx, ended[0].deviceId, ended[0].kind, options.cleanup ?? true);
+        await this.freeDeviceTx(tx, ended[0].deviceId, ended[0].kind, {
+          cause: ended[0].kind === RESERVATION ? 'reservation.released' : 'lease.released',
+          ref: leaseId,
+          reason,
+          cleanup: options.cleanup ?? true,
+        });
         return true;
       }
       const known = await tx.$queryRawUnsafe<{ id: string }[]>(
@@ -461,7 +489,11 @@ export class LeaseService {
       reason,
     );
     for (const lease of ended) {
-      await this.freeDeviceTx(tx, lease.deviceId, lease.kind);
+      await this.freeDeviceTx(tx, lease.deviceId, lease.kind, {
+        cause: lease.kind === RESERVATION ? 'reservation.ended' : 'lease.ended',
+        ref: lease.id,
+        reason,
+      });
       log.warn(`${lease.kind} lease ${lease.id} on device ${lease.deviceId} ended: ${reason}`);
     }
     return ended.length;
@@ -481,7 +513,13 @@ export class LeaseService {
         RETURNING l.id, l.device_id AS "deviceId", l.kind`,
     );
     for (const lease of expired) {
-      await this.freeDeviceTx(tx, lease.deviceId, lease.kind);
+      await this.freeDeviceTx(tx, lease.deviceId, lease.kind, {
+        cause: lease.kind === RESERVATION ? 'reservation.expired' : 'lease.expired',
+        // Nobody asked: the lease ran out on the database clock.
+        actor: { type: 'system', id: 'hub' },
+        ref: lease.id,
+        reason: 'expired',
+      });
       log.warn(`${lease.kind} lease ${lease.id} on device ${lease.deviceId} expired`);
     }
     return expired.length;
@@ -492,16 +530,16 @@ export class LeaseService {
    *
    * An ended ownership lease on a device whose Node runs `device.cleanup` starts a cleanup round
    * (ADR-0013): `cleanup_id` is stamped and the device stays in CLEANUP until
-   * DeviceCleanupService has the Node's answer. The round starts even when the device is not
-   * in a state that can be released (unplugged meanwhile): it must not come back without one.
-   * A Node that does not run cleanup gets the device back at once, as before.
+   * DeviceCleanupService has the Node's answer, which waits for the device to be connected if it
+   * was unplugged meanwhile. A Node that does not run cleanup gets the device back at once.
    */
   private async freeDeviceTx(
     tx: LeaseTx,
     deviceId: string,
     kind: LeaseKind,
-    cleanup = true,
+    why: Omit<DeviceCause, 'event'> & { cleanup?: boolean },
   ): Promise<void> {
+    const { cleanup = true, ...cause } = why;
     const rows = await tx.$queryRawUnsafe<
       { lifecycleState: string; udid: string; nodeCleans: boolean | null }[]
     >(
@@ -528,12 +566,30 @@ export class LeaseService {
           `Device ${rows[0].udid}: its Node does not run device.cleanup; returned without cleanup`,
         );
       }
-      // A device that was unplugged or quarantined meanwhile keeps that state.
+      // A device in any other state (an operator took it meanwhile) keeps it.
       if (state !== DeviceState.RESERVED && canTransition(state, DeviceEvent.RELEASE)) {
         state = transition(state, DeviceEvent.RELEASE);
         if (!wipe) state = await stateAfterCleanupTx(tx, deviceId, state);
+      } else if (wipe && canTransition(state, DeviceEvent.CLEANUP_REQUIRED)) {
+        // Never AVAILABLE with a round open: nothing would ever finish it.
+        state = transition(state, DeviceEvent.CLEANUP_REQUIRED);
       }
     }
+    let event: string = DeviceEvent.RELEASE;
+    if (state === DeviceState.AVAILABLE && kind === OWNERSHIP) {
+      event = `${DeviceEvent.RELEASE}+${DeviceEvent.CLEANUP_SUCCEEDED}`;
+    } else if (state === DeviceState.RESERVED && kind === OWNERSHIP) {
+      event = `${DeviceEvent.RELEASE}+${DeviceEvent.CLEANUP_SUCCEEDED}+${DeviceEvent.RESERVE}`;
+    }
+    await deviceCauseTx(tx, {
+      ...cause,
+      event,
+      // Said in the history, as in the log: this device went back without being wiped.
+      reason:
+        kind === OWNERSHIP && cleanup && !wipe
+          ? `${cause.reason ?? 'released'}; Node does not run cleanup`
+          : cause.reason,
+    });
     await tx.$queryRawUnsafe(
       `UPDATE "Device"
           SET lifecycle_state = $2,

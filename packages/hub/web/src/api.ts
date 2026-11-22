@@ -496,6 +496,7 @@ interface RawV1Device {
   platform?: string | null;
   osVersion?: string | null;
   state: string;
+  connectionState?: string | null;
   nodeId?: string | null;
   nodeName?: string | null;
   nodeOnline?: boolean;
@@ -507,9 +508,12 @@ interface RawV1Device {
   reservedUntil?: string | null;
 }
 
-/** Buckets a lifecycle state into the five statuses the filters and counts use. */
-function statusOfState(state: string, nodeOnline: boolean): DashboardDevice['status'] {
-  if (!nodeOnline) return 'offline';
+/**
+ * Buckets a device into the five statuses the filters and counts use. A device its Node cannot
+ * reach or use is offline whatever its lifecycle; the card still shows both.
+ */
+function statusOfState(state: string, connection: string): DashboardDevice['status'] {
+  if (connection !== 'CONNECTED') return 'offline';
   switch (state) {
     case 'AVAILABLE':
       return 'free';
@@ -530,14 +534,17 @@ function statusOfState(state: string, nodeOnline: boolean): DashboardDevice['sta
 function adaptV1Device(raw: RawV1Device): DashboardDevice {
   const platform = String(raw.platform ?? '').toLowerCase();
   const nodeOnline = raw.nodeOnline !== false;
+  // The database says DISCONNECTED a moment after a Node drops; the live socket says it at once.
+  const connection = nodeOnline ? (raw.connectionState ?? 'CONNECTED') : 'DISCONNECTED';
   return {
     id: raw.id,
     udid: raw.udid,
     name: raw.name || raw.udid,
     platform: (platform === 'ios' ? 'ios' : 'android') as Platform,
     version: raw.osVersion && raw.osVersion !== 'unknown' ? raw.osVersion : '',
-    status: statusOfState(raw.state, nodeOnline),
-    state: nodeOnline ? raw.state : 'DISCONNECTED',
+    status: statusOfState(raw.state, connection),
+    state: raw.state,
+    connection,
     node_id: raw.nodeId ?? null,
     node_host: raw.nodeName ?? null,
     battery: raw.batteryLevel ?? null,
@@ -1024,9 +1031,12 @@ export interface FarmDevice {
   name: string | null;
   platform: string | null;
   osVersion: string | null;
-  /** Device lifecycle state, e.g. AVAILABLE, LEASED, DISCONNECTED. */
+  /** Operational lifecycle state, e.g. AVAILABLE, LEASED, CLEANUP, MAINTENANCE. */
   state: string;
   stateReason: string | null;
+  /** Whether the Node can reach and use the device: CONNECTED, NOT_READY or DISCONNECTED. */
+  connectionState: string;
+  connectionChangedAt: string | null;
   nodeName: string | null;
   nodeOnline: boolean;
   viewers: number;

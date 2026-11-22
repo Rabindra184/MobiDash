@@ -198,29 +198,65 @@ model Device {
   // Standalone device farm (docs/adr/0004). `id` is the stable handle leases point at;
   // `lifecycleState` holds a DeviceState from @xenon/core and replaces the busy/offline flags
   // once the allocator is moved onto leases.
-  id               String        @unique @default(uuid())
-  lifecycleState   String        @default("DISCOVERED") @map("lifecycle_state")
-  lastLeasedAt     DateTime?     @map("last_leased_at")
+  id                  String             @unique @default(uuid())
+  lifecycleState      String             @default("DISCOVERED") @map("lifecycle_state")
+  /// A ConnectionState from @xenon/core: whether the Node can reach and use the device now.
+  /// Independent of lifecycleState (docs/spec/device-lifecycle.md).
+  connectionState     String             @default("DISCONNECTED") @map("connection_state")
+  connectionChangedAt DateTime?          @map("connection_changed_at")
+  lastLeasedAt        DateTime?          @map("last_leased_at")
   /// Why the device is in MAINTENANCE or QUARANTINED; cleared when it leaves that state.
-  stateReason      String?       @map("state_reason")
+  stateReason         String?            @map("state_reason")
   /// Whether the owning Node last reported the device attached and usable.
-  reportedReady    Boolean       @default(false) @map("reported_ready")
+  reportedReady       Boolean            @default(false) @map("reported_ready")
   /// Grants in a row that failed on the device itself; reset by a successful grant.
-  grantFailures    Int           @default(0) @map("grant_failures")
+  grantFailures       Int                @default(0) @map("grant_failures")
   /// Set while the device holds data from a session that has not been wiped yet (ADR-0013),
   /// whatever its state; a new id per cleanup round, also the command's idempotency key.
-  cleanupId        String?       @map("cleanup_id")
+  cleanupId           String?            @map("cleanup_id")
   /// No Hub may send the round's command before this: a claim in flight, or a retry delay.
-  cleanupNotBefore DateTime?     @map("cleanup_not_before")
+  cleanupNotBefore    DateTime?          @map("cleanup_not_before")
   /// Inconclusive answers (refused, unacknowledged) in a row in this round.
-  cleanupAttempts  Int           @default(0) @map("cleanup_attempts")
-  organizationId   String        @default("org_default") @map("organization_id")
-  organization     Organization  @relation(fields: [organizationId], references: [id])
-  leases           DeviceLease[]
+  cleanupAttempts     Int                @default(0) @map("cleanup_attempts")
+  organizationId      String             @default("org_default") @map("organization_id")
+  organization        Organization       @relation(fields: [organizationId], references: [id])
+  leases              DeviceLease[]
+  stateEvents         DeviceStateEvent[]
 
   @@id([udid, host])
   @@index([lifecycleState, platform])
   @@index([organizationId])
+}
+
+/// One row per change of a device's lifecycle or connection state (DEV-010). Written only by the
+/// `device_state_history` trigger on "Device", so no writer can skip it; the cause comes from the
+/// transaction-local `xenon.device_cause` setting (packages/hub/src/device/deviceHistory.ts).
+model DeviceStateEvent {
+  id             BigInt       @id @default(autoincrement())
+  organizationId String       @map("organization_id")
+  deviceId       String       @map("device_id")
+  occurredAt     DateTime     @default(now()) @map("occurred_at")
+  /// `lifecycle` or `connection`.
+  kind           String
+  /// Null for the state a device was created in.
+  fromState      String?      @map("from_state")
+  toState        String       @map("to_state")
+  /// The DeviceEvent or ConnectionEvent, when the writer named it.
+  event          String?
+  /// What caused it, e.g. `inventory`, `lease.expired`, `cleanup.failed`, `device.maintenance_enter`.
+  cause          String?
+  /// Who: `user`, `service_account`, `bootstrap`, `node`, `system`, ...
+  actorType      String?      @map("actor_type")
+  actorId        String?      @map("actor_id")
+  /// What it is about: a lease id, a Node id, a cleanup round.
+  ref            String?
+  reason         String?
+  device         Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@index([deviceId, id])
+  @@index([organizationId, id])
+  @@map("device_events")
 }
 
 /// A Node agent host. One row per enrolled Node; the credential is stored hashed.
@@ -402,6 +438,7 @@ model Organization {
   builds          Build[]
   webhookConfigs  WebhookConfig[]
   artifacts       Artifact[]
+  deviceEvents    DeviceStateEvent[]
 
   @@map("organizations")
 }
