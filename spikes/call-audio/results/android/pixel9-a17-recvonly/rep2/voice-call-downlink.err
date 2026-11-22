@@ -1,0 +1,1 @@
+./run_call.sh: line 31: 12378 Terminated: 15          ./capture_android.sh "$callee" "$s" 12 "$out/call-$mode-$s.wav"

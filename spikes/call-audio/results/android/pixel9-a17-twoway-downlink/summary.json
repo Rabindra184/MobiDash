@@ -1,0 +1,26 @@
+{
+ "voice-call-downlink": {
+  "heard": 3,
+  "silent": 0,
+  "noise_only": 0,
+  "start_failed": 0,
+  "wer": [
+   0.091,
+   0.091,
+   0.091
+  ],
+  "keywords": [
+   "4/5",
+   "4/5",
+   "4/5"
+  ],
+  "peak_dbfs": [
+   -0.4,
+   -0.4,
+   -0.1
+  ],
+  "mode": [
+   "MODE_IN_COMMUNICATION"
+  ]
+ }
+}

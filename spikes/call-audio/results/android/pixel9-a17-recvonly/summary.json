@@ -1,0 +1,74 @@
+{
+ "mic": {
+  "heard": 0,
+  "silent": 0,
+  "noise_only": 3,
+  "start_failed": 0,
+  "wer": [],
+  "keywords": [],
+  "peak_dbfs": [],
+  "mode": [
+   "MODE_NORMAL"
+  ]
+ },
+ "output": {
+  "heard": 3,
+  "silent": 0,
+  "noise_only": 0,
+  "start_failed": 1,
+  "wer": [
+   0.091,
+   0.091,
+   0.091
+  ],
+  "keywords": [
+   "4/5",
+   "4/5",
+   "4/5"
+  ],
+  "peak_dbfs": [
+   -40.4,
+   -40.4,
+   -40.4
+  ],
+  "mode": [
+   "MODE_NORMAL"
+  ]
+ },
+ "playback": {
+  "heard": 0,
+  "silent": 3,
+  "noise_only": 0,
+  "start_failed": 0,
+  "wer": [],
+  "keywords": [],
+  "peak_dbfs": [],
+  "mode": [
+   "MODE_NORMAL"
+  ]
+ },
+ "voice-call": {
+  "heard": 0,
+  "silent": 2,
+  "noise_only": 0,
+  "start_failed": 2,
+  "wer": [],
+  "keywords": [],
+  "peak_dbfs": [],
+  "mode": [
+   "MODE_NORMAL"
+  ]
+ },
+ "voice-call-downlink": {
+  "heard": 0,
+  "silent": 3,
+  "noise_only": 0,
+  "start_failed": 2,
+  "wer": [],
+  "keywords": [],
+  "peak_dbfs": [],
+  "mode": [
+   "MODE_NORMAL"
+  ]
+ }
+}

@@ -1,0 +1,11 @@
+<!doctype html><meta name="viewport" content="width=device-width">
+<title>media baseline</title>
+<!-- Ordinary media playback (USAGE_MEDIA) for the non-call baseline. The whole page is a
+     button so an `adb shell input tap` at the screen centre starts playback. -->
+<button id="b" style="position:fixed;inset:0;font-size:32px">play stimulus</button>
+<script>
+document.getElementById('b').onclick = () => {
+  const a = new Audio('stimulus.wav?' + Date.now());
+  a.play().then(() => fetch('/log', {method:'POST', body: JSON.stringify({type:'media_play', phone_ms: Date.now()})}));
+};
+</script>
