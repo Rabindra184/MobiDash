@@ -409,6 +409,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { SessionHistory } = await import('./session/SessionHistory');
       const { StreamRelay } = await import('./stream/StreamRelay');
       const { makeV1DeviceRouter } = await import('./routers/v1-device.router');
+      const { makeV1NodeRouter } = await import('./routers/v1-node.router');
       const { AutomationService } = await import('./automation/AutomationService');
       const { makeWebDriverRouter } = await import('./routers/webdriver.router');
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
@@ -439,6 +440,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       automation.attach(server);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
+      app.use('/xenon/api/v1/nodes', makeV1NodeRouter(db, gateway));
       app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions));
       closers.push(() => {
         leases.stopSweep();

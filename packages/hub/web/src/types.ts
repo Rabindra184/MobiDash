@@ -22,6 +22,12 @@ export interface DashboardNode {
   mem: number | null;
   status: NodeStatus;
   connected_at: number | null;
+  /** Operating system of the Node's host (macos, linux), from the v1 path. */
+  platform?: string | null;
+  /** Node protocol version it speaks. */
+  protocol_version?: number | null;
+  /** When the Node first enrolled (ms since epoch). */
+  enrolled_at?: number | null;
 }
 
 export interface DashboardDevice {

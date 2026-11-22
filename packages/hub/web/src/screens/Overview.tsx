@@ -25,6 +25,7 @@ import {
   IconDevices,
   IconReserve,
   IconBolt,
+  fmtAge,
 } from '../primitives';
 import type { IconProps, StateTone } from '../primitives';
 import { fetchDevices, fetchNodes, fetchSessions, fetchBuilds, useResource } from '../api';
@@ -149,16 +150,22 @@ export const OverviewScreen = ({
           id: `node-offline-${n.id}`,
           level: 'error',
           title: `Node ${n.host} offline`,
-          sub: `Heartbeat lost ${n.heartbeat_age}s ago · ${n.device_count} devices unavailable`,
-          age: n.heartbeat_age * 1000,
+          sub:
+            n.heartbeat_age < 0
+              ? `No heartbeat received · ${n.device_count} devices unavailable`
+              : `Heartbeat lost ${fmtAge(n.heartbeat_age)} ago · ${n.device_count} devices unavailable`,
+          age: Math.max(0, n.heartbeat_age) * 1000,
         });
       } else if (n.status === 'degraded') {
         list.push({
           id: `node-degraded-${n.id}`,
           level: 'warn',
           title: `Node ${n.host} degraded`,
-          sub: `Heartbeat slow (${n.heartbeat_age}s)`,
-          age: n.heartbeat_age * 1000,
+          sub:
+            n.heartbeat_age < 0
+              ? 'Connected, no heartbeat yet'
+              : `Heartbeat slow (${fmtAge(n.heartbeat_age)})`,
+          age: Math.max(0, n.heartbeat_age) * 1000,
         });
       }
     });
@@ -186,7 +193,7 @@ export const OverviewScreen = ({
   return (
     <div className="flex flex-1 min-h-0">
       <div className="flex-1 flex flex-col min-w-0">
-        <main className="flex-1 p-6 space-y-6 overflow-y-auto">
+        <div className="flex-1 p-6 space-y-6 overflow-y-auto">
           <h1 className="m-0 text-[24px] leading-8 font-semibold tracking-[-0.96px] text-ink">
             Overview
           </h1>
@@ -221,7 +228,7 @@ export const OverviewScreen = ({
             onViewAll={() => onNav?.('builds')}
             onOpenBuild={onOpenBuild}
           />
-        </main>
+        </div>
       </div>
       <HealthAndActivityRail alerts={alerts} />
     </div>
@@ -843,7 +850,7 @@ const NodesListPanel = ({
                 <span className="mono">{n.host}</span>
               </td>
               <td className="num">{n.device_count}</td>
-              <td className="num">{n.heartbeat_age}s</td>
+              <td className="num">{fmtAge(n.heartbeat_age)}</td>
               <td>
                 <StatusBadge status={n.status} size="sm" />
               </td>
