@@ -1,7 +1,7 @@
 # Spike S4 — validating speech in app-to-app calls
 
 Code here is throwaway (constitution §18). Results and the proposed design are in
-`docs/adr/0016-spike-s4-call-audio-validation.md`; this file is the per-device/source detail.
+`docs/adr/0017-spike-s4-call-audio-validation.md`; this file is the per-device/source detail.
 
 Devices: Pixel 9 Pro XL (Android 17), Galaxy S9+ (Android 10), iPhone 17 Pro Max (iOS 27.2.1,
 leased through the Xenon lab and released). scrcpy 5.0.1, whisper.cpp `ggml-base.en`.
