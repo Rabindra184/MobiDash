@@ -1,0 +1,10 @@
+/opt/homebrew/Cellar/scrcpy/5.0.1/share/scrcpy/scrcpy-server: 1 file pushed, 0 skipped. 254.5 MB/s (733930 bytes in 0.003s)
+[server] INFO: Device: [Google] google Pixel 9 Pro XL (Android 17)
+WARN: Killing the server...
+scrcpy 5.0.1 <https://github.com/Genymobile/scrcpy>
+INFO: ADB device found:
+INFO:           (usb)  381103b720057ece                device  SM_G965F
+INFO:     -->   (usb)  48241FDAS000BM                  device  Pixel_9_Pro_XL
+INFO: Recording started to wav file: results/android/pixel9-a17-optout/rep2-none-voice-performance.wav
+INFO: Time limit reached
+INFO: Recording complete to wav file: results/android/pixel9-a17-optout/rep2-none-voice-performance.wav

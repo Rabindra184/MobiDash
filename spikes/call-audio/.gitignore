@@ -5,3 +5,5 @@ results/server.log
 voip-player/build/
 results/**/*.wav
 results/**/*.pcm
+optout-app/build/
+results/**/*.dumpsys

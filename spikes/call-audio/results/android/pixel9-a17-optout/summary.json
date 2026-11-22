@@ -1,0 +1,794 @@
+{
+ "all/voice-call": {
+  "heard": 2,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 1,
+  "runs": [
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -2.9,
+    "chirp": 0.914,
+    "dtmf": "159#",
+    "wer": 0.273,
+    "keywords": "3/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -2.5,
+    "chirp": 0.913,
+    "dtmf": "159#",
+    "wer": 0.182,
+    "keywords": "3/5"
+   }
+  ]
+ },
+ "manifest/voice-call-downlink": {
+  "heard": 1,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 2,
+  "runs": [
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -3.0,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "manifest/voice-call": {
+  "heard": 2,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 1,
+  "runs": [
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -4.3,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.273,
+    "keywords": "3/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -3.0,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "system/mic": {
+  "heard": 2,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 1,
+  "runs": [
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -21.3,
+    "chirp": 0.827,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -21.4,
+    "chirp": 0.832,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "system/voice-performance": {
+  "heard": 2,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 1,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -21.0,
+    "chirp": 0.829,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -21.2,
+    "chirp": 0.826,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "none/mic": {
+  "heard": 2,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 1,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -21.3,
+    "chirp": 0.827,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -21.4,
+    "chirp": 0.832,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "system/voice-call-downlink": {
+  "heard": 2,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 1,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -2.9,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -3.0,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "all/mic": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -21.4,
+    "chirp": 0.82,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -21.2,
+    "chirp": 0.822,
+    "dtmf": "159#",
+    "wer": 0.182,
+    "keywords": "3/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -21.5,
+    "chirp": 0.829,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "all/output": {
+  "heard": 0,
+  "silent": 3,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   },
+   {
+    "rep": "2",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   },
+   {
+    "rep": "3",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   }
+  ]
+ },
+ "all/playback": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "all/voice-call-downlink": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -5.1,
+    "chirp": 0.921,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -2.8,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -3.0,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "all/voice-performance": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -21.2,
+    "chirp": 0.821,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -21.1,
+    "chirp": 0.83,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -8.5,
+    "chirp": 0.574,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "manifest/mic": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -21.5,
+    "chirp": 0.829,
+    "dtmf": "159#",
+    "wer": 0.364,
+    "keywords": "3/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -21.1,
+    "chirp": 0.817,
+    "dtmf": "159#",
+    "wer": 1.0,
+    "keywords": "0/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -21.3,
+    "chirp": 0.808,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "manifest/output": {
+  "heard": 0,
+  "silent": 3,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   },
+   {
+    "rep": "2",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   },
+   {
+    "rep": "3",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   }
+  ]
+ },
+ "manifest/playback": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "manifest/voice-performance": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -20.1,
+    "chirp": 0.831,
+    "dtmf": "159#",
+    "wer": 1.0,
+    "keywords": "0/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -21.7,
+    "chirp": 0.829,
+    "dtmf": "159#",
+    "wer": 1.0,
+    "keywords": "0/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -21.1,
+    "chirp": 0.805,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "none/output": {
+  "heard": 0,
+  "silent": 3,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   },
+   {
+    "rep": "2",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   },
+   {
+    "rep": "3",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   }
+  ]
+ },
+ "none/playback": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "none/voice-call-downlink": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -2.9,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -5.2,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -2.9,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "none/voice-call": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -3.0,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -3.0,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -3.0,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "none/voice-performance": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -21.0,
+    "chirp": 0.819,
+    "dtmf": "159#",
+    "wer": 0.273,
+    "keywords": "3/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -21.4,
+    "chirp": 0.808,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -21.4,
+    "chirp": 0.834,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "system/output": {
+  "heard": 0,
+  "silent": 3,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   },
+   {
+    "rep": "2",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   },
+   {
+    "rep": "3",
+    "outcome": "silent",
+    "peak_dbfs": -240.0,
+    "chirp": 0.0,
+    "dtmf": "",
+    "wer": null,
+    "keywords": null
+   }
+  ]
+ },
+ "system/playback": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -1.9,
+    "chirp": 1.0,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ },
+ "system/voice-call": {
+  "heard": 3,
+  "silent": 0,
+  "noise": 0,
+  "no_samples": 0,
+  "start_failed": 0,
+  "runs": [
+   {
+    "rep": "1",
+    "outcome": "heard",
+    "peak_dbfs": -3.0,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "2",
+    "outcome": "heard",
+    "peak_dbfs": -3.0,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   },
+   {
+    "rep": "3",
+    "outcome": "heard",
+    "peak_dbfs": -5.1,
+    "chirp": 0.915,
+    "dtmf": "159#",
+    "wer": 0.091,
+    "keywords": "4/5"
+   }
+  ]
+ }
+}
