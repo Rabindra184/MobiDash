@@ -102,9 +102,9 @@ type Headers = Record<string, string>;
       return call('post', `${V1}/apps/uploads/${started.body.uploadId}/complete`, headers);
     }
 
-    async function session(udid: string, headers = asA): Promise<string> {
+    async function session(udid: string, headers = asA, platformName = 'Android'): Promise<string> {
       const res = await call('post', `${V1}/sessions`, headers, {
-        capabilities: { platformName: 'Android', 'appium:udid': udid },
+        capabilities: { platformName, 'appium:udid': udid },
         waitMs: 10_000,
       });
       expect(res.status, JSON.stringify(res.body)).to.equal(201);
@@ -158,10 +158,11 @@ type Headers = Record<string, string>;
       nodeA.inventory([
         { udid: 'pixel-a', platform: 'android' },
         { udid: 'pixel-a2', platform: 'android' },
+        { udid: 'iphone-a', platform: 'ios' },
       ]);
       nodeB.inventory([{ udid: 'old-node-pixel', platform: 'android' }]);
       await until('devices in org A', async () => {
-        return (await db.device.count({ where: { organizationId: ORG_A } })) === 3;
+        return (await db.device.count({ where: { organizationId: ORG_A } })) === 4;
       });
       await until('bucket created', async () => {
         try {
@@ -421,6 +422,63 @@ type Headers = Record<string, string>;
       } finally {
         nodeA.appBehaviour = 'ok';
       }
+    });
+
+    it('records signing, and refuses unsigned and App Store builds at upload (XEN-112)', async () => {
+      const signed = await upload(apk('com.example.signed', 1, '1', 'v2'), 'signed.apk');
+      expect(signed.status, JSON.stringify(signed.body)).to.equal(201);
+      expect(signed.body.app.signing).to.deep.equal({ platform: 'android', schemes: ['v2', 'v3'] });
+
+      const unsigned = await upload(apk('com.example.unsigned', 1, '1', 'none'), 'unsigned.apk');
+      expect(unsigned.status).to.equal(422);
+      expect(unsigned.body.error).to.equal('unsigned');
+      const store = await upload(
+        ipa('com.example.Store', '1', '1', false, { getTaskAllow: false }),
+        'Store.ipa',
+      );
+      expect(store.status).to.equal(422);
+      expect(store.body.error).to.equal('app_store_profile');
+      expect(store.body.message).to.match(/App Store/);
+      const failed = await db.auditEvent.findFirst({
+        where: {
+          organizationId: ORG_A,
+          action: 'app.upload',
+          outcome: 'failure',
+          reason: { contains: 'App Store' },
+        },
+      });
+      expect(failed, 'refusal audited').to.not.equal(null);
+      expect(
+        (await call('get', `${V1}/apps?packageId=com.example.unsigned`, asA)).body.items,
+      ).to.deep.equal([]);
+    });
+
+    it('installs an iOS build only on a device its profile names (XEN-112)', async () => {
+      const elsewhere = await upload(
+        ipa('com.example.Elsewhere', '1', '1', false, { devices: ['SOMEONE-ELSE'] }),
+        'Elsewhere.ipa',
+      );
+      expect(elsewhere.status, JSON.stringify(elsewhere.body)).to.equal(201);
+      expect(elsewhere.body.app.signing.profile).to.include({ kind: 'development' });
+      const here = await upload(
+        ipa('com.example.Here', '1', '1', false, { devices: ['iphone-a'] }),
+        'Here.ipa',
+      );
+      const sessionId = await session('iphone-a', asA, 'iOS');
+      const before = nodeA.appCommands.length;
+      const refused = await call('post', `${V1}/apps/${elsewhere.body.app.id}/install`, asA, {
+        sessionId,
+      });
+      expect(refused.status).to.equal(422);
+      expect(refused.body.error).to.equal('device_not_provisioned');
+      expect(refused.body.message).to.include('iphone-a');
+      expect(nodeA.appCommands.length, 'nothing reached the Node').to.equal(before);
+      const ok = await call('post', `${V1}/apps/${here.body.app.id}/install`, asA, { sessionId });
+      expect(ok.status, JSON.stringify(ok.body)).to.equal(200);
+      expect(nodeA.appCommands[nodeA.appCommands.length - 1].params).to.include({
+        platform: 'ios',
+      });
+      await end(sessionId);
     });
 
     it('deletes an app and its file; the artifact is gone too', async () => {

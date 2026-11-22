@@ -296,6 +296,7 @@ upload or session is `404`.
   "sizeBytes": 18239748,
   "sha256": "9f86d0…",
   "artifactId": "…",
+  "signing": { "platform": "android", "schemes": ["v2", "v3"] },
   "createdBy": { "type": "user", "id": "…" },
   "createdAt": "…"
 }
@@ -307,16 +308,25 @@ upload or session is `404`.
   `200 { app, upload: null }`. `400` invalid request, `413` over `XENON_ARTIFACT_MAX_BYTES`, `503`
   without storage. A browser upload needs the bucket's CORS rules to allow the dashboard's origin
   (PUT with `content-type`, `x-amz-checksum-sha256`, `x-amz-server-side-encryption`).
+- Signing (XEN-112), read from the file at upload: an APK's `schemes` (`v1`, `v2`, `v3`, `v3.1`);
+  an IPA's `profile` `{ name, uuid, teamId, kind: development | ad_hoc | enterprise, expiresAt,
+devices: [udid] | "all" }`. `null` for apps uploaded before XEN-112. The profile's CMS signature
+  is not verified by the Hub (iOS does that on install).
 - `POST /uploads/:uploadId/complete` → `201 { app }` (`200` if already completed). `409
 not_uploaded` before the PUT; `422 verification_failed` (size, checksum or encryption differ) or
-  `422 invalid_app` (not an APK or IPA, or no valid id; the file is deleted). Audited `app.upload`.
+  `422 invalid_app` (not an APK or IPA, or no valid id), or a signing refusal with a reason that
+  says what to do: `unsigned` (APK without a signature, IPA without `_CodeSignature`), `no_profile`
+  (no `embedded.mobileprovision`: a simulator build), `app_store_profile`, `profile_expired`,
+  `profile_mismatch` (profile for another bundle id), `invalid_profile`. Refused files are deleted. Audited `app.upload`.
 - `GET /:appId/download` → `{ url, expiresAt }`, a short-lived signed GET like artifacts.
 - `DELETE /:appId` → `204`; the artifact row and the object go too. Audited `app.delete`.
 - `POST /:appId/install|uninstall|launch|terminate` `{ sessionId }` → `200 { appId, packageId,
 sessionId, udid, action, result }`. Runs the Node command `app.*` on the device the session's
   lease holds, with that lease's fencing token; bound to the session's creator like renew and end
   (`403` otherwise). `404` unknown app or session, `409 lease_not_held` (session over),
-  `422 platform_mismatch`, `501 not_supported_by_node` (Node does not list the command), `503
+  `422 platform_mismatch`, `422 device_not_provisioned` / `profile_expired` (an iOS install on a
+  device the profile does not name, or after it expired; checked before the Node is asked), `501
+  not_supported_by_node` (Node does not list the command), `503
 node_offline`. Node refusals keep their code: `422 install_failed`, `409 not_installed` /
   `not_launchable`, `501 unsupported` (iOS launch and terminate, for now), `502` other failures,
   `504` when the outcome is unknown (`outcomeUnknown: true`; never retried). Install sends the Node

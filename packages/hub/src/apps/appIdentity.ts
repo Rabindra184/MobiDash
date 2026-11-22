@@ -1,4 +1,11 @@
 import { inflateRawSync } from 'zlib';
+import {
+  APK_SIG_BLOCK_MAGIC,
+  MAX_SIGNING_BLOCK_BYTES,
+  androidSigning,
+  iosSigning,
+  type AppSigning,
+} from './appSigning';
 
 /**
  * What an uploaded app says it is (XEN-111), read from the stored file: an APK's binary
@@ -65,7 +72,10 @@ interface ZipEntry {
   localHeaderOffset: number;
 }
 
-async function centralDirectory(read: RangeReader, size: number): Promise<ZipEntry[]> {
+async function centralDirectory(
+  read: RangeReader,
+  size: number,
+): Promise<{ entries: ZipEntry[]; cdOffset: number }> {
   if (size < 22) fail('not a zip archive');
   const tailLength = Math.min(size, EOCD_SEARCH);
   const tail = await read(size - tailLength, tailLength);
@@ -131,7 +141,7 @@ async function centralDirectory(read: RangeReader, size: number): Promise<ZipEnt
     entries.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset });
     at = extraEnd + commentLength;
   }
-  return entries;
+  return { entries, cdOffset };
 }
 
 async function entryBytes(read: RangeReader, size: number, entry: ZipEntry): Promise<Buffer> {
@@ -385,12 +395,52 @@ export function infoPlistIdentity(buf: Buffer): AppIdentity {
 /** The app's own Info.plist in an IPA, never a framework's, extension's or watch app's. */
 const OWN_INFO_PLIST = /^Payload\/[^/]+\.app\/Info\.plist$/;
 
+/** The APK Signing Block just before the central directory, or null when there is none. */
+async function apkSigningBlock(read: RangeReader, cdOffset: number): Promise<Buffer | null> {
+  if (cdOffset < 32) return null;
+  const footer = await read(cdOffset - 24, 24);
+  if (footer.toString('latin1', 8, 24) !== APK_SIG_BLOCK_MAGIC) return null;
+  const size = Number(footer.readBigUInt64LE(0));
+  if (size < 24 || size > MAX_SIGNING_BLOCK_BYTES || size + 8 > cdOffset) {
+    fail('broken APK Signing Block');
+  }
+  return read(cdOffset - size - 8, size + 8);
+}
+
 /**
- * The identity of the APK or IPA held in a stored object of `size` bytes. Throws
- * AppIdentityError when it is neither, or names no valid id.
+ * The identity and signing of the APK or IPA held in a stored object of `size` bytes. Throws
+ * AppIdentityError when it is neither or names no valid id, and AppSigningError when it can never
+ * install on a test device.
  */
+export async function inspectApp(
+  read: RangeReader,
+  size: number,
+  now: Date = new Date(),
+): Promise<{ identity: AppIdentity; signing: AppSigning }> {
+  const { entries, cdOffset } = await centralDirectory(read, size);
+  const manifest = entries.find((e) => e.name === 'AndroidManifest.xml');
+  if (manifest) {
+    const identity = manifestIdentity(await entryBytes(read, size, manifest));
+    const signing = androidSigning(
+      entries.map((e) => e.name),
+      await apkSigningBlock(read, cdOffset),
+    );
+    return { identity, signing };
+  }
+  const plists = entries.filter((e) => OWN_INFO_PLIST.test(e.name));
+  if (plists.length > 1) fail('the IPA holds more than one app');
+  if (plists.length === 0) fail('neither an APK nor an IPA');
+  const identity = infoPlistIdentity(await entryBytes(read, size, plists[0]));
+  const appDir = plists[0].name.slice(0, -'Info.plist'.length);
+  const hasCodeSignature = entries.some((e) => e.name === `${appDir}_CodeSignature/CodeResources`);
+  const profileEntry = entries.find((e) => e.name === `${appDir}embedded.mobileprovision`);
+  const profile = profileEntry ? await entryBytes(read, size, profileEntry) : null;
+  return { identity, signing: iosSigning(identity.packageId, hasCodeSignature, profile, now) };
+}
+
+/** The identity alone, for callers that do not check signing. */
 export async function readAppIdentity(read: RangeReader, size: number): Promise<AppIdentity> {
-  const entries = await centralDirectory(read, size);
+  const { entries } = await centralDirectory(read, size);
   const manifest = entries.find((e) => e.name === 'AndroidManifest.xml');
   if (manifest) return manifestIdentity(await entryBytes(read, size, manifest));
   const plists = entries.filter((e) => OWN_INFO_PLIST.test(e.name));

@@ -111,7 +111,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   Rust Node uploads through `artifacts::Uploads` (`crates/xenon-node/src/artifacts.rs`).
 - **App library** (XEN-111, `packages/hub/src/apps/AppLibraryService.ts`): `/xenon/api/v1/apps`.
   Uploads are `app` artifacts (presigned PUT, then `complete`); the Hub reads package/bundle id and
-  version from the stored file with ranged reads (`apps/appIdentity.ts`), never from the name.
+  version from the stored file with ranged reads (`apps/appIdentity.ts`), never from the name,
+  and refuses builds no test device can install (`apps/appSigning.ts`, XEN-112).
   `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
   the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs`. The legacy `App`
   table and `/xenon/api/apps` stay for the legacy path.

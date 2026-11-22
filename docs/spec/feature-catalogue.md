@@ -174,25 +174,25 @@ engine or WDA screenshots.
 
 ## 7. App management
 
-| Id      | Feature                             | Pri | Status | Notes                                                                   |
-| ------- | ----------------------------------- | --- | ------ | ----------------------------------------------------------------------- |
-| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest |
-| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                         |
-| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist           |
-| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111); also via Appium        |
-| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                          |
-| APP-006 | Launch and terminate                | P0  | 🟡     | Node `app.launch` / `app.terminate` on Android; iOS answers unsupported |
-| APP-007 | Version management                  | P1  | ⬜     |                                                                         |
-| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                     |
-| APP-009 | Installation history                | P1  | ⬜     |                                                                         |
-| APP-010 | Install several apps                | P1  | ⬜     |                                                                         |
-| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                         |
-| APP-012 | Clear app data                      | P1  | ⬜     |                                                                         |
-| APP-013 | App permissions                     | P1  | ⬜     |                                                                         |
-| APP-014 | Signing and provisioning validation | P0  | ⬜     |                                                                         |
-| APP-015 | Private distribution                | P1  | ⬜     |                                                                         |
-| APP-016 | Build metadata and SHA verification | P1  | 🟡     | md5 in legacy library                                                   |
-| APP-017 | App access permissions              | P1  | ⬜     |                                                                         |
+| Id      | Feature                             | Pri | Status | Notes                                                                                                                  |
+| ------- | ----------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest                                                |
+| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                                                                        |
+| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist                                                          |
+| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111); also via Appium                                                       |
+| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                         |
+| APP-006 | Launch and terminate                | P0  | 🟡     | Node `app.launch` / `app.terminate` on Android; iOS answers unsupported                                                |
+| APP-007 | Version management                  | P1  | ⬜     |                                                                                                                        |
+| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                    |
+| APP-009 | Installation history                | P1  | ⬜     |                                                                                                                        |
+| APP-010 | Install several apps                | P1  | ⬜     |                                                                                                                        |
+| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                                                                        |
+| APP-012 | Clear app data                      | P1  | ⬜     |                                                                                                                        |
+| APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                        |
+| APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices |
+| APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                        |
+| APP-016 | Build metadata and SHA verification | P1  | 🟡     | md5 in legacy library                                                                                                  |
+| APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                        |
 
 ## 8. Device configuration and real-world conditions
 
