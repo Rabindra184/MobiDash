@@ -4,6 +4,32 @@ import { requirePermission } from '../auth/middleware';
 import { DeviceHistoryService, HISTORY_LIMIT_MAX } from '../device/deviceHistory';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
 import type { StreamRelay } from '../stream/StreamRelay';
+import type { DeviceSetService } from '../device/DeviceSetService';
+import { audited, NO_AUDIT, type AuditSink } from '../audit/AuditService';
+
+/** Limits on people's metadata (docs/adr/0020). */
+const METADATA_MAX_KEYS = 32;
+const METADATA_MAX_KEY = 64;
+const METADATA_MAX_VALUE = 256;
+
+/** A JSON object of short strings, or a message saying what is wrong with it. */
+function parseMetadata(value: unknown): Record<string, string> | string {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return 'metadata must be an object of strings';
+  }
+  const entries = Object.entries(value);
+  if (entries.length > METADATA_MAX_KEYS)
+    return `metadata may have at most ${METADATA_MAX_KEYS} keys`;
+  for (const [k, v] of entries) {
+    if (k === '' || k.length > METADATA_MAX_KEY) {
+      return `metadata keys must be 1 to ${METADATA_MAX_KEY} characters`;
+    }
+    if (typeof v !== 'string' || v.length > METADATA_MAX_VALUE) {
+      return `metadata values must be strings of at most ${METADATA_MAX_VALUE} characters`;
+    }
+  }
+  return Object.fromEntries(entries) as Record<string, string>;
+}
 
 /**
  * Devices known to the v1 path, from the database, in the caller's organisation only.
@@ -11,13 +37,16 @@ import type { StreamRelay } from '../stream/StreamRelay';
  * The live screen is a WebSocket on the same prefix (see StreamRelay).
  * `GET /:id/history` is the device's state history (DEV-010), by the `id` this list returns
  * (a udid is unique only per host).
+ * `PUT /:id/metadata` replaces people's metadata on the device (`devices:maintain`, ADR-0020).
  */
 export function makeV1DeviceRouter(
   db: any,
   gateway: Pick<NodeGateway, 'isConnected'>,
   relay?: Pick<StreamRelay, 'openStreams'>,
+  options: { sets?: Pick<DeviceSetService, 'membershipOf'>; audit?: AuditSink } = {},
 ): Router {
   const router = Router();
+  const audit = options.audit ?? NO_AUDIT;
 
   router.get('/', requirePermission('devices:read'), async (req, res) => {
     try {
@@ -52,6 +81,10 @@ export function makeV1DeviceRouter(
       }
       // By device id: the same udid may be another organisation's device on another host.
       const streaming = new Map((relay?.openStreams() ?? []).map((s) => [s.deviceId, s.viewers]));
+      const sets =
+        (await options.sets?.membershipOf(organizationId, [
+          ...new Set<string>(devices.map((d: any) => d.udid)),
+        ])) ?? new Map();
       res.json(
         devices.map((d: any) => ({
           id: d.id,
@@ -68,7 +101,12 @@ export function makeV1DeviceRouter(
           nodeName: nodeNames.get(d.nodeId) ?? null,
           nodeOnline: gateway.isConnected(d.nodeId),
           viewers: streaming.get(d.id) ?? 0,
+          model: d.model ?? null,
+          manufacturer: d.manufacturer ?? null,
           tags: parseTags(d.tags),
+          metadata: d.metadata ?? {},
+          pool: sets.get(d.udid)?.pool ?? null,
+          groups: sets.get(d.udid)?.groups ?? [],
           // What the device's Node will attempt on it (ADR-0019); null from an older Node.
           capabilities: parseCapabilities(d.reportedCapabilities),
           batteryLevel: d.batteryLevel ?? null,
@@ -78,6 +116,43 @@ export function makeV1DeviceRouter(
           reservedUntil: reservationOf.get(d.id)?.until.toISOString() ?? null,
         })),
       );
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.put('/:id/metadata', requirePermission('devices:maintain'), async (req, res) => {
+    const metadata = parseMetadata(req.body?.metadata);
+    if (typeof metadata === 'string') {
+      res.status(400).json({ error: 'invalid_request', message: metadata });
+      return;
+    }
+    try {
+      const orgId = req.principal!.orgId;
+      // Another organisation's device is as unknown as a made-up id.
+      const device = await db.device.findFirst({
+        where: { id: req.params.id, organizationId: orgId },
+        select: { id: true, udid: true },
+      });
+      if (!device) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
+      await audited(
+        audit,
+        {
+          orgId,
+          action: 'device.metadata_update',
+          target: { type: 'device', id: device.id },
+          detail: { udid: device.udid, keys: Object.keys(metadata).length },
+        },
+        () =>
+          db.device.updateMany({
+            where: { id: device.id, organizationId: orgId },
+            data: { metadata },
+          }),
+      );
+      res.json({ id: device.id, metadata });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

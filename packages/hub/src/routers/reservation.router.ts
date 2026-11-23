@@ -51,7 +51,14 @@ export function createReservationRouter(manager: ReservationManager): Router {
     }
 
     try {
-      const device = await manager.reserve(req.principal!.orgId, udid, owner, duration, reason);
+      const device = await manager.reserve(
+        req.principal!.orgId,
+        udid,
+        owner,
+        duration,
+        reason,
+        req.principal!.actor.type,
+      );
       res.json({
         success: true,
         message: `Device ${udid} reserved for ${owner}`,
@@ -65,6 +72,9 @@ export function createReservationRouter(manager: ReservationManager): Router {
       });
     } catch (err: any) {
       log.error(`Failed to reserve device ${udid}: ${err.message}`);
+      if (err instanceof ReservationOwnerError) {
+        return res.status(403).json({ success: false, error: err.message });
+      }
       const status = err.message.includes('not found')
         ? 404
         : err.message.includes('already reserved') || err.message.includes('Cannot reserve')

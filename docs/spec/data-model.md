@@ -36,6 +36,8 @@ Primary key `(udid, host)` (legacy). v1 code addresses devices by the unique `id
 | `state_reason`                                                                               | why it is in `MAINTENANCE` / `QUARANTINED`                                                 |
 | `reported_ready`                                                                             | the Node's last report: attached and usable                                                |
 | `reported_capabilities`                                                                      | JSON array of what the Node will attempt on the device (ADR-0019); null from an older Node |
+| `model`, `manufacturer`                                                                      | from inventory (ADR-0020); null when the Node did not report them                          |
+| `metadata`                                                                                   | JSONB object of strings set by people over the v1 API; never written by an inventory       |
 | `grant_failures`                                                                             | consecutive grants that failed on the device; reset on success                             |
 | `cleanup_id`                                                                                 | set while a session's data has not been wiped; id of the cleanup round (ADR-0013)          |
 | `cleanup_not_before`, `cleanup_attempts`                                                     | claim / retry time of the round's command; inconclusive answers in a row                   |
@@ -188,6 +190,16 @@ code must always say which organisation. `session_requests` also gains `created_
 `session_requests.recording` (text, null unless the request sent `xenon:record: true`): `on`, or
 `unavailable:<reason>` (`storage_not_configured`, `node_unsupported`), set at allocation (ADR-0018).
 
+### `device_pools`, `device_pool_devices`, `device_pool_members`, `device_groups`, `device_group_devices`
+
+ADR-0020. A pool and a group are named per organisation (`(organization_id, name)` unique). Their
+devices are rows of `(organization_id, udid)`, not `Device.id`: a device that comes back under
+another host gets a new `Device` row and must stay pooled. `device_pool_devices` has the key
+`(organization_id, udid)`, so a device is in one pool at most; a group's key is `(group_id, udid)`.
+Both reference their set by `(id, organization_id)`, so a row cannot name another organisation's
+set. `device_pool_members` holds `(pool_id, actor_type, actor_id)`: who a pooled device may be
+granted to. Deleting a pool or group deletes its rows.
+
 ### `artifacts` (`Artifact`)
 
 Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required), `kind`
@@ -244,6 +256,7 @@ Every new table carries `organization_id` from the start.
 | `20261122400000_app_signing`             | `library_apps.signing`                                                          |
 | `20261122500000_session_recording`       | `session_requests.recording`                                                    |
 | `20261122600000_device_capabilities`     | Device `reported_capabilities`                                                  |
+| `20261122700000_device_pools_and_groups` | Device `model`, `manufacturer`, `metadata`; pool and group tables               |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

@@ -522,8 +522,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { AutomationService } = await import('./automation/AutomationService');
       const { makeWebDriverRouter } = await import('./routers/webdriver.router');
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
+      const { DeviceSetService } = await import('./device/DeviceSetService');
+      const { makeV1DeviceSetRouter } = await import('./routers/v1-device-set.router');
       const db = getDbClient();
       const leases = new LeaseService(db as any);
+      // Pools and groups (ADR-0020): kept here, enforced by the lease query.
+      const deviceSets = new DeviceSetService(db, audit);
       // Node channels on a mutual-TLS listener of their own (ADR-0016); the main one refuses them.
       let nodeServer: http.Server | undefined;
       if (config.nodeTls) {
@@ -578,6 +582,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       }
       const sessions = new LeasedSessionService({
         leases,
+        selection: deviceSets,
         queue: new SessionQueue(db as any),
         deviceAdmin: new DeviceAdminService(db as any, { audit }),
         history: new SessionHistory(db),
@@ -607,7 +612,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const automation = new AutomationService({ db, gateway, sessions });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
-      app.use('/xenon/api/v1/devices', makeV1DeviceRouter(db, gateway, relay));
+      app.use(
+        '/xenon/api/v1/devices',
+        makeV1DeviceRouter(db, gateway, relay, { sets: deviceSets, audit }),
+      );
+      app.use('/xenon/api/v1/pools', makeV1DeviceSetRouter(deviceSets, 'pool'));
+      app.use('/xenon/api/v1/groups', makeV1DeviceSetRouter(deviceSets, 'group'));
       app.use('/xenon/api/v1/nodes', makeV1NodeRouter(db, gateway));
       const { ScreenshotService } = await import('./session/ScreenshotService');
       // Without artifact storage the route answers 503; with it, the Node stores the image.

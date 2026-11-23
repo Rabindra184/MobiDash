@@ -43,7 +43,7 @@ const V1 = '/xenon/api/v1';
 const tokenOf = (url: string) => url.split('/').pop()!;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-type Method = 'get' | 'post' | 'patch' | 'delete';
+type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
 type Headers = Record<string, string>;
 
 /**
@@ -239,6 +239,107 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       return tokenOf(res.body.url);
     }
 
+    /** A pool or group of A holding A's pixel-a, made over the API by A's admin. */
+    async function deviceSetOfA(plural: 'pools' | 'groups'): Promise<string> {
+      const res = await call('post', `${V1}/${plural}`, asA, {
+        name: `a-${++n}`,
+        devices: ['pixel-a'],
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body.id;
+    }
+    /** The five rows of pools or groups (ADR-0020); another organisation's is 404. */
+    function deviceSetRows(plural: 'pools' | 'groups'): Row[] {
+      return [
+        {
+          method: 'get',
+          path: `${V1}/${plural}`,
+          kind: 'collection',
+          check: async () => {
+            const id = await deviceSetOfA(plural);
+            const names = async (h: Headers) =>
+              (await call('get', `${V1}/${plural}`, h).expect(200)).body[plural].map(
+                (p: any) => p.name,
+              );
+            expect(await names(asA)).to.not.be.empty;
+            expect(await names(asB)).to.deep.equal([]);
+            // pixel-a must not stay pooled: later rows lease it.
+            await call('delete', `${V1}/${plural}/${id}`, asA).expect(204);
+          },
+        },
+        {
+          method: 'post',
+          path: `${V1}/${plural}`,
+          kind: 'create',
+          check: async () => {
+            // B cannot put A's device in its set: A's udid is as unknown to B as a made-up one.
+            const onA = await call('post', `${V1}/${plural}`, asB, {
+              name: `b-${++n}`,
+              devices: ['pixel-a'],
+            });
+            expect([onA.status, onA.body.error]).to.deep.equal([400, 'unknown_device']);
+            const res = await call('post', `${V1}/${plural}`, asB, {
+              name: `b-${++n}`,
+              devices: ['shared'],
+            }).expect(201);
+            const table = plural === 'pools' ? db.devicePool : db.deviceGroup;
+            expect(
+              (await table.findUnique({ where: { id: res.body.id } })).organizationId,
+            ).to.equal(ORG_B);
+            await call('delete', `${V1}/${plural}/${res.body.id}`, asB).expect(204);
+            if (plural === 'pools') {
+              const userOfA = await member(ORG_A);
+              const stranger = await call('post', `${V1}/pools`, asB, {
+                name: `b-${++n}`,
+                members: [{ type: 'user', id: userOfA.id }],
+              });
+              expect([stranger.status, stranger.body.error]).to.deep.equal([400, 'unknown_member']);
+            }
+          },
+        },
+        {
+          method: 'get',
+          path: `${V1}/${plural}/:id`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await deviceSetOfA(plural);
+            await expectHiddenFromB('get', (x) => `${V1}/${plural}/${x}`, id);
+            expect(
+              (await call('get', `${V1}/${plural}/${id}`, asA).expect(200)).body.devices,
+            ).to.deep.equal(['pixel-a']);
+            await call('delete', `${V1}/${plural}/${id}`, asA).expect(204);
+          },
+        },
+        {
+          method: 'patch',
+          path: `${V1}/${plural}/:id`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await deviceSetOfA(plural);
+            await expectHiddenFromB('patch', (x) => `${V1}/${plural}/${x}`, id, { devices: [] });
+            const res = await call('patch', `${V1}/${plural}/${id}`, asA, {
+              description: 'checked',
+            }).expect(200);
+            expect([res.body.description, res.body.devices]).to.deep.equal([
+              'checked',
+              ['pixel-a'],
+            ]);
+            await call('delete', `${V1}/${plural}/${id}`, asA).expect(204);
+          },
+        },
+        {
+          method: 'delete',
+          path: `${V1}/${plural}/:id`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await deviceSetOfA(plural);
+            await expectHiddenFromB('delete', (x) => `${V1}/${plural}/${x}`, id);
+            await call('delete', `${V1}/${plural}/${id}`, asA).expect(204);
+          },
+        },
+      ];
+    }
+
     /** The table. Every route under /xenon/api/v1 must appear here (see the guard below). */
     const ROUTES: Row[] = [
       // ── devices and sessions ───
@@ -289,6 +390,31 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(await nodes(asB)).to.deep.equal(['mac-b:2']);
         },
       },
+      {
+        method: 'put',
+        path: `${V1}/devices/:id/metadata`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = (
+            await db.device.findFirst({ where: { udid: 'shared', organizationId: ORG_A } })
+          ).id;
+          await expectHiddenFromB('put', (x) => `${V1}/devices/${x}/metadata`, ofA, {
+            metadata: { rack: 'b' },
+          });
+          await call('put', `${V1}/devices/${ofA}/metadata`, asA, {
+            metadata: { rack: 'a' },
+          }).expect(200);
+          const metadata = async (h: Headers) =>
+            (await call('get', `${V1}/devices`, h).expect(200)).body.find(
+              (d: any) => d.udid === 'shared',
+            ).metadata;
+          expect(await metadata(asA)).to.deep.equal({ rack: 'a' });
+          expect(await metadata(asB)).to.deep.equal({});
+        },
+      },
+      // ── pools and groups (ADR-0020) ───
+      ...deviceSetRows('pools'),
+      ...deviceSetRows('groups'),
       // ── audit trail ───
       {
         method: 'get',

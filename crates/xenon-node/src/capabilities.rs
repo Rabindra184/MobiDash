@@ -175,6 +175,7 @@ mod tests {
             platform,
             os_version: "1".into(),
             model: None,
+            manufacturer: None,
             name: None,
             device_type: None,
             ready: true,

@@ -100,6 +100,9 @@ export class DeviceRegistry {
           platform: reported.platform,
           sdk: reported.os_version,
           name: reported.name ?? reported.model ?? 'unknown',
+          // Null included, like the capabilities: what the Node says now (ADR-0020).
+          model: reported.model ?? null,
+          manufacturer: reported.manufacturer ?? null,
           deviceType,
           realDevice: deviceType === 'real',
           nodeId: node.id,

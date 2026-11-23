@@ -379,6 +379,10 @@ export class UserService {
         await tx.membership.delete({
           where: { userId_organizationId: { userId, organizationId: orgId } },
         });
+        // Off the organisation's device pools too, so joining again grants no pool (ADR-0020).
+        await tx.devicePoolMember.deleteMany({
+          where: { actorType: 'user', actorId: userId, pool: { organizationId: orgId } },
+        });
       }),
     );
     await this.revoke(userId, 'membership');

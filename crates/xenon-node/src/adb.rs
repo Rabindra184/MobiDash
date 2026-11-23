@@ -49,6 +49,7 @@ pub fn parse_frames(buf: &mut Vec<u8>) -> Vec<Vec<(String, String)>> {
 struct Facts {
     os_version: String,
     model: Option<String>,
+    manufacturer: Option<String>,
     name: Option<String>,
 }
 
@@ -84,6 +85,7 @@ async fn describe(adb_path: &str, serial: &str) -> Option<Facts> {
     Some(Facts {
         os_version,
         model,
+        manufacturer,
         name,
     })
 }
@@ -124,6 +126,7 @@ async fn to_inventory(
             platform: Platform::Android,
             os_version: facts.map(|f| f.os_version.clone()).unwrap_or_default(),
             model: facts.and_then(|f| f.model.clone()),
+            manufacturer: facts.and_then(|f| f.manufacturer.clone()),
             name: facts.and_then(|f| f.name.clone()),
             device_type: Some(if serial.starts_with("emulator-") {
                 DeviceType::Emulator

@@ -18,6 +18,7 @@ import {
   type SessionCreator,
 } from '../auth/sessionOwnership';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
+import { PoolAccessError, SelectorError } from '../device/selection';
 
 const log = createLogger('AutomationService');
 
@@ -203,8 +204,11 @@ export class AutomationService {
         waitMs: queueTimeoutMs,
       });
     } catch (err) {
-      if (err instanceof ReservationOwnerError) {
+      if (err instanceof ReservationOwnerError || err instanceof PoolAccessError) {
         return webdriverError(403, 'session not created', err.message);
+      }
+      if (err instanceof SelectorError) {
+        return webdriverError(400, 'invalid argument', err.message);
       }
       throw err;
     }

@@ -50,6 +50,7 @@ async fn main() -> anyhow::Result<()> {
         platform: Platform::Ios,
         os_version: "18.0".into(),
         model: Some("Stand-in".into()),
+        manufacturer: None,
         name: Some("upload example".into()),
         device_type: Some(DeviceType::Real),
         ready: true,

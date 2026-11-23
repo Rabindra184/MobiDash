@@ -211,6 +211,18 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(await db.sessionRequest.count({ where: { state: 'QUEUED' } })).to.equal(0);
     });
 
+    it('refuses a malformed device selector as an invalid argument, queueing nothing', async () => {
+      await start();
+      const reply = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send({ capabilities: { alwaysMatch: { platformName: 'Android', 'xenon:tags': 'lab' } } })
+        .expect(400);
+      expect(reply.body.value.error).to.equal('invalid argument');
+      expect(reply.body.value.message).to.match(/xenon:tags/);
+      expect(await db.sessionRequest.count()).to.equal(0);
+    });
+
     it('releases the device when Appium cannot start or refuses the session', async () => {
       await start();
       node.appiumBehaviour = 'fail-start';

@@ -37,6 +37,13 @@ export type AuditAction =
   | 'app.launch'
   | 'app.terminate'
   | 'session.screenshot'
+  | 'pool.create'
+  | 'pool.update'
+  | 'pool.delete'
+  | 'group.create'
+  | 'group.update'
+  | 'group.delete'
+  | 'device.metadata_update'
   | 'node_enrollment_token.create'
   | 'node_enrollment_token.revoke'
   | 'node.enroll'
@@ -79,6 +86,13 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'app.launch',
   'app.terminate',
   'session.screenshot',
+  'pool.create',
+  'pool.update',
+  'pool.delete',
+  'group.create',
+  'group.update',
+  'group.delete',
+  'device.metadata_update',
   'node_enrollment_token.create',
   'node_enrollment_token.revoke',
   'node.enroll',

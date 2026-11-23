@@ -66,8 +66,8 @@ unsupported` without sending anything (app actions, screenshots). A recording th
 - An iPhone on a Node without the capture helper is no longer answered `recording: on`.
 - The matrix answers "will the Node try", not "will it work"; a device that is locked, out of
   storage or untrusted still fails at run time.
-- Allocating by capability (`xenon:capabilities` in a session request) is XEN-103; this change
-  leaves `LeaseService.acquire` alone.
+- Allocating by capability (`xenon:capabilities` in a session request) came with XEN-103
+  (ADR-0020), which treats an unknown list as not matching.
 - Adding a capability needs a change on the Node and, for the Hub to use it, on the Hub; an unknown
   name is carried and shown but enforces nothing.
 

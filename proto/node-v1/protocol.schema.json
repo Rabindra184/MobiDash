@@ -75,6 +75,10 @@
         "model": {
           "type": "string"
         },
+        "manufacturer": {
+          "description": "Who made the device, as the device reports it (Android ro.product.manufacturer; Apple for iOS). Absent from older Nodes.",
+          "type": "string"
+        },
         "name": {
           "type": "string"
         },
