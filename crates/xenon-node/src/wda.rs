@@ -1,0 +1,278 @@
+//! The WebDriverAgent an iOS WebDriver session runs on (XEN-051). The Node starts it, not Appium:
+//! Appium's XCUITest driver spawns its `xcodebuild` detached, in a process group of its own, so the
+//! Appium tree's watchdog (XEN-056) would never reach it, and on iOS 27 the runner must be started
+//! by a host-initiated XCTest session anyway (ADR-0006). So the Node runs
+//! `xcodebuild test-without-building` with a prebuilt xctestrun (`native/ios-wda/build.sh`) and an
+//! `iproxy` forward, each as a [`ProcessTree`], and gives Appium the runner's URL through
+//! `appium:webDriverAgentUrl`; Appium then only talks to it.
+
+use crate::process_tree::ProcessTree;
+use anyhow::{bail, Context, Result};
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+use tokio::process::Command;
+use tokio::time::sleep;
+use tracing::info;
+
+/// Below the Hub's 120 s `automation.start` timeout, so a runner that never comes up is reported
+/// as this Node's error rather than as the Hub giving up.
+const READY_TIMEOUT: Duration = Duration::from_secs(100);
+/// xcodebuild needs a moment after SIGTERM to end its test session on the device.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// How to start WebDriverAgent on this Node.
+#[derive(Debug, Clone)]
+pub struct WdaConfig {
+    pub xctestrun: PathBuf,
+    pub iproxy: String,
+}
+
+/// A running WebDriverAgent, reachable at `127.0.0.1:<port>`.
+pub struct Wda {
+    pub port: u16,
+    xcodebuild: ProcessTree,
+    iproxy: ProcessTree,
+}
+
+/// `xcodebuild` running the runner from `xctestrun` on `udid`, listening on `port` on the device
+/// (and `mjpeg_port` for its MJPEG server, never used but always bound by WDA).
+pub fn xcodebuild_command(xctestrun: &Path, udid: &str, port: u16, mjpeg_port: u16) -> Command {
+    let mut command = Command::new("xcodebuild");
+    command
+        .arg("test-without-building")
+        .arg("-xctestrun")
+        .arg(xctestrun)
+        .arg("-destination")
+        .arg(format!("id={udid}"))
+        .env("USE_PORT", port.to_string())
+        .env("TEST_RUNNER_USE_PORT", port.to_string())
+        .env("MJPEG_SERVER_PORT", mjpeg_port.to_string())
+        .env("TEST_RUNNER_MJPEG_SERVER_PORT", mjpeg_port.to_string());
+    command
+}
+
+/// The Appium arguments for a session on `wda_url`: `appium:webDriverAgentUrl` merged into any
+/// `--default-capabilities` already in `args` (ours wins), so Appium connects to the Node's runner
+/// instead of building and launching its own.
+pub fn appium_args_with_wda(args: &[String], wda_url: &str) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(args.len() + 2);
+    let mut defaults = Map::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let inline = arg.strip_prefix("--default-capabilities=");
+        if arg == "--default-capabilities" || inline.is_some() {
+            let value = match inline {
+                Some(v) => v.to_string(),
+                None => iter
+                    .next()
+                    .context("--default-capabilities in XENON_APPIUM_ARGS has no value")?
+                    .clone(),
+            };
+            match serde_json::from_str::<Value>(&value) {
+                Ok(Value::Object(map)) => defaults.extend(map),
+                // A file path; Appium would read it, but then two would compete.
+                _ => bail!("--default-capabilities in XENON_APPIUM_ARGS must be inline JSON for iOS sessions"),
+            }
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    defaults.insert(
+        "appium:webDriverAgentUrl".into(),
+        Value::String(wda_url.to_string()),
+    );
+    out.push("--default-capabilities".into());
+    out.push(Value::Object(defaults).to_string());
+    Ok(out)
+}
+
+impl Wda {
+    /// Start the runner on `port`, both on this host and on the device, and wait until it
+    /// reports ready.
+    pub async fn start(config: &WdaConfig, udid: &str, port: u16) -> Result<Wda> {
+        let mjpeg_port = crate::automation::free_port().await?;
+        let log = std::env::temp_dir().join(format!("xenon-wda-{udid}.log"));
+        let log_file = std::fs::File::create(&log)?;
+        let mut command = xcodebuild_command(&config.xctestrun, udid, port, mjpeg_port);
+        command
+            .stdin(Stdio::null())
+            .stdout(log_file.try_clone()?)
+            .stderr(log_file);
+        let mut xcodebuild = ProcessTree::spawn(command, STOP_GRACE)
+            .context("starting xcodebuild for WebDriverAgent")?;
+        let mut forward = Command::new(&config.iproxy);
+        forward
+            .arg(format!("{port}:{port}"))
+            .args(["-u", udid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let iproxy = match ProcessTree::spawn(forward, Duration::from_secs(2)) {
+            Ok(tree) => tree,
+            Err(e) => {
+                xcodebuild.stop().await;
+                return Err(e).context("starting iproxy (brew install libimobiledevice)");
+            }
+        };
+
+        let started = Instant::now();
+        let ready = loop {
+            if let Ok(r) =
+                crate::http::request(port, "GET", "/status", None, Duration::from_secs(2)).await
+            {
+                if r.status == 200
+                    && serde_json::from_str::<Value>(&r.body)
+                        .map(|v| v["value"]["ready"] == true)
+                        .unwrap_or(false)
+                {
+                    break Ok(());
+                }
+            }
+            if xcodebuild.has_exited() {
+                break Err(anyhow::anyhow!(
+                    "xcodebuild exited before WebDriverAgent was ready (an expired provisioning profile or a locked phone?); see {}",
+                    log.display()
+                ));
+            }
+            if started.elapsed() > READY_TIMEOUT {
+                break Err(anyhow::anyhow!(
+                    "WebDriverAgent did not start within {} s; see {}",
+                    READY_TIMEOUT.as_secs(),
+                    log.display()
+                ));
+            }
+            sleep(Duration::from_millis(500)).await;
+        };
+        let wda = Wda {
+            port,
+            xcodebuild,
+            iproxy,
+        };
+        match ready {
+            Ok(()) => {
+                info!(
+                    udid,
+                    port,
+                    ms = started.elapsed().as_millis() as u64,
+                    "WebDriverAgent ready"
+                );
+                Ok(wda)
+            }
+            Err(e) => {
+                wda.stop().await;
+                Err(e)
+            }
+        }
+    }
+
+    /// A runner made of trees a test started.
+    #[cfg(test)]
+    pub(crate) fn from_trees(port: u16, xcodebuild: ProcessTree, iproxy: ProcessTree) -> Wda {
+        Wda {
+            port,
+            xcodebuild,
+            iproxy,
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// Stop the runner and its forward and wait until both have gone.
+    pub async fn stop(self) {
+        tokio::join!(self.xcodebuild.stop(), self.iproxy.stop());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn adds_the_runner_url_as_a_default_capability() {
+        let args = appium_args_with_wda(
+            &strings(&["--use-plugins", "xenon-orchestrator"]),
+            "http://127.0.0.1:5000",
+        )
+        .unwrap();
+        assert_eq!(
+            &args[..2],
+            &strings(&["--use-plugins", "xenon-orchestrator"])[..]
+        );
+        assert_eq!(args[2], "--default-capabilities");
+        let caps: Value = serde_json::from_str(&args[3]).unwrap();
+        assert_eq!(caps["appium:webDriverAgentUrl"], "http://127.0.0.1:5000");
+    }
+
+    #[test]
+    fn merges_existing_default_capabilities_in_both_spellings() {
+        for args in [
+            strings(&[
+                "--default-capabilities",
+                r#"{"appium:newCommandTimeout":120,"appium:webDriverAgentUrl":"http://x"}"#,
+            ]),
+            strings(&[r#"--default-capabilities={"appium:newCommandTimeout":120}"#]),
+        ] {
+            let out = appium_args_with_wda(&args, "http://127.0.0.1:5000").unwrap();
+            assert_eq!(
+                out.iter()
+                    .filter(|a| a.starts_with("--default-capabilities"))
+                    .count(),
+                1
+            );
+            let caps: Value = serde_json::from_str(out.last().unwrap()).unwrap();
+            assert_eq!(caps["appium:newCommandTimeout"], 120);
+            assert_eq!(caps["appium:webDriverAgentUrl"], "http://127.0.0.1:5000");
+        }
+    }
+
+    #[test]
+    fn refuses_default_capabilities_it_cannot_merge() {
+        assert!(appium_args_with_wda(
+            &strings(&["--default-capabilities", "/etc/caps.json"]),
+            "http://127.0.0.1:5000"
+        )
+        .is_err());
+        assert!(appium_args_with_wda(&strings(&["--default-capabilities"]), "http://x").is_err());
+    }
+
+    #[test]
+    fn runs_the_prebuilt_runner_on_the_device_and_ports_given() {
+        let command =
+            xcodebuild_command(Path::new("/w/wda.xctestrun"), "00008150-AB", 51000, 51001);
+        let std = command.as_std();
+        assert_eq!(std.get_program(), "xcodebuild");
+        let args: Vec<_> = std
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            strings(&[
+                "test-without-building",
+                "-xctestrun",
+                "/w/wda.xctestrun",
+                "-destination",
+                "id=00008150-AB",
+            ])
+        );
+        let envs: std::collections::HashMap<_, _> = std
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.unwrap().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(envs["TEST_RUNNER_USE_PORT"], "51000");
+        assert_eq!(envs["TEST_RUNNER_MJPEG_SERVER_PORT"], "51001");
+    }
+}

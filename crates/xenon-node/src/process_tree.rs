@@ -104,6 +104,11 @@ impl ProcessTree {
         self.child.id()
     }
 
+    /// Whether the child itself has exited (its helpers may still be running).
+    pub fn has_exited(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
+
     /// End the child and everything it started, and wait until they have gone: SIGTERM first, so
     /// Appium can delete its sessions (removing its port forwards), SIGKILL after the grace period.
     pub async fn stop(mut self) {

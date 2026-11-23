@@ -82,13 +82,24 @@ export function mergeCapabilities(body: any): Record<string, unknown> {
   return { ...(caps.alwaysMatch ?? {}), ...first };
 }
 
+/**
+ * Capabilities only the Node sets. `webDriverAgentUrl` names the WebDriverAgent the Node started
+ * for this session (XEN-051); taken from a client, it could point Appium at another session's
+ * runner on the same Node.
+ */
+const NODE_OWNED_CAPABILITIES = new Set(['webdriveragenturl']);
+
 /** The capabilities Appium gets: pinned to the leased device, with a sensible driver. */
 export function capabilitiesForDevice(
   requested: Record<string, unknown>,
   device: AllocatedSession['device'],
 ): Record<string, unknown> {
   const platform = (device.platform ?? '').toLowerCase();
-  const caps: Record<string, unknown> = { ...requested, 'appium:udid': device.udid };
+  const caps: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(requested)) {
+    if (!NODE_OWNED_CAPABILITIES.has(key.replace(/^appium:/, '').toLowerCase())) caps[key] = value;
+  }
+  caps['appium:udid'] = device.udid;
   if (!caps['appium:automationName'] && DEFAULT_AUTOMATION[platform]) {
     caps['appium:automationName'] = DEFAULT_AUTOMATION[platform];
   }

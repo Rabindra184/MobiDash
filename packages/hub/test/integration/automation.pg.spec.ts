@@ -300,5 +300,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         ),
       ).to.include({ 'appium:automationName': 'Espresso' });
     });
+
+    it('never lets a client choose the WebDriverAgent the Node started', () => {
+      const device = { id: 'd', udid: 'u1', nodeId: 'n', platform: 'ios', sdk: '27' };
+      const caps = capabilitiesForDevice(
+        {
+          'appium:webDriverAgentUrl': 'http://127.0.0.1:51000',
+          webDriverAgentUrl: 'http://127.0.0.1:51002',
+          'appium:wdaLaunchTimeout': 60000,
+        },
+        device,
+      );
+      expect(caps).to.not.have.any.keys('appium:webDriverAgentUrl', 'webDriverAgentUrl');
+      expect(caps).to.include({ 'appium:wdaLaunchTimeout': 60000, 'appium:udid': 'u1' });
+    });
   },
 );

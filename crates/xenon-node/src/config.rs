@@ -24,6 +24,11 @@ pub struct Config {
     pub ios_input_xctestrun: Option<PathBuf>,
     /// First local port for input runners; each iOS device uses two from here.
     pub ios_input_port_base: u16,
+    /// xctestrun of the WebDriverAgent that iOS WebDriver sessions run on (native/ios-wda);
+    /// without it the Node refuses iOS sessions.
+    pub ios_wda_xctestrun: Option<PathBuf>,
+    /// `iproxy` binary, forwarding a local port to WebDriverAgent on the iPhone.
+    pub iproxy: String,
     /// Appium binary started per automation session.
     pub appium: String,
     /// Extra Appium arguments, e.g. "--use-plugins xenon-orchestrator".
@@ -75,6 +80,8 @@ impl Config {
                 .ok()
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(8200),
+            ios_wda_xctestrun: path_var("XENON_IOS_WDA_XCTESTRUN"),
+            iproxy: std::env::var("XENON_IPROXY").unwrap_or_else(|_| "iproxy".to_string()),
             appium: std::env::var("XENON_APPIUM").unwrap_or_else(|_| "appium".to_string()),
             appium_args: std::env::var("XENON_APPIUM_ARGS")
                 .map(|a| a.split_whitespace().map(String::from).collect())

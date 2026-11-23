@@ -1,11 +1,13 @@
 //! Appium sessions for the Hub's WebDriver endpoint. On automation.start the Node starts an Appium
 //! server for the leased device on a free local port, then opens an outbound tunnel to the Hub and
 //! answers each forwarded WebDriver request from that Appium server. Appium runs as a
-//! [`ProcessTree`], so the helpers it starts end with it (XEN-056).
+//! [`ProcessTree`], so the helpers it starts end with it (XEN-056). An iOS session also gets a
+//! WebDriverAgent the Node starts itself ([`Wda`], XEN-051), stopped after Appium.
 
 use crate::http;
 use crate::process_tree::ProcessTree;
 use crate::tls::HubSocket;
+use crate::wda::{appium_args_with_wda, Wda, WdaConfig};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
@@ -35,6 +37,8 @@ struct Running {
     device: String,
     task: AbortHandle,
     appium: ProcessTree,
+    /// The iOS session's WebDriverAgent.
+    wda: Option<Wda>,
 }
 
 /// Live sessions, and the Appium trees still being stopped (until their exit, a cleanup of that
@@ -69,7 +73,11 @@ impl Sessions {
             // On its own task, so it completes even when whoever asked stops waiting.
             tokio::spawn(async move {
                 running.task.abort();
+                // Appium first: during its grace period it can still delete its WDA session.
                 running.appium.stop().await;
+                if let Some(wda) = running.wda {
+                    wda.stop().await;
+                }
                 drop(finished);
             });
             self.stopping.push((tunnel, running.device, done));
@@ -93,6 +101,8 @@ impl Sessions {
 pub struct Automation {
     appium: String,
     appium_args: Vec<String>,
+    /// How to start WebDriverAgent for iOS sessions; None refuses them.
+    wda: Option<WdaConfig>,
     /// e.g. ws://hub:4723/ws/nodes/tunnel/
     tunnel_base: String,
     tls: crate::tls::HubTls,
@@ -118,12 +128,14 @@ impl Automation {
     pub fn new(
         appium: String,
         appium_args: Vec<String>,
+        wda: Option<WdaConfig>,
         hub_url: &str,
         tls: crate::tls::HubTls,
     ) -> Self {
         Automation {
             appium,
             appium_args,
+            wda,
             tunnel_base: tunnel_base(hub_url),
             tls,
             identity: Mutex::new(None),
@@ -165,7 +177,16 @@ impl Automation {
         else {
             return CommandResult::error(id, "invalid_params", "tunnel_id is required");
         };
-        match self.clone().run(&command.device_udid, &tunnel_id).await {
+        let ios = command
+            .params
+            .get("platform")
+            .and_then(Value::as_str)
+            .is_some_and(|p| p.eq_ignore_ascii_case("ios"));
+        match self
+            .clone()
+            .run(&command.device_udid, &tunnel_id, ios)
+            .await
+        {
             Ok(port) => CommandResult::ok(
                 id,
                 object(json!({ "tunnel_id": tunnel_id, "appium_port": port })),
@@ -198,7 +219,7 @@ impl Automation {
         CommandResult::ok(&command.command_id, Map::new())
     }
 
-    async fn run(self: Arc<Self>, udid: &str, tunnel_id: &str) -> Result<u16> {
+    async fn run(self: Arc<Self>, udid: &str, tunnel_id: &str, ios: bool) -> Result<u16> {
         let (node_id, credential) = self
             .identity
             .lock()
@@ -206,6 +227,17 @@ impl Automation {
             .clone()
             .ok_or_else(|| anyhow!("not connected to the Hub"))?;
         let port = free_port().await?;
+        let (wda, appium_args) = if ios {
+            let config = self.wda.clone().ok_or_else(|| {
+                anyhow!("iOS WebDriver sessions need XENON_IOS_WDA_XCTESTRUN on this Node (native/ios-wda/build.sh)")
+            })?;
+            let wda_port = free_port().await?;
+            let args =
+                appium_args_with_wda(&self.appium_args, &format!("http://127.0.0.1:{wda_port}"))?;
+            (Some((config, wda_port)), args)
+        } else {
+            (None, self.appium_args.clone())
+        };
         let log = std::env::temp_dir().join(format!("xenon-appium-{udid}.log"));
         let log_file = std::fs::File::create(&log)?;
         let mut command = Process::new(&self.appium);
@@ -218,57 +250,57 @@ impl Automation {
                 "--base-path",
                 "/",
             ])
-            .args(&self.appium_args)
+            .args(&appium_args)
             .stdin(Stdio::null())
             .stdout(log_file.try_clone()?)
             .stderr(log_file);
         let appium = ProcessTree::spawn(command, STOP_GRACE)
             .with_context(|| format!("starting {} (set XENON_APPIUM)", self.appium))?;
-        match self
-            .connect(udid, port, &log, &node_id, &credential, tunnel_id)
-            .await
-        {
+        // WebDriverAgent takes longer than Appium to come up; start both at once.
+        let start_wda = async {
+            match &wda {
+                Some((config, wda_port)) => Wda::start(config, udid, *wda_port).await.map(Some),
+                None => Ok(None),
+            }
+        };
+        let (appium_ready, wda) = tokio::join!(wait_for_appium(udid, port, &log), start_wda);
+        let wda = match (appium_ready, wda) {
+            (Ok(()), Ok(wda)) => wda,
+            (Err(e), Ok(wda)) => {
+                if let Some(wda) = wda {
+                    wda.stop().await;
+                }
+                appium.stop().await;
+                return Err(e);
+            }
+            // WebDriverAgent's reason is the more useful one when both failed.
+            (_, Err(e)) => {
+                appium.stop().await;
+                return Err(e);
+            }
+        };
+        match self.open_tunnel(&node_id, &credential, tunnel_id).await {
             Ok(socket) => {
-                self.serve(udid, tunnel_id, port, socket, appium);
+                self.serve(udid, tunnel_id, port, socket, appium, wda);
                 Ok(port)
             }
             Err(e) => {
                 appium.stop().await;
+                if let Some(wda) = wda {
+                    wda.stop().await;
+                }
                 Err(e)
             }
         }
     }
 
-    /// Wait for Appium to answer, then open the tunnel to the Hub.
-    async fn connect(
+    /// Open the tunnel to the Hub for this session.
+    async fn open_tunnel(
         &self,
-        udid: &str,
-        port: u16,
-        log: &std::path::Path,
         node_id: &str,
         credential: &str,
         tunnel_id: &str,
     ) -> Result<HubSocket> {
-        let started = Instant::now();
-        loop {
-            if let Ok(r) = http::request(port, "GET", "/status", None, Duration::from_secs(2)).await
-            {
-                if r.status == 200 {
-                    break;
-                }
-            }
-            if started.elapsed() > Duration::from_secs(90) {
-                bail!("Appium did not start within 90 s; see {}", log.display());
-            }
-            sleep(Duration::from_millis(300)).await;
-        }
-        info!(
-            device = udid,
-            port,
-            ms = started.elapsed().as_millis() as u64,
-            "Appium ready"
-        );
-
         let mut request = format!("{}{}", self.tunnel_base, tunnel_id).into_client_request()?;
         request
             .headers_mut()
@@ -293,6 +325,7 @@ impl Automation {
         port: u16,
         socket: HubSocket,
         appium: ProcessTree,
+        wda: Option<Wda>,
     ) {
         let (mut sink, mut inbound) = socket.split();
 
@@ -349,9 +382,33 @@ impl Automation {
                 device,
                 task: task.abort_handle(),
                 appium,
+                wda,
             },
         );
     }
+}
+
+/// Wait until Appium on `port` answers its status endpoint.
+async fn wait_for_appium(udid: &str, port: u16, log: &std::path::Path) -> Result<()> {
+    let started = Instant::now();
+    loop {
+        if let Ok(r) = http::request(port, "GET", "/status", None, Duration::from_secs(2)).await {
+            if r.status == 200 {
+                break;
+            }
+        }
+        if started.elapsed() > Duration::from_secs(90) {
+            bail!("Appium did not start within 90 s; see {}", log.display());
+        }
+        sleep(Duration::from_millis(300)).await;
+    }
+    info!(
+        device = udid,
+        port,
+        ms = started.elapsed().as_millis() as u64,
+        "Appium ready"
+    );
+    Ok(())
 }
 
 async fn answer(port: u16, request: TunnelRequest) -> TunnelResponse {
@@ -436,6 +493,7 @@ mod tests {
                 device: "dev".into(),
                 task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
                 appium,
+                wda: None,
             },
         );
         // The Hub closed the tunnel: its task starts the stop (and may be aborted mid-wait).
@@ -451,6 +509,71 @@ mod tests {
             "the device stop returned before the helper exited"
         );
         assert_eq!(sessions.stop_where(|_, _| true).0, 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_stop_waits_for_the_ios_sessions_webdriveragent_too() {
+        use crate::process_tree::test_support::{self, alive};
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+        let tree = |dir: &tempfile::TempDir, mode| {
+            ProcessTree::spawn(
+                test_support::fake_appium(dir.path(), mode),
+                Duration::from_millis(800),
+            )
+            .unwrap()
+        };
+        let appium = tree(&dirs[0], "plain");
+        // xcodebuild ignoring SIGTERM, so the stop has to wait for the SIGKILL.
+        let wda = Wda::from_trees(1, tree(&dirs[1], "stubborn"), tree(&dirs[2], "plain"));
+        let mut helpers = Vec::new();
+        for dir in &dirs {
+            helpers.push(test_support::pids(dir.path()).await.1);
+        }
+        let mut sessions = Sessions::default();
+        sessions.live.insert(
+            "t1".into(),
+            Running {
+                device: "iphone".into(),
+                task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+                appium,
+                wda: Some(wda),
+            },
+        );
+        let (count, gone) = sessions.stop_where(|_, device| device == "iphone");
+        assert_eq!(count, 1);
+        gone.await;
+        for helper in helpers {
+            assert!(!alive(helper), "a helper outlived the device stop");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_an_ios_session_without_a_webdriveragent_to_run() {
+        let automation = Arc::new(Automation::new(
+            "/nonexistent/appium".into(),
+            Vec::new(),
+            None,
+            "ws://hub/ws/nodes",
+            crate::tls::HubTls::plain(),
+        ));
+        automation.set_identity("node", "secret");
+        let error = automation
+            .clone()
+            .run("iphone", "t1", true)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("XENON_IOS_WDA_XCTESTRUN"),
+            "{error:#}"
+        );
+        // Android sessions are unaffected: they get as far as starting Appium.
+        let error = automation
+            .clone()
+            .run("pixel", "t2", false)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("XENON_APPIUM"), "{error:#}");
     }
 
     #[test]
