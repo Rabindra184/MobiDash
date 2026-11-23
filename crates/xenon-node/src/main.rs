@@ -69,7 +69,7 @@ async fn main() -> Result<()> {
             info!("shutting down");
             // Stop scrcpy sessions so their adb port forwards are removed, not left behind.
             streams.close_all();
-            automation.close_all();
+            automation.close_all().await;
             // Recordings in progress are finished into the spool and uploaded at the next start.
             recorder.shutdown().await;
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;

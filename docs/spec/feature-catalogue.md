@@ -159,7 +159,7 @@ engine or WDA screenshots.
 | AUT-020 | Conditions and loops             | P1  | ⬜     |                                                                                                         |
 | AUT-021 | Setup and teardown               | P0  | ⬜     |                                                                                                         |
 | AUT-022 | Retry and recovery policies      | P1  | ⬜     |                                                                                                         |
-| AUT-023 | Cancellation and timeout         | P0  | 🟡     | Appium path: lease expiry ends the session                                                              |
+| AUT-023 | Cancellation and timeout         | P0  | 🟡     | Appium path: lease expiry ends the session and Appium's helpers (XEN-056)                                                            |
 | AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                     |
 | AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                         |
 | AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                          |

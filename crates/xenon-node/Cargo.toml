@@ -27,5 +27,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 xenon-proto = { path = "../xenon-proto" }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile = "3"
