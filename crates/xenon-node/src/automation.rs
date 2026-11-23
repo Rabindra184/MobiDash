@@ -420,7 +420,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_device_stop_waits_for_a_tree_its_tunnel_already_started_stopping() {
-        use crate::process_tree::{alive, test_support};
+        use crate::process_tree::test_support::{self, alive};
         let dir = tempfile::tempdir().unwrap();
         // Ignores SIGTERM, so stopping takes the whole (short) grace period.
         let appium = ProcessTree::spawn(

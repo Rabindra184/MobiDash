@@ -143,13 +143,6 @@ fn kill_group(pgid: u32, signal: libc::c_int) {
     }
 }
 
-/// Whether a process with this id exists (any state but reaped).
-#[cfg(unix)]
-pub fn alive(pid: u32) -> bool {
-    // SAFETY: kill(2) with signal 0 only checks for existence.
-    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
-}
-
 /// A fake Appium for tests here and in `automation`.
 #[cfg(all(test, unix))]
 pub(crate) mod test_support {
@@ -157,6 +150,22 @@ pub(crate) mod test_support {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
     use tokio::process::Command;
+
+    /// Whether a process with this id is still running. A zombie counts as gone: a killed
+    /// helper is reparented to init, which may reap it late (it does on CI runners), and
+    /// kill(2) still finds it until then.
+    pub fn alive(pid: u32) -> bool {
+        // SAFETY: kill(2) with signal 0 only checks for existence.
+        if unsafe { libc::kill(pid as libc::pid_t, 0) } != 0 {
+            return false;
+        }
+        let stat = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        !(stat.is_empty() || stat.starts_with('Z'))
+    }
 
     /// A stand-in for Appium: starts a helper that sleeps (one that ignores SIGTERM when asked),
     /// writes both pids, records a SIGTERM it receives, and sleeps.
