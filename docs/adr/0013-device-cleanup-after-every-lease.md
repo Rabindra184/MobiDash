@@ -137,8 +137,14 @@ definite `cleanup_timeout` rather than a silent `timeout`.
   is a follow-up, with CFG-020.
 - iOS reset is partial: data of preinstalled apps survives. Full iOS reset (erase, or reinstall of
   baseline apps from the app library) is a follow-up, after XEN-111.
-- Device settings changed by a session (animation scales, locale, Wi-Fi) are not yet reset; CFG-020
-  stays partial.
+- Device settings changed by a session: on Android the Node reads an allowlist of settings at
+  each grant (`cleanup::ANDROID_SETTINGS`: animation scales, stay-awake, don't-keep-activities,
+  screen timeout, rotation, font scale, show touches, pointer location, keyboards), keeps it beside
+  the Node state, and cleanup puts back whatever differs, then reads them again; a setting that
+  does not take fails the cleanup like any other step. The locale, Wi-Fi, airplane mode and dark
+  mode are not covered (writing the setting does not apply them), nor is any iOS setting, which the
+  Mac cannot read or change. CFG-020 stays partial. Verified on the Galaxy S9+ (2026-11-24): four
+  settings changed during a lease were back after its cleanup.
 - Old Nodes are not secure-reset until upgraded. The Hub logs it on every release.
 
 ## Real-device run (2026-11-22)

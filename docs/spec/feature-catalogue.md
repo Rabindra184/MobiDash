@@ -225,8 +225,10 @@ with a row in the capability matrix. CFG-021 pushes photos, videos and documents
 files before a test (CFG-011 covers the camera feed only).
 
 CFG-020 so far: after every lease the Node removes session-installed apps, clears app data
-(Android), returns to the home screen and drops port forwards (ADR-0013). Settings a session changed
-(animation scales, locale, Wi-Fi, appearance) are not reset yet.
+(Android), returns to the home screen and drops port forwards (ADR-0013). On Android it also puts
+back the settings it read at the grant: animation scales, stay-awake, don't-keep-activities, screen
+timeout, rotation, font scale, show touches, pointer location and keyboards. Not reset: the locale,
+Wi-Fi, airplane mode, dark mode and accounts on Android, and any iOS setting.
 
 CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0017) found
 an app-side debug audio source the only reliable route; acoustic playback is placement-dependent

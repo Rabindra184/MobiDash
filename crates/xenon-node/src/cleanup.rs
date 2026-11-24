@@ -5,6 +5,10 @@
 //! The "baseline" is the set of third-party apps on a device when this Node first granted it,
 //! refreshed after every successful cleanup and kept beside the Node state, so a restart does not
 //! forget it. Apps outside the baseline were installed during a session.
+//!
+//! On Android, a few settings sessions commonly change (animation scales, rotation, screen
+//! timeout, keyboards, ...) are read at each grant and put back at cleanup (CFG-020), also kept
+//! beside the Node state until that cleanup.
 
 use crate::ios::InputRunner;
 use anyhow::{Context, Result};
@@ -86,6 +90,76 @@ pub fn parse_ios_apps(output: &str) -> BTreeSet<String> {
             looks_like_id.then(|| id.to_string())
         })
         .collect()
+}
+
+/// Android settings put back at cleanup to what they were at the grant (CFG-020): ones a test or
+/// a person at the dashboard changes, and that `settings put` applies at once. Not covered: the
+/// locale, Wi-Fi and airplane mode (not applied by writing the setting), dark mode, accounts.
+pub const ANDROID_SETTINGS: &[(&str, &str)] = &[
+    ("global", "animator_duration_scale"),
+    ("global", "transition_animation_scale"),
+    ("global", "window_animation_scale"),
+    ("global", "stay_on_while_plugged_in"),
+    ("global", "always_finish_activities"),
+    ("system", "screen_off_timeout"),
+    ("system", "accelerometer_rotation"),
+    ("system", "user_rotation"),
+    ("system", "font_scale"),
+    ("system", "show_touches"),
+    ("system", "pointer_location"),
+    // Appium switches the keyboard to its own and back only when its session ends cleanly.
+    ("secure", "default_input_method"),
+    ("secure", "enabled_input_methods"),
+];
+
+/// Settings by `namespace/key`; `None` for one that is not set.
+pub type Settings = BTreeMap<String, Option<String>>;
+
+/// One device-shell script that prints every setting in `ANDROID_SETTINGS` as `@@ns/key=value`.
+pub fn settings_read_script() -> String {
+    ANDROID_SETTINGS
+        .iter()
+        .map(|(ns, key)| format!("echo \"@@{ns}/{key}=$(settings get {ns} {key})\""))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The output of `settings_read_script`; `null` is how `settings get` says "not set".
+pub fn parse_settings(output: &str) -> Settings {
+    output
+        .lines()
+        .filter_map(|l| l.trim_end_matches('\r').strip_prefix("@@"))
+        .filter_map(|l| l.split_once('='))
+        .map(|(name, value)| {
+            let value = (value != "null").then(|| value.to_string());
+            (name.to_string(), value)
+        })
+        .collect()
+}
+
+/// Quoted for the device's shell, which `adb shell` hands the script to.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// The script that puts back every setting of `wanted` that differs in `now`; empty if none do.
+pub fn settings_restore_script(wanted: &Settings, now: &Settings) -> (String, Vec<String>) {
+    let mut commands = Vec::new();
+    let mut changed = Vec::new();
+    for (name, value) in wanted {
+        if now.get(name) == Some(value) {
+            continue;
+        }
+        let Some((ns, key)) = name.split_once('/') else {
+            continue;
+        };
+        commands.push(match value {
+            Some(v) => format!("settings put {ns} {key} {}", shell_quote(v)),
+            None => format!("settings delete {ns} {key}"),
+        });
+        changed.push(name.clone());
+    }
+    (commands.join("; "), changed)
 }
 
 /// What to do to a device's apps.
@@ -202,22 +276,30 @@ pub struct Cleaner {
     path: PathBuf,
     baselines: Mutex<BTreeMap<String, BTreeSet<String>>>,
     baseline_timeout: Duration,
+    /// Android settings at each device's current grant, until its cleanup puts them back.
+    settings_path: PathBuf,
+    settings: Mutex<BTreeMap<String, Settings>>,
 }
 
 impl Cleaner {
     /// Baselines are read from `path` if it exists.
     pub fn new(adb: String, ideviceinstaller: String, keep: Vec<String>, path: PathBuf) -> Self {
-        let baselines = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default()
+        }
+        let settings_path = path.with_extension("settings.json");
         Cleaner {
             adb,
             ideviceinstaller,
             keep,
+            baselines: Mutex::new(read(&path)),
             path,
-            baselines: Mutex::new(baselines),
             baseline_timeout: BASELINE_TIMEOUT,
+            settings: Mutex::new(read(&settings_path)),
+            settings_path,
         }
     }
 
@@ -235,6 +317,93 @@ impl Cleaner {
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, &self.path)
             .with_context(|| format!("writing {}", self.path.display()))
+    }
+
+    fn save_settings(&self) {
+        let write = || -> Result<()> {
+            let text = serde_json::to_vec_pretty(&*self.settings.lock().unwrap())?;
+            let tmp = self.settings_path.with_extension("json.tmp");
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, &self.settings_path)
+                .with_context(|| format!("writing {}", self.settings_path.display()))
+        };
+        if let Err(e) = write() {
+            warn!(error = %e, "could not persist the settings to restore");
+        }
+    }
+
+    async fn read_settings(&self, udid: &str) -> Result<Settings, Failure> {
+        let script = settings_read_script();
+        let out = tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await?;
+        let settings = parse_settings(&out);
+        if settings.len() != ANDROID_SETTINGS.len() {
+            return Err(failed(format!(
+                "read {} of {} settings",
+                settings.len(),
+                ANDROID_SETTINGS.len()
+            )));
+        }
+        Ok(settings)
+    }
+
+    /// Called on a grant: the Android settings now are what this lease's cleanup puts back.
+    pub async fn remember_settings(&self, platform: Option<Platform>, udid: &str) {
+        if platform != Some(Platform::Android) {
+            return;
+        }
+        let read = timeout(self.baseline_timeout, self.read_settings(udid))
+            .await
+            .unwrap_or_else(|_| Err(failed("reading settings timed out")));
+        let mut all = self.settings.lock().unwrap();
+        match read {
+            Ok(settings) => {
+                all.insert(udid.to_string(), settings);
+            }
+            Err(e) => {
+                // Never restore an older lease's values over this one's.
+                all.remove(udid);
+                warn!(
+                    device = udid,
+                    error = e.message,
+                    "could not read the settings to restore"
+                );
+            }
+        }
+        drop(all);
+        self.save_settings();
+    }
+
+    /// Put back the settings recorded at the grant; the step says which ones changed.
+    async fn restore_settings(&self, udid: &str) -> Result<Step, Failure> {
+        let Some(wanted) = self.settings.lock().unwrap().get(udid).cloned() else {
+            return Ok(skipped(
+                "restore_settings",
+                "no settings were recorded at the grant",
+            ));
+        };
+        let now = self.read_settings(udid).await?;
+        let (script, changed) = settings_restore_script(&wanted, &now);
+        if !changed.is_empty() {
+            tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await?;
+            let after = self.read_settings(udid).await?;
+            let (_, left) = settings_restore_script(&wanted, &after);
+            if !left.is_empty() {
+                return Err(failed(format!(
+                    "settings not restored: {}",
+                    left.join(", ")
+                )));
+            }
+        }
+        self.settings.lock().unwrap().remove(udid);
+        self.save_settings();
+        Ok(done(
+            "restore_settings",
+            Some(if changed.is_empty() {
+                "none changed".into()
+            } else {
+                format!("restored {}", changed.join(", "))
+            }),
+        ))
     }
 
     fn set_baseline(&self, udid: &str, apps: BTreeSet<String>) {
@@ -460,6 +629,15 @@ impl Cleaner {
             )),
         }
 
+        // Settings the session changed.
+        report.steps.push(match platform {
+            Platform::Android => self.restore_settings(udid).await?,
+            Platform::Ios => skipped(
+                "restore_settings",
+                "iOS settings cannot be read or changed from the Mac",
+            ),
+        });
+
         // Back to the home screen.
         match platform {
             Platform::Android => {
@@ -658,6 +836,129 @@ esac
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn reads_settings_and_restores_only_what_changed() {
+        let out = "@@global/animator_duration_scale=1.0\r\n@@secure/default_input_method=io.appium.settings/.UnicodeIME\nnoise\n@@system/show_touches=null\n";
+        let now = parse_settings(out);
+        assert_eq!(now.len(), 3);
+        assert_eq!(now["system/show_touches"], None);
+        let mut wanted = now.clone();
+        wanted.insert(
+            "secure/default_input_method".into(),
+            Some("com.samsung.android.honeyboard/.service.HoneyBoardService".into()),
+        );
+        wanted.insert("system/show_touches".into(), Some("0".into()));
+        wanted.insert("global/animator_duration_scale".into(), None);
+        let (script, changed) = settings_restore_script(&wanted, &now);
+        assert_eq!(
+            changed,
+            [
+                "global/animator_duration_scale",
+                "secure/default_input_method",
+                "system/show_touches"
+            ]
+        );
+        assert_eq!(
+            script,
+            "settings delete global animator_duration_scale; \
+             settings put secure default_input_method 'com.samsung.android.honeyboard/.service.HoneyBoardService'; \
+             settings put system show_touches '0'"
+        );
+        assert_eq!(settings_restore_script(&now, &now), (String::new(), vec![]));
+        assert_eq!(shell_quote("a'b;c"), r"'a'\''b;c'");
+    }
+
+    /// A fake adb whose `shell` runs the script with a `settings` command backed by files in `dir`,
+    /// so the real scripts and their quoting are exercised.
+    #[cfg(unix)]
+    fn fake_settings_adb(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let store = dir.join("settings");
+        std::fs::create_dir_all(&store).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+case "$3" in
+  shell) ;;
+  *) case "$*" in *get-state*) echo device ;; esac; exit 0 ;;
+esac
+settings() {{
+  f="{store}/$2.$3"
+  case "$1" in
+    get) if [ -f "$f" ]; then cat "$f"; else echo null; fi ;;
+    put) printf '%s' "$4" > "$f" ;;
+    delete) rm -f "$f" ;;
+  esac
+}}
+shift 3
+eval "$*"
+"#,
+            store = store.display()
+        );
+        let path = dir.join("adb");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn puts_back_the_settings_a_session_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let adb = fake_settings_adb(dir.path());
+        let store = dir.path().join("settings");
+        let set = |name: &str, value: &str| std::fs::write(store.join(name), value).unwrap();
+        let get = |name: &str| std::fs::read_to_string(store.join(name)).ok();
+        for (ns, key) in ANDROID_SETTINGS {
+            set(&format!("{ns}.{key}"), "1");
+        }
+        set(
+            "secure.enabled_input_methods",
+            "com.a/.Ime;65537:com.b/.Voice:io.appium.settings/.AppiumIME",
+        );
+        std::fs::remove_file(store.join("system.pointer_location")).unwrap();
+        let path = dir.path().join("node.cleanup.json");
+        let cleaner = Cleaner::new(
+            adb.display().to_string(),
+            "x".into(),
+            Vec::new(),
+            path.clone(),
+        );
+        cleaner
+            .remember_settings(Some(Platform::Android), "SER")
+            .await;
+
+        // The session changes some, adds one and removes one.
+        set("global.animator_duration_scale", "0");
+        set(
+            "secure.default_input_method",
+            "io.appium.settings/.UnicodeIME",
+        );
+        set(
+            "secure.enabled_input_methods",
+            "io.appium.settings/.UnicodeIME",
+        );
+        set("system.pointer_location", "1");
+        std::fs::remove_file(store.join("system.font_scale")).unwrap();
+
+        // A Node restarted mid-lease still knows what to put back.
+        let restarted = Cleaner::new(adb.display().to_string(), "x".into(), Vec::new(), path);
+        let step = restarted.restore_settings("SER").await.unwrap();
+        assert_eq!(step.status, "done");
+        assert_eq!(get("global.animator_duration_scale").as_deref(), Some("1"));
+        assert_eq!(get("secure.default_input_method").as_deref(), Some("1"));
+        assert_eq!(
+            get("secure.enabled_input_methods").as_deref(),
+            Some("com.a/.Ime;65537:com.b/.Voice:io.appium.settings/.AppiumIME")
+        );
+        assert_eq!(get("system.pointer_location"), None);
+        assert_eq!(get("system.font_scale").as_deref(), Some("1"));
+        assert!(step.detail.unwrap().contains("system/pointer_location"));
+
+        // Done once: the next cleanup has nothing recorded, and says so.
+        let again = restarted.restore_settings("SER").await.unwrap();
+        assert_eq!(again.status, "skipped");
     }
 
     fn command() -> Command {
