@@ -24,11 +24,11 @@ device ◀──USB── Node input sink    ◀── media channel input ◀�
 
 | Aspect    | Design                                                                                            |
 | --------- | ------------------------------------------------------------------------------------------------- |
-| Capture   | `scrcpy-server` 5.0.1, embedded in the Node binary, pushed when the device lacks it                |
+| Capture   | `scrcpy-server` 5.0.1, embedded in the Node binary, pushed when the device lacks it               |
 | Launch    | `adb shell app_process … scid=<random> tunnel_forward=true control=true max_size=1280 max_fps=60` |
 | Transport | `adb forward tcp:0 localabstract:scrcpy_<scid>`; readiness = dummy byte on the video socket       |
 | Input     | scrcpy control socket: touch, key down/up, text; coordinates clamped to the stream size           |
-| Cleanup   | the port forward is removed on session end, disconnect and SIGTERM                                |
+| Cleanup   | the server and port forward end on session end, disconnect, SIGTERM and `kill -9` (see below)     |
 | Measured  | 55–60 fps, input to next frame 90–125 ms (Pixel 9 Pro XL, Galaxy S9+)                             |
 
 scrcpy 5.0.1 (3.2+ is needed for the call-audio sources, ADR-0017). The video stream announces the
@@ -37,6 +37,16 @@ frame size in session packets, again after a rotation; the Node maps input to th
 The same server runs audio-only sessions (`video=false audio=true audio_codec=raw`) for
 `listen` steps; see `automation-runtime.md`. The browser stream itself carries no audio yet
 (ADR-0017 decision 3).
+
+Cleanup when the Node dies (checked on the Galaxy S9+, Android 10). The server ends once its
+sockets close. A server still waiting for its first connection did not end when the process that
+started it was killed (a shell parent in the test, not a Node), and adb kept a dead Node's forward
+for as long as it was watched (30 s). So the `adb shell` runs as a `ProcessTree` (XEN-056); ending
+the host's `adb shell` ended the server on the device. A guard shell, holding a pipe only the Node
+can close, removes the forward when that pipe closes, so it also runs after a `kill -9`.
+`adb track-devices` is a `ProcessTree` as well: orphans from Nodes killed a day earlier were still
+running. SIGTERM was clean before and after. Audio-only sessions share the code but were not run on
+a phone (they need Android 11+).
 
 ## iOS (Built, macOS hosts)
 

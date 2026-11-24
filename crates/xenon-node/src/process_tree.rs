@@ -135,6 +135,13 @@ impl ProcessTree {
     }
 }
 
+impl ProcessTree {
+    /// The child's stdout, if the caller piped it; taken once.
+    pub fn take_stdout(&mut self) -> Option<tokio::process::ChildStdout> {
+        self.child.stdout.take()
+    }
+}
+
 #[cfg(unix)]
 fn kill_group(pgid: u32, signal: libc::c_int) {
     // SAFETY: kill(2) has no memory-safety preconditions.
@@ -290,6 +297,23 @@ mod tests {
         let started = Instant::now();
         tree.stop().await;
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn the_childs_stdout_can_be_taken_once() {
+        use tokio::io::AsyncReadExt;
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "echo hello"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        let mut tree = ProcessTree::spawn(command, Duration::from_secs(1)).unwrap();
+        let mut out = tree.take_stdout().unwrap();
+        assert!(tree.take_stdout().is_none());
+        let mut text = String::new();
+        out.read_to_string(&mut text).await.unwrap();
+        assert_eq!(text, "hello\n");
+        tree.stop().await;
     }
 
     /// Run in a child copy of the test binary by the crash test below: start a tree, report its

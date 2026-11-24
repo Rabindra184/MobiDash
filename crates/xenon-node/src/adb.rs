@@ -1,6 +1,7 @@
 //! Android device discovery through `adb track-devices`.
 
 use crate::audio::android as audio;
+use crate::process_tree::ProcessTree;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -190,16 +191,17 @@ pub async fn discover(
     let probes = Arc::new(Mutex::new(AudioProbes::default()));
     let mut known: HashMap<String, Facts> = HashMap::new();
     loop {
-        match Command::new(&adb_path)
+        let mut command = Command::new(&adb_path);
+        command
             .arg("track-devices")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-        {
-            Ok(mut child) => {
-                let mut stdout = child.stdout.take().expect("stdout is piped");
+            .stderr(Stdio::null());
+        // A tree, not kill_on_drop: a Node killed outright left `adb track-devices` running, one
+        // more each time; orphans from a day earlier were still there.
+        match ProcessTree::spawn(command, Duration::from_secs(1)) {
+            Ok(mut tracker) => {
+                let mut stdout = tracker.take_stdout().expect("stdout is piped");
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
                 loop {
@@ -233,6 +235,7 @@ pub async fn discover(
                         }
                     }
                 }
+                tracker.stop().await;
                 warn!("adb track-devices exited; restarting");
             }
             Err(e) => warn!(error = %e, adb = adb_path, "could not run adb"),
