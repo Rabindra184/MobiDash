@@ -453,6 +453,7 @@ impl Agent {
                                 let udid = command.device_udid.clone();
                                 tokio::spawn(async move {
                                     cleaner.remember_baseline(platform, &udid).await;
+                                    cleaner.remember_settings(platform, &udid).await;
                                     drop(device);
                                 });
                             }

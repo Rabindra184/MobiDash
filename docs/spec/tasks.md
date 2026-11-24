@@ -22,15 +22,15 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 
 ## Next up (recommended order)
 
-| #   | Id             | Task                                                                       | Why now                                                                                            |
-| --- | -------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| 1   | XEN-110 🟡     | Device cleanup and secure reset (built, ADR-0013)                          | real devices done 2026-11-22; left: iOS data of kept apps; settings (CFG-020)                      |
-| —   | XEN-065 ✅     | Signed short-lived stream tokens (done 2026-11-22, ADR-0015)               | —                                                                                                  |
-| —   | XEN-066 ✅     | mTLS for Nodes; single-use, per-organisation enrollment (ADR-0016)         | left: pin rotation and Node revocation routes, enrollment-token page in the dashboard              |
-| —   | XEN-064 ✅     | Audit log and export (done 2026-11-22, ADR-0014)                           | left: per-organisation retention (XEN-067), sweep-ended leases and reservations                    |
-| —   | XEN-052 ✅     | Artifact storage (done 2026-11-22, ADR-0012)                               | left: producers (XEN-053, XEN-113, XEN-123), retention (XEN-067)                                   |
-| —   | XEN-100 ✅     | Native automation proof (done 2026-11-21, ADR-0010)                        | —                                                                                                  |
-| —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011) | left: teams/projects (XEN-150), OIDC/SAML/MFA (XEN-061), Node-to-organisation assignment (XEN-066) |
+| #   | Id             | Task                                                                       | Why now                                                                                              |
+| --- | -------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| 1   | XEN-110 🟡     | Device cleanup and secure reset (built, ADR-0013)                          | real devices done 2026-11-22; Android settings 2026-11-24; left: iOS data of kept apps, iOS settings |
+| —   | XEN-065 ✅     | Signed short-lived stream tokens (done 2026-11-22, ADR-0015)               | —                                                                                                    |
+| —   | XEN-066 ✅     | mTLS for Nodes; single-use, per-organisation enrollment (ADR-0016)         | left: pin rotation and Node revocation routes, enrollment-token page in the dashboard                |
+| —   | XEN-064 ✅     | Audit log and export (done 2026-11-22, ADR-0014)                           | left: per-organisation retention (XEN-067), sweep-ended leases and reservations                      |
+| —   | XEN-052 ✅     | Artifact storage (done 2026-11-22, ADR-0012)                               | left: producers (XEN-053, XEN-113, XEN-123), retention (XEN-067)                                     |
+| —   | XEN-100 ✅     | Native automation proof (done 2026-11-21, ADR-0010)                        | —                                                                                                    |
+| —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011) | left: teams/projects (XEN-150), OIDC/SAML/MFA (XEN-061), Node-to-organisation assignment (XEN-066)   |
 
 ## Phase 1 — Core device farm (remaining)
 
