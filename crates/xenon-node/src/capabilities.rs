@@ -55,13 +55,14 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
         Platform::Ios => {
             if features.ios_capture {
                 all.extend([STREAM, RECORDING]);
-                // Input rides on a stream, so it needs the capture helper too.
+                // Input rides on a stream, so it needs the capture helper too. So do stills: the
+                // stream's input runner takes them (XEN-113).
                 if features.ios_input {
-                    all.push(INPUT);
+                    all.extend([INPUT, SCREENSHOT]);
                 }
             }
-            // No still capture, and no way to launch or stop an app without WebDriverAgent or a
-            // developer disk image (ADR-0006).
+            // No way to launch or stop an app without WebDriverAgent or a developer disk image
+            // (ADR-0006).
             all.extend([APP_INSTALL, APP_UNINSTALL]);
         }
     }
@@ -150,8 +151,23 @@ mod tests {
     }
 
     #[test]
+    fn ios_stills_need_the_streams_input_runner() {
+        let capture_only = Features {
+            ios_capture: true,
+            ..NONE
+        };
+        let runner_only = Features {
+            ios_input: true,
+            ..NONE
+        };
+        assert!(!supports(Platform::Ios, capture_only, SCREENSHOT));
+        assert!(!supports(Platform::Ios, runner_only, SCREENSHOT));
+        assert!(supports(Platform::Ios, ALL, SCREENSHOT));
+    }
+
+    #[test]
     fn ios_never_offers_what_the_node_refuses() {
-        for c in [SCREENSHOT, APP_LAUNCH, APP_TERMINATE] {
+        for c in [APP_LAUNCH, APP_TERMINATE] {
             assert!(!supports(Platform::Ios, ALL, c), "{c}");
         }
         for c in [APP_INSTALL, APP_UNINSTALL, CLEANUP] {

@@ -110,9 +110,11 @@ attachment`. Upload URLs live `XENON_ARTIFACT_UPLOAD_TTL_S` (15 min by default, 
 ## Producers
 
 - Session recordings (XEN-053, ADR-0018): the recorder uploads each finished MP4.
-- Session screenshots (XEN-113): `device.screenshot` captures a PNG (Android `screencap`) and
-  uploads it with `request_id` `screenshot:<command_id>`, then answers the `artifact_id` in its
-  `command.result`, as decided above. The Hub reads the row back in the caller's organisation and
-  for that session before it answers. iOS answers `unsupported`: there is no still capture without
-  WebDriverAgent or a mounted developer disk image; a still mode in the capture helper is the
-  likely route, and it needs a camera-permission prompt on the Mac.
+- Session screenshots (XEN-113): `device.screenshot` captures a PNG and uploads it with
+  `request_id` `screenshot:<command_id>`, then answers the `artifact_id` in its `command.result`,
+  as decided above. The Hub reads the row back in the caller's organisation and for that session
+  before it answers. Android uses `screencap`. An iPhone is captured by the input runner that its
+  open stream started (ADR-0007), through the runner's WebDriver session: a full-resolution PNG in
+  about 0.2 s. Without an open stream the Node answers `device_unreachable`; `idevicescreenshot`
+  needs a mounted developer disk image, and a still mode in the capture helper would need its own
+  camera-permission prompt.

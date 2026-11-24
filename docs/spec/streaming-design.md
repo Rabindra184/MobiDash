@@ -81,12 +81,12 @@ Hard-won rules:
 
 ## Planned
 
-| Item                  | Notes                                                                                                                            |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Recording             | Built (ADR-0018): on `xenon:record` the Node captures the session itself, writes MP4 without ffmpeg, uploads it as an artifact   |
-| Dashboard screenshots | Built on Android (XEN-113): `device.screenshot`, the Node runs `screencap` and uploads a PNG artifact; iOS ⬜ (no still capture) |
-| Quality controls      | per-viewer max size / bitrate through `stream.open` params                                                                       |
-| Rotation              | parse SPS on config change, update the size, emit a new `stream.meta`                                                            |
-| Live iOS drag         | held touches across several synthesized records                                                                                  |
-| WebRTC                | only when sub-150 ms control over the public internet or audio is required                                                       |
-| Multi-iPhone hosts    | measure several captures on one Mac; USB bandwidth limits                                                                        |
+| Item                  | Notes                                                                                                                                              |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Recording             | Built (ADR-0018): on `xenon:record` the Node captures the session itself, writes MP4 without ffmpeg, uploads it as an artifact                     |
+| Dashboard screenshots | Built (XEN-113): `device.screenshot`; the Node takes a PNG (Android `screencap`; iOS the open stream's input runner) and uploads it as an artifact |
+| Quality controls      | per-viewer max size / bitrate through `stream.open` params                                                                                         |
+| Rotation              | parse SPS on config change, update the size, emit a new `stream.meta`                                                                              |
+| Live iOS drag         | held touches across several synthesized records                                                                                                    |
+| WebRTC                | only when sub-150 ms control over the public internet or audio is required                                                                         |
+| Multi-iPhone hosts    | measure several captures on one Mac; USB bandwidth limits                                                                                          |

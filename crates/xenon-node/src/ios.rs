@@ -231,6 +231,23 @@ const IPROXY_STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long a runner may take to answer; it is usually ready in 5–10 s.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The PNG in a WebDriver screenshot reply: base64 in `value`.
+fn png_from_reply(status: u16, body: &str) -> Result<Vec<u8>> {
+    use base64::Engine;
+    let reply: Value = serde_json::from_str(body).context("the runner's reply is not JSON")?;
+    let Some(encoded) = reply["value"].as_str().filter(|_| status == 200) else {
+        let message = reply["value"]["message"].as_str().unwrap_or("no image");
+        bail!("input runner screenshot answered {status}: {message}");
+    };
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .context("the runner's screenshot is not base64")?;
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        bail!("the runner's screenshot is not a PNG");
+    }
+    Ok(png)
+}
+
 /// The Xenon input runner (a second XCTest runner, not Appium's WebDriverAgent) on one device.
 ///
 /// `xcodebuild` and `iproxy` each run as a [`ProcessTree`], so they end with the runner however
@@ -240,6 +257,8 @@ pub struct InputRunner {
     port: u16,
     /// Screen size in points, the unit the runner's gestures use.
     pub points: (f64, f64),
+    /// The runner's WebDriver session, for the routes that need one (screenshots).
+    session: String,
     xcodebuild: ProcessTree,
     iproxy: ProcessTree,
 }
@@ -279,12 +298,16 @@ impl InputRunner {
         let mut runner = InputRunner {
             port,
             points: (0.0, 0.0),
+            session: String::new(),
             xcodebuild,
             iproxy,
         };
         let started = Instant::now();
         match runner.wait_ready(&log, READY_TIMEOUT).await {
-            Ok(points) => runner.points = points,
+            Ok((points, session)) => {
+                runner.points = points;
+                runner.session = session;
+            }
             Err(e) => {
                 runner.stop().await;
                 return Err(e);
@@ -305,7 +328,7 @@ impl InputRunner {
     /// Gives up at once when xcodebuild has exited or says it is waiting for the phone to be
     /// unlocked, rather than after `limit`: both happen whenever a weekly team profile expires or
     /// a lab phone locks.
-    async fn wait_ready(&mut self, log: &Path, limit: Duration) -> Result<(f64, f64)> {
+    async fn wait_ready(&mut self, log: &Path, limit: Duration) -> Result<((f64, f64), String)> {
         let port = self.port;
         let started = Instant::now();
         loop {
@@ -354,7 +377,7 @@ impl InputRunner {
         if points.0 <= 0.0 || points.1 <= 0.0 {
             bail!("input runner reported no screen size");
         }
-        Ok(points)
+        Ok((points, id.to_string()))
     }
 
     /// A runner made of trees a test started.
@@ -363,6 +386,7 @@ impl InputRunner {
         InputRunner {
             port: 0,
             points: (1.0, 1.0),
+            session: String::new(),
             xcodebuild,
             iproxy,
         }
@@ -371,6 +395,21 @@ impl InputRunner {
     /// Stop xcodebuild and the forward, and wait until both trees have gone.
     pub async fn stop(self) {
         tokio::join!(self.xcodebuild.stop(), self.iproxy.stop());
+    }
+
+    /// The screen as a PNG at the device's full resolution. Through the runner's session: this
+    /// WebDriverAgent fork answers the sessionless `/screenshot` with a JPEG of its own, while the
+    /// session route gives the stock PNG.
+    pub async fn screenshot(&self) -> Result<Vec<u8>> {
+        let response = crate::http::request(
+            self.port,
+            "GET",
+            &format!("/session/{}/screenshot", self.session),
+            None,
+            Duration::from_secs(20),
+        )
+        .await?;
+        png_from_reply(response.status, &response.body)
     }
 
     /// Press the Home button.
@@ -567,6 +606,23 @@ mod tests {
         let untrusted = to_reported("u2", None);
         assert!(!untrusted.ready);
         assert_eq!(untrusted.os_version, "");
+    }
+
+    #[test]
+    fn reads_the_png_out_of_a_screenshot_reply() {
+        use base64::Engine;
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        let body = json!({ "value": base64::engine::general_purpose::STANDARD.encode(&png) });
+        assert_eq!(png_from_reply(200, &body.to_string()).unwrap(), png);
+        // This fork's sessionless route: a JPEG under value.screenshot.
+        let jpeg = json!({ "value": { "screenshot": "/9j/4AAQ" } });
+        assert!(png_from_reply(200, &jpeg.to_string()).is_err());
+        let gone = json!({ "value": { "error": "invalid session id", "message": "Session does not exist" } });
+        let err = png_from_reply(404, &gone.to_string()).unwrap_err();
+        assert!(err.to_string().contains("Session does not exist"), "{err}");
+        let not_png =
+            json!({ "value": base64::engine::general_purpose::STANDARD.encode(b"GIF89a") });
+        assert!(png_from_reply(200, &not_png.to_string()).is_err());
     }
 
     #[test]

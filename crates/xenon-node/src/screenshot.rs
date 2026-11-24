@@ -1,11 +1,14 @@
 //! `device.screenshot`: capture the screen as PNG and store it as a screenshot artifact of the
 //! session that holds the device (docs/adr/0012 says how a Node-made file reaches storage).
 //!
-//! Android uses `adb exec-out screencap -p`, which needs nothing on the device. iOS answers
-//! `unsupported` for now: without WebDriverAgent or a mounted developer disk image there is no
-//! still-capture path yet (see docs/spec/streaming-design.md).
+//! Android uses `adb exec-out screencap -p`, which needs nothing on the device. iOS asks the
+//! device's input runner (ADR-0007), which a stream starts, for a full-resolution PNG: the only
+//! still-capture path without a mounted developer disk image (`idevicescreenshot` needs one).
+//! So an iPhone can be captured while a stream of it runs with input ready, which is when the
+//! dashboard offers the button.
 
 use crate::artifacts::{UploadError, UploadSpec, Uploads};
+use crate::ios::InputRunner;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -52,7 +55,13 @@ impl Screenshots {
         Screenshots { adb, uploads }
     }
 
-    pub async fn run(&self, command: &Command, platform: Option<Platform>) -> CommandResult {
+    /// `ios_runner` is the device's running input runner, if a stream started one.
+    pub async fn run(
+        &self,
+        command: &Command,
+        platform: Option<Platform>,
+        ios_runner: Option<Arc<InputRunner>>,
+    ) -> CommandResult {
         let id = &command.command_id;
         let udid = &command.device_udid;
         let Some(session_id) = command
@@ -72,11 +81,34 @@ impl Screenshots {
                 }
             },
             Some(Platform::Ios) => {
-                return CommandResult::error(
-                    id,
-                    "unsupported",
-                    "screenshots of iOS devices are not supported by this Node yet",
-                )
+                let Some(runner) = ios_runner else {
+                    return CommandResult::error(
+                        id,
+                        "device_unreachable",
+                        "the iPhone's input runner is not running: open its stream and wait until input works",
+                    );
+                };
+                match timeout(CAPTURE_TIMEOUT, runner.screenshot()).await {
+                    Ok(Ok(png)) if png.len() <= MAX_BYTES => png,
+                    Ok(Ok(_)) => {
+                        return CommandResult::error(
+                            id,
+                            "screenshot_failed",
+                            "the input runner returned an implausibly large image",
+                        )
+                    }
+                    Ok(Err(e)) => {
+                        warn!(device = udid, error = %e, "screenshot failed");
+                        return CommandResult::error(id, "screenshot_failed", e.to_string());
+                    }
+                    Err(_) => {
+                        return CommandResult::error(
+                            id,
+                            "screenshot_failed",
+                            "the input runner did not answer",
+                        )
+                    }
+                }
             }
             None => {
                 return CommandResult::error(id, "device_unreachable", "the device is not attached")
@@ -206,18 +238,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_without_a_session_and_on_ios() {
+    async fn refuses_without_a_session_or_an_iphones_input_runner() {
         let shots = Screenshots::new("adb".into(), Arc::new(Uploads::new().unwrap()));
         let missing = shots
-            .run(&command(json!({})), Some(Platform::Android))
+            .run(&command(json!({})), Some(Platform::Android), None)
             .await;
         assert_eq!(missing.error.unwrap().code, "invalid_params");
+        // No stream, so no input runner to take the still.
         let ios = shots
-            .run(&command(json!({ "session_id": "s" })), Some(Platform::Ios))
-            .await;
-        assert_eq!(ios.error.unwrap().code, "unsupported");
+            .run(
+                &command(json!({ "session_id": "s" })),
+                Some(Platform::Ios),
+                None,
+            )
+            .await
+            .error
+            .unwrap();
+        assert_eq!(ios.code, "device_unreachable");
+        assert!(ios.message.contains("open its stream"), "{}", ios.message);
         let gone = shots
-            .run(&command(json!({ "session_id": "s" })), None)
+            .run(&command(json!({ "session_id": "s" })), None, None)
             .await;
         assert_eq!(gone.error.unwrap().code, "device_unreachable");
     }
@@ -240,6 +280,7 @@ mod tests {
             .run(
                 &command(json!({ "session_id": "s" })),
                 Some(Platform::Android),
+                None,
             )
             .await;
         let error = result.error.unwrap();
