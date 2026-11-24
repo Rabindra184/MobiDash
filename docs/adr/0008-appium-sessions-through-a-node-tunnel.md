@@ -54,11 +54,13 @@ sit behind NAT or a firewall and only connect outbound.
   runner's URL as the default capability `appium:webDriverAgentUrl` and only connects to it
   ("Do not stop xcodebuild nor XCTest session since the WDA session is managed by outside this
   driver"). Ending the session stops Appium first, then the runner and the forward.
-- **The Hub drops a client's `webDriverAgentUrl`.** Appium lets client capabilities override
-  defaults, so a client could otherwise point its session at another session's runner on the same
-  Node.
-- Without `XENON_IOS_WDA_XCTESTRUN` the Node refuses iOS sessions rather than let Appium start an
-  unguarded `xcodebuild`. A locked iPhone is reported at once: `xcodebuild` would otherwise wait
+- **The Hub drops a client's `webDriverAgentUrl` and `udid`,** at the top level and inside
+  `appium:options`. Appium lets client capabilities override defaults, and lifts what is in
+  `appium:options` over the top level, so a client could otherwise point its session at another
+  session's runner or at another device on the same Node (the nested `udid` was open before this
+  change).
+- Without `XENON_IOS_WDA_XCTESTRUN` the Node neither lists `automation.start` for an iPhone
+  (ADR-0019) nor accepts it, rather than let Appium start an unguarded `xcodebuild`. A locked iPhone is reported at once: `xcodebuild` would otherwise wait
   for an unlock without end ("Unlock iPhone to Continue"). Lab phones need Auto-Lock off.
 - Cleanup keeps the runner installed (every `.xctrunner` bundle is kept, ADR-0013).
 - **Verified** on an iPhone 17 Pro Max, iOS 27.2.1, Xcode 26.6, Appium 3.1.1, XCUITest driver
@@ -69,5 +71,6 @@ sit behind NAT or a firewall and only connect outbound.
   15 s), and after `kill -9` of the Node with a session open (gone within 3 s); after the
   `kill -9` the device came back through `CLEANUP` and served a new session. A failed start (the
   phone locked) left nothing behind either. Not checked: whether the runner app keeps running on
-  the phone after a `kill -9` (the next session started normally); several iPhones on one Mac;
-  simulators.
+  the phone after a `kill -9` (the next session started normally); a Hub-ended lease or a lost
+  tunnel on iOS; WebDriverAgent beside an open stream's input runner; an Android session after
+  this change (unit tests only); several iPhones on one Mac; simulators.

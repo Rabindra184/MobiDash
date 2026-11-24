@@ -83,11 +83,19 @@ export function mergeCapabilities(body: any): Record<string, unknown> {
 }
 
 /**
- * Capabilities only the Node sets. `webDriverAgentUrl` names the WebDriverAgent the Node started
- * for this session (XEN-051); taken from a client, it could point Appium at another session's
- * runner on the same Node.
+ * Capabilities a client never chooses. `udid` is the leased device; `webDriverAgentUrl` names the
+ * WebDriverAgent the Node started for this session (XEN-051). Taken from a client, either could
+ * point Appium at another device or another session's runner on the same Node.
  */
-const NODE_OWNED_CAPABILITIES = new Set(['webdriveragenturl']);
+const PINNED_CAPABILITIES = new Set(['udid', 'webdriveragenturl']);
+
+function withoutPinned(caps: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(caps)) {
+    if (!PINNED_CAPABILITIES.has(key.replace(/^appium:/, '').toLowerCase())) out[key] = value;
+  }
+  return out;
+}
 
 /** The capabilities Appium gets: pinned to the leased device, with a sensible driver. */
 export function capabilitiesForDevice(
@@ -95,9 +103,11 @@ export function capabilitiesForDevice(
   device: AllocatedSession['device'],
 ): Record<string, unknown> {
   const platform = (device.platform ?? '').toLowerCase();
-  const caps: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(requested)) {
-    if (!NODE_OWNED_CAPABILITIES.has(key.replace(/^appium:/, '').toLowerCase())) caps[key] = value;
+  const caps = withoutPinned(requested);
+  // Appium lifts what is inside `appium:options` to the top level, over what is already there.
+  const options = caps['appium:options'];
+  if (options && typeof options === 'object' && !Array.isArray(options)) {
+    caps['appium:options'] = withoutPinned(options as Record<string, unknown>);
   }
   caps['appium:udid'] = device.udid;
   if (!caps['appium:automationName'] && DEFAULT_AUTOMATION[platform]) {

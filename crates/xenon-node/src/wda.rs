@@ -90,13 +90,9 @@ pub fn appium_args_with_wda(args: &[String], wda_url: &str) -> Result<Vec<String
 
 /// Why xcodebuild's output says it is waiting on the phone, if it does.
 pub fn waiting_on_the_device(log: &str) -> Option<&'static str> {
-    if log.contains("Unlock iPhone to Continue") || log.contains("the device is locked") {
-        Some("the iPhone is locked: unlock it (and turn off auto-lock on lab phones)")
-    } else if log.contains("Trust This Computer") || log.contains("not paired") {
-        Some("the iPhone has not trusted this Mac")
-    } else {
-        None
-    }
+    // The only wait seen on hardware so far (iOS 27.2.1, Xcode 26.6).
+    (log.contains("Unlock iPhone to Continue") || log.contains("the device is locked"))
+        .then_some("the iPhone is locked: unlock it (and turn off auto-lock on lab phones)")
 }
 
 impl Wda {

@@ -30,15 +30,16 @@ from the device's platform and its own configuration only: no probing of the dev
 started. A capability means "this Node will attempt it on this device"; an attempt can still fail
 at run time, and that stays a run-time error.
 
-| Capability                           | Android | iOS                                                             |
-| ------------------------------------ | ------- | --------------------------------------------------------------- |
-| `stream.open`                        | yes     | when `XENON_IOS_CAPTURE_APP` is set                             |
-| `screen.input`                       | yes     | when the capture helper and `XENON_IOS_INPUT_XCTESTRUN` are set |
-| `session.recording`                  | yes     | when `XENON_IOS_CAPTURE_APP` is set                             |
-| `device.screenshot`                  | yes     | no (no still capture yet)                                       |
-| `app.install`, `app.uninstall`       | yes     | yes                                                             |
-| `app.launch`, `app.terminate`        | yes     | no                                                              |
-| `device.cleanup`, `automation.start` | yes     | yes                                                             |
+| Capability                     | Android | iOS                                                             |
+| ------------------------------ | ------- | --------------------------------------------------------------- |
+| `stream.open`                  | yes     | when `XENON_IOS_CAPTURE_APP` is set                             |
+| `screen.input`                 | yes     | when the capture helper and `XENON_IOS_INPUT_XCTESTRUN` are set |
+| `session.recording`            | yes     | when `XENON_IOS_CAPTURE_APP` is set                             |
+| `device.screenshot`            | yes     | no (no still capture yet)                                       |
+| `app.install`, `app.uninstall` | yes     | yes                                                             |
+| `app.launch`, `app.terminate`  | yes     | no                                                              |
+| `device.cleanup`               | yes     | yes                                                             |
+| `automation.start`             | yes     | when `XENON_IOS_WDA_XCTESTRUN` is set (XEN-051)                 |
 
 The same table decides the Node's own `unsupported` answers (`capabilities.rs`), so the list cannot
 drift from what the Node does.
