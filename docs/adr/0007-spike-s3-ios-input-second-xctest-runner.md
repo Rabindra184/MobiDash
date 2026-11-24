@@ -132,3 +132,9 @@ the Hub's idle close). If a cleanup is pressing Home through the runner at that 
 when the cleanup lets go of it. The capture helper needs none of this: it is launched by
 LaunchServices (`open -W`), so it is not the Node's child, and it exits when its connection to
 the Node closes, which a `kill -9` also does; both it and `open` were gone after the test.
+
+A start now fails at once, not after 2 minutes, when `xcodebuild` exits early (an expired team
+profile, which on a personal team happens every 7 days) or its output says the phone is locked;
+the stream then stays view-only. On the iPhone, a missing xctestrun stood in for the expired
+profile and the start failed in 2 s; the locked-phone path is unit-tested only, using the message
+seen on hardware for WebDriverAgent (XEN-051).

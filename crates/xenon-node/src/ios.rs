@@ -228,6 +228,8 @@ async fn http(port: u16, method: &str, path: &str, body: Option<Value>) -> Resul
 /// xcodebuild needs a moment after SIGTERM to end its test session on the device.
 const RUNNER_STOP_GRACE: Duration = Duration::from_secs(10);
 const IPROXY_STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long a runner may take to answer; it is usually ready in 5–10 s.
+const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The Xenon input runner (a second XCTest runner, not Appium's WebDriverAgent) on one device.
 ///
@@ -281,7 +283,7 @@ impl InputRunner {
             iproxy,
         };
         let started = Instant::now();
-        match runner.wait_ready(&log).await {
+        match runner.wait_ready(&log, READY_TIMEOUT).await {
             Ok(points) => runner.points = points,
             Err(e) => {
                 runner.stop().await;
@@ -300,7 +302,10 @@ impl InputRunner {
     }
 
     /// Wait for the runner to answer, open its session and read the screen size in points.
-    async fn wait_ready(&self, log: &Path) -> Result<(f64, f64)> {
+    /// Gives up at once when xcodebuild has exited or says it is waiting for the phone to be
+    /// unlocked, rather than after `limit`: both happen whenever a weekly team profile expires or
+    /// a lab phone locks.
+    async fn wait_ready(&mut self, log: &Path, limit: Duration) -> Result<(f64, f64)> {
         let port = self.port;
         let started = Instant::now();
         loop {
@@ -309,9 +314,22 @@ impl InputRunner {
                     break;
                 }
             }
-            if started.elapsed() > Duration::from_secs(120) {
+            if self.xcodebuild.has_exited() {
                 bail!(
-                    "input runner did not start within 2 minutes; see {}",
+                    "xcodebuild exited before the input runner was ready (an expired provisioning profile or a locked phone?); see {}",
+                    log.display()
+                );
+            }
+            if let Some(reason) = std::fs::read_to_string(log)
+                .ok()
+                .and_then(|text| crate::wda::waiting_on_the_device(&text))
+            {
+                bail!("{reason}; see {}", log.display());
+            }
+            if started.elapsed() > limit {
+                bail!(
+                    "input runner did not start within {} s; see {}",
+                    limit.as_secs(),
                     log.display()
                 );
             }
@@ -652,6 +670,61 @@ mod tests {
             assert!(pids.iter().all(|p| alive(*p)));
             drop(cleanup);
             assert!(all_gone_within(&pids, Duration::from_secs(5)).await);
+        }
+
+        /// A runner whose xcodebuild is `script`, writing to `log`, with a sleeping forward.
+        fn scripted_runner(script: &str, log: &Path) -> InputRunner {
+            let mut xcodebuild = Command::new("/bin/sh");
+            xcodebuild
+                .args(["-c", script, "fake-xcodebuild"])
+                .arg(log)
+                .stdin(Stdio::null());
+            let mut iproxy = Command::new("/bin/sh");
+            iproxy.args(["-c", "sleep 300"]).stdin(Stdio::null());
+            InputRunner::from_trees(
+                ProcessTree::spawn(xcodebuild, Duration::from_secs(1)).unwrap(),
+                ProcessTree::spawn(iproxy, Duration::from_secs(1)).unwrap(),
+            )
+        }
+
+        #[tokio::test]
+        async fn a_start_fails_at_once_when_xcodebuild_exits() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runner.log");
+            std::fs::write(&log, "").unwrap();
+            // What xcodebuild does with an expired profile: it reports and exits.
+            let mut runner = scripted_runner(
+                "echo 'Provisioning profile has expired' >> \"$1\"; exit 65",
+                &log,
+            );
+            let started = Instant::now();
+            let err = runner
+                .wait_ready(&log, Duration::from_secs(60))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("xcodebuild exited"), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(5));
+            runner.stop().await;
+        }
+
+        #[tokio::test]
+        async fn a_start_fails_at_once_when_the_phone_is_locked() {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("runner.log");
+            std::fs::write(&log, "").unwrap();
+            // xcodebuild waits without end for an unlock.
+            let mut runner = scripted_runner(
+                "echo 'Unlock iPhone to Continue' >> \"$1\"; exec sleep 300",
+                &log,
+            );
+            let started = Instant::now();
+            let err = runner
+                .wait_ready(&log, Duration::from_secs(60))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("locked"), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(5));
+            runner.stop().await;
         }
 
         #[tokio::test]
