@@ -425,7 +425,10 @@ impl Agent {
                         | CommandType::AppLaunch
                         | CommandType::AppTerminate => apps.run(&command, platform).await,
                         // No device lock: a screenshot changes nothing on the device.
-                        CommandType::DeviceScreenshot => screenshots.run(&command, platform).await,
+                        CommandType::DeviceScreenshot => {
+                            let runner = streams.ios_runner(&command.device_udid);
+                            screenshots.run(&command, platform, runner).await
+                        }
                         CommandType::DeviceCleanup => {
                             // After any app command of the ended lease, so what it installed is
                             // listed and removed (see apps.rs).

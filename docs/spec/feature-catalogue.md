@@ -100,7 +100,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                                  |
 | STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                 |
 | STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                         |
-| STR-011 | Screenshot capture                | P0  | 🟡     | dashboard and `POST /sessions/:id/screenshots`; Android full resolution; iOS ⬜                                                 |
+| STR-011 | Screenshot capture                | P0  | ✅     | dashboard and `POST /sessions/:id/screenshots`; full resolution; iOS while a stream (its input runner) is open                  |
 | STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                                |
 | STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built |
 | STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015)                |
