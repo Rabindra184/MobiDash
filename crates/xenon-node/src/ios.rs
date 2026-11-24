@@ -257,8 +257,9 @@ pub struct InputRunner {
     port: u16,
     /// Screen size in points, the unit the runner's gestures use.
     pub points: (f64, f64),
-    /// The runner's WebDriver session, for the routes that need one (screenshots).
-    session: String,
+    /// The runner's WebDriver session, for the routes that need one (screenshots, landscape
+    /// touches); opened again if it is gone.
+    session: std::sync::Mutex<String>,
     xcodebuild: ProcessTree,
     iproxy: ProcessTree,
 }
@@ -298,7 +299,7 @@ impl InputRunner {
         let mut runner = InputRunner {
             port,
             points: (0.0, 0.0),
-            session: String::new(),
+            session: std::sync::Mutex::new(String::new()),
             xcodebuild,
             iproxy,
         };
@@ -306,7 +307,7 @@ impl InputRunner {
         match runner.wait_ready(&log, READY_TIMEOUT).await {
             Ok((points, session)) => {
                 runner.points = points;
-                runner.session = session;
+                runner.session = std::sync::Mutex::new(session);
             }
             Err(e) => {
                 runner.stop().await;
@@ -386,7 +387,7 @@ impl InputRunner {
         InputRunner {
             port: 0,
             points: (1.0, 1.0),
-            session: String::new(),
+            session: std::sync::Mutex::new(String::new()),
             xcodebuild,
             iproxy,
         }
@@ -404,7 +405,7 @@ impl InputRunner {
         let response = crate::http::request(
             self.port,
             "GET",
-            &format!("/session/{}/screenshot", self.session),
+            &format!("/session/{}/screenshot", self.session.lock().unwrap()),
             None,
             Duration::from_secs(20),
         )
@@ -415,6 +416,39 @@ impl InputRunner {
     /// Press the Home button.
     pub async fn home(&self) -> Result<()> {
         self.post("/wda/homescreen", json!({})).await
+    }
+
+    /// POST to one of the session's routes; if the session is gone, open a new one and retry.
+    async fn session_post(&self, path: &str, body: Value) -> Result<()> {
+        for attempt in 0..2 {
+            let id = self.session.lock().unwrap().clone();
+            let (status, reply) = http(
+                self.port,
+                "POST",
+                &format!("/session/{id}{path}"),
+                Some(body.clone()),
+            )
+            .await?;
+            if status == 200 {
+                return Ok(());
+            }
+            if status != 404 || attempt > 0 {
+                bail!("input runner {path} answered {status}: {reply}");
+            }
+            let (_, opened) = http(
+                self.port,
+                "POST",
+                "/session",
+                Some(json!({ "capabilities": { "alwaysMatch": {} } })),
+            )
+            .await?;
+            let new = opened["sessionId"]
+                .as_str()
+                .or_else(|| opened["value"]["sessionId"].as_str())
+                .ok_or_else(|| anyhow!("input runner did not create a session"))?;
+            *self.session.lock().unwrap() = new.to_string();
+        }
+        unreachable!("the loop returns or fails")
     }
 
     async fn post(&self, path: &str, body: Value) -> Result<()> {
@@ -516,16 +550,50 @@ impl GestureBuilder {
 const KEY_HOME: u32 = 3;
 const KEY_APP_SWITCHER: u32 = 187;
 
+/// Where a point of the stream lands on the device, and through which routes (XEN-044).
+///
+/// The runner's fast routes (`/wda/tap`, ...) synthesize touches in the screen's own portrait
+/// coordinates, whichever way the content is turned, and the runner cannot say which way a
+/// landscape phone is turned: it named both directions `LANDSCAPE` on an iPhone 17 Pro Max
+/// (iOS 27.2.1), where they need opposite mappings. So a portrait stream uses the fast routes in
+/// portrait points, and a landscape stream uses the session's coordinate routes, which XCTest
+/// resolves in the app's own coordinates either way round (slower: about 1.2 s a tap).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub at: (f64, f64),
+    pub landscape: bool,
+}
+
+/// `points` is the screen size in points, either way round.
+pub fn place(frame: (u32, u32), at: (f64, f64), points: (f64, f64)) -> Placement {
+    let landscape = frame.0 > frame.1;
+    let (short, long) = (points.0.min(points.1), points.0.max(points.1));
+    let (w, h) = if landscape {
+        (long, short)
+    } else {
+        (short, long)
+    };
+    let fx = (at.0 / frame.0.max(1) as f64).clamp(0.0, 1.0);
+    let fy = (at.1 / frame.1.max(1) as f64).clamp(0.0, 1.0);
+    Placement {
+        at: ((w * fx).clamp(0.0, w - 1.0), (h * fy).clamp(0.0, h - 1.0)),
+        landscape,
+    }
+}
+
 /// Apply input to an iOS device for one stream. Runs in its own task so a slow runner never
 /// holds up video. Events that arrive before the runner is ready are dropped with a warning.
+/// `frame` is the stream's current frame size, which changes when the device turns.
 pub async fn input_task(
     runner: watch::Receiver<Option<std::sync::Arc<InputRunner>>>,
-    stream_size: (u32, u32),
+    frame: std::sync::Arc<std::sync::Mutex<(u32, u32)>>,
     mut events: mpsc::Receiver<InputEvent>,
     udid: String,
 ) {
     let mut gestures = GestureBuilder::default();
     let mut warned = false;
+    // Fixed when a touch starts, so one gesture goes one way throughout.
+    let mut landscape = false;
     while let Some(event) = events.recv().await {
         let Some(runner) = runner.borrow().clone() else {
             if !warned {
@@ -537,30 +605,51 @@ pub async fn input_task(
             }
             continue;
         };
-        let to_points = |x: f64, y: f64| {
-            (
-                (x * runner.points.0 / stream_size.0 as f64).clamp(0.0, runner.points.0 - 1.0),
-                (y * runner.points.1 / stream_size.1 as f64).clamp(0.0, runner.points.1 - 1.0),
-            )
-        };
+        let size = *frame.lock().unwrap();
         let result = match event {
-            InputEvent::Touch { action, x, y } => match gestures.touch(action, to_points(x, y), Instant::now()) {
-                Some(Gesture::Tap { x, y }) => runner.post("/wda/tap", json!({ "x": x, "y": y })).await,
-                Some(Gesture::Hold { x, y, seconds }) => {
-                    runner.post("/wda/touchAndHold", json!({ "x": x, "y": y, "duration": seconds })).await
+            InputEvent::Touch { action, x, y } => {
+                let placed = place(size, (x, y), runner.points);
+                if action == TouchAction::Down {
+                    landscape = placed.landscape;
                 }
-                Some(Gesture::Swipe { from, to, seconds }) => {
-                    runner
-                        .post(
-                            "/wda/swipe",
-                            json!({ "startX": from.0, "startY": from.1, "endX": to.0, "endY": to.1, "delay": seconds }),
-                        )
-                        .await
+                match (gestures.touch(action, placed.at, Instant::now()), landscape) {
+                    (Some(Gesture::Tap { x, y }), false) => runner.post("/wda/tap", json!({ "x": x, "y": y })).await,
+                    (Some(Gesture::Tap { x, y }), true) => {
+                        runner.session_post("/wda/tap", json!({ "x": x, "y": y })).await
+                    }
+                    (Some(Gesture::Hold { x, y, seconds }), false) => {
+                        runner.post("/wda/touchAndHold", json!({ "x": x, "y": y, "duration": seconds })).await
+                    }
+                    (Some(Gesture::Hold { x, y, seconds }), true) => {
+                        runner
+                            .session_post("/wda/touchAndHold", json!({ "x": x, "y": y, "duration": seconds }))
+                            .await
+                    }
+                    (Some(Gesture::Swipe { from, to, seconds }), false) => {
+                        runner
+                            .post(
+                                "/wda/swipe",
+                                json!({ "startX": from.0, "startY": from.1, "endX": to.0, "endY": to.1, "delay": seconds }),
+                            )
+                            .await
+                    }
+                    (Some(Gesture::Swipe { from, to, seconds }), true) => {
+                        runner
+                            .session_post(
+                                "/wda/dragfromtoforduration",
+                                json!({ "fromX": from.0, "fromY": from.1, "toX": to.0, "toY": to.1, "duration": seconds }),
+                            )
+                            .await
+                    }
+                    (None, _) => Ok(()),
                 }
-                None => Ok(()),
-            },
-            InputEvent::Key { keycode: KEY_HOME } => runner.post("/wda/homescreen", json!({})).await,
-            InputEvent::Key { keycode: KEY_APP_SWITCHER } => {
+            }
+            InputEvent::Key { keycode: KEY_HOME } => {
+                runner.post("/wda/homescreen", json!({})).await
+            }
+            InputEvent::Key {
+                keycode: KEY_APP_SWITCHER,
+            } => {
                 runner
                     .post(
                         "/wda/appSwitcher",
@@ -623,6 +712,33 @@ mod tests {
         let not_png =
             json!({ "value": base64::engine::general_purpose::STANDARD.encode(b"GIF89a") });
         assert!(png_from_reply(200, &not_png.to_string()).is_err());
+    }
+
+    #[test]
+    fn places_stream_points_in_portrait_or_landscape_points() {
+        // Points as the runner measured them at start, portrait or landscape.
+        for points in [(440.0, 956.0), (956.0, 440.0)] {
+            // Portrait stream: the fast routes' portrait points.
+            let p = place((588, 1280), (294.0, 640.0), points);
+            assert_eq!(
+                p,
+                Placement {
+                    at: (220.0, 478.0),
+                    landscape: false
+                }
+            );
+            // Landscape stream: the app's own landscape points, for the session routes. The
+            // Calculator key C at (856, 368) of a 1280x588 frame, tapped on the iPhone.
+            let l = place((1280, 588), (856.0, 368.0), points);
+            assert!(l.landscape);
+            assert!(
+                (l.at.0 - 639.3).abs() < 0.1 && (l.at.1 - 275.4).abs() < 0.1,
+                "{l:?}"
+            );
+        }
+        // Off the frame stays on the screen.
+        let edge = place((588, 1280), (-5.0, 2000.0), (440.0, 956.0));
+        assert_eq!(edge.at, (0.0, 955.0));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 use crate::config::Config;
 use crate::ios::{self, InputRunner};
 use crate::leases::LeaseBook;
+use crate::mp4::{sps_dimensions, ParameterSets};
 use crate::scrcpy::{self, ACTION_DOWN, ACTION_MOVE, ACTION_UP};
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
@@ -186,6 +187,9 @@ impl Streams {
             .cloned()
             .ok_or_else(|| anyhow!("device {udid} is not attached"))?;
 
+        // The frame size input is mapped to. It changes after a rotation: scrcpy 3.x+ announces the
+        // new one; the iOS capture helper starts a new encoder, whose SPS carries it (XEN-044).
+        let size = Arc::new(Mutex::new((0u32, 0u32)));
         // Start the capture source; both deliver the same frame layout.
         let (source, video, control, width, height) = match device.platform {
             Platform::Android => {
@@ -216,7 +220,12 @@ impl Streams {
                 let (w, h) = (capture.width, capture.height);
                 let (events_tx, events_rx) = mpsc::channel(256);
                 let runner = self.clone().start_input_runner(udid);
-                tokio::spawn(ios::input_task(runner, (w, h), events_rx, udid.to_string()));
+                tokio::spawn(ios::input_task(
+                    runner,
+                    size.clone(),
+                    events_rx,
+                    udid.to_string(),
+                ));
                 (
                     Source::Ios(capture),
                     video,
@@ -255,8 +264,7 @@ impl Streams {
         // below can wake for input at any time.
         let mut video = video;
         let (frames_tx, mut frames) = mpsc::channel(120);
-        // The frame size input is mapped to; scrcpy 3.x+ announces a new one after a rotation.
-        let size = Arc::new(Mutex::new((width, height)));
+        *size.lock().unwrap() = (width, height);
         let reader_size = size.clone();
         let platform = device.platform;
         let reader = tokio::spawn(async move {
@@ -270,7 +278,20 @@ impl Streams {
                         Ok(scrcpy::Packet::Frame(frame)) => Ok(frame),
                         Err(e) => Err(e),
                     },
-                    Platform::Ios => scrcpy::read_frame(&mut video).await,
+                    Platform::Ios => {
+                        let frame = scrcpy::read_frame(&mut video).await;
+                        if let Ok(frame) = &frame {
+                            if let Some(new) = frame
+                                .config
+                                .then(|| ParameterSets::parse(&frame.data))
+                                .flatten()
+                                .and_then(|sets| sps_dimensions(&sets.sps))
+                            {
+                                *reader_size.lock().unwrap() = new;
+                            }
+                        }
+                        frame
+                    }
                 };
                 let failed = frame.is_err();
                 if frames_tx.send(frame).await.is_err() || failed {

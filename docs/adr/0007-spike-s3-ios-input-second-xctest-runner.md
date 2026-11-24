@@ -138,3 +138,12 @@ profile, which on a personal team happens every 7 days) or its output says the p
 the stream then stays view-only. On the iPhone, a missing xctestrun stood in for the expired
 profile and the start failed in 2 s; the locked-phone path is unit-tested only, using the message
 seen on hardware for WebDriverAgent (XEN-051).
+
+### Landscape (2026-11-24, XEN-044)
+
+The fast routes synthesize touches with no interface orientation, so they take portrait screen
+points even when the content is turned; and this runner named both landscape directions
+`LANDSCAPE`, though they need opposite mappings. A landscape stream's gestures therefore go
+through the session's coordinate routes, which XCTest maps in the app's own coordinates (about
+1.2 s a tap, against milliseconds on the fast path). A runner of our own could pass the real
+interface orientation with the synthesized events and keep landscape fast.
