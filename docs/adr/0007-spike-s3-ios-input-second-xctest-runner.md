@@ -117,3 +117,18 @@ screen pages, tapping Calculator open, Home to close it.
 Still open: live drag (the finger follows the pointer only after it lifts); Home does nothing when
 already on the home screen; the runner is the third-party fork named above, signed with a personal
 team profile that expires after 7 days.
+
+### Process lifetime (2026-11-24)
+
+`xcodebuild` and `iproxy` each run as a `ProcessTree` (XEN-056, `process_tree.rs`), not with
+`kill_on_drop`, which acts only when the Node drops the handle. On the iPhone 17 Pro Max (iOS
+27.2.1), a Node killed with `kill -9` used to leave both running, reparented to launchd and still
+holding the device's XCTest session, for as long as anyone watched (30 s and more). Now the trees'
+watchdogs end them within a second of a `kill -9` or a SIGTERM. When a stream ends, the Node
+stops the runner and waits for both to exit (about 0.1 s after the Hub's 10 s idle close); a
+stream that ends while the runner is still starting abandons the start, and the watchdogs end what
+it had spawned (covered by a unit test only: on the device the runner was ready in 5–7 s, before
+the Hub's idle close). If a cleanup is pressing Home through the runner at that moment, the runner stops
+when the cleanup lets go of it. The capture helper needs none of this: it is launched by
+LaunchServices (`open -W`), so it is not the Node's child, and it exits when its connection to
+the Node closes, which a `kill -9` also does; both it and `open` were gone after the test.

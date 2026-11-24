@@ -1,6 +1,7 @@
 //! iOS devices on a macOS Node: discovery through `xcrun devicectl`, screen capture through the
 //! XenonCapture helper app, and input through the Xenon input runner (docs/adr/0006, 0007).
 
+use crate::process_tree::ProcessTree;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -224,20 +225,29 @@ async fn http(port: u16, method: &str, path: &str, body: Option<Value>) -> Resul
     ))
 }
 
+/// xcodebuild needs a moment after SIGTERM to end its test session on the device.
+const RUNNER_STOP_GRACE: Duration = Duration::from_secs(10);
+const IPROXY_STOP_GRACE: Duration = Duration::from_secs(2);
+
 /// The Xenon input runner (a second XCTest runner, not Appium's WebDriverAgent) on one device.
+///
+/// `xcodebuild` and `iproxy` each run as a [`ProcessTree`], so they end with the runner however
+/// it goes: [`InputRunner::stop`], a drop (the trees' watchdogs then do the stopping), or the Node
+/// being killed outright (constitution rule 14). `kill_on_drop` covered only the drop.
 pub struct InputRunner {
     port: u16,
     /// Screen size in points, the unit the runner's gestures use.
     pub points: (f64, f64),
-    _xcodebuild: Child,
-    _iproxy: Child,
+    xcodebuild: ProcessTree,
+    iproxy: ProcessTree,
 }
 
 impl InputRunner {
     pub async fn start(xctestrun: &Path, udid: &str, port: u16) -> Result<InputRunner> {
         let log = std::env::temp_dir().join(format!("xenon-input-runner-{udid}.log"));
         let log_file = std::fs::File::create(&log)?;
-        let xcodebuild = Command::new("xcodebuild")
+        let mut command = Command::new("xcodebuild");
+        command
             .arg("test-without-building")
             .arg("-xctestrun")
             .arg(xctestrun)
@@ -247,20 +257,51 @@ impl InputRunner {
             .env("TEST_RUNNER_MJPEG_SERVER_PORT", (port + 1).to_string())
             .stdin(Stdio::null())
             .stdout(log_file.try_clone()?)
-            .stderr(log_file)
-            .kill_on_drop(true)
-            .spawn()
+            .stderr(log_file);
+        let xcodebuild = ProcessTree::spawn(command, RUNNER_STOP_GRACE)
             .context("starting xcodebuild for the input runner")?;
-        let iproxy = Command::new("iproxy")
+        let mut forward = Command::new("iproxy");
+        forward
             .arg(format!("{port}:{port}"))
             .args(["-u", udid])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context("starting iproxy (brew install libimobiledevice)")?;
+            .stderr(Stdio::null());
+        let iproxy = match ProcessTree::spawn(forward, IPROXY_STOP_GRACE) {
+            Ok(tree) => tree,
+            Err(e) => {
+                xcodebuild.stop().await;
+                return Err(e).context("starting iproxy (brew install libimobiledevice)");
+            }
+        };
+        let mut runner = InputRunner {
+            port,
+            points: (0.0, 0.0),
+            xcodebuild,
+            iproxy,
+        };
+        let started = Instant::now();
+        match runner.wait_ready(&log).await {
+            Ok(points) => runner.points = points,
+            Err(e) => {
+                runner.stop().await;
+                return Err(e);
+            }
+        }
+        info!(
+            udid,
+            port,
+            width = runner.points.0,
+            height = runner.points.1,
+            ms = started.elapsed().as_millis() as u64,
+            "input runner ready"
+        );
+        Ok(runner)
+    }
 
+    /// Wait for the runner to answer, open its session and read the screen size in points.
+    async fn wait_ready(&self, log: &Path) -> Result<(f64, f64)> {
+        let port = self.port;
         let started = Instant::now();
         loop {
             if let Ok((200, status)) = http(port, "GET", "/status", None).await {
@@ -295,20 +336,23 @@ impl InputRunner {
         if points.0 <= 0.0 || points.1 <= 0.0 {
             bail!("input runner reported no screen size");
         }
-        info!(
-            udid,
-            port,
-            width = points.0,
-            height = points.1,
-            ms = started.elapsed().as_millis() as u64,
-            "input runner ready"
-        );
-        Ok(InputRunner {
-            port,
-            points,
-            _xcodebuild: xcodebuild,
-            _iproxy: iproxy,
-        })
+        Ok(points)
+    }
+
+    /// A runner made of trees a test started.
+    #[cfg(test)]
+    fn from_trees(xcodebuild: ProcessTree, iproxy: ProcessTree) -> InputRunner {
+        InputRunner {
+            port: 0,
+            points: (1.0, 1.0),
+            xcodebuild,
+            iproxy,
+        }
+    }
+
+    /// Stop xcodebuild and the forward, and wait until both trees have gone.
+    pub async fn stop(self) {
+        tokio::join!(self.xcodebuild.stop(), self.iproxy.stop());
     }
 
     /// Press the Home button.
@@ -322,6 +366,23 @@ impl InputRunner {
             bail!("input runner {path} answered {status}: {reply}");
         }
         Ok(())
+    }
+}
+
+/// Offer `runner` to a stream's input task through `tx` until the task ends (the last receiver
+/// is dropped), then stop it and wait. If someone else still holds the runner then (a cleanup
+/// pressing Home), the runner stops when that last handle drops, through its trees' watchdogs.
+pub async fn serve_until_unused(
+    tx: watch::Sender<Option<std::sync::Arc<InputRunner>>>,
+    runner: std::sync::Arc<InputRunner>,
+) {
+    if tx.send(Some(runner.clone())).is_ok() {
+        tx.closed().await;
+    }
+    // The channel holds a handle too.
+    drop(tx);
+    if let Ok(runner) = std::sync::Arc::try_unwrap(runner) {
+        runner.stop().await;
     }
 }
 
@@ -523,5 +584,83 @@ mod tests {
         );
         // A lift without a press is ignored.
         assert_eq!(g.touch(TouchAction::Up, (1.0, 1.0), ms(1)), None);
+    }
+
+    #[cfg(unix)]
+    mod runner_lifetime {
+        use super::super::*;
+        use crate::process_tree::test_support::{alive, fake_appium, pids};
+        use std::sync::Arc;
+
+        /// Fake xcodebuild and iproxy trees, each with a helper, and all four pids.
+        async fn fake_runner(dirs: &[tempfile::TempDir; 2]) -> (InputRunner, Vec<u32>) {
+            let grace = Duration::from_secs(5);
+            let xcodebuild = ProcessTree::spawn(fake_appium(dirs[0].path(), "plain"), grace);
+            let iproxy = ProcessTree::spawn(fake_appium(dirs[1].path(), "plain"), grace);
+            let (a, b) = pids(dirs[0].path()).await;
+            let (c, d) = pids(dirs[1].path()).await;
+            (
+                InputRunner::from_trees(xcodebuild.unwrap(), iproxy.unwrap()),
+                vec![a, b, c, d],
+            )
+        }
+
+        fn temp_dirs() -> [tempfile::TempDir; 2] {
+            [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()]
+        }
+
+        async fn all_gone_within(pids: &[u32], limit: Duration) -> bool {
+            let deadline = Instant::now() + limit;
+            while pids.iter().any(|p| alive(*p)) {
+                if Instant::now() > deadline {
+                    return false;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+            true
+        }
+
+        #[tokio::test]
+        async fn the_runner_stops_when_the_input_task_lets_go() {
+            let dirs = temp_dirs();
+            let (runner, pids) = fake_runner(&dirs).await;
+            let (tx, mut rx) = watch::channel(None);
+            let serving = tokio::spawn(serve_until_unused(tx, Arc::new(runner)));
+            rx.changed().await.unwrap();
+            assert!(rx.borrow().is_some());
+            assert!(pids.iter().all(|p| alive(*p)));
+            // What the input task does when its stream's event sender is dropped.
+            drop(rx);
+            timeout(Duration::from_secs(5), serving)
+                .await
+                .expect("the runner was not stopped")
+                .unwrap();
+            // stop() waited, so nothing is left once it returns.
+            assert!(all_gone_within(&pids, Duration::from_millis(200)).await);
+        }
+
+        #[tokio::test]
+        async fn a_runner_still_held_elsewhere_stops_when_that_handle_drops() {
+            let dirs = temp_dirs();
+            let (runner, pids) = fake_runner(&dirs).await;
+            let runner = Arc::new(runner);
+            // A cleanup pressing Home holds the runner while the stream ends.
+            let cleanup = runner.clone();
+            let (tx, rx) = watch::channel(None);
+            drop(rx);
+            serve_until_unused(tx, runner).await;
+            assert!(pids.iter().all(|p| alive(*p)));
+            drop(cleanup);
+            assert!(all_gone_within(&pids, Duration::from_secs(5)).await);
+        }
+
+        #[tokio::test]
+        async fn dropping_the_runner_ends_xcodebuild_iproxy_and_their_helpers() {
+            // A start abandoned by its stream: no stop(), only a drop.
+            let dirs = temp_dirs();
+            let (runner, pids) = fake_runner(&dirs).await;
+            drop(runner);
+            assert!(all_gone_within(&pids, Duration::from_secs(5)).await);
+        }
     }
 }
