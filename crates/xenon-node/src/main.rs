@@ -12,6 +12,9 @@
 //!   XENON_ADB                adb binary, default "adb"
 //!   XENON_IDEVICEINSTALLER   ideviceinstaller binary for iOS cleanup, default "ideviceinstaller"
 //!   XENON_CLEANUP_KEEP       comma-separated package/bundle ids cleanup never touches (`id*` = prefix)
+//!   XENON_IOS_WDA_XCTESTRUN  xctestrun of the WebDriverAgent iOS WebDriver sessions run on
+//!                            (native/ios-wda/build.sh); without it iOS sessions are refused
+//!   XENON_IPROXY             iproxy binary for that WebDriverAgent, default "iproxy"
 //!   XENON_AUDIO_PROBE        0 skips probing Android audio capture when a device attaches
 //!   RUST_LOG                 log filter, default "info"
 //!

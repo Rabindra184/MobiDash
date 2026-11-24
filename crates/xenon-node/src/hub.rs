@@ -13,6 +13,7 @@ use crate::recording::{self, Recorder};
 use crate::screenshot::Screenshots;
 use crate::state::State;
 use crate::stream::Streams;
+use crate::wda::WdaConfig;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
@@ -69,6 +70,10 @@ impl Agent {
         let automation = Arc::new(Automation::new(
             config.appium.clone(),
             config.appium_args.clone(),
+            config.ios_wda_xctestrun.clone().map(|xctestrun| WdaConfig {
+                xctestrun,
+                iproxy: config.iproxy.clone(),
+            }),
             &config.hub_url,
             config.tls.clone(),
         ));

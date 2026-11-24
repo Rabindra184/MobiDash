@@ -465,6 +465,8 @@ mod tests {
             ios_capture_app: None,
             ios_input_xctestrun: None,
             ios_input_port_base: 8200,
+            ios_wda_xctestrun: None,
+            iproxy: "iproxy".into(),
             appium: "appium".into(),
             appium_args: Vec::new(),
             ideviceinstaller: "ideviceinstaller".into(),

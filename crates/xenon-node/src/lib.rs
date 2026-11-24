@@ -22,3 +22,4 @@ pub mod screenshot;
 pub mod state;
 pub mod stream;
 pub mod tls;
+pub mod wda;

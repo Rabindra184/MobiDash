@@ -24,6 +24,8 @@ pub struct Features {
     pub ios_capture: bool,
     /// `XENON_IOS_INPUT_XCTESTRUN` is set: input on an iPhone stream.
     pub ios_input: bool,
+    /// `XENON_IOS_WDA_XCTESTRUN` is set: WebDriver sessions on an iPhone (XEN-051).
+    pub ios_wda: bool,
 }
 
 impl Features {
@@ -31,6 +33,7 @@ impl Features {
         Features {
             ios_capture: config.ios_capture_app.is_some(),
             ios_input: config.ios_input_xctestrun.is_some(),
+            ios_wda: config.ios_wda_xctestrun.is_some(),
         }
     }
 }
@@ -62,7 +65,11 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
             all.extend([APP_INSTALL, APP_UNINSTALL]);
         }
     }
-    all.extend([CLEANUP, AUTOMATION]);
+    all.push(CLEANUP);
+    // The Node runs iOS sessions only on a WebDriverAgent it starts itself (XEN-051).
+    if platform == Platform::Android || features.ios_wda {
+        all.push(AUTOMATION);
+    }
     all
 }
 
@@ -111,10 +118,12 @@ mod tests {
     const NONE: Features = Features {
         ios_capture: false,
         ios_input: false,
+        ios_wda: false,
     };
     const ALL: Features = Features {
         ios_capture: true,
         ios_input: true,
+        ios_wda: true,
     };
 
     #[test]
@@ -133,8 +142,8 @@ mod tests {
         assert!(supports(Platform::Ios, ALL, RECORDING));
         // The input runner alone is not enough: input rides on a stream.
         let runner_only = Features {
-            ios_capture: false,
             ios_input: true,
+            ..NONE
         };
         assert!(!supports(Platform::Ios, runner_only, INPUT));
         assert!(supports(Platform::Ios, ALL, INPUT));
@@ -145,9 +154,20 @@ mod tests {
         for c in [SCREENSHOT, APP_LAUNCH, APP_TERMINATE] {
             assert!(!supports(Platform::Ios, ALL, c), "{c}");
         }
-        for c in [APP_INSTALL, APP_UNINSTALL, CLEANUP, AUTOMATION] {
+        for c in [APP_INSTALL, APP_UNINSTALL, CLEANUP] {
             assert!(supports(Platform::Ios, NONE, c), "{c}");
         }
+    }
+
+    #[test]
+    fn ios_webdriver_sessions_need_the_nodes_webdriveragent() {
+        assert!(!supports(Platform::Ios, NONE, AUTOMATION));
+        let wda_only = Features {
+            ios_wda: true,
+            ..NONE
+        };
+        assert!(supports(Platform::Ios, wda_only, AUTOMATION));
+        assert!(supports(Platform::Android, NONE, AUTOMATION));
     }
 
     #[test]
@@ -193,12 +213,7 @@ mod tests {
             .contains(&SCREENSHOT.to_string()));
         assert_eq!(
             stamped[1].capabilities.as_deref().unwrap(),
-            [
-                "app.install",
-                "app.uninstall",
-                "device.cleanup",
-                "automation.start"
-            ]
+            ["app.install", "app.uninstall", "device.cleanup"]
         );
     }
 }
