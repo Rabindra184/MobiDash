@@ -33,7 +33,7 @@ device ◀──USB── Node input sink    ◀── media channel input ◀�
 
 scrcpy 5.0.1 (3.2+ is needed for the call-audio sources, ADR-0017). The video stream announces the
 frame size in session packets, again after a rotation; the Node maps input to the latest size
-(unit-tested; rotation not yet checked on a phone).
+(checked on the Galaxy S9+: after a rotation the stream turned and taps landed, 2026-11-24).
 The same server runs audio-only sessions (`video=false audio=true audio_codec=raw`) for
 `listen` steps; see `automation-runtime.md`. The browser stream itself carries no audio yet
 (ADR-0017 decision 3).
@@ -70,6 +70,27 @@ Hard-won rules:
   needs a Developer ID–signed helper.
 - Stream start takes several seconds; the Hub allows 45 s.
 
+Rotation (XEN-044, checked on the iPhone 17 Pro Max, iOS 27.2.1, 2026-11-24):
+
+- When the screen turns, the capture helper's frames arrive letterboxed in the other orientation.
+  It used to drop them all, so the stream froze on the last portrait frame. Now it starts a new
+  encoder for the screen's own size the other way round. The codec meta still goes out once;
+  the new size reaches the dashboard (which reconfigures its decoder on every config packet) and
+  the Node (which reads it from the SPS) in the new config.
+- The input runner's fast routes take portrait screen points whichever way the content is
+  turned, and the runner cannot say which way a landscape phone is turned: `/orientation` and
+  `/rotation` gave `LANDSCAPE` and 90° for both directions, which need opposite mappings. So
+  landscape gestures go through the runner's session routes (`/session/:id/wda/tap`,
+  `touchAndHold`, `dragfromtoforduration`), which XCTest resolves in the app's own coordinates;
+  about 1.2 s a tap instead of milliseconds. Portrait keeps the fast routes.
+- Verified: the stream follows portrait → landscape → portrait. Taps through the stream typed
+  the expected digits in Calculator in portrait (fast routes) and, in one landscape direction,
+  through the session routes. In the other direction the session route was not tried. Taps there
+  worked through the fast routes with the opposite mapping, which is why that mapping cannot be
+  chosen. Not verified: a landscape swipe's effect (Calculator ignores swipes), portrait
+  upside-down (iPhone apps rarely allow it; it would be mapped as portrait), and a recording
+  across a turn (it starts a new part, as on Android).
+
 ## Input authorisation
 
 - Viewing needs `streams:view` in the device's organisation (cookie or API key; ADR-0011).
@@ -86,7 +107,6 @@ Hard-won rules:
 | Recording             | Built (ADR-0018): on `xenon:record` the Node captures the session itself, writes MP4 without ffmpeg, uploads it as an artifact                     |
 | Dashboard screenshots | Built (XEN-113): `device.screenshot`; the Node takes a PNG (Android `screencap`; iOS the open stream's input runner) and uploads it as an artifact |
 | Quality controls      | per-viewer max size / bitrate through `stream.open` params                                                                                         |
-| Rotation              | parse SPS on config change, update the size, emit a new `stream.meta`                                                                              |
 | Live iOS drag         | held touches across several synthesized records                                                                                                    |
 | WebRTC                | only when sub-150 ms control over the public internet or audio is required                                                                         |
 | Multi-iPhone hosts    | measure several captures on one Mac; USB bandwidth limits                                                                                          |

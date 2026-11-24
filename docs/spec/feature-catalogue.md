@@ -96,7 +96,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                                                       |
 | STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                                 |
 | STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                                 |
-| STR-007 | Orientation handling              | P0  | 🟡     | touches misplaced after rotation                                                                                                |
+| STR-007 | Orientation handling              | P0  | ✅     | stream and touches follow a rotation (XEN-044); iOS landscape touches are slower (session routes)                               |
 | STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                                  |
 | STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                 |
 | STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                         |

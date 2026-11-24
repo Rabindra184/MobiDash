@@ -146,10 +146,16 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let output: Output
     let maxSize: Int
     private let video = AVCaptureVideoDataOutput()
-    /// Learned from the first frame: the device's size is not known before capture starts.
+    /// Learned from the first frame: the device's size is not known before capture starts, and
+    /// learned again when the device turns between portrait and landscape.
     private var target: (width: Int, height: Int)?
     private var encoder: VTCompressionSession?
     private var firstPts: CMTime?
+    /// The codec meta goes out once; a later size reaches the viewer in the new codec config.
+    private var announced = false
+    /// The device's screen in pixels the way it is turned now, from the first frame (which comes
+    /// before any scaling is set up). A turn only swaps it.
+    private var native: (Int, Int)?
 
     init(output: Output, maxSize: Int) {
         self.output = output
@@ -214,15 +220,33 @@ final class Capture: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     ) {
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let size = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
+        if let current = target, let turned = native,
+            (size.0 > size.1) != (current.width > current.height)
+        {
+            // The device turned: the output still scales to the old size, so frames arrive
+            // letterboxed in the other orientation and would all be dropped below. The screen
+            // itself is the same size the other way round; start a new encoder for that, whose
+            // codec config tells the viewer the new size.
+            log("device turned: \(size.0)x\(size.1) frames for a \(current.width)x\(current.height) stream")
+            if let old = encoder { VTCompressionSessionInvalidate(old) }
+            encoder = nil
+            target = nil
+            native = (turned.1, turned.0)
+        }
         if target == nil {
-            let goal = scaled(size, maxSize: maxSize)
+            if native == nil { native = size }
+            let source = native ?? size
+            let goal = scaled(source, maxSize: maxSize)
             target = goal
             guard let made = makeEncoder(width: goal.0, height: goal.1) else {
                 fail("could not create the H.264 encoder", code: 4)
             }
             encoder = made
-            self.output.meta(width: goal.0, height: goal.1)
-            log("device \(size.0)x\(size.1), streaming \(goal.0)x\(goal.1)")
+            if !announced {
+                self.output.meta(width: goal.0, height: goal.1)
+                announced = true
+            }
+            log("device \(source.0)x\(source.1), streaming \(goal.0)x\(goal.1)")
             // Scaling in the capture output, before encoding, keeps encode time and bitrate down.
             if goal != size { video.videoSettings = settings(width: goal.0, height: goal.1) }
         }
