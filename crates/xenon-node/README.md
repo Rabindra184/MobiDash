@@ -94,6 +94,15 @@ On `automation.start` the Node starts Appium (`XENON_APPIUM`, default `appium`, 
 Hub and answers the WebDriver requests the Hub forwards. Only `/session...` and `/status` are
 reachable through it. Appium stops when the Hub ends the session or the connection drops.
 
+iOS sessions (XEN-051) run on a WebDriverAgent the Node starts itself, not Appium: set
+`XENON_IOS_WDA_XCTESTRUN` to the xctestrun printed by `native/ios-wda/build.sh` (Appium's bundled
+WebDriverAgent under the bundle id `com.xenon.WebDriverAgentRunner`, separate from the input
+runner's). Per session the Node runs `xcodebuild test-without-building` and an `iproxy` forward
+(`XENON_IPROXY`, default `iproxy`) on free ports, and passes the runner's URL to Appium as the
+default capability `appium:webDriverAgentUrl`. Without the variable iOS sessions are refused:
+Appium's own WebDriverAgent launch spawns `xcodebuild` detached, beyond the reach of the process
+watchdog, and on iOS 27 a runner launched by bundle id does not start (ADR-0006).
+
 ## iOS (macOS hosts)
 
 - Discovery: USB iPhones through usbmuxd (`idevice_id`, `ideviceinfo`; `brew install

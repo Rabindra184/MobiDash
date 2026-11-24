@@ -22,6 +22,7 @@ change.
 | `proto/node-v1`           | Protocol v1 JSON Schema and shared fixtures — the source of truth for Hub↔Node                           |
 | `native/ios-capture`      | macOS helper app that captures iPhone screens (CoreMediaIO)                                              |
 | `native/ios-input-runner` | Build script for the iOS input runner (XCTest)                                                           |
+| `native/ios-wda`          | Build script for the WebDriverAgent iOS WebDriver sessions run on (XEN-051)                              |
 | `native/ios-agent`        | Xenon iOS automation agent (Swift XCTest, XcodeGen); `build.sh` prints its xctestrun                     |
 | `native/android-agent`    | Xenon Android automation agent (Kotlin instrumentation); `gradle assembleDebug assembleDebugAndroidTest` |
 | `examples/xenon-tests`    | Xenon tests for the native runtime: `xenon-node run-test <file> --udid <udid>`                           |
@@ -89,8 +90,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   macOS drop the capture device, ADR-0006); video from `native/ios-capture`; input from the input
   runner (ADR-0007).
 - **WebDriver**: `/wd/hub` (`AutomationService`, `routers/webdriver.router.ts`) leases a device, the
-  Node starts Appium and tunnels traffic (ADR-0008). `/wd/hub` parses its own bodies (64 MB); the
-  global JSON parser skips it.
+  Node starts Appium and tunnels traffic (ADR-0008). For iOS the Node also starts WebDriverAgent
+  itself and the Hub drops a client's `webDriverAgentUrl` (XEN-051). `/wd/hub` parses its own
+  bodies (64 MB); the global JSON parser skips it.
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
   wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub. Tests may
@@ -228,7 +230,9 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 Session recording (ADR-0018), limits sent to the Node: `XENON_RECORDING_MAX_BYTES` (1 GiB, never
 above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDING_MAX_SIZE` (1280).
 
-Node-side extras: `XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_WHISPER_MODEL` /
+Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
+`native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
+`XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
 with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 

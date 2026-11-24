@@ -88,6 +88,17 @@ pub fn appium_args_with_wda(args: &[String], wda_url: &str) -> Result<Vec<String
     Ok(out)
 }
 
+/// Why xcodebuild's output says it is waiting on the phone, if it does.
+pub fn waiting_on_the_device(log: &str) -> Option<&'static str> {
+    if log.contains("Unlock iPhone to Continue") || log.contains("the device is locked") {
+        Some("the iPhone is locked: unlock it (and turn off auto-lock on lab phones)")
+    } else if log.contains("Trust This Computer") || log.contains("not paired") {
+        Some("the iPhone has not trusted this Mac")
+    } else {
+        None
+    }
+}
+
 impl Wda {
     /// Start the runner on `port`, both on this host and on the device, and wait until it
     /// reports ready.
@@ -135,6 +146,13 @@ impl Wda {
                     "xcodebuild exited before WebDriverAgent was ready (an expired provisioning profile or a locked phone?); see {}",
                     log.display()
                 ));
+            }
+            // xcodebuild waits without end for these; say so now rather than at the timeout.
+            if let Some(reason) = std::fs::read_to_string(&log)
+                .ok()
+                .and_then(|text| waiting_on_the_device(&text))
+            {
+                break Err(anyhow::anyhow!("{reason}; see {}", log.display()));
             }
             if started.elapsed() > READY_TIMEOUT {
                 break Err(anyhow::anyhow!(
@@ -241,6 +259,17 @@ mod tests {
         )
         .is_err());
         assert!(appium_args_with_wda(&strings(&["--default-capabilities"]), "http://x").is_err());
+    }
+
+    #[test]
+    fn recognises_a_locked_phone_in_xcodebuilds_output() {
+        let log = "Run Destination Preflight: The destination is not ready.\n\
+            Error Domain=com.apple.dt.deviceprep Code=-3 \"Unlock iPhone to Continue\"";
+        assert!(waiting_on_the_device(log).unwrap().contains("locked"));
+        assert_eq!(
+            waiting_on_the_device("Test Suite 'All tests' started"),
+            None
+        );
     }
 
     #[test]

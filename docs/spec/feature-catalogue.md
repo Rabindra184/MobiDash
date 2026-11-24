@@ -135,42 +135,42 @@ engine or WDA screenshots.
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 
-| Id      | Feature                          | Pri | Status | Notes                                                                                                   |
-| ------- | -------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------- |
-| AUT-001 | Native automation runtime        | P0  | 🟡     | native runtime in the Node (`xenon-node run-test`); not yet driven by the Hub; Appium path via ADR-0008 |
-| AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                             |
-| AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                  |
-| AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                     |
-| AUT-005 | Element discovery and inspection | P0  | ⬜     |                                                                                                         |
-| AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                      |
-| AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                     |
-| AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                   |
-| AUT-009 | Coordinate actions               | P0  | 🟡     | via remote-control input                                                                                |
-| AUT-010 | Tap, swipe, scroll, gestures     | P0  | 🟡     | native tap; swipe/scroll/gestures via remote-control input only                                         |
-| AUT-011 | Text entry and keyboard          | P0  | 🟡     | native type into a field or the focused one; keys home/back/enter                                       |
-| AUT-012 | Assertions                       | P0  | 🟡     | assertVisible, assertNotVisible, assertText, assertApp; soft assertions ⬜                              |
-| AUT-013 | Explicit and implicit waits      | P0  | 🟡     | implicit waits (10 s, per-step override) and waitFor                                                    |
-| AUT-014 | Visibility and state checks      | P0  | 🟡     | visible / not visible; enabled ⬜                                                                       |
-| AUT-015 | App launch and termination       | P0  | ✅     | native launch and terminate on both platforms                                                           |
-| AUT-016 | App lifecycle management         | P0  | ⬜     |                                                                                                         |
-| AUT-017 | Hooks and custom actions         | P1  | ⬜     |                                                                                                         |
-| AUT-018 | Test data and variables          | P1  | ⬜     |                                                                                                         |
-| AUT-019 | Reusable workflows               | P1  | ⬜     |                                                                                                         |
-| AUT-020 | Conditions and loops             | P1  | ⬜     |                                                                                                         |
-| AUT-021 | Setup and teardown               | P0  | ⬜     |                                                                                                         |
-| AUT-022 | Retry and recovery policies      | P1  | ⬜     |                                                                                                         |
-| AUT-023 | Cancellation and timeout         | P0  | 🟡     | Appium path: lease expiry ends the session and Appium's helpers (XEN-056)                                                            |
-| AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                     |
-| AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                         |
-| AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                          |
-| AUT-027 | Step-level reporting             | P0  | 🟡     | step timeline JSON with timings and screenshots (local); dashboard ⬜                                   |
-| AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                         |
-| AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                         |
-| AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                         |
-| AUT-031 | Self-healing locators            | P1  | ⬜     | port: plugin `src/services/healing` (six escalating strategies)                                         |
-| AUT-032 | OCR and AI-description locators  | P1  | ⬜     | port: plugin `src/services/omni-vision`                                                                 |
-| AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                             |
-| AUT-034 | Selector health report           | P1  | ⬜     | port: plugin `src/services/selector-health`                                                             |
+| Id      | Feature                          | Pri | Status | Notes                                                                                                                     |
+| ------- | -------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------------------------- |
+| AUT-001 | Native automation runtime        | P0  | 🟡     | native runtime in the Node (`xenon-node run-test`); not yet driven by the Hub; Appium path via ADR-0008 (Android and iOS) |
+| AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                                               |
+| AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                                    |
+| AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                                       |
+| AUT-005 | Element discovery and inspection | P0  | ⬜     |                                                                                                                           |
+| AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                                        |
+| AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                                       |
+| AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                                     |
+| AUT-009 | Coordinate actions               | P0  | 🟡     | via remote-control input                                                                                                  |
+| AUT-010 | Tap, swipe, scroll, gestures     | P0  | 🟡     | native tap; swipe/scroll/gestures via remote-control input only                                                           |
+| AUT-011 | Text entry and keyboard          | P0  | 🟡     | native type into a field or the focused one; keys home/back/enter                                                         |
+| AUT-012 | Assertions                       | P0  | 🟡     | assertVisible, assertNotVisible, assertText, assertApp; soft assertions ⬜                                                |
+| AUT-013 | Explicit and implicit waits      | P0  | 🟡     | implicit waits (10 s, per-step override) and waitFor                                                                      |
+| AUT-014 | Visibility and state checks      | P0  | 🟡     | visible / not visible; enabled ⬜                                                                                         |
+| AUT-015 | App launch and termination       | P0  | ✅     | native launch and terminate on both platforms                                                                             |
+| AUT-016 | App lifecycle management         | P0  | ⬜     |                                                                                                                           |
+| AUT-017 | Hooks and custom actions         | P1  | ⬜     |                                                                                                                           |
+| AUT-018 | Test data and variables          | P1  | ⬜     |                                                                                                                           |
+| AUT-019 | Reusable workflows               | P1  | ⬜     |                                                                                                                           |
+| AUT-020 | Conditions and loops             | P1  | ⬜     |                                                                                                                           |
+| AUT-021 | Setup and teardown               | P0  | ⬜     |                                                                                                                           |
+| AUT-022 | Retry and recovery policies      | P1  | ⬜     |                                                                                                                           |
+| AUT-023 | Cancellation and timeout         | P0  | 🟡     | Appium path: lease expiry ends the session and Appium's helpers (XEN-056)                                                 |
+| AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                                       |
+| AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                                           |
+| AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                                            |
+| AUT-027 | Step-level reporting             | P0  | 🟡     | step timeline JSON with timings and screenshots (local); dashboard ⬜                                                     |
+| AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                                           |
+| AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                           |
+| AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                           |
+| AUT-031 | Self-healing locators            | P1  | ⬜     | port: plugin `src/services/healing` (six escalating strategies)                                                           |
+| AUT-032 | OCR and AI-description locators  | P1  | ⬜     | port: plugin `src/services/omni-vision`                                                                                   |
+| AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                                               |
+| AUT-034 | Selector health report           | P1  | ⬜     | port: plugin `src/services/selector-health`                                                                               |
 
 ## 7. App management
 
