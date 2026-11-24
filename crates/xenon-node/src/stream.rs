@@ -346,17 +346,24 @@ impl Streams {
         let port = self.ios_port(udid);
         let udid = udid.to_string();
         tokio::spawn(async move {
-            match InputRunner::start(&xctestrun, &udid, port).await {
+            // A stream that ends while the runner is starting drops the start, and with it the
+            // runner's process trees, whose watchdogs then end xcodebuild and iproxy.
+            let started = tokio::select! {
+                started = InputRunner::start(&xctestrun, &udid, port) => started,
+                _ = tx.closed() => {
+                    info!(udid, "stream ended before the iOS input runner was ready");
+                    return;
+                }
+            };
+            match started {
                 Ok(runner) => {
                     let runner = Arc::new(runner);
                     self.ios_runners
                         .lock()
                         .unwrap()
                         .insert(udid.clone(), Arc::downgrade(&runner));
-                    let _ = tx.send(Some(runner.clone()));
-                    // Hold the runner until no one is listening: the input task ended.
-                    tx.closed().await;
-                    info!(udid, "stopping the iOS input runner");
+                    ios::serve_until_unused(tx, runner).await;
+                    info!(udid, "iOS input runner stopped");
                 }
                 Err(e) => {
                     warn!(udid, error = %e, "iOS input runner failed to start; stream is view-only")
