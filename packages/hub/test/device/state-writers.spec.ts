@@ -19,6 +19,8 @@ const WRITERS = [
 ];
 /** Only read the state (filters, responses, messages). */
 const READERS = [
+  // The duplicate-identity rule of the grant queries (XEN-104).
+  'device/identity.ts',
   'reservation/ReservationManager.ts',
   'routers/v1-device.router.ts',
   'routers/v1-node.router.ts',

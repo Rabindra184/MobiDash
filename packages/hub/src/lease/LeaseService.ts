@@ -7,6 +7,7 @@ import {
   transition,
 } from '@xenon/core';
 import { deviceCauseTx, type DeviceCause } from '../device/deviceHistory';
+import { noDuplicateClaim } from '../device/identity';
 
 const log = createLogger('LeaseService');
 
@@ -233,6 +234,8 @@ export class LeaseService {
           AND d.connection_state = '${ConnectionState.CONNECTED}'
           -- Still holds an earlier session's data (ADR-0013): never handed out.
           AND d.cleanup_id IS NULL
+          -- Another row of the same phone has a claim on it (XEN-104): never handed out.
+          AND ${noDuplicateClaim('d')}
           AND ($6::text IS NULL OR CASE WHEN pg_input_is_valid(d.tags, 'jsonb')
                                         THEN d.tags::jsonb @> $6::jsonb ELSE false END)
           AND NOT EXISTS (SELECT 1 FROM device_leases l
@@ -329,6 +332,8 @@ export class LeaseService {
             WHERE d.udid = $1 AND d.lifecycle_state = $2 AND d.organization_id = $3
               AND d.connection_state = '${ConnectionState.CONNECTED}'
               AND d.cleanup_id IS NULL
+              -- The duplicate-identity rule of acquire (XEN-104).
+              AND ${noDuplicateClaim('d')}
               -- The pool rule of acquire: a pooled device is reserved only for a member.
               AND NOT EXISTS (
                     SELECT 1 FROM device_pool_devices pd

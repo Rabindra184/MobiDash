@@ -141,6 +141,26 @@ XEN-105.
 Every event is accepted from every connection state: the Node's latest report is the truth about
 reachability. An operator cannot set the connection state.
 
+## Duplicate identity (XEN-104, DEV-013)
+
+A device row is keyed by `(udid, host)`, so one phone reported by two Nodes is two rows. A real
+device is granted (`acquire`, `reserve`) only when no other row of its udid in the same
+organisation has a claim on the phone: its Node reports it now (`CONNECTED` or `NOT_READY`), or a
+lease or reservation on it is still active. So:
+
+- Two Nodes reporting the phone at once: neither row is granted. Leases already held continue and
+  can be renewed and ended. The list shows `identityConflict` on both rows.
+- A phone moved from one Node to another mid-session: the new row waits until the old row's lease
+  ends.
+- A phone moved with no lease left on the old row: a move, not a conflict.
+
+The rule lives in the grant queries (`device/identity.ts`), not in the connection state, which
+stays what the Nodes report. Emulators are exempt (`emulator-5554` on two hosts is two devices).
+It compares rows within one organisation only, like pool membership; the same phone in two
+organisations is not detected (`security.md` gap 19). Not handled: a row whose phone moved away
+while it still owed a cleanup keeps that round open until the phone returns to that Node (the new
+row is granted meanwhile, uncleaned), and the legacy allocator does not apply the rule.
+
 ## History (DEV-010)
 
 Every change of either state is a row in `device_events`: `kind` (`lifecycle` or `connection`),

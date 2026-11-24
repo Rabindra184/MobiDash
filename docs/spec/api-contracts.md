@@ -246,6 +246,8 @@ session unless org admin or platform admin with `devices:maintain` in scope). `G
     "osVersion": "17",
     "state": "AVAILABLE",
     "stateReason": null,
+    "connectionState": "CONNECTED",
+    "identityConflict": false,
     "nodeId": "…",
     "nodeName": "mac-lab-01",
     "nodeOnline": true,
@@ -264,6 +266,10 @@ session unless org admin or platform admin with `devices:maintain` in scope). `G
 `session.recording` and `screen.input`. `null` when the Node is too old to report them, which means
 unknown, not none. App actions, screenshots and recordings the device does not list are refused
 (`501 unsupported`, or a recording `unavailable: device_unsupported`) before anything is sent.
+
+`identityConflict` is true when another row of the same udid in the organisation has a claim on
+the phone: another Node reports it, or a lease on that row is still active (XEN-104,
+`device-lifecycle.md`). Such a device is not granted until the other claim ends.
 
 `model` and `manufacturer` are the Node's report (null from an older Node). `metadata` is people's
 notes on the device, set with `PUT /:id/metadata` `{ "metadata": { "rack": "B2" } }`

@@ -50,6 +50,8 @@ export interface DashboardDevice {
   state?: string | null;
   /** Whether the Node can reach and use the device: CONNECTED, NOT_READY or DISCONNECTED. */
   connection?: string | null;
+  /** Another row of the same udid has a claim on the phone, so it is not granted (XEN-104). */
+  identity_conflict?: boolean;
 }
 
 export interface Session {
