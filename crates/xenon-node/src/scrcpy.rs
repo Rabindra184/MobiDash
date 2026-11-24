@@ -2,13 +2,14 @@
 //! streams, and audio-only sessions for call-audio checks (ADR-0017). Speaks the scrcpy 5.0.1
 //! socket protocol; the server jar is embedded (see vendor/README.md).
 
+use crate::process_tree::ProcessTree;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 use tracing::debug;
 
@@ -47,20 +48,85 @@ pub struct Session {
     pub control: Option<TcpStream>,
     pub width: u32,
     pub height: u32,
-    serial: String,
-    adb: String,
-    forward: String,
-    _server: Child,
+    // Dropping this ends the server (and its helpers) and removes the forward, also when the
+    // Node is killed outright. Boxed: two process handles would make every stream source large.
+    _cleanup: Box<(ProcessTree, ForwardGuard)>,
 }
 
-impl Drop for Session {
+/// How long the server's `adb shell` gets after SIGTERM. Ending the host's `adb shell` ends the
+/// server on the device, including one still waiting for its first connection.
+const SERVER_STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// Waits for the Node to close stdin, then removes the forward `$3` from device `$2` with adb
+/// `$1`. Like the process tree's watchdog, it ignores the signals a terminal or service manager
+/// sends while it waits, so it outlives a Node that is killed; adb itself (and an adb server it
+/// may start) gets the default signal handling back.
+#[cfg(unix)]
+const FORWARD_GUARD: &str = r#"trap '' INT TERM HUP
+read -r _ || :
+trap - INT TERM HUP
+exec "$1" -s "$2" forward --remove "$3""#;
+
+/// Removes an adb port forward when dropped, or when the Node exits however it does. The adb
+/// server outlives the Node and keeps the forward, holding a host port (constitution rule 14).
+pub(crate) struct ForwardGuard {
+    #[cfg(unix)]
+    trigger: Option<tokio::process::ChildStdin>,
+    #[cfg(unix)]
+    _guard: tokio::process::Child,
+    #[cfg(not(unix))]
+    remove: (String, String, String),
+}
+
+impl ForwardGuard {
+    pub(crate) fn new(adb: &str, serial: &str, forward: &str) -> Result<ForwardGuard> {
+        #[cfg(unix)]
+        {
+            let mut guard = Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    FORWARD_GUARD,
+                    "xenon-forward-guard",
+                    adb,
+                    serial,
+                    forward,
+                ])
+                // A pipe, so its write end is close-on-exec and only this process holds it.
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                // Out of the Node's group, so a Ctrl-C to the Node does not reach it.
+                .process_group(0)
+                .spawn()
+                .context("starting the port forward guard")?;
+            let trigger = guard.stdin.take();
+            Ok(ForwardGuard {
+                trigger,
+                _guard: guard,
+            })
+        }
+        #[cfg(not(unix))]
+        Ok(ForwardGuard {
+            remove: (adb.into(), serial.into(), forward.into()),
+        })
+    }
+}
+
+impl Drop for ForwardGuard {
     fn drop(&mut self) {
-        // The server process dies with its adb shell (kill_on_drop); the port forward does not.
-        let _ = std::process::Command::new(&self.adb)
-            .args(["-s", &self.serial, "forward", "--remove", &self.forward])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // Closing the pipe is the signal; the guard removes the forward on its own. Tokio reaps
+        // it once it exits.
+        #[cfg(unix)]
+        drop(self.trigger.take());
+        #[cfg(not(unix))]
+        {
+            let (adb, serial, forward) = &self.remove;
+            let _ = std::process::Command::new(adb)
+                .args(["-s", serial, "forward", "--remove", forward])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 }
 
@@ -99,7 +165,11 @@ async fn adb(adb: &str, serial: &str, args: &[&str]) -> Result<String> {
 }
 
 /// Launch scrcpy-server with `options` and forward its abstract socket to a local port.
-async fn launch(adb_path: &str, serial: &str, options: &[String]) -> Result<(Child, u16, String)> {
+async fn launch(
+    adb_path: &str,
+    serial: &str,
+    options: &[String],
+) -> Result<(ProcessTree, u16, ForwardGuard)> {
     let jar = host_jar()?;
     push(adb_path, serial, &jar).await?;
 
@@ -107,7 +177,8 @@ async fn launch(adb_path: &str, serial: &str, options: &[String]) -> Result<(Chi
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.subsec_nanos();
     let scid = format!("{:08x}", nanos & 0x7fff_ffff);
 
-    let mut server = Command::new(adb_path)
+    let mut command = Command::new(adb_path);
+    command
         .args(["-s", serial, "shell"])
         .arg(format!("CLASSPATH={DEVICE_JAR}"))
         .args([
@@ -125,11 +196,10 @@ async fn launch(adb_path: &str, serial: &str, options: &[String]) -> Result<(Chi
         .args(options)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .context("starting scrcpy-server")?;
-    if let Some(out) = server.stdout.take() {
+        .stderr(Stdio::null());
+    let mut server =
+        ProcessTree::spawn(command, SERVER_STOP_GRACE).context("starting scrcpy-server")?;
+    if let Some(out) = server.take_stdout() {
         let serial = serial.to_string();
         tokio::spawn(async move {
             let mut lines = BufReader::new(out).lines();
@@ -147,7 +217,8 @@ async fn launch(adb_path: &str, serial: &str, options: &[String]) -> Result<(Chi
     .await?
     .parse()
     .context("reading the forwarded port")?;
-    Ok((server, port, format!("tcp:{port}")))
+    let forward = ForwardGuard::new(adb_path, serial, &format!("tcp:{port}"))?;
+    Ok((server, port, forward))
 }
 
 /// Connect to the first socket. adb accepts the TCP connection before the server listens and
@@ -177,8 +248,8 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
         "clipboard_autosync=false".to_string(),
     ];
     let (server, port, forward) = launch(adb_path, serial, &options).await?;
+    // From here an early return drops the server and the forward guard, which clean up.
     let Some(mut video) = first_socket(port).await else {
-        let _ = adb(adb_path, serial, &["forward", "--remove", &forward]).await;
         bail!("scrcpy-server did not become ready");
     };
     // Sockets are assigned in connection order: video first, control second.
@@ -204,10 +275,7 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
         control: Some(control),
         width,
         height,
-        serial: serial.to_string(),
-        adb: adb_path.to_string(),
-        forward,
-        _server: server,
+        _cleanup: Box::new((server, forward)),
     })
 }
 
@@ -215,20 +283,7 @@ pub async fn start(adb_path: &str, serial: &str, max_size: u32) -> Result<Sessio
 pub struct AudioSession {
     pub socket: TcpStream,
     pub source: String,
-    serial: String,
-    adb: String,
-    forward: String,
-    _server: Child,
-}
-
-impl Drop for AudioSession {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new(&self.adb)
-            .args(["-s", &self.serial, "forward", "--remove", &self.forward])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+    _cleanup: Box<(ProcessTree, ForwardGuard)>,
 }
 
 /// How an audio start ended.
@@ -265,16 +320,10 @@ pub async fn start_audio(
     let session = AudioSession {
         socket: match first_socket(port).await {
             Some(socket) => socket,
-            None => {
-                let _ = adb(adb_path, serial, &["forward", "--remove", &forward]).await;
-                bail!("scrcpy-server did not become ready");
-            }
+            None => bail!("scrcpy-server did not become ready"),
         },
         source: source.to_string(),
-        serial: serial.to_string(),
-        adb: adb_path.to_string(),
-        forward,
-        _server: server,
+        _cleanup: Box::new((server, forward)),
     };
     let mut session = session;
     let mut codec = [0u8; 4];
@@ -468,5 +517,99 @@ mod tests {
         assert!(key.keyframe && !key.config);
         assert_eq!((key.pts_us, key.data), (33_333, vec![9]));
         assert!(read_packet(&mut r).await.is_err());
+    }
+
+    #[cfg(unix)]
+    mod forward_guard {
+        use super::super::ForwardGuard;
+        use std::path::{Path, PathBuf};
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        /// An `adb` that records its arguments in `calls` beside it.
+        fn fake_adb(dir: &Path) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let adb = dir.join("adb");
+            let calls = dir.join("calls");
+            std::fs::write(
+                &adb,
+                format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+            adb
+        }
+
+        async fn calls_within(dir: &Path, limit: Duration) -> String {
+            let deadline = Instant::now() + limit;
+            loop {
+                if let Ok(text) = std::fs::read_to_string(dir.join("calls")) {
+                    return text;
+                }
+                if Instant::now() > deadline {
+                    return String::new();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn dropping_the_guard_removes_the_forward_once() {
+            let dir = tempfile::tempdir().unwrap();
+            let adb = fake_adb(dir.path());
+            let guard = ForwardGuard::new(adb.to_str().unwrap(), "serial-1", "tcp:5555").unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(calls_within(dir.path(), Duration::ZERO).await, "");
+            drop(guard);
+            assert_eq!(
+                calls_within(dir.path(), Duration::from_secs(5)).await,
+                "-s serial-1 forward --remove tcp:5555\n"
+            );
+        }
+
+        /// Run in a child copy of the test binary by the test below: hold a guard and wait to be
+        /// killed with SIGKILL, so no code of ours runs at the end.
+        #[test]
+        fn forward_crash_helper() {
+            let Ok(dir) = std::env::var("XENON_TEST_FORWARD_DIR") else {
+                return;
+            };
+            let dir = PathBuf::from(dir);
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let adb = dir.join("adb");
+                let _guard = ForwardGuard::new(adb.to_str().unwrap(), "serial-1", "tcp:5555");
+                std::fs::write(dir.join("ready"), "").unwrap();
+                tokio::time::sleep(Duration::from_secs(300)).await;
+            });
+        }
+
+        #[tokio::test]
+        async fn a_node_killed_outright_still_removes_the_forward() {
+            let dir = tempfile::tempdir().unwrap();
+            fake_adb(dir.path());
+            let mut node = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "scrcpy::tests::forward_guard::forward_crash_helper",
+                    "--nocapture",
+                ])
+                .env("XENON_TEST_FORWARD_DIR", dir.path())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !dir.path().join("ready").exists() {
+                assert!(Instant::now() < deadline, "the crash helper never started");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            node.kill().unwrap(); // SIGKILL
+            node.wait().unwrap();
+            assert_eq!(
+                calls_within(dir.path(), Duration::from_secs(5)).await,
+                "-s serial-1 forward --remove tcp:5555\n"
+            );
+        }
     }
 }
