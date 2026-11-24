@@ -29,7 +29,7 @@ capability matrix, never faked.
 | DEV-010 | History and state transitions              | P1  | ✅     | `device_events`; `GET /v1/devices/:id/history` (XEN-101)    |
 | DEV-011 | Maintenance mode                           | P0  | ✅     |                                                             |
 | DEV-012 | Quarantine and recovery                    | P0  | ✅     | auto after 3 failed grants                                  |
-| DEV-013 | Duplicate / conflicting identity detection | P0  | ⬜     | same UDID on two Nodes                                      |
+| DEV-013 | Duplicate / conflicting identity detection | P0  | ✅     | same UDID on two Nodes: flagged, neither granted (XEN-104)  |
 | DEV-014 | Inventory import/export                    | P1  | ⬜     |                                                             |
 | DEV-015 | Hardware/OS compatibility matrix           | P1  | ⬜     |                                                             |
 | DEV-016 | Ownership and physical location            | P1  | ⬜     |                                                             |

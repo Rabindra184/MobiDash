@@ -614,6 +614,12 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
           <Status tone={connectionState(d.connection).tone} size="sm">
             {connectionState(d.connection).label}
           </Status>
+          {d.identity_conflict && (
+            // Two Nodes report this udid: neither row is handed out until one stops (XEN-104).
+            <Status tone="warn" size="sm">
+              Same UDID on another Node
+            </Status>
+          )}
         </div>
       )}
       <div style={{ ...caption, display: 'flex', alignItems: 'center', gap: 6 }}>

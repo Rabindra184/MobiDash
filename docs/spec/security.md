@@ -107,6 +107,13 @@ This document states what protects that today, what does not yet, and the target
     id, actor id, udid) are signed, not encrypted, so a link's holder can read them. A token in a
     WebSocket URL reaches proxy logs like any query string; it is view-only and short-lived.
 
+19. **One phone in two organisations is not detected.** The duplicate-identity rule (XEN-104)
+    compares devices within an organisation only, so a Node of one organisation cannot take another
+    organisation's phone out of service by reporting its udid. The cost: if Nodes of two
+    organisations really see the same phone (a network adb device, say), each organisation can
+    lease it. Detecting that needs a platform-level view and an operator to decide which
+    organisation owns the phone.
+
 ## Target model (Planned)
 
 The feature catalogue makes organisations, users, RBAC, API keys with expiry and revocation

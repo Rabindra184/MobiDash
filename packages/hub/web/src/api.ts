@@ -499,6 +499,7 @@ interface RawV1Device {
   osVersion?: string | null;
   state: string;
   connectionState?: string | null;
+  identityConflict?: boolean;
   nodeId?: string | null;
   nodeName?: string | null;
   nodeOnline?: boolean;
@@ -514,8 +515,14 @@ interface RawV1Device {
  * Buckets a device into the five statuses the filters and counts use. A device its Node cannot
  * reach or use is offline whatever its lifecycle; the card still shows both.
  */
-function statusOfState(state: string, connection: string): DashboardDevice['status'] {
+function statusOfState(
+  state: string,
+  connection: string,
+  identityConflict: boolean,
+): DashboardDevice['status'] {
   if (connection !== 'CONNECTED') return 'offline';
+  // Never granted while another Node also has the phone: counting it free would mislead.
+  if (identityConflict && state === 'AVAILABLE') return 'blocked';
   switch (state) {
     case 'AVAILABLE':
       return 'free';
@@ -544,9 +551,10 @@ function adaptV1Device(raw: RawV1Device): DashboardDevice {
     name: raw.name || raw.udid,
     platform: (platform === 'ios' ? 'ios' : 'android') as Platform,
     version: raw.osVersion && raw.osVersion !== 'unknown' ? raw.osVersion : '',
-    status: statusOfState(raw.state, connection),
+    status: statusOfState(raw.state, connection, raw.identityConflict === true),
     state: raw.state,
     connection,
+    identity_conflict: raw.identityConflict === true,
     node_id: raw.nodeId ?? null,
     node_host: raw.nodeName ?? null,
     battery: raw.batteryLevel ?? null,

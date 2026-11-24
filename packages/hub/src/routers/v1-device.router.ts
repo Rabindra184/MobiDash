@@ -6,6 +6,7 @@ import type { NodeGateway } from '../node-gateway/NodeGateway';
 import type { StreamRelay } from '../stream/StreamRelay';
 import type { DeviceSetService } from '../device/DeviceSetService';
 import { audited, NO_AUDIT, type AuditSink } from '../audit/AuditService';
+import { devicesWithDuplicateIdentity } from '../device/identity';
 
 /** Limits on people's metadata (docs/adr/0020). */
 const METADATA_MAX_KEYS = 32;
@@ -81,6 +82,7 @@ export function makeV1DeviceRouter(
       }
       // By device id: the same udid may be another organisation's device on another host.
       const streaming = new Map((relay?.openStreams() ?? []).map((s) => [s.deviceId, s.viewers]));
+      const duplicates = await devicesWithDuplicateIdentity(db, organizationId);
       const sets =
         (await options.sets?.membershipOf(organizationId, [
           ...new Set<string>(devices.map((d: any) => d.udid)),
@@ -96,6 +98,8 @@ export function makeV1DeviceRouter(
           state: d.lifecycleState,
           stateReason: d.stateReason,
           connectionState: d.connectionState,
+          // Another row of the same udid has a claim on the phone: not granted (XEN-104).
+          identityConflict: duplicates.has(d.id),
           connectionChangedAt: d.connectionChangedAt?.toISOString() ?? null,
           nodeId: d.nodeId,
           nodeName: nodeNames.get(d.nodeId) ?? null,
