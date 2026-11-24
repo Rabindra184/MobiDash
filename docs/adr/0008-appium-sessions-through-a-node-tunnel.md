@@ -70,7 +70,17 @@ sit behind NAT or a firewall and only connect outbound.
   `iproxy` or watchdog left after a quit, after a Node SIGTERM with a session open (gone within
   15 s), and after `kill -9` of the Node with a session open (gone within 3 s); after the
   `kill -9` the device came back through `CLEANUP` and served a new session. A failed start (the
-  phone locked) left nothing behind either. Not checked: whether the runner app keeps running on
-  the phone after a `kill -9` (the next session started normally); a Hub-ended lease or a lost
-  tunnel on iOS; WebDriverAgent beside an open stream's input runner; an Android session after
-  this change (unit tests only); several iPhones on one Mac; simulators.
+  phone locked) left nothing behind either.
+- **Also verified** (same hardware, after the `appium:options` and capability changes):
+  - The iPhone lists `automation.start` with `XENON_IOS_WDA_XCTESTRUN` set.
+  - A Hub-ended lease (`DELETE /xenon/api/v1/sessions/:id`) stopped Appium, `xcodebuild` and
+    `iproxy` and cleaned the device back to `AVAILABLE`; the client then gets `invalid session id`.
+  - A lost tunnel (the Hub killed with `kill -9`, session open): the Node saw the reset at once and
+    nothing was left 15 s later, with the Node still running. The device stays `LEASED` until the
+    lease's 10-minute TTL runs out (ADR-0004: a lost connection alone never frees a device), then
+    comes back `AVAILABLE`.
+  - A full session while a dashboard viewer held a stream, so the input runner (port 8200) and
+    WebDriverAgent ran side by side: both worked and the stream kept about 40–60 messages a second.
+  - An Android session (Samsung SM-G965F, Settings) through the same changed code.
+- Not checked: whether the runner app keeps running on the phone after a `kill -9` (the next
+  session started normally); several iPhones on one Mac; simulators.
