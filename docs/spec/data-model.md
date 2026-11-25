@@ -68,6 +68,7 @@ cascade), `occurred_at`, `kind` (`lifecycle` / `connection`), `from_state`, `to_
 | `acquired_at`, `renewed_at`, `expires_at`, `released_at`, `release_reason` |                                                                                                                  |
 | `note`                                                                     | free text, e.g. reservation reason                                                                               |
 | `organization_id`                                                          | FK → `organizations`, required, no default (the caller's organisation)                                           |
+| `group_id`                                                                 | shared by the leases of one multi-device grant (ADR-0022); null otherwise; indexed                               |
 
 Constraints:
 
@@ -81,24 +82,29 @@ Invariants (enforced by `LeaseService`):
 - A device is granted only from `AVAILABLE`, or from `RESERVED` to that reservation's owner.
 - Release and renew require the exact `(id, fencing_token)` and an `ACTIVE`, unexpired lease.
 - Expiry is applied inside `acquire` as well as by the sweep, so an overdue lease never blocks a grant.
+- The leases of one `group_id` are created in one transaction and renewed and ended together; a
+  lease whose group has lost a member is not live, and the sweep ends it (`group_member_ended`).
 
 ### `session_requests` (`SessionRequest`)
 
 The persisted queue and the record of every v1 session request. `id` is the session id and the
 lease's `owner_id`.
 
-| Column                                 | Notes                                                                                        |
-| -------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `state`                                | `QUEUED`, `DISPATCHING`, `ALLOCATED`, `FAILED`, `TIMED_OUT`, `CANCELLED`, `ENDED`, `EXPIRED` |
-| `capabilities`                         | JSONB as requested                                                                           |
-| `priority`                             | higher served first; ties by `queued_at`, then `id`                                          |
-| `lease_ttl_ms`, `deadline_at`          | lease length once granted; give-up time while queued                                         |
-| `attempts`, `failure_reason`           | failed grants (3 → `FAILED`)                                                                 |
-| `lease_id`, `claimed_at`, `settled_at` | `claimed_at` older than 60 s with `DISPATCHING` = abandoned by a dead Hub                    |
-| `organization_id`                      | FK → `organizations`, required, no default                                                   |
-| `created_by_type`, `created_by_id`     | the principal that made the request (nullable)                                               |
+| Column                                  | Notes                                                                                        |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `state`                                 | `QUEUED`, `DISPATCHING`, `ALLOCATED`, `FAILED`, `TIMED_OUT`, `CANCELLED`, `ENDED`, `EXPIRED` |
+| `capabilities`                          | JSONB as requested                                                                           |
+| `priority`                              | higher served first; ties by `queued_at`, then `id`                                          |
+| `lease_ttl_ms`, `deadline_at`           | lease length once granted; give-up time while queued                                         |
+| `attempts`, `failure_reason`            | failed grants (3 → `FAILED`)                                                                 |
+| `lease_id`, `claimed_at`, `settled_at`  | `claimed_at` older than 60 s with `DISPATCHING` = abandoned by a dead Hub                    |
+| `organization_id`                       | FK → `organizations`, required, no default                                                   |
+| `created_by_type`, `created_by_id`      | the principal that made the request (nullable)                                               |
+| `group_id`, `group_index`, `group_role` | a multi-device request is one row per member sharing `group_id` (ADR-0022); index 0 leads    |
+| `held_device_id`                        | the free device a waiting group would take for this member; refused to requests behind it    |
 
-Index: `(state, priority, queued_at)`.
+Index: `(state, priority, queued_at)`, `held_device_id`; unique `(group_id, group_index)` and
+`(group_id, group_role)`. A group's members always share state, priority, queue time and deadline.
 
 ### `Session` (legacy dashboard table, written by v1)
 
@@ -257,6 +263,7 @@ Every new table carries `organization_id` from the start.
 | `20261122500000_session_recording`       | `session_requests.recording`                                                    |
 | `20261122600000_device_capabilities`     | Device `reported_capabilities`                                                  |
 | `20261122700000_device_pools_and_groups` | Device `model`, `manufacturer`, `metadata`; pool and group tables               |
+| `20261125100000_session_groups`          | `device_leases.group_id`; `session_requests` group and hold columns             |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

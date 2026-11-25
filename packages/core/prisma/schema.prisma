@@ -317,6 +317,9 @@ model DeviceLease {
   releaseReason  String?      @map("release_reason")
   /// Free text from whoever took the lease, e.g. why a device is reserved.
   note           String?
+  /// Set on every lease of one atomic multi-device grant (ADR-0022): they start, renew and end
+  /// together. Null for a single-device lease.
+  groupId        String?      @map("group_id")
   device         Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id])
 
@@ -324,6 +327,7 @@ model DeviceLease {
   @@index([deviceId, state])
   @@index([ownerType, ownerId])
   @@index([organizationId])
+  @@index([groupId])
   @@map("device_leases")
 }
 
@@ -422,8 +426,18 @@ model SessionRequest {
   /// Set while one Hub process is trying to allocate this request.
   claimedAt      DateTime?    @map("claimed_at")
   settledAt      DateTime?    @map("settled_at")
+  /// Every member of one multi-device request shares it (ADR-0022); null for a single request.
+  groupId        String?      @map("group_id")
+  /// The member's place in its group (0 leads: only it is ever claimed) and its name.
+  groupIndex     Int?         @map("group_index")
+  groupRole      String?      @map("group_role")
+  /// The free device a waiting group would take for this member: refused to requests behind it.
+  heldDeviceId   String?      @map("held_device_id")
   organization   Organization @relation(fields: [organizationId], references: [id])
 
+  @@unique([groupId, groupIndex])
+  @@unique([groupId, groupRole])
+  @@index([heldDeviceId])
   @@index([state, priority, queuedAt])
   @@index([organizationId])
   @@map("session_requests")

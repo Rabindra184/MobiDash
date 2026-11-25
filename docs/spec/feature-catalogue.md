@@ -74,7 +74,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
 | SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
 | SCH-007 | Automatic release and cleanup      | P0  | ✅     | ADR-0013; real devices 2026-11-22     |
-| SCH-008 | Atomic multi-device allocation     | P1  | ⬜     |                                       |
+| SCH-008 | Atomic multi-device allocation     | P1  | ✅     | `/v1/session-groups`, ADR-0022        |
 | SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                             |
 | SCH-010 | Priority scheduling                | P1  | ✅     |                                       |
 | SCH-011 | Reservation calendar               | P1  | 🟡     | reservations with expiry; calendar ⬜ |
@@ -299,7 +299,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 
 | Id      | Feature                               | Pri | Status |
 | ------- | ------------------------------------- | --- | ------ |
-| MLT-001 | Atomic multi-device allocation        | P1  | ⬜     |
+| MLT-001 | Atomic multi-device allocation        | P1  | ✅     |
 | MLT-002 | Parent execution with child sessions  | P1  | ⬜     |
 | MLT-003 | Independent automation per device     | P1  | 🟡     |
 | MLT-004 | Synchronisation barriers              | P1  | 🟡     |
