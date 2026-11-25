@@ -1,0 +1,33 @@
+# Two devices passing a value and a signal (XEN-131: MLT-005/006/007/009), no Appium:
+#   XENON_IOS_AGENT_XCTESTRUN=$(native/ios-agent/build.sh) \
+#     ./target/release/xenon-node run-test examples/xenon-tests/two-device-handoff.yaml \
+#       --device android=<serial> --device iphone=<udid>
+# The Android phone reads a line off its screen and hands it over; the iPhone waits for the
+# signal, uses shared test data, and both meet at a barrier. Written for Samsung One UI Settings.
+name: two-device-handoff
+data:
+  iosItem: General
+devices:
+  android: { platform: android }
+  iphone: { platform: ios }
+steps:
+  - terminateApp: { device: android, appId: com.android.settings }
+  - launchApp: { device: android, appId: com.android.settings }
+  - terminateApp: { device: iphone, appId: com.apple.Preferences }
+  - launchApp: { device: iphone, appId: com.apple.Preferences }
+  # Read a value off one device's screen and tell the other it is there.
+  - storeText: { device: android, target: { text: { contains: Bluetooth } }, as: summary }
+  - signal: { device: android, name: summary-ready }
+  - awaitSignal: { device: iphone, name: summary-ready, timeoutMs: 30000 }
+  - set: { device: iphone, name: seenBy, value: 'iphone saw ${vars.summary}' }
+  # Shared test data drives a locator.
+  - tap: { device: iphone, text: '${vars.iosItem}' }
+  - assertVisible: { device: iphone, text: About }
+  - barrier: both-ready
+  - assertText:
+      { device: android, target: { text: { contains: Airplane } }, equals: '${vars.summary}' }
+  - screenshot: { device: android, name: connections }
+  - screenshot: { device: iphone, name: general }
+teardown:
+  - pressKey: { device: android, key: home }
+  - pressKey: { device: iphone, key: home }

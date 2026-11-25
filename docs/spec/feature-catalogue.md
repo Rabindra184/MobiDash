@@ -315,11 +315,11 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | MLT-002 | Parent execution with child sessions  | P1  | ⬜     |
 | MLT-003 | Independent automation per device     | P1  | 🟡     |
 | MLT-004 | Synchronisation barriers              | P1  | 🟡     |
-| MLT-005 | Device-to-device coordination         | P1  | ⬜     |
-| MLT-006 | Shared test data                      | P1  | ⬜     |
-| MLT-007 | Cross-device event sync               | P1  | ⬜     |
+| MLT-005 | Device-to-device coordination         | P1  | 🟡     |
+| MLT-006 | Shared test data                      | P1  | 🟡     |
+| MLT-007 | Cross-device event sync               | P1  | 🟡     |
 | MLT-008 | Group failure handling                | P1  | 🟡     |
-| MLT-009 | Group reporting                       | P1  | ⬜     |
+| MLT-009 | Group reporting                       | P1  | 🟡     |
 | MLT-010 | Synchronised recordings and timelines | P2  | ⬜     |
 | MLT-011 | Caller / receiver testing             | P1  | ⬜     |
 | MLT-012 | Messaging and collaboration scenarios | P1  | ⬜     |
@@ -333,9 +333,12 @@ text; needs STR-013 capture and a CFG-013 injection route (ADR-0017).
 
 Partial (🟡) today: `xenon-node run-test` runs roles as concurrent lanes on devices assigned by hand
 (MLT-003), with barriers (MLT-004), a failing lane stopping the others and teardown on every lane
-(MLT-008), and `listen` / `expectHeard` / `play` on Android 11+ listeners (MLT-015; marker, DTMF,
-VAD, whisper keywords and WER). Not yet: Hub allocation of device groups, `say`, iOS listening,
-evidence uploaded as artifacts. See `automation-runtime.md`.
+(MLT-008), values passed between roles (`data`, `set`, `storeText`, `${vars.…}`; MLT-005/006),
+one-way signals (`signal` / `awaitSignal`; MLT-007), a group report naming the role whose step
+stopped the run (MLT-009), and `listen` / `expectHeard` / `play` on Android 11+ listeners
+(MLT-015; marker, DTMF, VAD, whisper keywords and WER). The Hub grants a group of devices all or
+none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-121/122). Not yet:
+`say`, iOS listening, evidence uploaded as artifacts. See `automation-runtime.md`.
 
 ## 12. Performance and quality monitoring
 
