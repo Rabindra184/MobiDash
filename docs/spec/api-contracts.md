@@ -223,8 +223,9 @@ the lease's fencing token, so nothing is captured for a lease that has moved on.
 
 `201` with the artifact (as `GET /artifacts/:id`) plus `width` and `height` in pixels. `404`
 unknown or another organisation's session, `403` someone else's, `409 lease_not_held` once the
-session holds no device, `409 device_unreachable` for an iPhone with neither a stream (and so an
-input runner) nor an Appium session (and so a WebDriverAgent, ADR-0026) open, `501 unsupported` for an iPhone whose Node has no input runner configured or
+session holds no device, `409 device_unreachable` for an iPhone none of whose capture paths
+answers (the stream's input runner, an Appium session's WebDriverAgent (ADR-0026), then
+instruments (ADR-0019), which needs Developer Mode and a phone unlocked since it started), `501 unsupported` for an iPhone whose Node has no input runner configured or
 `501 not_supported_by_node` for an older Node, `503` without artifact storage or with the Node
 offline, `502` when the capture or its upload failed.
 

@@ -116,7 +116,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
   wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub. Tests may
-  have several roles (one lane each, `--device role=udid`, `barrier`, `teardown` after all lanes).
+  have several roles (one lane each, `--device role=udid`, `barrier`, `teardown` after all lanes),
+  share values (`data`, `set`, `storeText`, `${vars.name}` resolved when a step runs; never
+  written to the timeline) and signals (`signal` / `awaitSignal`); `timeline.json` has a `group`
+  report naming the step that stopped the run.
 - **Call audio** (ADR-0017, Android 11+): the Node probes capture sources on attach
   (`ReportedDevice.audio`); the runtime's `listen` / `expectHeard` / `play` record a role through an
   audio-only scrcpy-server 5.0.1 session (`voice-call-downlink` in a call, `playback` otherwise),

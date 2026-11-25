@@ -88,27 +88,27 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 ## 4. Remote access and live streaming
 
-| Id      | Feature                           | Pri | Status | Notes                                                                                                                           |
-| ------- | --------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                                               |
-| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                                          |
-| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                                                 |
-| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                                                       |
-| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                                 |
-| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                                 |
-| STR-007 | Orientation handling              | P0  | ✅     | stream and touches follow a rotation (XEN-044); iOS landscape touches are slower (session routes)                               |
-| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                                  |
-| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                 |
-| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                         |
-| STR-011 | Screenshot capture                | P0  | ✅     | dashboard and `POST /sessions/:id/screenshots`; full resolution; iOS while a stream (its input runner) is open                  |
-| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                                |
-| STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built |
-| STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015)                |
-| STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                                 |
-| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                                 |
-| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                                                 |
-| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                                 |
-| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                                           |
+| Id      | Feature                           | Pri | Status | Notes                                                                                                                            |
+| ------- | --------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                                                |
+| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                                           |
+| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                                                  |
+| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                                                        |
+| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                                  |
+| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                                  |
+| STR-007 | Orientation handling              | P0  | ✅     | stream and touches follow a rotation (XEN-044); iOS landscape touches are slower (session routes)                                |
+| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                                   |
+| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                  |
+| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                          |
+| STR-011 | Screenshot capture                | P0  | ✅     | dashboard and `POST /sessions/:id/screenshots`; full resolution; iOS through instruments where a runner is configured (ADR-0019) |
+| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                                 |
+| STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built  |
+| STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015)                 |
+| STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                                  |
+| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                                  |
+| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                                                  |
+| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                                  |
+| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                                            |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.
@@ -181,7 +181,7 @@ engine or WDA screenshots.
 | APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist                                                          |
 | APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111); also via Appium                                                       |
 | APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                         |
-| APP-006 | Launch and terminate                | P0  | 🟡     | Node `app.launch` / `app.terminate` on Android; iOS answers unsupported                                                |
+| APP-006 | Launch and terminate                | P0  | ✅     | Node `app.launch` / `app.terminate`; iOS through instruments where a runner is configured (ADR-0019)                   |
 | APP-007 | Version management                  | P1  | ⬜     |                                                                                                                        |
 | APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                    |
 | APP-009 | Installation history                | P1  | ⬜     |                                                                                                                        |
@@ -315,11 +315,11 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | MLT-002 | Parent execution with child sessions  | P1  | ⬜     |
 | MLT-003 | Independent automation per device     | P1  | 🟡     |
 | MLT-004 | Synchronisation barriers              | P1  | 🟡     |
-| MLT-005 | Device-to-device coordination         | P1  | ⬜     |
-| MLT-006 | Shared test data                      | P1  | ⬜     |
-| MLT-007 | Cross-device event sync               | P1  | ⬜     |
+| MLT-005 | Device-to-device coordination         | P1  | 🟡     |
+| MLT-006 | Shared test data                      | P1  | 🟡     |
+| MLT-007 | Cross-device event sync               | P1  | 🟡     |
 | MLT-008 | Group failure handling                | P1  | 🟡     |
-| MLT-009 | Group reporting                       | P1  | ⬜     |
+| MLT-009 | Group reporting                       | P1  | 🟡     |
 | MLT-010 | Synchronised recordings and timelines | P2  | ⬜     |
 | MLT-011 | Caller / receiver testing             | P1  | ⬜     |
 | MLT-012 | Messaging and collaboration scenarios | P1  | ⬜     |
@@ -333,9 +333,12 @@ text; needs STR-013 capture and a CFG-013 injection route (ADR-0017).
 
 Partial (🟡) today: `xenon-node run-test` runs roles as concurrent lanes on devices assigned by hand
 (MLT-003), with barriers (MLT-004), a failing lane stopping the others and teardown on every lane
-(MLT-008), and `listen` / `expectHeard` / `play` on Android 11+ listeners (MLT-015; marker, DTMF,
-VAD, whisper keywords and WER). Not yet: Hub allocation of device groups, `say`, iOS listening,
-evidence uploaded as artifacts. See `automation-runtime.md`.
+(MLT-008), values passed between roles (`data`, `set`, `storeText`, `${vars.…}`; MLT-005/006),
+one-way signals (`signal` / `awaitSignal`; MLT-007), a group report naming the role whose step
+stopped the run (MLT-009), and `listen` / `expectHeard` / `play` on Android 11+ listeners
+(MLT-015; marker, DTMF, VAD, whisper keywords and WER). The Hub grants a group of devices all or
+none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-121/122). Not yet:
+`say`, iOS listening, evidence uploaded as artifacts. See `automation-runtime.md`.
 
 ## 12. Performance and quality monitoring
 

@@ -84,9 +84,9 @@ false` or `xenon:deviceLogs: false`. An older Node ignores both fields; an older
   30 s. A suite's many waits cannot spend the budget, and the failure that ends a long session is
   still captured, while storage stays bounded.
 - `DELETE`, `/screenshot`, session creation and `invalid session id` failures are never captured.
-- `device.screenshot` on an iPhone falls back to that WebDriverAgent when no input runner runs. So
-  an iPhone on a Node with `XENON_IOS_WDA_XCTESTRUN` lists `device.screenshot` (ADR-0019): it works
-  while an Appium session runs, and is refused with `device_unreachable` otherwise.
+- `device.screenshot` on an iPhone uses that WebDriverAgent when no stream's input runner is
+  running. It is tried before the instruments screenshot service (ADR-0019), which covers the
+  case with neither a stream nor a session.
 
 ### Device logs (DBG-004, DBG-005, DBG-006), on the Node
 

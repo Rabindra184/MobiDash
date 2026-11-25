@@ -69,6 +69,15 @@ pub async fn cli(args: &[String]) -> Result<i32> {
             step.error.as_deref().unwrap_or("")
         );
     }
+    if let Some(cause) = &report.group.cause {
+        eprintln!(
+            "stopped by {} at step {} ({}): {}",
+            cause.role,
+            cause.index + 1,
+            cause.label,
+            cause.error
+        );
+    }
     eprintln!(
         "{} {} in {} ms; timeline at {}",
         report.name,

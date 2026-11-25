@@ -50,6 +50,13 @@ impl Features {
     }
 }
 
+/// Whether the Node's iPhones are expected to have Developer Mode on: a runner is configured, and
+/// runners need it. A promise about the setup, not a probe; a phone without it, or not unlocked
+/// since it started, fails at run time.
+fn developer_services(features: Features) -> bool {
+    features.ios_input || features.ios_wda
+}
+
 /// Every capability of a device on this Node, in a stable order.
 pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
     let mut all = Vec::new();
@@ -67,19 +74,22 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
         Platform::Ios => {
             if features.ios_capture {
                 all.extend([STREAM, RECORDING]);
-                // Input rides on a stream, so it needs the capture helper too. So do stills: the
-                // stream's input runner takes them (XEN-113).
+                // Input rides on a stream, so it needs the capture helper too.
                 if features.ios_input {
-                    all.extend([INPUT, SCREENSHOT]);
+                    all.push(INPUT);
                 }
             }
-            // Or the WebDriverAgent of an Appium session (XEN-123), while one runs.
-            if features.ios_wda && !all.contains(&SCREENSHOT) {
+            // Stills, launch and terminate go through the instruments services
+            // (`ios_instruments.rs`), which need Developer Mode, as the runners this Node is
+            // configured with do. No developer disk image: they worked on a restarted phone with
+            // none mounted.
+            if developer_services(features) {
                 all.push(SCREENSHOT);
             }
-            // No way to launch or stop an app without WebDriverAgent or a developer disk image
-            // (ADR-0006).
             all.extend([APP_INSTALL, APP_UNINSTALL]);
+            if developer_services(features) {
+                all.extend([APP_LAUNCH, APP_TERMINATE]);
+            }
         }
     }
     all.push(CLEANUP);
@@ -109,9 +119,8 @@ fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
             // Lockdown takes the language and region; it ignores time zone and clock writes, and
             // nothing a Mac can reach sets appearance in a way that can be read back and restored.
             let mut all = vec![LOCALE];
-            // Location simulation is a developer service: it needs Developer Mode and the
-            // developer disk image, as the runners this Node is configured with do.
-            if features.ios_input || features.ios_wda {
+            // Location simulation is a developer service as well.
+            if developer_services(features) {
                 all.push(LOCATION);
             }
             all
@@ -216,24 +225,26 @@ mod tests {
     }
 
     #[test]
-    fn ios_stills_need_the_streams_input_runner() {
+    fn ios_stills_launch_and_terminate_need_a_developer_mode_runner() {
         let capture_only = Features {
             ios_capture: true,
             ..NONE
         };
-        let runner_only = Features {
-            ios_input: true,
-            ..NONE
-        };
-        assert!(!supports(Platform::Ios, capture_only, SCREENSHOT));
-        assert!(!supports(Platform::Ios, runner_only, SCREENSHOT));
-        assert!(supports(Platform::Ios, ALL, SCREENSHOT));
-    }
-
-    #[test]
-    fn ios_never_offers_what_the_node_refuses() {
-        for c in [APP_LAUNCH, APP_TERMINATE] {
-            assert!(!supports(Platform::Ios, ALL, c), "{c}");
+        for c in [SCREENSHOT, APP_LAUNCH, APP_TERMINATE] {
+            assert!(!supports(Platform::Ios, NONE, c), "{c}");
+            assert!(!supports(Platform::Ios, capture_only, c), "{c}");
+            for runner in [
+                Features {
+                    ios_input: true,
+                    ..NONE
+                },
+                Features {
+                    ios_wda: true,
+                    ..NONE
+                },
+            ] {
+                assert!(supports(Platform::Ios, runner, c), "{c}");
+            }
         }
         for c in [APP_INSTALL, APP_UNINSTALL, CLEANUP] {
             assert!(supports(Platform::Ios, NONE, c), "{c}");
