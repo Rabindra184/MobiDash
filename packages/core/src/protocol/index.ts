@@ -31,6 +31,12 @@ export const NODE_MEDIA_WS_PREFIX = '/ws/nodes/media/';
 /** Tunnel channel a Node opens per automation session; see TunnelRequest in the schema. */
 export const NODE_TUNNEL_WS_PREFIX = '/ws/nodes/tunnel/';
 
+/**
+ * Network channel a Node opens per automation session that uses a private-network tunnel
+ * (ADR-0025): binary relay frames, see `network/frames.ts` in the Hub.
+ */
+export const NODE_NET_WS_PREFIX = '/ws/nodes/net/';
+
 /** Flags byte at the start of every binary media frame. */
 export const MEDIA_FLAG_CONFIG = 0x01;
 export const MEDIA_FLAG_KEYFRAME = 0x02;
