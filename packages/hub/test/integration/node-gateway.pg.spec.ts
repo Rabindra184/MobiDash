@@ -559,7 +559,7 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
     });
   });
 
-  describe('health monitoring (docs/adr/0022)', () => {
+  describe('health monitoring (docs/adr/0023)', () => {
     const GiB = 1024 ** 3;
     const host = {
       cpu_count: 8,

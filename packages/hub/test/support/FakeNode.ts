@@ -175,7 +175,7 @@ export class FakeNode {
     });
   }
 
-  /** With `health`, a health sample as the Rust Node attaches one (docs/adr/0022). */
+  /** With `health`, a health sample as the Rust Node attaches one (docs/adr/0023). */
   heartbeat(health?: nodeProtocol.NodeHealth): void {
     this.send('node.heartbeat', health ? { health } : {});
   }

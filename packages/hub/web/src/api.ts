@@ -26,6 +26,8 @@ import type {
   DashboardBuild,
   DashboardDevice,
   DashboardNode,
+  DeviceHealth,
+  HostHealth,
   NodeStatus,
   Platform,
   Reservation,
@@ -458,19 +460,31 @@ interface RawV1Node {
   enrolledAt?: string | null;
   deviceCount?: number;
   devicesBusy?: number;
+  /** The Hub's verdict (docs/adr/0023); absent from an older Hub. */
+  status?: 'online' | 'degraded' | 'offline';
+  degradedReasons?: string[];
+  hostHealth?: HostHealth | null;
 }
 
-/** Heartbeats older than this on a connected Node mark it degraded. */
+/** For an older Hub that sends no status: a connected Node this silent is degraded. */
 const STALE_HEARTBEAT_SEC = 30;
+
+const percentOf = (part?: number, whole?: number): number | null =>
+  part != null && whole ? Math.round((part / whole) * 100) : null;
 
 function adaptV1Node(raw: RawV1Node): DashboardNode {
   const last = raw.lastHeartbeatAt ? new Date(raw.lastHeartbeatAt).getTime() : 0;
   const ageSec = last ? Math.max(0, Math.round((Date.now() - last) / 1000)) : null;
-  const status: NodeStatus = !raw.online
-    ? 'offline'
-    : ageSec == null || ageSec > STALE_HEARTBEAT_SEC
-      ? 'degraded'
-      : 'healthy';
+  const status: NodeStatus = raw.status
+    ? raw.status === 'online'
+      ? 'healthy'
+      : raw.status
+    : !raw.online
+      ? 'offline'
+      : ageSec == null || ageSec > STALE_HEARTBEAT_SEC
+        ? 'degraded'
+        : 'healthy';
+  const host = raw.hostHealth ?? null;
   return {
     id: raw.id,
     host: raw.name,
@@ -480,13 +494,19 @@ function adaptV1Node(raw: RawV1Node): DashboardNode {
     devices_busy: raw.devicesBusy ?? null,
     uptime_hr: null,
     version: raw.agentVersion ?? null,
-    cpu: null,
-    mem: null,
+    // Load per CPU and memory in use, as percentages.
+    cpu: percentOf(host?.load_1m, host?.cpu_count),
+    mem:
+      host?.memory_total_bytes != null && host.memory_available_bytes != null
+        ? percentOf(host.memory_total_bytes - host.memory_available_bytes, host.memory_total_bytes)
+        : null,
     status,
     connected_at: null,
     platform: raw.hostPlatform ?? null,
     protocol_version: raw.protocolVersion ?? null,
     enrolled_at: raw.enrolledAt ? new Date(raw.enrolledAt).getTime() : null,
+    degraded_reasons: raw.degradedReasons ?? [],
+    host_health: host,
   };
 }
 
@@ -506,6 +526,11 @@ interface RawV1Device {
   tags?: string[] | null;
   batteryLevel?: number | null;
   thermalStatus?: string | null;
+  model?: string | null;
+  manufacturer?: string | null;
+  health?: DeviceHealth | null;
+  healthReportedAt?: string | null;
+  healthWarnings?: string[];
   sessionId?: string | null;
   reservedBy?: string | null;
   reservedUntil?: string | null;
@@ -563,6 +588,11 @@ function adaptV1Device(raw: RawV1Device): DashboardDevice {
     current_session: raw.sessionId ?? null,
     reserved_by: raw.reservedBy ?? null,
     reserved_until: raw.reservedUntil ?? null,
+    model: raw.model ?? null,
+    manufacturer: raw.manufacturer ?? null,
+    health: raw.health ?? null,
+    health_reported_at: raw.healthReportedAt ?? null,
+    health_warnings: raw.healthWarnings ?? [],
   };
 }
 

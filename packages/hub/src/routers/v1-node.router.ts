@@ -68,7 +68,7 @@ export function makeV1NodeRouter(db: any, gateway: Pick<NodeGateway, 'isConnecte
             protocolVersion: n.protocolVersion ?? null,
             online,
             // online, degraded (connected, but its host is short of disk, memory or CPU, or it
-            // stopped sampling; docs/adr/0022) or offline. Informational: devices stay leasable.
+            // stopped sampling; docs/adr/0023) or offline. Informational: devices stay leasable.
             status,
             degradedReasons: reasons,
             hostHealth: n.hostHealth ?? null,

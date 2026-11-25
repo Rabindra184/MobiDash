@@ -113,7 +113,7 @@ export interface NodeHeartbeatPayload {
   [k: string]: unknown;
 }
 /**
- * A health sample (ADR-0022): the Node's host resources and each attached device's battery, storage, memory and temperature, as read at sampled_at. Sent on a heartbeat only when a new sample was taken since the last one; absent from older Nodes and between samples. Every metric is optional: absent means not read this time.
+ * A health sample (ADR-0023): the Node's host resources and each attached device's battery, storage, memory and temperature, as read at sampled_at. Sent on a heartbeat only when a new sample was taken since the last one; absent from older Nodes and between samples. Every metric is optional: absent means not read this time.
  */
 export interface NodeHealth {
   sampled_at: string;
@@ -766,7 +766,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     "NodeHealth": {
       "title": "NodeHealth",
-      "description": "A health sample (ADR-0022): the Node's host resources and each attached device's battery, storage, memory and temperature, as read at sampled_at. Sent on a heartbeat only when a new sample was taken since the last one; absent from older Nodes and between samples. Every metric is optional: absent means not read this time.",
+      "description": "A health sample (ADR-0023): the Node's host resources and each attached device's battery, storage, memory and temperature, as read at sampled_at. Sent on a heartbeat only when a new sample was taken since the last one; absent from older Nodes and between samples. Every metric is optional: absent means not read this time.",
       "type": "object",
       "required": [
         "sampled_at"

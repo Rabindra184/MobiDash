@@ -476,7 +476,7 @@ export class NodeGateway extends EventEmitter {
   }
 
   /**
-   * Keep a Node's newest health sample (docs/adr/0022): its host on its row, each device's on the
+   * Keep a Node's newest health sample (docs/adr/0023): its host on its row, each device's on the
    * device this Node reports under that udid. Raw SQL so `updatedAt`, which orders cleanup claims,
    * is not touched by a sample, and so the history trigger (state columns only) never fires.
    */

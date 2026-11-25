@@ -1,5 +1,5 @@
 /**
- * Health monitoring (XEN-105, docs/adr/0022): what the Hub keeps of a Node's health samples, and
+ * Health monitoring (XEN-105, docs/adr/0023): what the Hub keeps of a Node's health samples, and
  * the rules that turn them into a Node's `degraded` state and a device's warnings. Pure, so the
  * thresholds are tested without a database; the gateway stores, the routers read.
  */

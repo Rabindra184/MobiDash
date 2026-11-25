@@ -1,4 +1,4 @@
-//! Print one health sample (docs/adr/0022) of the attached devices and this host, as the Node
+//! Print one health sample (docs/adr/0023) of the attached devices and this host, as the Node
 //! would send it: `cargo run -p xenon-node --example health_sample`.
 
 use std::time::Duration;

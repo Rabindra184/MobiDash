@@ -17,6 +17,7 @@
 //!                            (native/ios-wda/build.sh); without it iOS sessions are refused
 //!   XENON_IPROXY             iproxy binary for that WebDriverAgent, default "iproxy"
 //!   XENON_AUDIO_PROBE        0 skips probing Android audio capture when a device attaches
+//!   XENON_HEALTH_INTERVAL_S  seconds between health samples (ADR-0023), default 60, 0 off
 //!   RUST_LOG                 log filter, default "info"
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the

@@ -19,7 +19,7 @@ const healthyHost = {
   disk_free_bytes: 200 * GiB,
 };
 
-describe('Node health status (docs/adr/0022)', () => {
+describe('Node health status (docs/adr/0023)', () => {
   it('is offline without a connection, whatever its last sample said', () => {
     expect(
       nodeStatus({ connected: false, hostHealth: healthyHost, healthReportedAt: fresh, now: NOW }),
@@ -66,7 +66,7 @@ describe('Node health status (docs/adr/0022)', () => {
   });
 });
 
-describe('Device health warnings (docs/adr/0022)', () => {
+describe('Device health warnings (docs/adr/0023)', () => {
   const at = '2026-11-25T12:00:00Z';
 
   it('has none for a healthy phone or one never sampled', () => {

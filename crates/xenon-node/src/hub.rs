@@ -52,7 +52,7 @@ pub struct Agent {
     apps: Arc<Apps>,
     locks: Arc<DeviceLocks>,
     features: Features,
-    /// The newest health sample (docs/adr/0022), sent on the heartbeat after it is taken.
+    /// The newest health sample (docs/adr/0023), sent on the heartbeat after it is taken.
     health: watch::Receiver<Option<Arc<NodeHealth>>>,
 }
 

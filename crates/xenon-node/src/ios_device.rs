@@ -88,7 +88,7 @@ async fn lockdown(udid: &str) -> Result<LockdownClient> {
     Ok(client)
 }
 
-/// The lockdown domains health sampling reads (docs/adr/0022); a domain the device refuses is
+/// The lockdown domains health sampling reads (docs/adr/0023); a domain the device refuses is
 /// `None`, so the other still counts.
 #[derive(Debug, Default)]
 pub struct HealthValues {

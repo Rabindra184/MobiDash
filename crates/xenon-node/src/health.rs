@@ -1,4 +1,4 @@
-//! Health sampling (docs/adr/0022): the Node's host resources (NOD-007) and each ready device's
+//! Health sampling (docs/adr/0023): the Node's host resources (NOD-007) and each ready device's
 //! battery, storage, memory and temperature (DEV-006), read in the background and handed to the
 //! Hub connection, which attaches the newest sample to its next heartbeat.
 //!

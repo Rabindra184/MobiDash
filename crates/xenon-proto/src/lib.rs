@@ -104,7 +104,7 @@ pub struct NodeInventory {
 }
 
 /// `node.heartbeat`'s payload. `health` rides on a heartbeat only when the Node took a new sample
-/// since the last one (docs/adr/0022), so an older Hub, which ignores unknown fields, still accepts
+/// since the last one (docs/adr/0023), so an older Hub, which ignores unknown fields, still accepts
 /// every heartbeat.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NodeHeartbeat {

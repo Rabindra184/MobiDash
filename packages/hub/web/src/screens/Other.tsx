@@ -52,7 +52,7 @@ import {
   setApiKey,
 } from '../api';
 import { signOut, useMe } from '../LoginGate';
-import type { DashboardBuild, DashboardDevice, Webhook } from '../types';
+import type { DashboardBuild, DashboardDevice, DashboardNode, Webhook } from '../types';
 import { connectionState, deviceState } from './RemoteControl';
 import { FilterPill, PageTitle, stickyTh } from './Sessions';
 import type { FilterPillOption } from './Sessions';
@@ -60,6 +60,9 @@ import { Page, sectionStyle } from './Account';
 import { BuildRow } from './Overview';
 import { ReserveDialog, runBulk } from './Reservations';
 import { DeviceHistoryDialog } from './DeviceHistory';
+import { DeviceDetailDialog } from './DeviceDetail';
+import { THERMAL, degradedLabel, warningLabel } from '../health';
+import { formatBytes } from '../format';
 import type { BulkResult } from './Reservations';
 
 // =============== DEVICES SCREEN ===============
@@ -71,7 +74,7 @@ export const DevicesScreen = () => {
   const [tagFilter, setTagFilter] = useState<string>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [view, setView] = useState<'grid' | 'list'>('grid');
-  const [dialog, setDialog] = useState<'reserve' | 'tag' | 'history' | null>(null);
+  const [dialog, setDialog] = useState<'reserve' | 'tag' | 'history' | 'detail' | null>(null);
   const [bulk, setBulk] = useState<{ action: string; results: BulkResult[] } | null>(null);
   const [running, setRunning] = useState<string | null>(null);
 
@@ -275,6 +278,19 @@ export const DevicesScreen = () => {
             disabled={selected.size !== 1}
             title={
               selected.size === 1
+                ? 'What this device is, and its battery, storage, memory and temperature'
+                : 'Select one device to see its details'
+            }
+            onClick={() => setDialog('detail')}
+          >
+            Details
+          </Btn>
+          <Btn
+            variant="outline"
+            size="sm"
+            disabled={selected.size !== 1}
+            title={
+              selected.size === 1
                 ? 'Every change of this device’s state and connection'
                 : 'Select one device to see its history'
             }
@@ -338,6 +354,11 @@ export const DevicesScreen = () => {
       )}
 
       {bulk && <BulkResults {...bulk} onDismiss={() => setBulk(null)} />}
+      {dialog === 'detail' &&
+        (() => {
+          const one = devices.find((d) => selected.has(d.id));
+          return one ? <DeviceDetailDialog device={one} onClose={() => setDialog(null)} /> : null;
+        })()}
       {dialog === 'history' &&
         (() => {
           const one = devices.find((d) => selected.has(d.id));
@@ -559,10 +580,11 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
         : battery < 50
           ? 'var(--state-warn)'
           : 'var(--text-muted)';
+  const thermal = d.thermal ? THERMAL[d.thermal] : undefined;
   const thermalColor =
-    d.thermal === 'serious'
+    thermal?.tone === 'error'
       ? 'var(--state-error)'
-      : d.thermal === 'fair'
+      : thermal?.tone === 'warn'
         ? 'var(--state-warn)'
         : 'var(--text-muted)';
   const caption = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' } as const;
@@ -659,9 +681,20 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
           <span style={{ color: thermalColor, display: 'inline-flex' }}>
             <IconThermal size={14} />
           </span>
-          <span style={{ color: 'var(--text-secondary)' }}>{d.thermal ?? '—'}</span>
+          <span style={{ color: 'var(--text-secondary)' }}>
+            {thermal?.label ?? d.thermal ?? '—'}
+          </span>
         </span>
       </div>
+      {(d.health_warnings ?? []).length > 0 && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {(d.health_warnings ?? []).map((w) => (
+            <Status key={w} tone="warn" size="sm">
+              {warningLabel(w)}
+            </Status>
+          ))}
+        </div>
+      )}
       {d.current_session && (
         <div style={{ ...caption, display: 'flex', gap: 6, alignItems: 'center' }}>
           <span>Session</span>
@@ -702,13 +735,14 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
   );
 };
 // =============== NODES SCREEN ===============
-// v1 Nodes report no CPU, memory or uptime, so those columns are not shown.
+// Host resources come from the Node's health samples (docs/adr/0023); uptime is not reported.
 const NODE_COLUMNS: { label: string; num?: boolean }[] = [
   { label: 'Status' },
   { label: 'Name' },
   { label: 'Platform' },
   { label: 'Heartbeat' },
   { label: 'Devices', num: true },
+  { label: 'Host' },
   { label: 'Agent' },
   { label: 'Protocol', num: true },
   { label: 'Enrolled' },
@@ -724,6 +758,26 @@ const platformName = (p: string) => PLATFORM_NAME[p.toLowerCase()] ?? p;
 const dash = <span style={{ color: 'var(--text-faint)' }}>—</span>;
 
 const NO_PLATFORM = '__none__';
+
+/** CPU load, memory in use and free disk, from the Node's newest sample. */
+const HostResources = ({ n }: { n: DashboardNode }) => {
+  const h = n.host_health;
+  if (!h) return dash;
+  const parts = [
+    n.cpu != null ? `CPU ${n.cpu}%` : null,
+    n.mem != null ? `memory ${n.mem}%` : null,
+    h.disk_free_bytes != null ? `${formatBytes(h.disk_free_bytes)} free` : null,
+  ].filter(Boolean);
+  return (
+    <span
+      className="tabnum"
+      title={`Load ${h.load_1m?.toFixed(2) ?? '?'} on ${h.cpu_count ?? '?'} CPUs; CPU is the 1-minute load per CPU, memory the share in use`}
+      style={{ whiteSpace: 'nowrap' }}
+    >
+      {parts.length ? parts.join(' · ') : dash}
+    </span>
+  );
+};
 
 export const NodesScreen = () => {
   const { data: nodes, loading, error, refetch } = useResource(fetchNodes);
@@ -860,6 +914,11 @@ export const NodesScreen = () => {
                 <tr key={n.id}>
                   <td>
                     <StatusBadge status={n.status} size="sm" />
+                    {n.status === 'degraded' && (n.degraded_reasons ?? []).length > 0 && (
+                      <div style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>
+                        {(n.degraded_reasons ?? []).map(degradedLabel).join(' · ')}
+                      </div>
+                    )}
                   </td>
                   <td className="mono primary">{n.host}</td>
                   <td>{n.platform ? platformName(n.platform) : dash}</td>
@@ -886,6 +945,9 @@ export const NodesScreen = () => {
                     ) : (
                       n.device_count
                     )}
+                  </td>
+                  <td>
+                    <HostResources n={n} />
                   </td>
                   <td className="mono">{n.version ?? dash}</td>
                   <td className="num">{n.protocol_version ?? dash}</td>

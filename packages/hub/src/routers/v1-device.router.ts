@@ -114,7 +114,7 @@ export function makeV1DeviceRouter(
           groups: sets.get(d.udid)?.groups ?? [],
           // What the device's Node will attempt on it (ADR-0019); null from an older Node.
           capabilities: parseCapabilities(d.reportedCapabilities),
-          // The Node's newest health sample (docs/adr/0022); null until one arrives.
+          // The Node's newest health sample (docs/adr/0023); null until one arrives.
           health: d.health ?? null,
           healthReportedAt: d.healthReportedAt?.toISOString() ?? null,
           healthWarnings: deviceHealthWarnings(d.health),
