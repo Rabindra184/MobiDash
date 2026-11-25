@@ -92,7 +92,9 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
 fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
     match platform {
         Platform::Android => {
-            let mut all = vec![TIME_ZONE, APPEARANCE, FONT_SCALE, DISPLAY_DENSITY, TIME];
+            // Not dark mode: `cmd uimode night` is refused by Samsung's lock, and no phone was
+            // seen to take it. The Node can still set and restore it; it is not offered.
+            let mut all = vec![TIME_ZONE, FONT_SCALE, DISPLAY_DENSITY, TIME];
             // Locale and mock location go through Appium Settings, which the Node installs.
             if features.android_settings {
                 all.extend([LOCALE, LOCATION]);
@@ -299,10 +301,13 @@ mod tests {
 
     #[test]
     fn device_settings_follow_what_was_measured_per_platform() {
-        for c in [TIME_ZONE, APPEARANCE, FONT_SCALE, DISPLAY_DENSITY, TIME] {
+        for c in [TIME_ZONE, FONT_SCALE, DISPLAY_DENSITY, TIME] {
             assert!(supports(Platform::Android, NONE, c), "{c}");
             assert!(!supports(Platform::Ios, ALL, c), "{c}");
         }
+        // Dark mode is unproven on Android and impossible to restore on iOS.
+        assert!(!supports(Platform::Android, ALL, APPEARANCE));
+        assert!(!supports(Platform::Ios, ALL, APPEARANCE));
         // Android locale and location need the Appium Settings APK.
         assert!(!supports(Platform::Android, NONE, LOCALE));
         assert!(!supports(Platform::Android, NONE, LOCATION));

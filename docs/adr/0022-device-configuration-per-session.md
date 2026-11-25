@@ -82,25 +82,27 @@ and answers `{applied: [...]}`.
 
 Each setting is a capability of its own (ADR-0019), because support differs per setting:
 
-| Capability               | Android                                              | iOS                                                                  |
-| ------------------------ | ---------------------------------------------------- | -------------------------------------------------------------------- |
-| `device.locale`          | when the Node has the Appium Settings APK            | yes (language and region)                                            |
-| `device.time_zone`       | yes                                                  | no: lockdown ignores the write                                       |
-| `device.time`            | yes                                                  | no: lockdown ignores the write                                       |
-| `device.appearance`      | yes; a vendor lock answers `unsupported` at run time | no: cannot be read back, so cannot be restored                       |
-| `device.font_scale`      | yes                                                  | no: not reachable                                                    |
-| `device.display_density` | yes                                                  | no: not reachable                                                    |
-| `device.location`        | when the Node has the Appium Settings APK            | when the Node has an input runner or WebDriverAgent (Developer Mode) |
+| Capability               | Android                                   | iOS                                                                  |
+| ------------------------ | ----------------------------------------- | -------------------------------------------------------------------- |
+| `device.locale`          | when the Node has the Appium Settings APK | yes (language and region)                                            |
+| `device.time_zone`       | yes                                       | no: lockdown ignores the write                                       |
+| `device.time`            | yes                                       | no: lockdown ignores the write                                       |
+| `device.appearance`      | no: not seen to work on any phone (below) | no: cannot be read back, so cannot be restored                       |
+| `device.font_scale`      | yes                                       | no: not reachable                                                    |
+| `device.display_density` | yes                                       | no: not reachable                                                    |
+| `device.location`        | when the Node has the Appium Settings APK | when the Node has an input runner or WebDriverAgent (Developer Mode) |
 
 A request naming a setting the device lacks is refused whole, `unsupported`, before anything is
 changed, by the Hub from the device's list and again by the Node. Settings are applied in a fixed
 order (time zone before clock); one that fails stops the rest and is reported with what was
 already applied, which cleanup puts back.
 
-Android dark mode is offered on every Android device although the only phone measured refuses it:
-whether a vendor locks it is a property of the device, not of the Node's configuration (ADR-0019
-does not probe devices), and the Node answers `unsupported`, changing nothing, when
-`mNightModeLocked` is set.
+Android dark mode is not offered yet. The Node has the code (`cmd uimode night`, answering
+`unsupported` and changing nothing when the vendor sets `mNightModeLocked`) and cleanup records
+and restores the night mode, since Appium or a person can change it; but the only Android phone
+measured refuses it, and a capability is a promise the Node will attempt it. Offering it needs a
+run on a phone that takes it (a Pixel), and then a decision on how to advertise a setting that
+some vendors lock (ADR-0019 does not probe devices).
 
 ### Android goes through Appium Settings for what `adb shell` cannot do
 
@@ -117,7 +119,10 @@ the two capabilities are not offered. Xenon's own Android agent could do the sam
 The language and region are lockdown writes, checked by reading them back and against the
 device's `SupportedLanguages` and `SupportedLocales`. Because a language change restarts every
 app, the Node refuses it (`device_busy`) while it runs a WebDriver session or a stream's input
-runner on the device: set it before starting automation.
+runner on the device: set it before starting automation. After a language write the Node waits
+15 s before answering, in `device.configure` and in cleanup, since nothing reports when the home
+screen is back (launches were refused for about 12 s); a device is not handed to the next session
+mid-restart. A region-only change does not restart anything and is not refused.
 
 The location is held per device by a connection on a thread of its own (the crate's RSD futures
 cannot run on the Node's work-stealing runtime), until a `location: null`, cleanup, or the Node
@@ -126,8 +131,10 @@ stopping.
 ### Cleanup puts it all back (CFG-020)
 
 At the grant the Node now also records, on Android, `auto_time`, `auto_time_zone`, the time zone,
-the locale, the density in effect, the night mode and the clock's offset from the Node's own, and
-on iOS the language and region. Cleanup:
+the locale (`persist.sys.locale`, else the build's `ro.product.locale` on a phone whose language
+was never changed), the density in effect, the night mode and the clock's offset from the Node's
+own, and on iOS the language and region. A zone or locale that could not be recorded (empty) and
+has a value at cleanup fails the cleanup rather than hand the change on. Cleanup:
 
 1. stops a simulated location (Android: the mock service, checked gone; iOS: an explicit clear);
 2. puts back what differs: on Android the zone and clock first (the clock to the Node's time plus
@@ -146,11 +153,12 @@ A settings record from an older Node lacks the new names and restores what it ha
 creator like screenshots. It checks the body, refuses settings the device's list lacks (501, with
 the names), and maps the Node's codes: `invalid_params` 400, `unsupported` 501, `device_busy` and
 `lease_not_current` 409, `configure_failed` 502. The audit event `session.configure_device` names
-the settings, never their values.
+the settings, never their values; a failure records the error code only, since the Node's message
+can quote the location or time asked for.
 
 ## Consequences
 
-- A session can set the locale, zone, clock, appearance, text and display size and position of an
+- A session can set the locale, zone, clock, text and display size and position of an
   Android device, and the language, region and position of an iPhone, and the next session gets the
   device back as it was, within the limits below.
 - Setting the clock on Android delays other apps' background broadcasts on that device for about a
@@ -159,6 +167,8 @@ the settings, never their values.
   measured), well inside `XENON_CLEANUP_TIMEOUT_MS`.
 - An Android language list with several entries comes back with one. An iOS preferred-language list
   is not readable over lockdown; whether a write collapses it was not checked.
+- A session that changes an iPhone's language spends 15 s waiting for the home screen, and its
+  cleanup another 15 s.
 - iOS time zone, clock, appearance, text size and density are impossible from a Mac on a phone that
   is not supervised; they are not offered. Appium can still change the iOS appearance through
   WebDriverAgent, and cleanup cannot put that back.
@@ -167,31 +177,42 @@ the settings, never their values.
 
 ## Verified
 
+- **Through a Hub** (Hub and Rust Node from this branch, Postgres, Galaxy S9+, the Node with
+  `XENON_CLEANUP_KEEP='*'` so no app data was touched): the Samsung reported all its new
+  capabilities and the iPhone `device.locale`; `POST /sessions/:id/device-config` with locale,
+  zone, font scale, density, clock and location answered 200 in 3 s with every setting on the
+  phone; `appearance` was refused by the Hub, 501 with `unsupported: ["appearance"]`, without
+  reaching the Node; ending the session took the device through `device.cleanup` to `AVAILABLE`
+  in 24 s, with the locale, zone, clock, automatic switches, font scale, density and mock
+  location all as before.
 - Galaxy S9+, `cargo run --example configure_device` (the Node's `device.configure` and the
-  configuration part of cleanup, no Hub): locale `de-DE`, zone `Europe/Berlin`, font scale 1.3,
-  480 dpi, the clock at 2027-03-14 and a Berlin mock fix applied in 2.4 s (Settings app in German,
-  16:09 CET); everything read back as before in 19–36 s; dark mode answered `unsupported` without
-  changing anything. Earlier rounds of the same run found the broadcast stall, the decimal comma and
-  the `stopservice` exit code, all fixed.
+  configuration part of cleanup, no Hub): the same six settings applied in 2.4 s (Settings app in
+  German, 16:09 CET); everything read back as before in 19–36 s; dark mode answered `unsupported`
+  without changing anything. Earlier rounds found the broadcast stall, the decimal comma and the
+  `stopservice` exit code, all fixed.
 - iPhone, same example: `de-DE` (language `de`, region `de_DE`) and a Berlin location in 2.2 s
   (Maps in German at the Brandenburg Gate, Calendar in German with Monday first); restored in
-  0.6 s, the real position back.
+  0.6 s, the real position back. This was before the 15 s wait after a language write existed.
 - Unit tests: every setting applied and checked against a fake Android device, a configure then a
-  cleanup putting all of it back, an older settings record, the vendor lock, refusals. Hub: the
-  route's rules in `session-device-config.pg.spec.ts` and the isolation matrix.
+  cleanup putting all of it back, an unset locale and an unknown zone, an older settings record,
+  the vendor lock, the iPhone's region-then-language order and `device_busy`, refusals.
+- Postgres suites (run on Colima; Docker Desktop had stopped answering after the test Mac's disk
+  filled): the whole Hub suite with MinIO, including `session-device-config.pg.spec.ts` and the
+  isolation-matrix row.
 
 ## Not verified
 
-- **The Postgres suites**: Docker stopped answering on the test Mac after its disk filled during
-  this work, so `session-device-config.pg.spec.ts`, the isolation-matrix row and the other
-  `*.pg.spec.ts` suites were not run here.
-- The path through a Hub: a session's `POST /device-config` reaching a real Node, and the full
-  `device.cleanup` (only its configuration steps ran, to leave the personal phones' app data alone).
+- The iPhone through a Hub (the phone's owner was using it; its language had already been changed
+  twice) and the 15 s wait on a real phone.
+- iOS location while the capture helper streams the phone (ADR-0006's risk with the CoreDevice
+  tunnel): not run; the capture helper was not started in this work. Location while an input
+  runner ran left the runner working.
+- A region-only iOS write while a runner runs (allowed by the code, not measured).
 - Android dark mode on any phone that allows it; any Android other than Samsung's Android 10; the
   clock and broadcast behaviour on newer Android.
 - Installing Appium Settings from the APK (it was already on the Samsung); the grants were
   re-made from a revoked state by hand.
-- iOS language while a runner is up, through the Node (`device_busy` is unit-tested only);
-  the iPhone's location simulation after a reboot, before any runner has mounted the developer
-  disk image; a locked iPhone.
+- iOS language while a runner is up, through the Node (`device_busy` is unit-tested only); the
+  iPhone's location simulation after a reboot, before any runner has mounted the developer disk
+  image; a locked iPhone.
 - A Linux build of the Node with the new `idevice` features.

@@ -238,7 +238,13 @@ const ME = principal('tester');
           'the Node said no',
         ]);
       }
-      expect(audited.filter((e) => e.outcome === 'failure')).to.have.length(4);
+      const failures = audited.filter((e) => e.outcome === 'failure');
+      expect(failures.map((e) => e.reason)).to.deep.equal([
+        'unsupported',
+        'device_busy',
+        'invalid_params',
+        'configure_failed',
+      ]);
     });
   },
 );

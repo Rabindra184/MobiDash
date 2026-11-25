@@ -16,7 +16,7 @@
 
 use crate::device_config::{self, CLOCK_TOLERANCE_S, SETTINGS_APP};
 use crate::ios::InputRunner;
-use crate::ios_device::{IosDevice, Usb, LANGUAGE};
+use crate::ios_device::{IosDevice, Usb, LANGUAGE, LANGUAGE_SETTLE};
 use crate::ios_location::{IosLocations, LocationSim};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -169,7 +169,11 @@ pub type Settings = BTreeMap<String, Option<String>>;
 /// under these names beside `ANDROID_SETTINGS` (docs/adr/0022): name, and the shell that prints it.
 pub const ANDROID_STATE: &[(&str, &str)] = &[
     (TIME_ZONE, "getprop persist.sys.timezone"),
-    (LOCALE, "getprop persist.sys.locale"),
+    // A phone whose language was never changed has no persist.sys.locale: the build's default.
+    (
+        LOCALE,
+        "l=$(getprop persist.sys.locale); [ -n \"$l\" ] || l=$(getprop ro.product.locale); echo $l",
+    ),
     // The last line is the density in effect: the override, else the physical one.
     (DENSITY, "wm density | tail -n 1 | sed 's/.*: //'"),
     (NIGHT, "cmd uimode night | sed 's/Night mode: //'"),
@@ -224,10 +228,17 @@ pub fn android_differences(wanted: &Settings, now: &Settings) -> Vec<String> {
         if is_plain(name) {
             continue;
         }
+        let current = now.get(name).cloned().flatten();
         let Some(value) = value.as_deref().filter(|v| !v.is_empty()) else {
+            // Nothing recorded to put back. For the zone and locale, a value now means the
+            // session set one: reported, so cleanup fails rather than hand the change on.
+            if [TIME_ZONE, LOCALE].contains(&name.as_str())
+                && current.as_deref().is_some_and(|c| !c.is_empty())
+            {
+                names.push(name.clone());
+            }
             continue;
         };
-        let current = now.get(name).cloned().flatten();
         let differs = if name == CLOCK_OFFSET {
             match (
                 value.parse::<i64>(),
@@ -638,6 +649,10 @@ impl Cleaner {
                             .await
                             .map_err(|_| failed(format!("writing {name} timed out")))?
                             .map_err(|e| failed(format!("{e:#}")))?;
+                        if name == LANGUAGE {
+                            // The device is not handed out while its home screen restarts.
+                            tokio::time::sleep(LANGUAGE_SETTLE).await;
+                        }
                     }
                 }
             }
@@ -683,7 +698,9 @@ impl Cleaner {
                 TIME_ZONE => {
                     let zone = value(TIME_ZONE);
                     if !device_config::valid_time_zone(&zone) {
-                        return Err(failed(format!("recorded time zone is unusable: {zone}")));
+                        return Err(failed(format!(
+                            "cannot put back {TIME_ZONE}: recorded as {zone:?}"
+                        )));
                     }
                     shell(format!("cmd alarm set-timezone {zone}")).await?;
                 }
@@ -694,8 +711,9 @@ impl Cleaner {
                 }
                 LOCALE => {
                     let tag = value(LOCALE);
-                    let locale = device_config::Locale::parse(&tag)
-                        .ok_or_else(|| failed(format!("recorded locale is unusable: {tag}")))?;
+                    let locale = device_config::Locale::parse(&tag).ok_or_else(|| {
+                        failed(format!("cannot put back {LOCALE}: recorded as {tag:?}"))
+                    })?;
                     // Only a session that had Appium Settings can have changed it, so it is there.
                     device_config::ensure_settings_app(adb, None, udid, true, false)
                         .await
@@ -1624,7 +1642,6 @@ eval "$*"
         command.params = object(json!({
             "locale": "ja-JP",
             "time_zone": "America/New_York",
-            "appearance": "dark",
             "font_scale": 2.0,
             "display_density": 560,
             "time": (Utc::now() - chrono::Duration::days(30)).to_rfc3339(),
@@ -1632,6 +1649,8 @@ eval "$*"
         }));
         let result = config.run(&command, Some(Platform::Android), false).await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        // Dark mode is not offered, but a session can still change it (Appium, by hand).
+        device.set("night", "yes");
 
         let location = cleaner
             .stop_location(Platform::Android, "SER")
@@ -1659,6 +1678,39 @@ eval "$*"
             .await
             .unwrap();
         assert_eq!(again.status, "done");
+    }
+
+    /// A phone that never had its language changed reports the build's locale; one with no zone
+    /// recorded at all fails a cleanup after a session set one, rather than keep it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unset_locale_is_put_back_to_the_builds_and_an_unknown_zone_fails() {
+        use crate::device_config::fake::FakeAndroid;
+        let dir = tempfile::tempdir().unwrap();
+        let device = FakeAndroid::new(dir.path());
+        device.set("locale", "");
+        device.set("ro_locale", "en-US");
+        device.set("tz", "");
+        let cleaner = Cleaner::new(
+            device.adb.display().to_string(),
+            "x".into(),
+            Vec::new(),
+            dir.path().join("node.cleanup.json"),
+        );
+        cleaner
+            .remember_settings(Some(Platform::Android), "SER")
+            .await;
+        let recorded = cleaner.recorded_settings("SER").unwrap();
+        assert_eq!(recorded[LOCALE].as_deref(), Some("en-US"));
+        device.set("locale", "de-DE");
+        device.set("tz", "Europe/Berlin");
+        let error = cleaner
+            .restore_settings("restore_settings", Platform::Android, "SER", &[])
+            .await
+            .unwrap_err();
+        assert!(error.message.contains(TIME_ZONE), "{}", error.message);
+        // The locale was put back before the zone stopped it.
+        assert_eq!(device.get("locale").unwrap(), "en-US");
     }
 
     /// A settings file written before the locale, zone, clock and density were recorded still

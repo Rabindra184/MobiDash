@@ -185,7 +185,8 @@ export class DeviceConfigService {
       detail: { deviceId: device.id, udid: device.udid, settings: settings.join(',') },
     };
     const refuse = async (error: DeviceConfigError): Promise<never> => {
-      await audit?.record({ ...event, outcome: 'failure', reason: error.message });
+      // The code only: the Node's message can quote the location or time that was asked for.
+      await audit?.record({ ...event, outcome: 'failure', reason: error.code });
       throw error;
     };
 

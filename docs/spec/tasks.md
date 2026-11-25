@@ -77,22 +77,22 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 
 ## Phase 3 — Enterprise testing capabilities
 
-| Id         | Task                                                                                                                    | Catalogue                        | Depends on       |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------- |
-| XEN-130    | Atomic multi-device allocation                                                                                          | SCH-008, MLT-001                 | —                |
-| XEN-131    | Multi-device executions: roles, barriers, shared data, group reporting                                                  | MLT-002–009/011/012/014, AUT-025 | XEN-130, XEN-122 |
-| XEN-132    | Quotas, fair scheduling, reservation calendar                                                                           | SCH-011–013                      | XEN-060          |
-| XEN-133    | Network conditions: switching, throttling, latency, loss, offline                                                       | CFG-005–009                      | XEN-102          |
-| XEN-134 🟡 | Device settings: locale, time zone, appearance, font scale, date/time, location (ADR-0022; Postgres suites not yet run) | CFG-001–003/017–019              | XEN-102          |
-| XEN-135    | Camera image injection, biometrics, passcode, notifications and permissions                                             | CFG-011/014–016                  | XEN-102          |
-| XEN-136    | Network inspection and HAR                                                                                              | DBG-009–011                      | XEN-123          |
-| XEN-137    | Crash and ANR detection; failure classification                                                                         | DBG-007/008/016                  | XEN-123          |
-| XEN-138    | Performance metrics and thresholds                                                                                      | PERF-001–005/007–009/011/014     | XEN-123          |
-| XEN-139    | CLI, OpenAPI, SDKs (TypeScript, Java/Kotlin)                                                                            | INT-003/012/013/015              | XEN-121          |
-| XEN-140    | CI integrations (GitHub Actions, Jenkins, GitLab, Azure DevOps), build traceability                                     | INT-004–008/016                  | XEN-139          |
-| XEN-141    | Webhooks on v1; Slack, Teams, Jira                                                                                      | INT-002/009–011                  | XEN-122          |
-| XEN-142    | Private-network testing tunnel                                                                                          | INT-017                          | —                |
-| XEN-143    | Manual takeover with automation pause                                                                                   | CTRL-010/013                     | XEN-122          |
+| Id         | Task                                                                                                                                     | Catalogue                        | Depends on       |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------- |
+| XEN-130    | Atomic multi-device allocation                                                                                                           | SCH-008, MLT-001                 | —                |
+| XEN-131    | Multi-device executions: roles, barriers, shared data, group reporting                                                                   | MLT-002–009/011/012/014, AUT-025 | XEN-130, XEN-122 |
+| XEN-132    | Quotas, fair scheduling, reservation calendar                                                                                            | SCH-011–013                      | XEN-060          |
+| XEN-133    | Network conditions: switching, throttling, latency, loss, offline                                                                        | CFG-005–009                      | XEN-102          |
+| XEN-134 ✅ | Device settings: locale, time zone, appearance, font scale, date/time, location (ADR-0022; left: dark mode, needs a phone that takes it) | CFG-001–003/017–019              | XEN-102          |
+| XEN-135    | Camera image injection, biometrics, passcode, notifications and permissions                                                              | CFG-011/014–016                  | XEN-102          |
+| XEN-136    | Network inspection and HAR                                                                                                               | DBG-009–011                      | XEN-123          |
+| XEN-137    | Crash and ANR detection; failure classification                                                                                          | DBG-007/008/016                  | XEN-123          |
+| XEN-138    | Performance metrics and thresholds                                                                                                       | PERF-001–005/007–009/011/014     | XEN-123          |
+| XEN-139    | CLI, OpenAPI, SDKs (TypeScript, Java/Kotlin)                                                                                             | INT-003/012/013/015              | XEN-121          |
+| XEN-140    | CI integrations (GitHub Actions, Jenkins, GitLab, Azure DevOps), build traceability                                                      | INT-004–008/016                  | XEN-139          |
+| XEN-141    | Webhooks on v1; Slack, Teams, Jira                                                                                                       | INT-002/009–011                  | XEN-122          |
+| XEN-142    | Private-network testing tunnel                                                                                                           | INT-017                          | —                |
+| XEN-143    | Manual takeover with automation pause                                                                                                    | CTRL-010/013                     | XEN-122          |
 
 ## Phase 4 — Enterprise management
 

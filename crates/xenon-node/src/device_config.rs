@@ -13,7 +13,7 @@
 
 use crate::apps::DeviceLocks;
 use crate::capabilities::{self, Features};
-use crate::ios_device::{IosDevice, LANGUAGE, REGION};
+use crate::ios_device::{IosDevice, LANGUAGE, LANGUAGE_SETTLE, REGION};
 use crate::ios_location::LocationSim;
 use crate::leases::LeaseBook;
 use anyhow::{anyhow, bail, Result};
@@ -608,6 +608,7 @@ getprop() {{
   case "$1" in
     persist.sys.timezone) cat "$S/tz" ;;
     persist.sys.locale) cat "$S/locale" ;;
+    ro.product.locale) cat "$S/ro_locale" 2>/dev/null ;;
   esac
 }}
 date() {{ echo $(( $(/bin/date +%s) + $(cat "$S/offset") )); }}
@@ -692,6 +693,7 @@ pub struct DeviceConfig {
     locks: Arc<DeviceLocks>,
     ios: Box<dyn IosDevice>,
     locations: Arc<dyn LocationSim>,
+    language_settle: Duration,
 }
 
 impl DeviceConfig {
@@ -712,7 +714,14 @@ impl DeviceConfig {
             locks,
             ios,
             locations,
+            language_settle: LANGUAGE_SETTLE,
         }
+    }
+
+    /// How long to wait for an iPhone's home screen after a language write (tests: none).
+    pub fn with_language_settle(mut self, settle: Duration) -> Self {
+        self.language_settle = settle;
+        self
     }
 
     /// Carry out `device.configure`. `busy`: a WebDriver session or a stream's input runner is
@@ -904,6 +913,10 @@ impl DeviceConfig {
                     format!("{name} did not take {value}"),
                 ));
             }
+            if name == LANGUAGE {
+                // Answer once apps can be launched again, so the test does not start too early.
+                tokio::time::sleep(self.language_settle).await;
+            }
         }
         Ok(())
     }
@@ -1088,7 +1101,6 @@ pub(crate) mod tests {
                     json!({
                         "locale": "de-DE",
                         "time_zone": "Europe/Berlin",
-                        "appearance": "dark",
                         "font_scale": 1.3,
                         "display_density": 480,
                         "time": time.to_rfc3339(),
@@ -1101,13 +1113,10 @@ pub(crate) mod tests {
             )
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
-        assert_eq!(
-            result.result.as_ref().unwrap()["applied"],
-            json!(ORDER.to_vec())
-        );
+        let applied: Vec<&str> = ORDER.into_iter().filter(|n| *n != "appearance").collect();
+        assert_eq!(result.result.as_ref().unwrap()["applied"], json!(applied));
         assert_eq!(device.get("tz").unwrap(), "Europe/Berlin");
         assert_eq!(device.get("locale").unwrap(), "de-DE");
-        assert_eq!(device.get("night").unwrap(), "yes");
         assert_eq!(device.get("density").unwrap(), "480");
         assert_eq!(device.get("settings/system.font_scale").unwrap(), "1.3");
         assert_eq!(device.get("settings/global.auto_time").unwrap(), "0");
@@ -1161,7 +1170,14 @@ pub(crate) mod tests {
     async fn a_vendor_lock_on_dark_mode_is_unsupported() {
         let dir = tempfile::tempdir().unwrap();
         let device = fake::FakeAndroid::new(dir.path());
+        let adb = device.adb.display().to_string();
+        android_set_night(&adb, "SER", "yes").await.unwrap();
+        assert_eq!(device.get("night").unwrap(), "yes");
         device.set("night_locked", "");
+        let error = android_set_night(&adb, "SER", "no").await.unwrap_err();
+        assert_eq!(error.code, "unsupported");
+        assert_eq!(device.get("night").unwrap(), "yes");
+        // Not offered on Android at all until a phone has been seen to take it.
         let config = android_config(&device.adb, granted());
         let result = config
             .run(
@@ -1171,7 +1187,6 @@ pub(crate) mod tests {
             )
             .await;
         assert_eq!(result.error.unwrap().code, "unsupported");
-        assert_eq!(device.get("night").unwrap(), "no");
     }
 
     /// An iPhone in memory: lockdown settings and the lists it offers.
@@ -1243,7 +1258,8 @@ pub(crate) mod tests {
                 writes: writes.clone(),
             }),
             Arc::new(crate::ios_location::IosLocations::default()),
-        );
+        )
+        .with_language_settle(Duration::ZERO);
         let de = configure(json!({"locale": "de-DE"}), 7);
         // A runner or WebDriver session is up: the language would kill it.
         let busy = config.run(&de, Some(Platform::Ios), true).await;

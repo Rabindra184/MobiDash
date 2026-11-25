@@ -29,6 +29,9 @@ pub const INTL_PREFIX: &str = "intl/";
 pub const LANGUAGE: &str = "intl/Language";
 /// The region format (`en_IN`, `de_DE`): dates, numbers, first weekday.
 pub const REGION: &str = "intl/Locale";
+/// After a language write the home screen restarts and app launches are refused for about 12 s
+/// (iPhone 17 Pro Max, iOS 27.2); nothing reports when it is back, so whoever writes waits.
+pub const LANGUAGE_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// iOS settings put back at cleanup to what they were at the grant (CFG-020): the switches of
 /// lockdown's accessibility domain that follow the Settings app and take a write, each exercised on

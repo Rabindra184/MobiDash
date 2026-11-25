@@ -215,7 +215,7 @@ engine or WDA screenshots.
 | CFG-015 | Passcode and authentication scenarios | P1  | ⬜     |
 | CFG-016 | Notifications and permissions         | P1  | ⬜     |
 | CFG-017 | Date / time manipulation              | P1  | 🟡     |
-| CFG-018 | Dark / light appearance               | P1  | 🟡     |
+| CFG-018 | Dark / light appearance               | P1  | ⬜     |
 | CFG-019 | Font size and display scaling         | P1  | 🟡     |
 | CFG-020 | Reset device configuration            | P0  | 🟡     |
 | CFG-021 | Media and file injection              | P1  | ⬜     |
@@ -226,9 +226,9 @@ files before a test (CFG-011 covers the camera feed only).
 
 CFG-001–003 and CFG-017–019 (XEN-134, ADR-0022): `POST /xenon/api/v1/sessions/:id/device-config`
 sets them for the session's lease, each a device capability of its own. Android: locale, time zone,
-clock, dark mode, font scale, density and GPS (locale and GPS through Appium Settings; dark mode
-answers `unsupported` where the vendor locks it, as Samsung does on Android 10, and has not been
-seen to work on any phone yet). iOS: language, region and GPS; time zone, clock, appearance and
+clock, font scale, density and GPS (locale and GPS through Appium Settings). Dark mode (CFG-018) is
+not offered on either platform yet: Samsung locks it on Android 10 and no Android phone was seen to
+take it; cleanup restores it all the same. iOS: language, region and GPS; time zone, clock, appearance and
 text size cannot be set from a Mac on an unsupervised iPhone (lockdown ignores the writes, or the
 value cannot be read back to restore), so they are not offered.
 
