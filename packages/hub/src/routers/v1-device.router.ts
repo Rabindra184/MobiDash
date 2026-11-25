@@ -7,6 +7,7 @@ import type { StreamRelay } from '../stream/StreamRelay';
 import type { DeviceSetService } from '../device/DeviceSetService';
 import { audited, NO_AUDIT, type AuditSink } from '../audit/AuditService';
 import { devicesWithDuplicateIdentity } from '../device/identity';
+import { deviceHealthWarnings } from '../node-gateway/health';
 
 /** Limits on people's metadata (docs/adr/0020). */
 const METADATA_MAX_KEYS = 32;
@@ -113,8 +114,12 @@ export function makeV1DeviceRouter(
           groups: sets.get(d.udid)?.groups ?? [],
           // What the device's Node will attempt on it (ADR-0019); null from an older Node.
           capabilities: parseCapabilities(d.reportedCapabilities),
-          batteryLevel: d.batteryLevel ?? null,
-          thermalStatus: d.thermalStatus ?? null,
+          // The Node's newest health sample (docs/adr/0022); null until one arrives.
+          health: d.health ?? null,
+          healthReportedAt: d.healthReportedAt?.toISOString() ?? null,
+          healthWarnings: deviceHealthWarnings(d.health),
+          batteryLevel: d.health?.battery?.level_percent ?? d.batteryLevel ?? null,
+          thermalStatus: d.health?.thermal ?? d.thermalStatus ?? null,
           sessionId: sessionOf.get(d.id) ?? null,
           reservedBy: reservationOf.get(d.id)?.by ?? null,
           reservedUntil: reservationOf.get(d.id)?.until.toISOString() ?? null,

@@ -175,8 +175,9 @@ export class FakeNode {
     });
   }
 
-  heartbeat(): void {
-    this.send('node.heartbeat', {});
+  /** With `health`, a health sample as the Rust Node attaches one (docs/adr/0022). */
+  heartbeat(health?: nodeProtocol.NodeHealth): void {
+    this.send('node.heartbeat', health ? { health } : {});
   }
 
   /** Send artifact.upload_request and wait for the Hub's hub.artifact answer. */
