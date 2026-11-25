@@ -34,6 +34,8 @@ pub struct Wda {
     pub port: u16,
     xcodebuild: ProcessTree,
     iproxy: ProcessTree,
+    /// Keeps a profile renewal from replacing the build while this runner runs from it.
+    _in_use: Option<crate::renewal::InUse>,
 }
 
 /// `xcodebuild` running the runner from `xctestrun` on `udid`, listening on `port` on the device
@@ -99,6 +101,8 @@ impl Wda {
     /// Start the runner on `port`, both on this host and on the device, and wait until it
     /// reports ready.
     pub async fn start(config: &WdaConfig, udid: &str, port: u16) -> Result<Wda> {
+        // Waits here while a renewal is rebuilding the runner.
+        let in_use = crate::renewal::in_use().await;
         let mjpeg_port = crate::automation::free_port().await?;
         let log = std::env::temp_dir().join(format!("xenon-wda-{udid}.log"));
         let log_file = std::fs::File::create(&log)?;
@@ -163,6 +167,7 @@ impl Wda {
             port,
             xcodebuild,
             iproxy,
+            _in_use: Some(in_use),
         };
         match ready {
             Ok(()) => {
@@ -176,7 +181,7 @@ impl Wda {
             }
             Err(e) => {
                 wda.stop().await;
-                Err(e)
+                Err(crate::renewal::explain(e, &config.xctestrun))
             }
         }
     }
@@ -188,6 +193,7 @@ impl Wda {
             port,
             xcodebuild,
             iproxy,
+            _in_use: None,
         }
     }
 

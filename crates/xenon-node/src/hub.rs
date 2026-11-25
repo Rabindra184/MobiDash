@@ -9,10 +9,13 @@ use crate::capabilities::{self, Features};
 use crate::cleanup::Cleaner;
 use crate::config::Config;
 use crate::device_config::DeviceConfig;
+use crate::health;
 use crate::ios_device::Usb;
 use crate::ios_location::{IosLocations, LocationSim};
 use crate::leases::{LeaseBook, Verdict};
+use crate::net_tunnel::{self, Network};
 use crate::recording::{self, Recorder};
+use crate::reinstall::HubBuilds;
 use crate::screenshot::Screenshots;
 use crate::state::State;
 use crate::stream::Streams;
@@ -30,7 +33,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tracing::{error, info, warn};
 use xenon_proto::{
     encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandStatus,
-    CommandType, HostPlatform, HubErrorCode, NodeHello, NodeInventory, Platform, ReportedDevice,
+    CommandType, HostPlatform, HubErrorCode, NodeHealth, NodeHeartbeat, NodeHello, NodeInventory,
+    Platform, ReportedDevice,
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -48,12 +52,30 @@ pub struct Agent {
     automation: Arc<Automation>,
     cleaner: Arc<Cleaner>,
     uploads: Arc<Uploads>,
+    /// Builds from the Hub's app library, for cleanup's reinstall of iOS apps.
+    builds: Arc<HubBuilds>,
     recorder: Arc<Recorder>,
     screenshots: Arc<Screenshots>,
     apps: Arc<Apps>,
     configure: Arc<DeviceConfig>,
     locks: Arc<DeviceLocks>,
     features: Features,
+    /// The newest health sample (docs/adr/0023), sent on the heartbeat after it is taken.
+    health: watch::Receiver<Option<Arc<NodeHealth>>>,
+    network: Arc<Network>,
+}
+
+/// The newest health sample, if this connection has not sent it yet.
+fn fresh_sample(
+    health: &watch::Receiver<Option<Arc<NodeHealth>>>,
+    sent: &mut Option<String>,
+) -> Option<NodeHealth> {
+    let newest = health.borrow().clone()?;
+    if sent.as_deref() == Some(newest.sampled_at.as_str()) {
+        return None;
+    }
+    *sent = Some(newest.sampled_at.clone());
+    Some((*newest).clone())
 }
 
 /// Why a connection ended, and whether retrying can help.
@@ -71,18 +93,29 @@ impl Agent {
     ) -> Result<Self> {
         let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
         let streams = Arc::new(Streams::new(&config, book.clone(), inventory.clone()));
-        let automation = Arc::new(Automation::new(
-            config.appium.clone(),
-            config.appium_args.clone(),
-            config.ios_wda_xctestrun.clone().map(|xctestrun| WdaConfig {
-                xctestrun,
-                iproxy: config.iproxy.clone(),
-            }),
-            &config.hub_url,
-            config.tls.clone(),
+        let network = Arc::new(Network::new(
+            config.adb.clone(),
+            Network::records_path(&config.state_path),
+            config.net_proxy_device_port,
         ));
+        let automation = Arc::new(
+            Automation::new(
+                config.appium.clone(),
+                config.appium_args.clone(),
+                config.ios_wda_xctestrun.clone().map(|xctestrun| WdaConfig {
+                    xctestrun,
+                    iproxy: config.iproxy.clone(),
+                }),
+                &config.hub_url,
+                config.tls.clone(),
+            )
+            .with_network(network.clone()),
+        );
         // One held connection per iPhone with a simulated location, shared so cleanup can end it.
         let locations: Arc<dyn LocationSim> = Arc::new(IosLocations::default());
+        let builds = Arc::new(HubBuilds::new(
+            config.state_path.with_extension("reinstall"),
+        )?);
         let cleaner = Arc::new(
             Cleaner::new(
                 config.adb.clone(),
@@ -90,12 +123,19 @@ impl Agent {
                 config.cleanup_keep.clone(),
                 Cleaner::baseline_path(&config.state_path),
             )
-            .with_locations(locations.clone()),
+            .with_locations(locations.clone())
+            .with_builds(builds.clone()),
         );
         let uploads = Arc::new(Uploads::new()?);
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
         let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
         let features = Features::from_config(&config);
+        let health = health::spawn(
+            config.adb.clone(),
+            config.state_path.clone(),
+            inventory.clone(),
+            health::interval_from_env(),
+        );
         let locks: Arc<DeviceLocks> = Arc::default();
         let apps = Arc::new(Apps::new(
             config.adb.clone(),
@@ -123,13 +163,21 @@ impl Agent {
             automation,
             cleaner,
             uploads,
+            builds,
             recorder,
             screenshots,
             apps,
             configure,
             locks,
             features,
+            health,
+            network,
         })
+    }
+
+    /// Phone network changes of private-network tunnels (ADR-0025).
+    pub fn network(&self) -> Arc<Network> {
+        self.network.clone()
     }
 
     /// Handles for stopping streams and Appium sessions from outside the connection loop.
@@ -161,6 +209,7 @@ impl Agent {
             self.automation.close_all().await;
             // Uploads waiting on the Hub fail over to the next connection.
             self.uploads.detach();
+            self.builds.detach();
             match ended {
                 Ended::Fatal(e) => return Err(e),
                 Ended::Retry(e) => warn!(error = %e, "disconnected from Hub"),
@@ -200,7 +249,10 @@ impl Agent {
                 CommandType::ALL
                     .iter()
                     .map(|c| c.wire_name().to_string())
-                    .chain([recording::CAPABILITY.to_string()])
+                    .chain([
+                        recording::CAPABILITY.to_string(),
+                        net_tunnel::CAPABILITY.to_string(),
+                    ])
                     .collect(),
             ),
         };
@@ -310,17 +362,23 @@ impl Agent {
         let (results_tx, mut results_rx) = mpsc::channel::<CommandResult>(64);
         // Artifact upload requests and completions, from Uploads, to send in order with the rest.
         let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<Body>(32);
-        self.uploads.attach(outgoing_tx);
+        self.uploads.attach(outgoing_tx.clone());
+        self.builds.attach(outgoing_tx);
         // Recordings finished while the Hub was away, or before a restart.
         let recorder = self.recorder.clone();
         tokio::spawn(async move { recorder.upload_pending().await });
         let mut heartbeat = interval(Duration::from_millis(heartbeat_ms.max(100)));
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         heartbeat.tick().await; // the first tick is immediate
+                                // The sample last sent on this connection: a new Hub connection gets the newest again.
+        let mut sent_sample: Option<String> = None;
 
         loop {
             tokio::select! {
-                _ = heartbeat.tick() => send(sink, seq, Body::NodeHeartbeat).await?,
+                _ = heartbeat.tick() => {
+                    let health = fresh_sample(&self.health, &mut sent_sample);
+                    send(sink, seq, Body::NodeHeartbeat(NodeHeartbeat { health })).await?
+                }
                 changed = self.inventory.changed() => {
                     changed.map_err(|_| anyhow!("device discovery stopped"))?;
                     let devices = capabilities::stamp(self.inventory.borrow_and_update().clone(), self.features);
@@ -340,6 +398,7 @@ impl Agent {
                             Body::Command(command) => self.on_command(sink, seq, command, &results_tx).await?,
                             Body::HubError(refusal) => bail!("Hub closed the session: {}", refusal.message),
                             Body::HubArtifact(answer) => self.uploads.deliver(answer),
+                            Body::HubAppReinstall(answer) => self.builds.deliver(answer),
                             _ => {}
                         },
                         Err(e) => warn!(error = %e, "ignoring a message the Node does not understand"),

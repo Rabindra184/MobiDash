@@ -18,6 +18,8 @@ pub struct Config {
     /// Where the credential and fencing state are kept between runs.
     pub state_path: PathBuf,
     pub adb: String,
+    /// The phone port of a tunnel session's proxy (`XENON_NET_PROXY_DEVICE_PORT`, ADR-0025).
+    pub net_proxy_device_port: u16,
     /// XenonCapture.app (native/ios-capture); without it iOS devices are listed but not streamed.
     pub ios_capture_app: Option<PathBuf>,
     /// xctestrun of the Xenon input runner; without it iOS streams are view-only.
@@ -27,6 +29,11 @@ pub struct Config {
     /// xctestrun of the WebDriverAgent that iOS WebDriver sessions run on (native/ios-wda);
     /// without it the Node refuses iOS sessions.
     pub ios_wda_xctestrun: Option<PathBuf>,
+    /// Shell command that renews an iOS runner's provisioning profile
+    /// (`native/ios-renew-runner.sh`); without it the Node only warns when one runs out.
+    pub ios_renew_command: Option<String>,
+    /// Renew a runner's profile when less than this is left of it.
+    pub ios_renew_before: std::time::Duration,
     /// `iproxy` binary, forwarding a local port to WebDriverAgent on the iPhone.
     pub iproxy: String,
     /// Appium binary started per automation session.
@@ -38,7 +45,7 @@ pub struct Config {
     /// Package or bundle ids cleanup never removes or clears (`*` suffix: prefix match).
     pub cleanup_keep: Vec<String>,
     /// The Appium Settings APK (`io.appium.settings`), which sets an Android device's locale and
-    /// simulated location (docs/adr/0022). `XENON_ANDROID_SETTINGS_APK`, else the copy Appium's
+    /// simulated location (docs/adr/0024). `XENON_ANDROID_SETTINGS_APK`, else the copy Appium's
     /// UiAutomator2 driver installed under `~/.appium`; without one, neither is offered.
     pub android_settings_apk: Option<PathBuf>,
 }
@@ -78,6 +85,14 @@ impl Config {
                 .filter(|t| !t.is_empty()),
             state_path,
             adb: std::env::var("XENON_ADB").unwrap_or_else(|_| "adb".to_string()),
+            net_proxy_device_port: match std::env::var("XENON_NET_PROXY_DEVICE_PORT") {
+                Ok(v) => v
+                    .parse()
+                    .ok()
+                    .filter(|p: &u16| *p > 0)
+                    .context("XENON_NET_PROXY_DEVICE_PORT must be a port number")?,
+                Err(_) => crate::net_tunnel::DEFAULT_DEVICE_PROXY_PORT,
+            },
             ios_capture_app: path_var("XENON_IOS_CAPTURE_APP"),
             ios_input_xctestrun: path_var("XENON_IOS_INPUT_XCTESTRUN"),
             ios_input_port_base: std::env::var("XENON_IOS_INPUT_PORT_BASE")
@@ -85,6 +100,14 @@ impl Config {
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(8200),
             ios_wda_xctestrun: path_var("XENON_IOS_WDA_XCTESTRUN"),
+            ios_renew_command: std::env::var("XENON_IOS_RENEW_COMMAND")
+                .ok()
+                .filter(|c| !c.trim().is_empty()),
+            ios_renew_before: renew_before(
+                std::env::var("XENON_IOS_RENEW_BEFORE_HOURS")
+                    .ok()
+                    .as_deref(),
+            ),
             iproxy: std::env::var("XENON_IPROXY").unwrap_or_else(|_| "iproxy".to_string()),
             appium: std::env::var("XENON_APPIUM").unwrap_or_else(|_| "appium".to_string()),
             appium_args: std::env::var("XENON_APPIUM_ARGS")
@@ -132,6 +155,15 @@ pub fn node_endpoint(hub: &str) -> Result<String> {
     })
 }
 
+/// XENON_IOS_RENEW_BEFORE_HOURS, default 48. Never more than 6 days: a free team's profile lasts
+/// 7, and a margin as long as the profile would make a fresh one due again at once.
+pub fn renew_before(hours: Option<&str>) -> std::time::Duration {
+    let hours = hours
+        .and_then(|h| h.trim().parse::<u64>().ok())
+        .unwrap_or(48);
+    std::time::Duration::from_secs(hours.min(6 * 24).saturating_mul(3600))
+}
+
 fn path_var(name: &str) -> Option<PathBuf> {
     std::env::var(name)
         .ok()
@@ -152,7 +184,20 @@ fn hostname() -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::node_endpoint;
+    use super::{node_endpoint, renew_before};
+    use std::time::Duration;
+
+    #[test]
+    fn the_renewal_margin_defaults_to_two_days_and_stays_under_a_profiles_life() {
+        assert_eq!(renew_before(None), Duration::from_secs(48 * 3600));
+        assert_eq!(renew_before(Some("soon")), Duration::from_secs(48 * 3600));
+        assert_eq!(renew_before(Some("24")), Duration::from_secs(24 * 3600));
+        assert_eq!(renew_before(Some("200")), Duration::from_secs(144 * 3600));
+        assert_eq!(
+            renew_before(Some("18446744073709551615")),
+            Duration::from_secs(144 * 3600)
+        );
+    }
 
     #[test]
     fn normalizes_hub_urls() {

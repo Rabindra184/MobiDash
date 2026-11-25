@@ -195,9 +195,110 @@
             "platform": "android",
             "os_version": "17",
             "ready": true,
-            "audio": { "reason": "android_below_11" }
+            "audio": {
+              "reason": "android_below_11"
+            }
           }
         ]
+      }
+    }
+  },
+  {
+    "why": "battery level above 100",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.heartbeat",
+      "payload": {
+        "health": {
+          "sampled_at": "2026-11-25T10:00:00Z",
+          "devices": [
+            {
+              "udid": "a",
+              "battery": {
+                "level_percent": 150
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "why": "device health without a udid",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.heartbeat",
+      "payload": {
+        "health": {
+          "sampled_at": "2026-11-25T10:00:00Z",
+          "devices": [
+            {
+              "thermal": "none"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "why": "health sample without sampled_at",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.heartbeat",
+      "payload": {
+        "health": {
+          "host": {
+            "cpu_count": 4
+          }
+        }
+      }
+    }
+  },
+  {
+    "why": "app.reinstall_request without the cleanup command it belongs to",
+    "message": {
+      "protocol_version": 1,
+      "seq": 3,
+      "type": "app.reinstall_request",
+      "payload": {
+        "request_id": "r1",
+        "device_udid": "00008150-000A1B2C3D4E5F6A",
+        "package_id": "com.example.shop"
+      }
+    }
+  },
+  {
+    "why": "hub.app_reinstall with an unknown status",
+    "message": {
+      "protocol_version": 1,
+      "seq": 3,
+      "type": "hub.app_reinstall",
+      "payload": {
+        "request_id": "r1",
+        "status": "maybe"
+      }
+    }
+  },
+  {
+    "why": "hub.app_reinstall build without its checksum",
+    "message": {
+      "protocol_version": 1,
+      "seq": 3,
+      "type": "hub.app_reinstall",
+      "payload": {
+        "request_id": "r1",
+        "status": "ok",
+        "app": {
+          "app_id": "a",
+          "size_bytes": 10,
+          "download": {
+            "url": "https://objects.example.com/x",
+            "expires_at": "2026-11-25T10:15:00Z"
+          }
+        }
       }
     }
   }

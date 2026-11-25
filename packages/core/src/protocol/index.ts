@@ -7,11 +7,13 @@
 import Ajv, { type ValidateFunction } from 'ajv';
 import { NODE_PROTOCOL_V1_SCHEMA } from './v1.generated';
 import type {
+  AppReinstallRequest,
   ArtifactUploadComplete,
   ArtifactUploadRequest,
   Command,
   CommandAck,
   CommandResult,
+  HubAppReinstall,
   HubArtifact,
   HubError,
   HubWelcome,
@@ -31,6 +33,12 @@ export const NODE_MEDIA_WS_PREFIX = '/ws/nodes/media/';
 /** Tunnel channel a Node opens per automation session; see TunnelRequest in the schema. */
 export const NODE_TUNNEL_WS_PREFIX = '/ws/nodes/tunnel/';
 
+/**
+ * Network channel a Node opens per automation session that uses a private-network tunnel
+ * (ADR-0025): binary relay frames, see `network/frames.ts` in the Hub.
+ */
+export const NODE_NET_WS_PREFIX = '/ws/nodes/net/';
+
 /** Flags byte at the start of every binary media frame. */
 export const MEDIA_FLAG_CONFIG = 0x01;
 export const MEDIA_FLAG_KEYFRAME = 0x02;
@@ -44,8 +52,9 @@ export type NodeToHubMessage =
   | CommandAck
   | CommandResult
   | ArtifactUploadRequest
-  | ArtifactUploadComplete;
-export type HubToNodeMessage = HubWelcome | HubError | Command | HubArtifact;
+  | ArtifactUploadComplete
+  | AppReinstallRequest;
+export type HubToNodeMessage = HubWelcome | HubError | Command | HubArtifact | HubAppReinstall;
 
 export class ProtocolError extends Error {
   constructor(
@@ -69,6 +78,8 @@ const DEFINITION_BY_TYPE: Record<NodeProtocolV1Message['type'], string> = {
   'artifact.upload_request': 'ArtifactUploadRequest',
   'artifact.upload_complete': 'ArtifactUploadComplete',
   'hub.artifact': 'HubArtifact',
+  'app.reinstall_request': 'AppReinstallRequest',
+  'hub.app_reinstall': 'HubAppReinstall',
 };
 
 const NODE_TYPES = new Set([
@@ -79,6 +90,7 @@ const NODE_TYPES = new Set([
   'command.result',
   'artifact.upload_request',
   'artifact.upload_complete',
+  'app.reinstall_request',
 ]);
 
 const ajv = new Ajv({ strict: false, allErrors: false });

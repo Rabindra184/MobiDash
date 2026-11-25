@@ -1,4 +1,4 @@
-//! Simulated GPS location on an iPhone (docs/adr/0022), through the developer service
+//! Simulated GPS location on an iPhone (docs/adr/0024), through the developer service
 //! `LocationSimulation` that Xcode uses: CoreDeviceProxy over usbmuxd, the `idevice` crate's
 //! user-space TCP stack, RSD, then the instruments service hub. No root, no tunnel daemon and no
 //! `devicectl` (ADR-0006).

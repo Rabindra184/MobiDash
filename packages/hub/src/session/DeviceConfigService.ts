@@ -13,7 +13,7 @@ export const CONFIGURE_COMMAND = 'device.configure';
 const TIMEOUT_MS = 120_000;
 
 /**
- * The settings a session may change on its device (ADR-0022), as the API names them, with the
+ * The settings a session may change on its device (ADR-0024), as the API names them, with the
  * Node's parameter and the device capability each needs. Support differs per setting and
  * platform, so each is a capability of its own.
  */
@@ -154,7 +154,7 @@ export interface DeviceConfigServiceOptions {
 
 /**
  * Locale, time zone, appearance, font scale, density, clock and location of the device a session
- * holds (CFG-001–003, CFG-017–019; ADR-0022). The command carries the lease's fencing token, so
+ * holds (CFG-001–003, CFG-017–019; ADR-0024). The command carries the lease's fencing token, so
  * nothing is changed for a lease that has moved on, and the Node's cleanup puts every change back
  * when the lease ends (CFG-020).
  */

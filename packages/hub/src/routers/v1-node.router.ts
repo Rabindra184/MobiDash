@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requirePermission } from '../auth/middleware';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
+import { nodeStatus } from '../node-gateway/health';
 
 /** Lifecycle states in which a device is in use by a session. */
 const BUSY_STATES = ['LEASED', 'EXECUTING', 'CLEANUP'];
@@ -26,6 +27,8 @@ export function makeV1NodeRouter(db: any, gateway: Pick<NodeGateway, 'isConnecte
           agentVersion: true,
           protocolVersion: true,
           lastHeartbeatAt: true,
+          hostHealth: true,
+          healthReportedAt: true,
           createdAt: true,
         },
       });
@@ -48,20 +51,34 @@ export function makeV1NodeRouter(db: any, gateway: Pick<NodeGateway, 'isConnecte
       const totals = countOf(total);
       const busies = countOf(busy);
       res.json(
-        nodes.map((n: any) => ({
-          id: n.id,
-          name: n.name,
-          host: n.host ?? null,
-          hostPlatform: n.hostPlatform ?? null,
-          agentVersion: n.agentVersion ?? null,
-          protocolVersion: n.protocolVersion ?? null,
+        nodes.map((n: any) => {
           // Live connection on this Hub, not the stored status column, which lags a crash.
-          online: gateway.isConnected(n.id),
-          lastHeartbeatAt: n.lastHeartbeatAt ? n.lastHeartbeatAt.toISOString() : null,
-          enrolledAt: n.createdAt.toISOString(),
-          deviceCount: totals.get(n.id) ?? 0,
-          devicesBusy: busies.get(n.id) ?? 0,
-        })),
+          const online = gateway.isConnected(n.id);
+          const { status, reasons } = nodeStatus({
+            connected: online,
+            hostHealth: n.hostHealth,
+            healthReportedAt: n.healthReportedAt,
+          });
+          return {
+            id: n.id,
+            name: n.name,
+            host: n.host ?? null,
+            hostPlatform: n.hostPlatform ?? null,
+            agentVersion: n.agentVersion ?? null,
+            protocolVersion: n.protocolVersion ?? null,
+            online,
+            // online, degraded (connected, but its host is short of disk, memory or CPU, or it
+            // stopped sampling; docs/adr/0023) or offline. Informational: devices stay leasable.
+            status,
+            degradedReasons: reasons,
+            hostHealth: n.hostHealth ?? null,
+            healthReportedAt: n.healthReportedAt ? n.healthReportedAt.toISOString() : null,
+            lastHeartbeatAt: n.lastHeartbeatAt ? n.lastHeartbeatAt.toISOString() : null,
+            enrolledAt: n.createdAt.toISOString(),
+            deviceCount: totals.get(n.id) ?? 0,
+            devicesBusy: busies.get(n.id) ?? 0,
+          };
+        }),
       );
     } catch (err: any) {
       res.status(500).json({ error: err.message });

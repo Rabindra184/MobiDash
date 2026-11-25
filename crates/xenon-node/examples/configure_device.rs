@@ -1,4 +1,4 @@
-//! Runs `device.configure` (docs/adr/0022) against one attached device without a Hub, then puts
+//! Runs `device.configure` (docs/adr/0024) against one attached device without a Hub, then puts
 //! the device back the way cleanup does, for real-device checks on phones whose apps must not be
 //! touched: only the configuration part of cleanup runs (`Cleaner::restore_configuration`).
 //!

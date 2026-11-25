@@ -31,6 +31,11 @@ export interface DeviceCleanupOptions {
   maxInconclusive?: number;
   /** Devices claimed per pass. */
   batchSize?: number;
+  /**
+   * Tell Nodes they may ask for app-library builds to reinstall (`app.reinstall_request`); set
+   * only when this Hub answers that message.
+   */
+  reinstall?: boolean;
 }
 
 /** A device in CLEANUP this process has claimed. */
@@ -71,6 +76,7 @@ export class DeviceCleanupService extends EventEmitter {
   private readonly retryDelayMs: number;
   private readonly maxInconclusive: number;
   private readonly batchSize: number;
+  private readonly reinstall: boolean;
   private running: Promise<void> | null = null;
   private again = false;
   private timer: NodeJS.Timeout | null = null;
@@ -84,6 +90,7 @@ export class DeviceCleanupService extends EventEmitter {
     this.retryDelayMs = options.retryDelayMs ?? 10_000;
     this.maxInconclusive = options.maxInconclusive ?? 3;
     this.batchSize = options.batchSize ?? 20;
+    this.reinstall = options.reinstall ?? false;
   }
 
   /**
@@ -193,7 +200,12 @@ export class DeviceCleanupService extends EventEmitter {
         timeoutMs: this.timeoutMs,
         // One id per round: a re-sent command is answered from the Node's stored result.
         commandId: `cleanup:${device.cleanupId}`,
-        params: { lease_id: device.leaseId, reason: device.reason ?? 'released' },
+        params: {
+          lease_id: device.leaseId,
+          reason: device.reason ?? 'released',
+          // Absent for a Hub that does not answer the request: an older one would drop the Node.
+          ...(this.reinstall ? { reinstall: true } : {}),
+        },
       });
       return { kind: 'clean', detail: summarize(result) };
     } catch (err) {

@@ -1,4 +1,4 @@
-# ADR-0022: Device configuration per session
+# ADR-0024: Device configuration per session
 
 Status: accepted, 2026-11-25
 

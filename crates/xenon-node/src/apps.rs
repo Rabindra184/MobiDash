@@ -122,7 +122,37 @@ async fn tool(program: &str, args: &[&str], limit: Duration) -> Result<(bool, St
 }
 
 /// Deletes the downloaded app however the command ends.
-struct TempFile(PathBuf);
+pub struct TempFile(PathBuf);
+
+impl TempFile {
+    pub fn new(path: PathBuf) -> TempFile {
+        TempFile(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// [`download`] for cleanup's reinstall (reinstall.rs): the same size and SHA-256 checks, the
+/// failure as a message that never holds the URL.
+pub(crate) async fn fetch_verified(
+    client: &reqwest::Client,
+    url: &str,
+    size: u64,
+    sha256: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    if size == 0 || size > MAX_APP_BYTES {
+        return Err("the build's size is missing or too large".into());
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("the download is not an http(s) URL".into());
+    }
+    download(client, url, size, sha256, dest)
+        .await
+        .map_err(|f| format!("{}: {}", f.code, f.message))
+}
 
 impl Drop for TempFile {
     fn drop(&mut self) {

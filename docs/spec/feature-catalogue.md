@@ -22,7 +22,7 @@ capability matrix, never faked.
 | DEV-003 | Registration and unique identity           | P0  | ✅     | `Device.id`; UDID per Node                                  |
 | DEV-004 | Model, manufacturer, OS, build             | P0  | 🟡     | model + OS; manufacturer (Android) in name; build number ⬜ |
 | DEV-005 | Connection status and health               | P0  | 🟡     | `connection_state` (XEN-101); health checks ⬜              |
-| DEV-006 | Battery, storage, memory, temperature      | P1  | ⬜     |                                                             |
+| DEV-006 | Battery, storage, memory, temperature      | P1  | 🟡     | Android all; iOS battery + storage only (ADR-0023)          |
 | DEV-007 | Capability detection                       | P0  | ✅     | per-device list from the Node (ADR-0019)                    |
 | DEV-008 | Tags, labels, custom metadata              | P0  | ✅     | tags; model, manufacturer; metadata shown (ADR-0020)        |
 | DEV-009 | Groups and pools                           | P0  | ✅     | API only; dashboard ⬜ (ADR-0020)                           |
@@ -48,9 +48,9 @@ A device has two independent states: **connection** (connected, disconnected, un
 | NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential         |
 | NOD-003 | mTLS authentication               | P0  | ✅     | pinned self-signed Node certificates, ADR-0016 |
 | NOD-004 | Discovery on each Node            | P0  | ✅     |                                                |
-| NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health ⬜                      |
-| NOD-006 | Online / offline / degraded       | P0  | 🟡     | degraded ⬜                                    |
-| NOD-007 | Resource monitoring               | P1  | ⬜     |                                                |
+| NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health sampled (ADR-0023)      |
+| NOD-006 | Online / offline / degraded       | P0  | ✅     | degraded from host resources (ADR-0023)        |
+| NOD-007 | Resource monitoring               | P1  | 🟡     | CPU load, memory, disk; macOS + Linux only     |
 | NOD-008 | Reconnection                      | P0  | ✅     | jittered backoff                               |
 | NOD-009 | Restart and device reconciliation | P0  | ✅     | leases survive Node restarts                   |
 | NOD-010 | Draining before maintenance       | P1  | ⬜     |                                                |
@@ -74,7 +74,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
 | SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
 | SCH-007 | Automatic release and cleanup      | P0  | ✅     | ADR-0013; real devices 2026-11-22     |
-| SCH-008 | Atomic multi-device allocation     | P1  | ⬜     |                                       |
+| SCH-008 | Atomic multi-device allocation     | P1  | ✅     | `/v1/session-groups`, ADR-0022        |
 | SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                             |
 | SCH-010 | Priority scheduling                | P1  | ✅     |                                       |
 | SCH-011 | Reservation calendar               | P1  | 🟡     | reservations with expiry; calendar ⬜ |
@@ -224,7 +224,7 @@ Many of these need OS-specific mechanisms (and some are impossible on some OS ve
 with a row in the capability matrix. CFG-021 pushes photos, videos and documents into the gallery or
 files before a test (CFG-011 covers the camera feed only).
 
-CFG-001–003 and CFG-017–019 (XEN-134, ADR-0022): `POST /xenon/api/v1/sessions/:id/device-config`
+CFG-001–003 and CFG-017–019 (XEN-134, ADR-0024): `POST /xenon/api/v1/sessions/:id/device-config`
 sets them for the session's lease, each a device capability of its own. Android: locale, time zone,
 clock, font scale, density and GPS (locale and GPS through Appium Settings). Dark mode (CFG-018) is
 not offered on either platform yet: Samsung locks it on Android 10 and no Android phone was seen to
@@ -237,12 +237,13 @@ CFG-020 so far: after every lease the Node removes session-installed apps, clear
 back the settings it read at the grant: animation scales, stay-awake, don't-keep-activities, screen
 timeout, rotation, font scale, show touches, pointer location and keyboards, and everything
 `device.configure` can change (locale, time zone, clock and its automatic switches, density, dark
-mode, a mock location; ADR-0022); on iOS it clears the data of development-signed apps, puts back
+mode, a mock location; ADR-0024); on iOS it clears the data of development-signed apps, puts back
 five accessibility switches (AssistiveTouch, Invert Colours, Mono Audio, VoiceOver, Zoom), the
 language and region, and ends a simulated location. Not reset: Wi-Fi, airplane mode and accounts
 on either platform, an Android language list beyond its first entry, and on iOS every other
-setting, the data of App Store, TestFlight,
-ad-hoc and enterprise apps, and all keychain items, which an iPhone does not open to a Mac.
+setting, the data of App Store and TestFlight apps, and all keychain items, which an iPhone does
+not open to a Mac. Ad-hoc and enterprise apps are cleared by reinstalling them when the app library
+holds the exact installed build.
 
 CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0017) found
 an app-side debug audio source the only reliable route; acoustic playback is placement-dependent
@@ -310,7 +311,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 
 | Id      | Feature                               | Pri | Status |
 | ------- | ------------------------------------- | --- | ------ |
-| MLT-001 | Atomic multi-device allocation        | P1  | ⬜     |
+| MLT-001 | Atomic multi-device allocation        | P1  | ✅     |
 | MLT-002 | Parent execution with child sessions  | P1  | ⬜     |
 | MLT-003 | Independent automation per device     | P1  | 🟡     |
 | MLT-004 | Synchronisation barriers              | P1  | 🟡     |
@@ -393,7 +394,7 @@ evidence uploaded as artifacts. See `automation-runtime.md`.
 | INT-014 | Python SDK                      | P2  | ⬜     |                                          |
 | INT-015 | OpenAPI documentation           | P0  | ⬜     |                                          |
 | INT-016 | Build-to-execution traceability | P1  | ⬜     |                                          |
-| INT-017 | Private-network testing tunnel  | P1  | ⬜     | reuse the Node's outbound-tunnel pattern |
+| INT-017 | Private-network testing tunnel  | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜ |
 | INT-018 | MCP server for AI agents        | P1  | ⬜     | port: plugin `src/mcp`                   |
 
 ## 15. Identity and access management
@@ -429,7 +430,7 @@ evidence uploaded as artifacts. See `automation-runtime.md`.
 | SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
 | SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
 | SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
-| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps wiped (iOS: dev-signed only); system apps, accounts, storage ⬜; iOS store apps, keychain: cannot  |
+| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps wiped (iOS: dev-signed or library builds); Android system apps, accounts ⬜; iOS keychain: cannot  |
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
 | SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                        |
 | SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                        |

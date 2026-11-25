@@ -5,12 +5,15 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
 import { DeviceRegistry } from './DeviceRegistry';
 import { NodeEnrollmentService, nodeActor } from './NodeEnrollment';
+import { sanitizeDevice, sanitizeHost } from './health';
 import { admitNodeChannel, type NodeChannelMode } from './NodeTls';
 import type { AuditSink } from '../audit/AuditService';
 import { upgradeIp } from '../audit/context';
 import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';
 
 const log = createLogger('NodeGateway');
+/** Timestamps are stored as UTC `timestamp(3)`, like Prisma writes them. */
+const NOW = `(now() AT TIME ZONE 'utc')`;
 
 /**
  * Hub side of Node protocol v1 (docs/adr/0003-node-protocol-v1.md): a plain WebSocket at
@@ -36,6 +39,16 @@ export interface NodeGatewayOptions {
   helloTimeoutMs?: number;
   /** Answers artifact upload requests (docs/adr/0012); without it Nodes get storage_unavailable. */
   artifacts?: ArtifactUploads;
+  /** Answers app.reinstall_request during cleanup (docs/adr/0013); without it Nodes get `none`. */
+  reinstalls?: CleanupReinstalls;
+}
+
+/** What the gateway needs from CleanupReinstallService. */
+export interface CleanupReinstalls {
+  offer(
+    nodeId: string,
+    request: nodeProtocol.AppReinstallRequestPayload,
+  ): Promise<nodeProtocol.HubAppReinstallPayload>;
 }
 
 /** What the gateway needs from ArtifactService. */
@@ -50,7 +63,13 @@ export interface ArtifactUploads {
   ): Promise<nodeProtocol.HubArtifactPayload>;
 }
 
-/** Artifact requests one Node connection may have in flight; more are refused with `busy`. */
+/** Listed in `supported_commands` by a Node that serves private-network tunnels (ADR-0025). */
+export const NETWORK_TUNNEL_CAPABILITY = 'network.tunnel';
+
+/**
+ * Artifact and reinstall requests one Node connection may have in flight; more are refused with
+ * `busy`.
+ */
 const MAX_ARTIFACT_REQUESTS_IN_FLIGHT = 16;
 
 export type CommandErrorCode =
@@ -143,6 +162,7 @@ export class NodeGateway extends EventEmitter {
   private readonly ackTimeoutMs: number;
   private readonly helloTimeoutMs: number;
   private readonly artifacts: ArtifactUploads | null;
+  private readonly reinstalls: CleanupReinstalls | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   private readonly connections = new Map<string, Connection>();
   /** Every open socket, registered or not, so shutdown can wait for each to finish. */
@@ -178,6 +198,7 @@ export class NodeGateway extends EventEmitter {
     this.ackTimeoutMs = options.ackTimeoutMs ?? 3_000;
     this.helloTimeoutMs = options.helloTimeoutMs ?? 5_000;
     this.artifacts = options.artifacts ?? null;
+    this.reinstalls = options.reinstalls ?? null;
     this.registry = new DeviceRegistry(options.db);
   }
 
@@ -237,7 +258,10 @@ export class NodeGateway extends EventEmitter {
    */
   supports(
     nodeId: string,
-    commandType: nodeProtocol.CommandPayload['command_type'] | 'session.recording',
+    commandType:
+      | nodeProtocol.CommandPayload['command_type']
+      | 'session.recording'
+      | typeof NETWORK_TUNNEL_CAPABILITY,
   ): boolean {
     return this.connections.get(nodeId)?.supported.has(commandType) ?? false;
   }
@@ -393,6 +417,10 @@ export class NodeGateway extends EventEmitter {
           where: { id: connection.nodeId },
           data: { lastHeartbeatAt: new Date() },
         });
+        if (message.payload.health) {
+          await this.recordHealth(connection.nodeId, message.payload.health);
+          this.emit('health', { nodeId: connection.nodeId });
+        }
         break;
       case 'node.inventory': {
         const node = { id: connection.nodeId, name: connection.name! };
@@ -431,6 +459,9 @@ export class NodeGateway extends EventEmitter {
       case 'artifact.upload_complete':
         this.onArtifactMessage(connection, connection.nodeId, message);
         break;
+      case 'app.reinstall_request':
+        this.onReinstallRequest(connection, connection.nodeId, message.payload);
+        break;
     }
   }
 
@@ -466,6 +497,63 @@ export class NodeGateway extends EventEmitter {
         refuse('internal', 'the Hub could not handle the request');
       })
       .finally(() => connection.artifactRequests--);
+  }
+
+  /** Off the message queue and bounded, like artifact requests: it signs a download. */
+  private onReinstallRequest(
+    connection: Connection,
+    nodeId: string,
+    request: nodeProtocol.AppReinstallRequestPayload,
+  ): void {
+    const answer = (payload: nodeProtocol.HubAppReinstallPayload) =>
+      this.send(connection, 'hub.app_reinstall', payload);
+    const refuse = (code: string, text: string) =>
+      answer({ request_id: request.request_id, status: 'error', error: { code, message: text } });
+    if (!this.reinstalls) {
+      return answer({
+        request_id: request.request_id,
+        status: 'none',
+        reason: 'this Hub has no app library',
+      });
+    }
+    if (connection.artifactRequests >= MAX_ARTIFACT_REQUESTS_IN_FLIGHT) {
+      return refuse('busy', 'too many requests in flight; retry later');
+    }
+    connection.artifactRequests++;
+    this.reinstalls
+      .offer(nodeId, request)
+      .then(answer)
+      .catch((err) => {
+        log.error(`app.reinstall_request from ${nodeId} failed: ${err?.message ?? err}`);
+        refuse('internal', 'the Hub could not handle the request');
+      })
+      .finally(() => connection.artifactRequests--);
+  }
+
+  /**
+   * Keep a Node's newest health sample (docs/adr/0023): its host on its row, each device's on the
+   * device this Node reports under that udid. Raw SQL so `updatedAt`, which orders cleanup claims,
+   * is not touched by a sample, and so the history trigger (state columns only) never fires.
+   */
+  private async recordHealth(nodeId: string, health: nodeProtocol.NodeHealth): Promise<void> {
+    const host = sanitizeHost(health.host);
+    const devices = (health.devices ?? []).map((d) => ({
+      udid: d.udid,
+      health: sanitizeDevice(d, health.sampled_at),
+    }));
+    await this.db.$executeRawUnsafe(
+      `UPDATE nodes SET host_health = $2::jsonb, health_reported_at = ${NOW} WHERE id = $1`,
+      nodeId,
+      JSON.stringify(host),
+    );
+    if (devices.length === 0) return;
+    await this.db.$executeRawUnsafe(
+      `UPDATE "Device" d SET health = s.health, health_reported_at = ${NOW}
+         FROM jsonb_to_recordset($2::jsonb) AS s(udid text, health jsonb)
+        WHERE d.node_id = $1 AND d.udid = s.udid`,
+      nodeId,
+      JSON.stringify(devices),
+    );
   }
 
   private async onHello(
@@ -553,6 +641,12 @@ export class NodeGateway extends EventEmitter {
     }
 
     if (connection.helloTimer) clearTimeout(connection.helloTimer);
+    // A new connection starts without a host sample: a Node now running without sampling (or an
+    // older agent) is not judged on what it said before, nor a returning one on an old reading.
+    await this.db.$executeRawUnsafe(
+      `UPDATE nodes SET host_health = NULL, health_reported_at = NULL WHERE id = $1`,
+      node.id,
+    );
     const previous = this.connections.get(node.id);
     connection.nodeId = node.id;
     connection.name = node.name;

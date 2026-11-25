@@ -111,7 +111,9 @@ Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password
 `node_enrollment_token.revoke`, `node.enroll`, `node.certificate_pin`, `node.certificate_mismatch`,
 `app.upload`, `app.delete`, `app.install`, `app.uninstall`, `app.launch`, `app.terminate`,
 `session.screenshot`, `pool.create`, `pool.update`, `pool.delete`, `group.create`, `group.update`,
-`group.delete`, `device.metadata_update`, `legacy.access`, `permission.denied`, `audit.export`.
+`group.delete`, `device.metadata_update`, `network_tunnel.create`, `network_tunnel.close`,
+`network_tunnel.connect`, `network_tunnel.disconnect`, `network_tunnel.use`, `legacy.access`,
+`permission.denied`, `audit.export`.
 
 ## v1 sessions — `/xenon/api/v1/sessions` (Built)
 
@@ -231,6 +233,56 @@ offline, `502` when the capture or its upload failed.
 Cancels a queued request or ends an allocated session, recording `result` in history. `204`, or
 `404` when there was nothing to end. Bound to the creator like renew (`403` for someone else's
 session unless org admin or platform admin with `devices:maintain` in scope). `GET` stays open to the whole organisation.
+
+## v1 session groups — `/xenon/api/v1/session-groups` (Built, XEN-130)
+
+Several devices for one request, all or none (ADR-0022). Each member is an ordinary session
+(above), with its own `sessionId`, lease and fencing token; the members are granted, renewed and
+ended together. Renewing or ending any member at `/xenon/api/v1/sessions/:sessionId` renews or
+ends the whole group. Permissions, creator binding and `404` for another organisation are those of
+sessions.
+
+### `POST /`
+
+```json
+{
+  "devices": [
+    { "role": "caller", "capabilities": { "platformName": "Android" } },
+    { "role": "callee", "capabilities": { "platformName": "iOS", "xenon:pool": "payments" } }
+  ],
+  "ttlMs": 300000,
+  "queueTimeoutMs": 300000,
+  "priority": 0,
+  "waitMs": 0
+}
+```
+
+1 to 10 members; `role` is unique in the group, letters, digits, `_`, `.`, `-`, up to 64
+characters. Each member's capabilities follow `POST /sessions` (selection, pools, reservations,
+`xenon:record`) and are refused the same way before anything is queued; a malformed group is
+`400 { error: "invalid_group", message }`. A queued group is one place in line; while it waits,
+the free devices it would take are held back from requests behind it.
+
+| Status | Body                                                                                          |
+| ------ | --------------------------------------------------------------------------------------------- |
+| `201`  | `{ groupId, status: "ALLOCATED", members: [{ role, ...allocated session }] }`                 |
+| `202`  | `{ groupId, status: "QUEUED", position, deadlineAt, members: [{ role, ...queued session }] }` |
+| `503`  | `{ groupId, status: "FAILED", reason, members }`                                              |
+| `408`  | `{ groupId, status: "TIMED_OUT", reason, members }`                                           |
+
+### `GET /:groupId`
+
+The current outcome (same shapes, plus `CANCELLED`, `ENDED`, `EXPIRED`: once any member's lease
+runs out, every member is `EXPIRED`). `404` if unknown.
+
+### `POST /:groupId/renew` — `{ "ttlMs": 300000 }`
+
+`200 { groupId, expiresAt }` for every member at once, or `409` once any member's lease is gone.
+
+### `DELETE /:groupId`
+
+Cancels a waiting group or ends every member's session (`?result=failed&reason=...`); `204`, or
+`404` when nothing was left.
 
 ## v1 devices — `/xenon/api/v1/devices` (Built)
 
@@ -474,6 +526,29 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   bootstrap key included); a refused command does not renew the lease. `DELETE /session/:id` ends
   the session and frees the device.
 - Request bodies up to 64 MB.
+- Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
+  HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
+  phone's `localhost:3000` to the tester's (each must be an allowed `localhost:<port>`);
+  `xenon:networkProxy: false` forwards ports only. Checked before a device is leased: unknown,
+  another organisation's, closed or expired → `400 invalid argument`; someone else's (admins
+  included) or no `network_tunnels:use` → `403 session not created`; no client attached or
+  `platformName` iOS → `400`. A device or Node that cannot serve it ends the session with
+  `500 session not created`.
+
+## Private-network tunnels — `/xenon/api/v1/network-tunnels` (Built, ADR-0025)
+
+All need `network_tunnels:use` (engineers and up) and act on the caller's organisation only;
+another organisation's tunnel is `404`.
+
+| Request                                        | Result                                                                                                                         |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /` `{ name?, hosts, expiresInMinutes? }` | `201 { id, name, hosts, createdBy, connected, state, expiresAt, closedAt, closedReason, createdAt }`; 1–64 `host:port` entries |
+| `GET /`                                        | `{ tunnels: [...] }`, newest first; `state` is `open`, `expired` or `closed`                                                   |
+| `GET /:tunnelId`                               | the tunnel                                                                                                                     |
+| `DELETE /:tunnelId`                            | `200` closed (its owner, an org admin or a platform admin); `403` someone else's                                               |
+| WebSocket `GET /:tunnelId/connect` (API key)   | the tester's client (`xenon-tunnel`); its creator only (`403` otherwise), one at a time (`409`), `410` closed or expired       |
+
+A `hosts` entry is `host:port`; the host is exact, `*.suffix` or `*`, the port a number or `*`.
 
 ## Node enrollment tokens — `/xenon/api/v1/node-enrollment-tokens` (Built, ADR-0016)
 

@@ -33,7 +33,7 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   POST   /:sessionId/screenshots  capture the session's device; a screenshot artifact
  *   POST   /:sessionId/device-config { locale?, timeZone?, appearance?, fontScale?,
  *                            displayDensity?, time?, location? }: set them on the session's
- *                            device until the lease ends (ADR-0022)
+ *                            device until the lease ends (ADR-0024)
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
  *                            (?result=failed&reason=... records a failed run)
  *

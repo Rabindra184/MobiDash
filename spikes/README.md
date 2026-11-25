@@ -64,4 +64,4 @@ open -W -n $APP --stdout out.json --stderr err.log --args measure --seconds 20
 - **S6**: lockdown takes an iPhone's language (restarting every app) and region, and ignores time
   zone and clock writes; GPS can be simulated through CoreDeviceProxy and the instruments location
   service without `devicectl`, for as long as the connection is held. `ios-probe` is the tool.
-  Results in `docs/adr/0022-device-configuration-per-session.md`.
+  Results in `docs/adr/0024-device-configuration-per-session.md`.

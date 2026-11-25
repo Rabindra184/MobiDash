@@ -15,7 +15,9 @@ export type NodeProtocolV1Message =
   | Command
   | ArtifactUploadRequest
   | ArtifactUploadComplete
-  | HubArtifact;
+  | HubArtifact
+  | AppReinstallRequest
+  | HubAppReinstall;
 export type ProtocolVersion = 1;
 /**
  * Per-connection counter of the sender, starting at 0 and increasing by one.
@@ -109,6 +111,97 @@ export interface NodeHeartbeat {
   [k: string]: unknown;
 }
 export interface NodeHeartbeatPayload {
+  health?: NodeHealth;
+  [k: string]: unknown;
+}
+/**
+ * A health sample (ADR-0023): the Node's host resources and each attached device's battery, storage, memory and temperature, as read at sampled_at. Sent on a heartbeat only when a new sample was taken since the last one; absent from older Nodes and between samples. Every metric is optional: absent means not read this time.
+ */
+export interface NodeHealth {
+  sampled_at: string;
+  host?: HostHealth;
+  /**
+   * @maxItems 256
+   */
+  devices?: DeviceHealth[];
+  [k: string]: unknown;
+}
+/**
+ * The machine the Node runs on (NOD-007).
+ */
+export interface HostHealth {
+  cpu_count?: number;
+  /**
+   * One-minute load average.
+   */
+  load_1m?: number;
+  memory_total_bytes?: number;
+  memory_available_bytes?: number;
+  /**
+   * Of the file system that holds the Node's state.
+   */
+  disk_total_bytes?: number;
+  disk_free_bytes?: number;
+  [k: string]: unknown;
+}
+/**
+ * One device's metrics (DEV-006).
+ */
+export interface DeviceHealth {
+  udid: string;
+  battery?: BatteryHealth;
+  storage?: StorageHealth;
+  memory?: MemoryHealth;
+  /**
+   * The OS thermal status (Android PowerManager THERMAL_STATUS_*).
+   */
+  thermal?: 'none' | 'light' | 'moderate' | 'severe' | 'critical' | 'emergency' | 'shutdown';
+  /**
+   * Metrics this Node cannot read on this device at all (battery, storage, memory, temperature, thermal), as opposed to a failed read.
+   *
+   * @maxItems 8
+   */
+  unsupported?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string];
+  /**
+   * Why the read failed, when nothing could be read.
+   */
+  error?: string;
+  [k: string]: unknown;
+}
+export interface BatteryHealth {
+  level_percent: number;
+  charging?: boolean;
+  /**
+   * Connected to external power.
+   */
+  powered?: boolean;
+  temperature_c?: number;
+  /**
+   * Android BatteryManager health.
+   */
+  condition?: 'good' | 'overheat' | 'dead' | 'over_voltage' | 'failure' | 'cold';
+  [k: string]: unknown;
+}
+/**
+ * The user data partition.
+ */
+export interface StorageHealth {
+  total_bytes: number;
+  free_bytes: number;
+  [k: string]: unknown;
+}
+export interface MemoryHealth {
+  total_bytes: number;
+  available_bytes: number;
   [k: string]: unknown;
 }
 /**
@@ -222,7 +315,7 @@ export interface CommandPayload {
    */
   deadline: string;
   /**
-   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG, uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0022): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed.
+   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason, and optionally reinstall (true when this Hub answers app.reinstall_request for the round); wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG, uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0024): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed.
    */
   params: {
     [k: string]: unknown;
@@ -323,6 +416,90 @@ export interface ArtifactUploadTarget {
 export interface HubArtifactError {
   /**
    * storage_unavailable, unknown_device, unknown_session, too_large, invalid_request, unknown_artifact, verification_failed, internal.
+   */
+  code: string;
+  message: string;
+  [k: string]: unknown;
+}
+/**
+ * During device.cleanup, the Node asks whether the Hub's app library holds the build of an app that is installed on the device, so it can clear the app's data by reinstalling it (docs/adr/0013). Sent only when the cleanup command's params carry reinstall: true; a Hub that does not know this message closes the connection.
+ */
+export interface AppReinstallRequest {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'app.reinstall_request';
+  payload: AppReinstallRequestPayload;
+  [k: string]: unknown;
+}
+export interface AppReinstallRequestPayload {
+  /**
+   * Chosen by the Node; the answer carries it.
+   */
+  request_id: string;
+  /**
+   * The device being cleaned; must belong to this Node.
+   */
+  device_udid: string;
+  /**
+   * The device.cleanup command this is part of; the device must still be in that cleanup round.
+   */
+  command_id: string;
+  /**
+   * The installed app's bundle id.
+   */
+  package_id: string;
+  /**
+   * CFBundleShortVersionString of the installed app, if it has one.
+   */
+  version?: string;
+  /**
+   * CFBundleVersion of the installed app, if it has one.
+   */
+  build_number?: string;
+  [k: string]: unknown;
+}
+/**
+ * The Hub's answer to app.reinstall_request.
+ */
+export interface HubAppReinstall {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'hub.app_reinstall';
+  payload: HubAppReinstallPayload;
+  [k: string]: unknown;
+}
+export interface HubAppReinstallPayload {
+  request_id: string;
+  /**
+   * ok: app is the build to install. none: the library has no build of that id, version and build number that this device can install; reason says why. error: the request was refused.
+   */
+  status: 'ok' | 'none' | 'error';
+  reason?: string;
+  app?: AppReinstallBuild;
+  error?: HubAppReinstallError;
+  [k: string]: unknown;
+}
+/**
+ * Present when status is ok. download.url is a bearer secret until expires_at: never log it.
+ */
+export interface AppReinstallBuild {
+  app_id: string;
+  size_bytes: number;
+  sha256: string;
+  download: AppReinstallDownload;
+  [k: string]: unknown;
+}
+export interface AppReinstallDownload {
+  url: string;
+  /**
+   * RFC 3339.
+   */
+  expires_at: string;
+  [k: string]: unknown;
+}
+export interface HubAppReinstallError {
+  /**
+   * unknown_device, not_cleaning, storage_unavailable, busy, internal.
    */
   code: string;
   message: string;
@@ -436,6 +613,12 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     {
       "$ref": "#/definitions/HubArtifact"
+    },
+    {
+      "$ref": "#/definitions/AppReinstallRequest"
+    },
+    {
+      "$ref": "#/definitions/HubAppReinstall"
     }
   ],
   "definitions": {
@@ -665,7 +848,184 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
         },
         "payload": {
           "title": "NodeHeartbeatPayload",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "health": {
+              "$ref": "#/definitions/NodeHealth"
+            }
+          }
+        }
+      }
+    },
+    "NodeHealth": {
+      "title": "NodeHealth",
+      "description": "A health sample (ADR-0023): the Node's host resources and each attached device's battery, storage, memory and temperature, as read at sampled_at. Sent on a heartbeat only when a new sample was taken since the last one; absent from older Nodes and between samples. Every metric is optional: absent means not read this time.",
+      "type": "object",
+      "required": [
+        "sampled_at"
+      ],
+      "properties": {
+        "sampled_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "host": {
+          "$ref": "#/definitions/HostHealth"
+        },
+        "devices": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/definitions/DeviceHealth"
+          }
+        }
+      }
+    },
+    "HostHealth": {
+      "title": "HostHealth",
+      "description": "The machine the Node runs on (NOD-007).",
+      "type": "object",
+      "properties": {
+        "cpu_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "load_1m": {
+          "description": "One-minute load average.",
+          "type": "number",
+          "minimum": 0
+        },
+        "memory_total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_available_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "disk_total_bytes": {
+          "description": "Of the file system that holds the Node's state.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "disk_free_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "DeviceHealth": {
+      "title": "DeviceHealth",
+      "description": "One device's metrics (DEV-006).",
+      "type": "object",
+      "required": [
+        "udid"
+      ],
+      "properties": {
+        "udid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "battery": {
+          "title": "BatteryHealth",
+          "type": "object",
+          "required": [
+            "level_percent"
+          ],
+          "properties": {
+            "level_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "charging": {
+              "type": "boolean"
+            },
+            "powered": {
+              "description": "Connected to external power.",
+              "type": "boolean"
+            },
+            "temperature_c": {
+              "type": "number"
+            },
+            "condition": {
+              "description": "Android BatteryManager health.",
+              "type": "string",
+              "enum": [
+                "good",
+                "overheat",
+                "dead",
+                "over_voltage",
+                "failure",
+                "cold"
+              ]
+            }
+          }
+        },
+        "storage": {
+          "title": "StorageHealth",
+          "description": "The user data partition.",
+          "type": "object",
+          "required": [
+            "total_bytes",
+            "free_bytes"
+          ],
+          "properties": {
+            "total_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "free_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "memory": {
+          "title": "MemoryHealth",
+          "type": "object",
+          "required": [
+            "total_bytes",
+            "available_bytes"
+          ],
+          "properties": {
+            "total_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "available_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "thermal": {
+          "description": "The OS thermal status (Android PowerManager THERMAL_STATUS_*).",
+          "type": "string",
+          "enum": [
+            "none",
+            "light",
+            "moderate",
+            "severe",
+            "critical",
+            "emergency",
+            "shutdown"
+          ]
+        },
+        "unsupported": {
+          "description": "Metrics this Node cannot read on this device at all (battery, storage, memory, temperature, thermal), as opposed to a failed read.",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "error": {
+          "description": "Why the read failed, when nothing could be read.",
+          "type": "string",
+          "maxLength": 200
         }
       }
     },
@@ -938,7 +1298,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
             },
             "params": {
               "type": "object",
-              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG, uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0022): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed."
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason, and optionally reinstall (true when this Hub answers app.reinstall_request for the round); wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG, uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0024): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed."
             }
           }
         }
@@ -1349,6 +1709,184 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
               "properties": {
                 "code": {
                   "description": "storage_unavailable, unknown_device, unknown_session, too_large, invalid_request, unknown_artifact, verification_failed, internal.",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "AppReinstallRequest": {
+      "title": "AppReinstallRequest",
+      "description": "During device.cleanup, the Node asks whether the Hub's app library holds the build of an app that is installed on the device, so it can clear the app's data by reinstalling it (docs/adr/0013). Sent only when the cleanup command's params carry reinstall: true; a Hub that does not know this message closes the connection.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "app.reinstall_request"
+        },
+        "payload": {
+          "title": "AppReinstallRequestPayload",
+          "type": "object",
+          "required": [
+            "request_id",
+            "device_udid",
+            "command_id",
+            "package_id"
+          ],
+          "properties": {
+            "request_id": {
+              "description": "Chosen by the Node; the answer carries it.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "device_udid": {
+              "description": "The device being cleaned; must belong to this Node.",
+              "type": "string",
+              "minLength": 1
+            },
+            "command_id": {
+              "description": "The device.cleanup command this is part of; the device must still be in that cleanup round.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "package_id": {
+              "description": "The installed app's bundle id.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "version": {
+              "description": "CFBundleShortVersionString of the installed app, if it has one.",
+              "type": "string",
+              "maxLength": 255
+            },
+            "build_number": {
+              "description": "CFBundleVersion of the installed app, if it has one.",
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        }
+      }
+    },
+    "HubAppReinstall": {
+      "title": "HubAppReinstall",
+      "description": "The Hub's answer to app.reinstall_request.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "hub.app_reinstall"
+        },
+        "payload": {
+          "title": "HubAppReinstallPayload",
+          "type": "object",
+          "required": [
+            "request_id",
+            "status"
+          ],
+          "properties": {
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "description": "ok: app is the build to install. none: the library has no build of that id, version and build number that this device can install; reason says why. error: the request was refused.",
+              "type": "string",
+              "enum": [
+                "ok",
+                "none",
+                "error"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "app": {
+              "title": "AppReinstallBuild",
+              "description": "Present when status is ok. download.url is a bearer secret until expires_at: never log it.",
+              "type": "object",
+              "required": [
+                "app_id",
+                "size_bytes",
+                "sha256",
+                "download"
+              ],
+              "properties": {
+                "app_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "size_bytes": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "download": {
+                  "title": "AppReinstallDownload",
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "expires_at"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "expires_at": {
+                      "description": "RFC 3339.",
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            },
+            "error": {
+              "title": "HubAppReinstallError",
+              "type": "object",
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "description": "unknown_device, not_cleaning, storage_unavailable, busy, internal.",
                   "type": "string"
                 },
                 "message": {

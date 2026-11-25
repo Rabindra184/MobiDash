@@ -1,5 +1,5 @@
 /**
- * Device configuration of a session's device (CFG-001–003, CFG-017–019; ADR-0022), against a
+ * Device configuration of a session's device (CFG-001–003, CFG-017–019; ADR-0024), against a
  * real Postgres. The Node is a stub that records what it is sent. Skipped unless
  * XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */

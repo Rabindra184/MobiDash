@@ -39,7 +39,10 @@ case "$platform" in
     intel="$(build x86_64-apple-darwin)"
     lipo -create -output "$dir/xenon-node" "$arm" "$intel"
     codesign --force --sign - "$dir/xenon-node" >/dev/null
-    app="$(XENON_CAPTURE_UNIVERSAL=1 "$root/native/ios-capture/build-app.sh")"
+    # Ad hoc on purpose: an archive must not carry whichever personal certificate the machine
+    # that packaged it happens to hold. The installer signs the helper on the Node's Mac
+    # (--codesign-identity, ADR-0022).
+    app="$(XENON_CAPTURE_UNIVERSAL=1 XENON_CODESIGN_IDENTITY="${XENON_CODESIGN_IDENTITY:--}" "$root/native/ios-capture/build-app.sh")"
     cp -R "$app" "$dir/XenonCapture.app"
     ;;
   *)

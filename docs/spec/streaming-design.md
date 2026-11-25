@@ -66,8 +66,9 @@ Hard-won rules:
 - **Pick the capture device in the capturing process**: it is briefly unavailable after another
   process enumerates it.
 - Capture-device ↔ UDID mapping is by device name; iPhones on one Mac need unique names.
-- Camera permission is tied to the helper's signature: an ad-hoc rebuild asks again. Production
-  needs a Developer ID–signed helper.
+- Camera permission is tied to the helper's signature: an ad-hoc rebuild asks again. Signed with
+  an Apple Development certificate (free teams have one), the permission survives rebuilds and
+  upgrades (ADR-0022). A helper Xenon could ship ready-signed needs Developer ID, so a paid team.
 - Stream start takes several seconds; the Hub allows 45 s.
 
 Rotation (XEN-044, checked on the iPhone 17 Pro Max, iOS 27.2.1, 2026-11-24):
