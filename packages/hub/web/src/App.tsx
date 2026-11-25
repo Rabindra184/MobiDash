@@ -57,7 +57,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   overview: ['Xenon', 'Overview'],
   sessions: ['Xenon', 'Sessions'],
   builds: ['Xenon', 'Builds'],
-  recordings: ['Xenon', 'Recordings'],
+  recordings: ['Xenon', 'Runs'],
   devices: ['Xenon', 'Devices'],
   remote: ['Xenon', 'Remote control'],
   nodes: ['Xenon', 'Nodes'],

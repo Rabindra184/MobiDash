@@ -54,7 +54,7 @@ export const ROUTES: readonly Route[] = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'monitor' },
   { key: 'sessions', label: 'Sessions', icon: Monitor, group: 'monitor' },
   { key: 'builds', label: 'Builds', icon: Hammer, group: 'monitor' },
-  { key: 'recordings', label: 'Recordings', icon: Video, group: 'monitor' },
+  { key: 'recordings', label: 'Runs', icon: Video, group: 'monitor' },
   { key: 'devices', label: 'Devices', icon: Smartphone, group: 'fleet' },
   { key: 'remote', label: 'Remote control', icon: MonitorSmartphone, group: 'fleet' },
   { key: 'nodes', label: 'Nodes', icon: Server, group: 'fleet' },
