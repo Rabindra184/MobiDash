@@ -9,6 +9,7 @@ pub mod automation;
 pub mod capabilities;
 pub mod cleanup;
 pub mod config;
+pub mod health;
 pub mod http;
 pub mod hub;
 pub mod ios;

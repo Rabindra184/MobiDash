@@ -28,6 +28,39 @@ export interface DashboardNode {
   protocol_version?: number | null;
   /** When the Node first enrolled (ms since epoch). */
   enrolled_at?: number | null;
+  /** Why the Hub calls it degraded (docs/adr/0023): host_disk_low, host_memory_low, … */
+  degraded_reasons?: string[];
+  /** The host's newest resources sample; null until the Node sends one. */
+  host_health?: HostHealth | null;
+}
+
+/** A Node host's resources, as GET /v1/nodes serves them (docs/adr/0023). */
+export interface HostHealth {
+  cpu_count?: number;
+  load_1m?: number;
+  memory_total_bytes?: number;
+  memory_available_bytes?: number;
+  disk_total_bytes?: number;
+  disk_free_bytes?: number;
+}
+
+/** A device's newest health sample, as GET /v1/devices serves it (docs/adr/0023). */
+export interface DeviceHealth {
+  sampledAt: string;
+  battery?: {
+    level_percent: number;
+    charging?: boolean;
+    powered?: boolean;
+    temperature_c?: number;
+    condition?: string;
+  };
+  storage?: { total_bytes: number; free_bytes: number };
+  memory?: { total_bytes: number; available_bytes: number };
+  /** Android thermal status: none, light, moderate, severe, critical, emergency, shutdown. */
+  thermal?: string;
+  /** Metrics the Node cannot read on this device at all. */
+  unsupported?: string[];
+  error?: string;
 }
 
 export interface DashboardDevice {
@@ -52,6 +85,14 @@ export interface DashboardDevice {
   connection?: string | null;
   /** Another row of the same udid has a claim on the phone, so it is not granted (XEN-104). */
   identity_conflict?: boolean;
+  model?: string | null;
+  manufacturer?: string | null;
+  /** The Node's newest health sample; null until one arrives. */
+  health?: DeviceHealth | null;
+  /** When the Hub received `health` (ISO). */
+  health_reported_at?: string | null;
+  /** What in `health` deserves a look: battery_low, storage_low, thermal_throttling, … */
+  health_warnings?: string[];
 }
 
 export interface Session {

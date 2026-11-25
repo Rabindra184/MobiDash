@@ -5,12 +5,15 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
 import { DeviceRegistry } from './DeviceRegistry';
 import { NodeEnrollmentService, nodeActor } from './NodeEnrollment';
+import { sanitizeDevice, sanitizeHost } from './health';
 import { admitNodeChannel, type NodeChannelMode } from './NodeTls';
 import type { AuditSink } from '../audit/AuditService';
 import { upgradeIp } from '../audit/context';
 import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';
 
 const log = createLogger('NodeGateway');
+/** Timestamps are stored as UTC `timestamp(3)`, like Prisma writes them. */
+const NOW = `(now() AT TIME ZONE 'utc')`;
 
 /**
  * Hub side of Node protocol v1 (docs/adr/0003-node-protocol-v1.md): a plain WebSocket at
@@ -408,6 +411,10 @@ export class NodeGateway extends EventEmitter {
           where: { id: connection.nodeId },
           data: { lastHeartbeatAt: new Date() },
         });
+        if (message.payload.health) {
+          await this.recordHealth(connection.nodeId, message.payload.health);
+          this.emit('health', { nodeId: connection.nodeId });
+        }
         break;
       case 'node.inventory': {
         const node = { id: connection.nodeId, name: connection.name! };
@@ -517,6 +524,32 @@ export class NodeGateway extends EventEmitter {
       .finally(() => connection.artifactRequests--);
   }
 
+  /**
+   * Keep a Node's newest health sample (docs/adr/0023): its host on its row, each device's on the
+   * device this Node reports under that udid. Raw SQL so `updatedAt`, which orders cleanup claims,
+   * is not touched by a sample, and so the history trigger (state columns only) never fires.
+   */
+  private async recordHealth(nodeId: string, health: nodeProtocol.NodeHealth): Promise<void> {
+    const host = sanitizeHost(health.host);
+    const devices = (health.devices ?? []).map((d) => ({
+      udid: d.udid,
+      health: sanitizeDevice(d, health.sampled_at),
+    }));
+    await this.db.$executeRawUnsafe(
+      `UPDATE nodes SET host_health = $2::jsonb, health_reported_at = ${NOW} WHERE id = $1`,
+      nodeId,
+      JSON.stringify(host),
+    );
+    if (devices.length === 0) return;
+    await this.db.$executeRawUnsafe(
+      `UPDATE "Device" d SET health = s.health, health_reported_at = ${NOW}
+         FROM jsonb_to_recordset($2::jsonb) AS s(udid text, health jsonb)
+        WHERE d.node_id = $1 AND d.udid = s.udid`,
+      nodeId,
+      JSON.stringify(devices),
+    );
+  }
+
   private async onHello(
     connection: Connection,
     hello: nodeProtocol.NodeHelloPayload,
@@ -602,6 +635,12 @@ export class NodeGateway extends EventEmitter {
     }
 
     if (connection.helloTimer) clearTimeout(connection.helloTimer);
+    // A new connection starts without a host sample: a Node now running without sampling (or an
+    // older agent) is not judged on what it said before, nor a returning one on an old reading.
+    await this.db.$executeRawUnsafe(
+      `UPDATE nodes SET host_health = NULL, health_reported_at = NULL WHERE id = $1`,
+      node.id,
+    );
     const previous = this.connections.get(node.id);
     connection.nodeId = node.id;
     connection.name = node.name;

@@ -141,6 +141,12 @@ checked on a phone.
   `cargo run --release -p xenon-node --example audio_check -- <serial> [seconds] [out.wav] [marker.wav]`
   probes, records and scores one device by hand.
 
+- Health (ADR-0023): every 60 s (`XENON_HEALTH_INTERVAL_S`, `0` off) the Node reads its host's
+  load, memory and free disk and, per ready device, battery, storage, memory and thermal status
+  (Android: one `adb shell`; iOS: battery and storage through lockdown, the rest `unsupported`),
+  and sends the sample on its next heartbeat.
+  `cargo run -p xenon-node --example health_sample` prints one sample of the attached devices.
+
 ## Test
 
 ```bash
