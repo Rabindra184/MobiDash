@@ -15,8 +15,10 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 futures-util = "0.3"
 # iOS cleanup (docs/adr/0013): lockdown and an app's data container through usbmuxd, without an
-# external tool. The ring provider, like everything else here.
-idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest"] }
+# external tool. The ring provider, like everything else here. Location simulation (ADR-0024)
+# reaches the iOS 17+ developer services through CoreDeviceProxy with the crate's own user-space
+# TCP stack: no root, no tunnel daemon, no devicectl.
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "location_simulation"] }
 # kill(2) on process groups, so Appium's helpers end with it (XEN-056).
 libc = "0.2"
 # Property lists: lockdown values and `ideviceinstaller list --xml` (iOS cleanup).

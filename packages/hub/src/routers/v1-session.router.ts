@@ -6,6 +6,7 @@ import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { PoolAccessError, SelectorError } from '../device/selection';
 import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
 import { ScreenshotError, type ScreenshotService } from '../session/ScreenshotService';
+import { DeviceConfigError, type DeviceConfigService } from '../session/DeviceConfigService';
 
 const MAX_WAIT_MS = 120_000;
 
@@ -30,6 +31,9 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
  *   POST   /:sessionId/screenshots  capture the session's device; a screenshot artifact
+ *   POST   /:sessionId/device-config { locale?, timeZone?, appearance?, fontScale?,
+ *                            displayDensity?, time?, location? }: set them on the session's
+ *                            device until the lease ends (ADR-0024)
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
  *                            (?result=failed&reason=... records a failed run)
  *
@@ -41,6 +45,7 @@ const optionalNumber = (value: unknown): number | undefined =>
 export function makeV1SessionRouter(
   sessions: LeasedSessionService,
   screenshots?: ScreenshotService,
+  deviceConfig?: DeviceConfigService,
 ): Router {
   const router = Router();
   const canCreate = requirePermission('sessions:create');
@@ -140,6 +145,24 @@ export function makeV1SessionRouter(
       res.status(201).json(shot);
     } catch (err: any) {
       if (err instanceof ScreenshotError) {
+        return res.status(err.status).json({ error: err.code, message: err.message, ...err.extra });
+      }
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // Bound to the session's creator, like screenshots; cleanup puts every setting back.
+  router.post('/:sessionId/device-config', canControl, async (req, res) => {
+    if (!deviceConfig) {
+      return res
+        .status(503)
+        .json({ error: 'device_config_unavailable', message: 'not configured' });
+    }
+    try {
+      const applied = await deviceConfig.configure(req.principal!, req.params.sessionId, req.body);
+      res.json(applied);
+    } catch (err: any) {
+      if (err instanceof DeviceConfigError) {
         return res.status(err.status).json({ error: err.code, message: err.message, ...err.extra });
       }
       res.status(500).json({ error: 'internal error' });

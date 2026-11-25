@@ -1,0 +1,1299 @@
+//! `device.configure` (docs/adr/0024): the settings a session may change on its device, applied
+//! for the lease the device is under and put back by cleanup (`cleanup.rs`, CFG-020).
+//!
+//! Each setting is a capability of its own (`capabilities::SETTINGS`): what works differs per
+//! setting and platform, measured on real phones. A request naming one the device lacks is refused
+//! whole, as `unsupported`, before anything is changed.
+//!
+//! Android goes through `adb shell`: `cmd alarm` for the clock and time zone, `cmd uimode` for
+//! dark mode, `settings` for the font scale, `wm` for the density, and the Appium Settings app
+//! (`io.appium.settings`, installed from the APK Appium ships) for the locale and mock location,
+//! which `adb shell` cannot set itself. iOS goes through lockdown (language and region) and the
+//! developer location service (`ios_location.rs`).
+
+use crate::apps::DeviceLocks;
+use crate::capabilities::{self, Features};
+use crate::ios_device::{IosDevice, LANGUAGE, LANGUAGE_SETTLE, REGION};
+use crate::ios_location::LocationSim;
+use crate::leases::LeaseBook;
+use anyhow::{anyhow, bail, Result};
+use chrono::{DateTime, Utc};
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::process::Command as Process;
+use tokio::time::timeout;
+use tracing::{info, warn};
+use xenon_proto::{Command, CommandResult, Platform};
+
+/// One adb call; installing the settings app is the slowest.
+const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+/// How far the device clock may be from the one asked for, once set.
+pub const CLOCK_TOLERANCE_S: i64 = 5;
+/// A mock location reached the location service in under 4 s on the Galaxy S9+.
+const LOCATION_WAIT: Duration = Duration::from_secs(8);
+
+/// Appium Settings: sets the locale (it holds `CHANGE_CONFIGURATION`) and mock locations.
+pub const SETTINGS_APP: &str = "io.appium.settings";
+const LOCALE_RECEIVER: &str = "io.appium.settings/.receivers.LocaleSettingReceiver";
+pub const LOCATION_SERVICE: &str = "io.appium.settings/.LocationService";
+/// `Intent.FLAG_RECEIVER_FOREGROUND`.
+const FOREGROUND: &str = "0x10000000";
+
+/// Stop the mock location service; `am stopservice` fails when it was not running, which is
+/// fine. Checked afterwards: the service must be gone.
+pub async fn android_stop_location(adb: &str, udid: &str) -> Result<()> {
+    shell(
+        adb,
+        udid,
+        &format!("am stopservice {LOCATION_SERVICE}; true"),
+    )
+    .await?;
+    let running = shell(
+        adb,
+        udid,
+        &format!("dumpsys activity services {LOCATION_SERVICE}"),
+    )
+    .await?;
+    if running.contains("ServiceRecord") {
+        bail!("the mock location service is still running");
+    }
+    Ok(())
+}
+
+/// A BCP 47 tag reduced to what phones take: language, optional script and region.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Locale {
+    pub language: String,
+    pub script: Option<String>,
+    pub region: Option<String>,
+}
+
+impl Locale {
+    /// `de-DE`, `de_DE`, `zh-Hans-CN`, `es-419`, `fr`.
+    pub fn parse(tag: &str) -> Option<Locale> {
+        let mut parts = tag.split(['-', '_']);
+        let language = parts.next()?;
+        if !(2..=3).contains(&language.len()) || !language.chars().all(|c| c.is_ascii_alphabetic())
+        {
+            return None;
+        }
+        let mut script = None;
+        let mut region = None;
+        for part in parts {
+            let alpha = part.chars().all(|c| c.is_ascii_alphabetic());
+            let digits = part.chars().all(|c| c.is_ascii_digit());
+            if part.len() == 4 && alpha && script.is_none() && region.is_none() {
+                let mut s = part.to_ascii_lowercase();
+                s[..1].make_ascii_uppercase();
+                script = Some(s);
+            } else if ((part.len() == 2 && alpha) || (part.len() == 3 && digits))
+                && region.is_none()
+            {
+                region = Some(part.to_ascii_uppercase());
+            } else {
+                return None;
+            }
+        }
+        Some(Locale {
+            language: language.to_ascii_lowercase(),
+            script,
+            region,
+        })
+    }
+
+    /// `de-DE`: Android's `persist.sys.locale` and iOS's language form.
+    pub fn tag(&self) -> String {
+        let mut tag = self.language.clone();
+        for part in [&self.script, &self.region].into_iter().flatten() {
+            tag.push('-');
+            tag.push_str(part);
+        }
+        tag
+    }
+
+    /// `de_DE`: iOS's region format form.
+    pub fn underscored(&self) -> String {
+        self.tag().replace('-', "_")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Location {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude: Option<f64>,
+}
+
+/// A validated `device.configure` request; `None` leaves a setting alone.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Request {
+    pub locale: Option<Locale>,
+    pub time_zone: Option<String>,
+    /// `true`: dark.
+    pub dark: Option<bool>,
+    pub font_scale: Option<f64>,
+    pub display_density: Option<u32>,
+    pub time: Option<DateTime<Utc>>,
+    /// `Some(None)`: stop simulating.
+    pub location: Option<Option<Location>>,
+}
+
+/// The settings in the order they are applied: the clock's zone before the clock.
+pub const ORDER: [&str; 7] = [
+    "time_zone",
+    "time",
+    "locale",
+    "appearance",
+    "font_scale",
+    "display_density",
+    "location",
+];
+
+/// An IANA zone id (`Europe/Berlin`, `Etc/GMT+5`); it reaches `adb shell`, so nothing else passes.
+pub fn valid_time_zone(zone: &str) -> bool {
+    !zone.is_empty()
+        && zone.len() <= 64
+        && !zone.starts_with('/')
+        && !zone.contains("..")
+        && zone
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '+' | '-'))
+}
+
+fn number(value: &Value, name: &str) -> Result<f64, String> {
+    value
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| format!("{name} must be a number"))
+}
+
+impl Request {
+    pub fn parse(params: &Map<String, Value>) -> Result<Request, String> {
+        let mut request = Request::default();
+        for (name, value) in params {
+            match name.as_str() {
+                "locale" => {
+                    let tag = value.as_str().ok_or("locale must be a string")?;
+                    request.locale =
+                        Some(Locale::parse(tag).ok_or_else(|| format!("not a locale: {tag}"))?);
+                }
+                "time_zone" => {
+                    let zone = value.as_str().ok_or("time_zone must be a string")?;
+                    if !valid_time_zone(zone) {
+                        return Err(format!("not a time zone: {zone}"));
+                    }
+                    request.time_zone = Some(zone.to_string());
+                }
+                "appearance" => {
+                    request.dark = Some(match value.as_str() {
+                        Some("dark") => true,
+                        Some("light") => false,
+                        _ => return Err("appearance must be light or dark".into()),
+                    });
+                }
+                "font_scale" => {
+                    let scale = number(value, name)?;
+                    if !(0.5..=3.0).contains(&scale) {
+                        return Err("font_scale must be between 0.5 and 3".into());
+                    }
+                    request.font_scale = Some(scale);
+                }
+                "display_density" => {
+                    let dpi = value
+                        .as_u64()
+                        .filter(|d| (72..=1000).contains(d))
+                        .ok_or("display_density must be a whole number of dpi from 72 to 1000")?;
+                    request.display_density = Some(dpi as u32);
+                }
+                "time" => {
+                    let text = value.as_str().ok_or("time must be an RFC 3339 string")?;
+                    let time = DateTime::parse_from_rfc3339(text)
+                        .map_err(|_| format!("not an RFC 3339 time: {text}"))?;
+                    request.time = Some(time.with_timezone(&Utc));
+                }
+                "location" => {
+                    request.location = Some(if value.is_null() {
+                        None
+                    } else {
+                        let latitude = number(&value["latitude"], "location.latitude")?;
+                        let longitude = number(&value["longitude"], "location.longitude")?;
+                        if !(-90.0..=90.0).contains(&latitude)
+                            || !(-180.0..=180.0).contains(&longitude)
+                        {
+                            return Err("location is out of range".into());
+                        }
+                        let altitude = match value.get("altitude") {
+                            None | Some(Value::Null) => None,
+                            Some(a) => Some(number(a, "location.altitude")?),
+                        };
+                        Some(Location {
+                            latitude,
+                            longitude,
+                            altitude,
+                        })
+                    });
+                }
+                // A newer Hub asking for a setting this Node does not know: refused whole.
+                other => return Err(format!("unknown setting: {other}")),
+            }
+        }
+        if request.names().is_empty() {
+            return Err("no setting given".into());
+        }
+        Ok(request)
+    }
+
+    /// The settings asked for, in `ORDER`.
+    pub fn names(&self) -> Vec<&'static str> {
+        ORDER
+            .into_iter()
+            .filter(|name| match *name {
+                "time_zone" => self.time_zone.is_some(),
+                "time" => self.time.is_some(),
+                "locale" => self.locale.is_some(),
+                "appearance" => self.dark.is_some(),
+                "font_scale" => self.font_scale.is_some(),
+                "display_density" => self.display_density.is_some(),
+                "location" => self.location.is_some(),
+                _ => false,
+            })
+            .collect()
+    }
+}
+
+/// The capability a setting needs: `device.<name>`.
+pub fn capability(name: &str) -> &'static str {
+    capabilities::SETTINGS
+        .into_iter()
+        .find(|c| c.strip_prefix("device.") == Some(name))
+        .unwrap_or("device.unknown")
+}
+
+/// Settings of `request` the device lacks, by name.
+pub fn unsupported(request: &Request, platform: Platform, features: Features) -> Vec<&'static str> {
+    request
+        .names()
+        .into_iter()
+        .filter(|name| !capabilities::supports(platform, features, capability(name)))
+        .collect()
+}
+
+/// A failure with the code the Hub maps to a status.
+#[derive(Debug)]
+pub struct Failure {
+    pub code: &'static str,
+    pub message: String,
+}
+
+fn fail(code: &'static str, message: impl Into<String>) -> Failure {
+    Failure {
+        code,
+        message: message.into(),
+    }
+}
+
+/// Run a program with a time limit; stdout and stderr together.
+pub async fn run_tool(program: &str, args: &[&str], limit: Duration) -> Result<String> {
+    let mut child = Process::new(program);
+    child
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = timeout(limit, child.output())
+        .await
+        .map_err(|_| anyhow!("{program} {} timed out", args.join(" ")))?
+        .map_err(|e| anyhow!("running {program}: {e}"))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        bail!("{program} {} failed: {}", args.join(" "), text.trim());
+    }
+    Ok(text)
+}
+
+/// `adb shell` on one device; the script runs in the device's shell.
+pub async fn shell(adb: &str, udid: &str, script: &str) -> Result<String> {
+    run_tool(adb, &["-s", udid, "shell", script], STEP_TIMEOUT).await
+}
+
+/// The density `wm density` reports in effect: the override if there is one, else the physical.
+pub fn parse_density(output: &str) -> Option<u32> {
+    let value = |prefix: &str| {
+        output
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(prefix))
+            .and_then(|v| v.trim().parse().ok())
+    };
+    value("Override density:").or_else(|| value("Physical density:"))
+}
+
+/// `yes`, `no` or `auto` from `cmd uimode night`.
+pub fn parse_night(output: &str) -> Option<String> {
+    output
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Night mode:"))
+        .map(|v| v.trim().to_string())
+}
+
+/// Make sure Appium Settings is on the device with the grant the request needs. Its permission
+/// and app-op are Appium's normal state for it, so cleanup leaves them.
+pub async fn ensure_settings_app(
+    adb: &str,
+    apk: Option<&PathBuf>,
+    udid: &str,
+    locale: bool,
+    location: bool,
+) -> Result<(), Failure> {
+    let path = shell(adb, udid, &format!("pm path {SETTINGS_APP}"))
+        .await
+        .unwrap_or_default();
+    if !path.contains("package:") {
+        let Some(apk) = apk else {
+            return Err(fail(
+                "unsupported",
+                "Appium Settings is not installed and this Node has no APK for it",
+            ));
+        };
+        let apk = apk.display().to_string();
+        let out = run_tool(
+            adb,
+            &["-s", udid, "install", "-r", "-g", &apk],
+            STEP_TIMEOUT,
+        )
+        .await
+        .map_err(|e| {
+            fail(
+                "configure_failed",
+                format!("installing Appium Settings: {e:#}"),
+            )
+        })?;
+        if !out.contains("Success") {
+            return Err(fail(
+                "configure_failed",
+                format!("installing Appium Settings: {}", out.trim()),
+            ));
+        }
+        info!(device = udid, "Appium Settings installed");
+    }
+    let mut script = Vec::new();
+    if locale {
+        script.push(format!(
+            "pm grant {SETTINGS_APP} android.permission.CHANGE_CONFIGURATION"
+        ));
+    }
+    if location {
+        script.push(format!(
+            "appops set {SETTINGS_APP} android:mock_location allow"
+        ));
+    }
+    if !script.is_empty() {
+        shell(adb, udid, &script.join(" && ")).await.map_err(|e| {
+            fail(
+                "configure_failed",
+                format!("granting Appium Settings: {e:#}"),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Set the system locale through Appium Settings and check it took.
+pub async fn android_set_locale(adb: &str, udid: &str, locale: &Locale) -> Result<()> {
+    // On the foreground queue: after the clock is set, Android 10's background broadcast queue
+    // stalled for about a minute on the Galaxy S9+, and the broadcast with it.
+    let mut script = format!(
+        "am broadcast -f {FOREGROUND} -a io.appium.settings.locale -n {LOCALE_RECEIVER} --es lang {}",
+        locale.language
+    );
+    if let Some(region) = &locale.region {
+        script.push_str(&format!(" --es country {region}"));
+    }
+    if let Some(s) = &locale.script {
+        script.push_str(&format!(" --es script {s}"));
+    }
+    let out = shell(adb, udid, &script).await?;
+    if !out.contains("result=-1") {
+        bail!("Appium Settings refused the locale: {}", out.trim());
+    }
+    let now = shell(adb, udid, "getprop persist.sys.locale").await?;
+    if !now.trim().eq_ignore_ascii_case(&locale.tag()) {
+        bail!(
+            "the locale is {} after setting {}",
+            now.trim(),
+            locale.tag()
+        );
+    }
+    Ok(())
+}
+
+/// The device clock, in seconds since the epoch.
+pub async fn android_clock(adb: &str, udid: &str) -> Result<i64> {
+    let out = shell(adb, udid, "date +%s").await?;
+    out.trim()
+        .parse()
+        .map_err(|_| anyhow!("unexpected `date` output: {}", out.trim()))
+}
+
+/// Set the clock, turning automatic time off first so the network does not set it back.
+pub async fn android_set_time(adb: &str, udid: &str, time: DateTime<Utc>) -> Result<()> {
+    shell(
+        adb,
+        udid,
+        &format!(
+            "settings put global auto_time 0 && cmd alarm set-time {}",
+            time.timestamp_millis()
+        ),
+    )
+    .await?;
+    let now = android_clock(adb, udid).await?;
+    let wanted = time.timestamp();
+    // The device's clock has moved on a little since it was set.
+    if !(wanted - 1..=wanted + CLOCK_TOLERANCE_S).contains(&now) {
+        bail!("the clock reads {now} after setting {wanted}");
+    }
+    Ok(())
+}
+
+pub async fn android_set_time_zone(adb: &str, udid: &str, zone: &str) -> Result<()> {
+    shell(
+        adb,
+        udid,
+        &format!("settings put global auto_time_zone 0 && cmd alarm set-timezone {zone}"),
+    )
+    .await?;
+    let now = shell(adb, udid, "getprop persist.sys.timezone").await?;
+    if now.trim() != zone {
+        bail!("the time zone is {} after setting {zone}", now.trim());
+    }
+    Ok(())
+}
+
+/// Dark mode through `cmd uimode`. Some vendors lock it (Samsung on Android 10:
+/// `mNightModeLocked=true`), and then the device cannot do it: `unsupported`.
+pub async fn android_set_night(adb: &str, udid: &str, night: &str) -> Result<(), Failure> {
+    let out = shell(
+        adb,
+        udid,
+        &format!("cmd uimode night {night}; cmd uimode night"),
+    )
+    .await
+    .map_err(|e| fail("configure_failed", format!("{e:#}")))?;
+    // The last line answers the second command.
+    let now = out.lines().rev().find_map(parse_night);
+    if now.as_deref() == Some(night) {
+        return Ok(());
+    }
+    let state = shell(adb, udid, "dumpsys uimode").await.unwrap_or_default();
+    if state.contains("mNightModeLocked=true") {
+        return Err(fail(
+            "unsupported",
+            "this device locks dark mode (mNightModeLocked); adb cannot change it",
+        ));
+    }
+    Err(fail(
+        "configure_failed",
+        format!("night mode is {now:?} after setting {night}"),
+    ))
+}
+
+pub async fn android_set_density(adb: &str, udid: &str, dpi: u32) -> Result<()> {
+    // Always an explicit value: `wm density reset` went to 560 dpi on a Galaxy S9+ that was at
+    // 420, because Samsung's resolution setting overrides the size, not the density.
+    let out = shell(adb, udid, &format!("wm density {dpi} && wm density")).await?;
+    if parse_density(&out) != Some(dpi) {
+        bail!(
+            "the density is {:?} after setting {dpi}",
+            parse_density(&out)
+        );
+    }
+    Ok(())
+}
+
+pub async fn android_set_font_scale(adb: &str, udid: &str, scale: f64) -> Result<()> {
+    let out = shell(
+        adb,
+        udid,
+        &format!("settings put system font_scale {scale} && settings get system font_scale"),
+    )
+    .await?;
+    let now: Option<f64> = out.trim().parse().ok();
+    if now.is_none_or(|n| (n - scale).abs() > 0.001) {
+        bail!("the font scale is {} after setting {scale}", out.trim());
+    }
+    Ok(())
+}
+
+/// Whether `dumpsys location` shows a mock GPS fix at `at`. Android formats the numbers in the
+/// device's locale: `52.516300,13.377700` in English, `52,516300,13,377700` in German.
+pub fn reports_mock_location(dumpsys: &str, at: Location) -> bool {
+    let dot = format!("gps {:.6},{:.6}", at.latitude, at.longitude);
+    let comma = format!(
+        "gps {},{}",
+        format!("{:.6}", at.latitude).replace('.', ","),
+        format!("{:.6}", at.longitude).replace('.', ",")
+    );
+    dumpsys
+        .lines()
+        .any(|l| (l.contains(&dot) || l.contains(&comma)) && l.contains("mock"))
+}
+
+/// Start or stop Appium Settings' mock location; a set one is checked in the location service.
+pub async fn android_set_location(adb: &str, udid: &str, location: Option<Location>) -> Result<()> {
+    let Some(at) = location else {
+        return android_stop_location(adb, udid).await;
+    };
+    let mut script = format!(
+        "am start-foreground-service --user 0 -n {LOCATION_SERVICE} --es longitude {} --es latitude {}",
+        at.longitude, at.latitude
+    );
+    if let Some(alt) = at.altitude {
+        script.push_str(&format!(" --es altitude {alt}"));
+    }
+    let out = shell(adb, udid, &script).await?;
+    if out.contains("Error") {
+        bail!("starting the mock location: {}", out.trim());
+    }
+    let wanted = format!("{:.6},{:.6}", at.latitude, at.longitude);
+    let started = tokio::time::Instant::now();
+    loop {
+        let now = shell(adb, udid, "dumpsys location").await?;
+        if reports_mock_location(&now, at) {
+            return Ok(());
+        }
+        if started.elapsed() > LOCATION_WAIT {
+            bail!("the location service does not report the mock location {wanted}");
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// A fake Android device for tests: `adb shell` runs the script with `settings`, `getprop`,
+/// `cmd`, `wm`, `date`, `am`, `pm`, `appops` and `dumpsys` backed by files in `<dir>/device`, so
+/// the real scripts and their quoting are exercised.
+#[cfg(all(test, unix))]
+pub(crate) mod fake {
+    use std::path::{Path, PathBuf};
+
+    pub struct FakeAndroid {
+        pub adb: PathBuf,
+        pub store: PathBuf,
+    }
+
+    impl FakeAndroid {
+        pub fn new(dir: &Path) -> FakeAndroid {
+            use std::os::unix::fs::PermissionsExt;
+            let store = dir.join("device");
+            std::fs::create_dir_all(store.join("settings")).unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+S="{store}"
+case "$3" in
+  shell) ;;
+  *) case "$*" in *get-state*) echo device ;; *install*) echo Success ;; esac; exit 0 ;;
+esac
+settings() {{
+  f="$S/settings/$2.$3"
+  case "$1" in
+    get) if [ -f "$f" ]; then cat "$f"; else echo null; fi ;;
+    put) printf '%s' "$4" > "$f" ;;
+    delete) rm -f "$f" ;;
+  esac
+}}
+getprop() {{
+  case "$1" in
+    persist.sys.timezone) cat "$S/tz" ;;
+    persist.sys.locale) cat "$S/locale" ;;
+    ro.product.locale) cat "$S/ro_locale" 2>/dev/null ;;
+  esac
+}}
+date() {{ echo $(( $(/bin/date +%s) + $(cat "$S/offset") )); }}
+cmd() {{
+  case "$1 $2" in
+    "alarm set-timezone") printf '%s' "$3" > "$S/tz" ;;
+    "alarm set-time") echo $(( $3 / 1000 - $(/bin/date +%s) )) > "$S/offset" ;;
+    "uimode night")
+      if [ -n "$3" ] && [ ! -f "$S/night_locked" ]; then printf '%s' "$3" > "$S/night"; fi
+      echo "Night mode: $(cat "$S/night")" ;;
+  esac
+}}
+wm() {{
+  if [ -n "$2" ]; then printf '%s' "$2" > "$S/density"; fi
+  echo "Physical density: 420"
+  if [ "$(cat "$S/density")" != 420 ]; then echo "Override density: $(cat "$S/density")"; fi
+}}
+pm() {{ case "$1" in path) echo "package:/data/app/base.apk" ;; esac; }}
+appops() {{ :; }}
+am() {{
+  case "$1" in
+    broadcast) lang=""; country=""
+      while [ $# -gt 0 ]; do
+        case "$1 $2" in "--es lang") lang="$3" ;; "--es country") country="$3" ;; esac; shift
+      done
+      printf '%s-%s' "$lang" "$country" > "$S/locale"
+      echo "Broadcast completed: result=-1" ;;
+    start-foreground-service) lat=""; lon=""
+      while [ $# -gt 0 ]; do
+        case "$1 $2" in "--es latitude") lat="$3" ;; "--es longitude") lon="$3" ;; esac; shift
+      done
+      printf '%s' "$lat,$lon" > "$S/mock" ; echo "Starting service" ;;
+    stopservice)
+      if [ -f "$S/mock" ]; then rm -f "$S/mock"; echo "Service stopped"
+      else echo "Service not stopped: was not running."; return 255; fi ;;
+  esac
+}}
+dumpsys() {{
+  case "$1" in
+    location) if [ -f "$S/mock" ]; then
+        echo "    gps: Location[gps $(cat "$S/mock" | awk -F, '{{printf "%.6f,%.6f", $1, $2}}') hAcc=1 mock]"; fi ;;
+    activity) if [ -f "$S/mock" ]; then echo "  * ServiceRecord{{1 u0 io.appium.settings/.LocationService}}"; fi ;;
+    uimode) if [ -f "$S/night_locked" ]; then echo "mNightModeLocked=true"; fi ;;
+  esac
+}}
+shift 3
+eval "$*"
+"#,
+                store = store.display()
+            );
+            for (file, value) in [
+                ("tz", "Asia/Kolkata"),
+                ("locale", "en-US"),
+                ("density", "420"),
+                ("night", "no"),
+                ("offset", "0"),
+            ] {
+                std::fs::write(store.join(file), value).unwrap();
+            }
+            let adb = dir.join("adb");
+            std::fs::write(&adb, script).unwrap();
+            std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+            FakeAndroid { adb, store }
+        }
+
+        pub fn get(&self, file: &str) -> Option<String> {
+            std::fs::read_to_string(self.store.join(file)).ok()
+        }
+
+        pub fn set(&self, file: &str, value: &str) {
+            std::fs::write(self.store.join(file), value).unwrap();
+        }
+    }
+}
+
+/// What the Node needs of the rest of itself to configure a device.
+pub struct DeviceConfig {
+    adb: String,
+    settings_apk: Option<PathBuf>,
+    features: Features,
+    book: Arc<Mutex<LeaseBook>>,
+    locks: Arc<DeviceLocks>,
+    ios: Box<dyn IosDevice>,
+    locations: Arc<dyn LocationSim>,
+    language_settle: Duration,
+}
+
+impl DeviceConfig {
+    pub fn new(
+        adb: String,
+        settings_apk: Option<PathBuf>,
+        features: Features,
+        book: Arc<Mutex<LeaseBook>>,
+        locks: Arc<DeviceLocks>,
+        ios: Box<dyn IosDevice>,
+        locations: Arc<dyn LocationSim>,
+    ) -> Self {
+        DeviceConfig {
+            adb,
+            settings_apk,
+            features,
+            book,
+            locks,
+            ios,
+            locations,
+            language_settle: LANGUAGE_SETTLE,
+        }
+    }
+
+    /// How long to wait for an iPhone's home screen after a language write (tests: none).
+    pub fn with_language_settle(mut self, settle: Duration) -> Self {
+        self.language_settle = settle;
+        self
+    }
+
+    /// Carry out `device.configure`. `busy`: a WebDriver session or a stream's input runner is
+    /// running on the device, which an iOS language change would kill.
+    pub async fn run(
+        &self,
+        command: &Command,
+        platform: Option<Platform>,
+        busy: bool,
+    ) -> CommandResult {
+        let id = &command.command_id;
+        let udid = &command.device_udid;
+        let Some(platform) = platform else {
+            return CommandResult::error(id, "device_unreachable", "the device is not attached");
+        };
+        let request = match Request::parse(&command.params) {
+            Ok(r) => r,
+            Err(e) => return CommandResult::error(id, "invalid_params", e),
+        };
+        let missing = unsupported(&request, platform, self.features);
+        if !missing.is_empty() {
+            return CommandResult::error(
+                id,
+                "unsupported",
+                format!("this device cannot set {}", missing.join(", ")),
+            );
+        }
+        let _device = self.locks.lock(udid).await;
+        // Checked again under the lock: a cleanup may have ended the lease while this waited.
+        if !self
+            .book
+            .lock()
+            .unwrap()
+            .allows_input(udid, command.fencing_token())
+        {
+            return CommandResult::error(id, "lease_not_current", "the lease has ended");
+        }
+        let mut applied = Vec::new();
+        let outcome = match platform {
+            Platform::Android => self.android(udid, &request, &mut applied).await,
+            Platform::Ios => self.ios(udid, &request, busy, &mut applied).await,
+        };
+        match outcome {
+            Ok(()) => {
+                info!(device = udid, settings = ?applied, "device configured");
+                let mut body = Map::new();
+                body.insert("applied".into(), json!(applied));
+                CommandResult::ok(id, body)
+            }
+            Err(e) => {
+                warn!(device = udid, error = e.message, applied = ?applied, "device configuration failed");
+                // What was applied stays until cleanup puts it back; the message says what.
+                let message = if applied.is_empty() {
+                    e.message
+                } else {
+                    format!("{} (already applied: {})", e.message, applied.join(", "))
+                };
+                CommandResult::error(id, e.code, message)
+            }
+        }
+    }
+
+    async fn android(
+        &self,
+        udid: &str,
+        request: &Request,
+        applied: &mut Vec<&'static str>,
+    ) -> Result<(), Failure> {
+        let adb = self.adb.as_str();
+        let wants_locale = request.locale.is_some();
+        let wants_location = matches!(request.location, Some(Some(_)));
+        if wants_locale || wants_location {
+            ensure_settings_app(
+                adb,
+                self.settings_apk.as_ref(),
+                udid,
+                wants_locale,
+                wants_location,
+            )
+            .await?;
+        }
+        let failed = |e: anyhow::Error| fail("configure_failed", format!("{e:#}"));
+        for name in request.names() {
+            match name {
+                "time_zone" => {
+                    android_set_time_zone(adb, udid, request.time_zone.as_deref().unwrap())
+                        .await
+                        .map_err(failed)?
+                }
+                "time" => android_set_time(adb, udid, request.time.unwrap())
+                    .await
+                    .map_err(failed)?,
+                "locale" => android_set_locale(adb, udid, request.locale.as_ref().unwrap())
+                    .await
+                    .map_err(failed)?,
+                "appearance" => {
+                    let night = if request.dark.unwrap() { "yes" } else { "no" };
+                    android_set_night(adb, udid, night).await?
+                }
+                "font_scale" => android_set_font_scale(adb, udid, request.font_scale.unwrap())
+                    .await
+                    .map_err(failed)?,
+                "display_density" => {
+                    android_set_density(adb, udid, request.display_density.unwrap())
+                        .await
+                        .map_err(failed)?
+                }
+                "location" => android_set_location(adb, udid, request.location.unwrap())
+                    .await
+                    .map_err(failed)?,
+                _ => {}
+            }
+            applied.push(name);
+        }
+        Ok(())
+    }
+
+    async fn ios(
+        &self,
+        udid: &str,
+        request: &Request,
+        busy: bool,
+        applied: &mut Vec<&'static str>,
+    ) -> Result<(), Failure> {
+        for name in request.names() {
+            match name {
+                "locale" => {
+                    self.ios_locale(udid, request.locale.as_ref().unwrap(), busy)
+                        .await?
+                }
+                "location" => {
+                    let result = match request.location.unwrap() {
+                        Some(at) => self.locations.set(udid, at.latitude, at.longitude).await,
+                        None => self.locations.clear(udid).await.map(|_| ()),
+                    };
+                    result.map_err(|e| fail("configure_failed", format!("{e:#}")))?;
+                }
+                // Refused up front by the capability table.
+                other => return Err(fail("unsupported", format!("{other} on iOS"))),
+            }
+            applied.push(name);
+        }
+        Ok(())
+    }
+
+    /// Region format first (no restart), then the language, which restarts the home screen and
+    /// every app: refused while a runner or WebDriver session would be killed by it.
+    async fn ios_locale(&self, udid: &str, locale: &Locale, busy: bool) -> Result<(), Failure> {
+        let failed = |e: anyhow::Error| fail("configure_failed", format!("{e:#}"));
+        let (languages, regions) = self.ios.supported(udid).await.map_err(failed)?;
+        let region = locale.underscored();
+        if !regions.is_empty() && !regions.contains(&region) {
+            return Err(fail(
+                "invalid_params",
+                format!("the device does not offer the region {region}"),
+            ));
+        }
+        // The full tag where the device lists it (en-GB, pt-BR), else the bare language (de).
+        let language = if languages.is_empty() || languages.contains(&locale.tag()) {
+            locale.tag()
+        } else if languages.contains(&locale.language) {
+            locale.language.clone()
+        } else {
+            return Err(fail(
+                "invalid_params",
+                format!("the device does not offer the language {}", locale.tag()),
+            ));
+        };
+        let now = self.ios.settings(udid).await.map_err(failed)?;
+        let current = |name: &str| now.get(name).cloned().flatten();
+        if current(LANGUAGE).as_deref() != Some(language.as_str()) && busy {
+            return Err(fail(
+                "device_busy",
+                "changing the iPhone's language restarts every app, including the running WebDriverAgent or input runner; set it before starting automation or a stream",
+            ));
+        }
+        for (name, value) in [(REGION, region), (LANGUAGE, language)] {
+            if current(name).as_deref() == Some(value.as_str()) {
+                continue;
+            }
+            self.ios
+                .set_setting(udid, name, &value)
+                .await
+                .map_err(failed)?;
+            let read = self.ios.settings(udid).await.map_err(failed)?;
+            if read.get(name).cloned().flatten().as_deref() != Some(value.as_str()) {
+                return Err(fail(
+                    "configure_failed",
+                    format!("{name} did not take {value}"),
+                ));
+            }
+            if name == LANGUAGE {
+                // Answer once apps can be launched again, so the test does not start too early.
+                tokio::time::sleep(self.language_settle).await;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn params(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn parses_locales_as_phones_take_them() {
+        let de = Locale::parse("de_de").unwrap();
+        assert_eq!(de.tag(), "de-DE");
+        assert_eq!(de.underscored(), "de_DE");
+        assert_eq!(Locale::parse("zh-hans-cn").unwrap().tag(), "zh-Hans-CN");
+        assert_eq!(Locale::parse("es-419").unwrap().tag(), "es-419");
+        assert_eq!(Locale::parse("fr").unwrap().region, None);
+        for bad in [
+            "",
+            "d",
+            "deutsch",
+            "de-DE-x",
+            "de;reboot",
+            "de-D E",
+            "de--DE",
+        ] {
+            assert!(Locale::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parses_a_request_and_lists_it_in_apply_order() {
+        let request = Request::parse(&params(json!({
+            "location": {"latitude": 52.5, "longitude": 13.4},
+            "font_scale": 1.3,
+            "time": "2030-01-01T00:00:00Z",
+            "time_zone": "Europe/Berlin",
+        })))
+        .unwrap();
+        assert_eq!(
+            request.names(),
+            ["time_zone", "time", "font_scale", "location"]
+        );
+        let stop = Request::parse(&params(json!({"location": null}))).unwrap();
+        assert_eq!(stop.location, Some(None));
+    }
+
+    #[test]
+    fn refuses_what_could_reach_the_shell_or_is_out_of_range() {
+        for bad in [
+            json!({}),
+            json!({"time_zone": "Europe/Berlin; reboot"}),
+            json!({"time_zone": "../etc"}),
+            json!({"appearance": "sepia"}),
+            json!({"font_scale": 9}),
+            json!({"display_density": 40}),
+            json!({"display_density": 420.5}),
+            json!({"time": "tomorrow"}),
+            json!({"location": {"latitude": 91, "longitude": 0}}),
+            json!({"location": {"latitude": "1", "longitude": 0}}),
+            json!({"wifi": false}),
+        ] {
+            assert!(Request::parse(&params(bad.clone())).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_the_settings_a_device_lacks() {
+        let request = Request::parse(&params(json!({
+            "locale": "de-DE", "time_zone": "UTC", "font_scale": 1.2
+        })))
+        .unwrap();
+        let none = Features::default();
+        assert_eq!(
+            unsupported(&request, Platform::Ios, none),
+            ["time_zone", "font_scale"]
+        );
+        // Android sets the locale through the settings app, which needs its APK.
+        assert_eq!(unsupported(&request, Platform::Android, none), ["locale"]);
+        let with_apk = Features {
+            android_settings: true,
+            ..none
+        };
+        assert!(unsupported(&request, Platform::Android, with_apk).is_empty());
+    }
+
+    #[test]
+    fn reads_the_density_in_effect_and_the_night_mode() {
+        assert_eq!(parse_density("Physical density: 420\n"), Some(420));
+        assert_eq!(
+            parse_density("Physical density: 420\nOverride density: 560\n"),
+            Some(560)
+        );
+        assert_eq!(parse_density("nonsense"), None);
+        assert_eq!(parse_night("Night mode: yes\n").as_deref(), Some("yes"));
+    }
+
+    #[test]
+    fn finds_the_mock_location_in_any_locale() {
+        let at = Location {
+            latitude: 52.5163,
+            longitude: 13.3777,
+            altitude: None,
+        };
+        // As a Galaxy S9+ printed it in English and in German.
+        assert!(reports_mock_location(
+            "    gps: Location[gps 52.516300,13.377700 hAcc=1 et=+13d mock]",
+            at
+        ));
+        assert!(reports_mock_location(
+            "    gps: Location[gps 52,516300,13,377700 hAcc=1 et=+13d21h49m35s707ms vAcc=??? mock]",
+            at
+        ));
+        assert!(!reports_mock_location(
+            "    gps: Location[gps 52.516300,13.377700 hAcc=1]",
+            at
+        ));
+    }
+
+    #[test]
+    fn capability_names_follow_the_setting_names() {
+        for name in ORDER {
+            assert_eq!(capability(name), format!("device.{name}"));
+        }
+    }
+
+    #[cfg(unix)]
+    fn configure(params: Value, token: u64) -> Command {
+        Command {
+            command_id: format!("configure:{token}"),
+            command_type: xenon_proto::CommandType::DeviceConfigure,
+            device_udid: "SER".into(),
+            fencing_token: token.to_string(),
+            deadline: "2999-01-01T00:00:00Z".into(),
+            params: params.as_object().unwrap().clone(),
+        }
+    }
+
+    /// A book where SER is under the lease with token 7.
+    #[cfg(unix)]
+    pub(crate) fn granted() -> Arc<Mutex<LeaseBook>> {
+        let mut book = LeaseBook::default();
+        let mut grant = configure(json!({"lease_id": "l7"}), 7);
+        grant.command_type = xenon_proto::CommandType::LeaseGrant;
+        book.apply(&grant);
+        Arc::new(Mutex::new(book))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn android_config(
+        adb: &std::path::Path,
+        book: Arc<Mutex<LeaseBook>>,
+    ) -> DeviceConfig {
+        DeviceConfig::new(
+            adb.display().to_string(),
+            Some("/x/settings.apk".into()),
+            Features {
+                android_settings: true,
+                ..Features::default()
+            },
+            book,
+            Arc::default(),
+            Box::new(crate::ios_device::Usb),
+            Arc::new(crate::ios_location::IosLocations::default()),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn applies_every_android_setting_and_checks_each() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        let config = android_config(&device.adb, granted());
+        let time = Utc::now() + chrono::Duration::days(400);
+        let result = config
+            .run(
+                &configure(
+                    json!({
+                        "locale": "de-DE",
+                        "time_zone": "Europe/Berlin",
+                        "font_scale": 1.3,
+                        "display_density": 480,
+                        "time": time.to_rfc3339(),
+                        "location": {"latitude": 52.5163, "longitude": 13.3777},
+                    }),
+                    7,
+                ),
+                Some(Platform::Android),
+                false,
+            )
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let applied: Vec<&str> = ORDER.into_iter().filter(|n| *n != "appearance").collect();
+        assert_eq!(result.result.as_ref().unwrap()["applied"], json!(applied));
+        assert_eq!(device.get("tz").unwrap(), "Europe/Berlin");
+        assert_eq!(device.get("locale").unwrap(), "de-DE");
+        assert_eq!(device.get("density").unwrap(), "480");
+        assert_eq!(device.get("settings/system.font_scale").unwrap(), "1.3");
+        assert_eq!(device.get("settings/global.auto_time").unwrap(), "0");
+        assert_eq!(device.get("settings/global.auto_time_zone").unwrap(), "0");
+        assert_eq!(device.get("mock").unwrap(), "52.5163,13.3777");
+        let offset: i64 = device.get("offset").unwrap().trim().parse().unwrap();
+        assert!((offset - 400 * 86400).abs() <= 30, "{offset}");
+
+        // Stopping the simulated location.
+        let stop = config
+            .run(
+                &configure(json!({"location": null}), 7),
+                Some(Platform::Android),
+                false,
+            )
+            .await;
+        assert_eq!(stop.status, xenon_proto::CommandStatus::Ok, "{stop:?}");
+        assert_eq!(device.get("mock"), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_without_the_lease_or_the_capability_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        let config = android_config(&device.adb, granted());
+        let stale = config
+            .run(
+                &configure(json!({"time_zone": "UTC"}), 6),
+                Some(Platform::Android),
+                false,
+            )
+            .await;
+        assert_eq!(stale.error.as_ref().unwrap().code, "lease_not_current");
+        // iOS cannot take a time zone: refused whole, the locale included.
+        let ios = config
+            .run(
+                &configure(json!({"time_zone": "UTC", "locale": "de-DE"}), 7),
+                Some(Platform::Ios),
+                false,
+            )
+            .await;
+        let error = ios.error.unwrap();
+        assert_eq!(error.code, "unsupported");
+        assert!(error.message.contains("time_zone"), "{}", error.message);
+        assert_eq!(device.get("tz").unwrap(), "Asia/Kolkata");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_vendor_lock_on_dark_mode_is_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let device = fake::FakeAndroid::new(dir.path());
+        let adb = device.adb.display().to_string();
+        android_set_night(&adb, "SER", "yes").await.unwrap();
+        assert_eq!(device.get("night").unwrap(), "yes");
+        device.set("night_locked", "");
+        let error = android_set_night(&adb, "SER", "no").await.unwrap_err();
+        assert_eq!(error.code, "unsupported");
+        assert_eq!(device.get("night").unwrap(), "yes");
+        // Not offered on Android at all until a phone has been seen to take it.
+        let config = android_config(&device.adb, granted());
+        let result = config
+            .run(
+                &configure(json!({"appearance": "dark"}), 7),
+                Some(Platform::Android),
+                false,
+            )
+            .await;
+        assert_eq!(result.error.unwrap().code, "unsupported");
+    }
+
+    /// An iPhone in memory: lockdown settings and the lists it offers.
+    struct FakePhone {
+        settings: Arc<Mutex<crate::cleanup::Settings>>,
+        writes: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl IosDevice for FakePhone {
+        fn settings<'a>(
+            &'a self,
+            _udid: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<crate::cleanup::Settings>> {
+            let now = self.settings.lock().unwrap().clone();
+            Box::pin(async move { Ok(now) })
+        }
+        fn set_setting<'a>(
+            &'a self,
+            _udid: &'a str,
+            key: &'a str,
+            value: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+            self.writes
+                .lock()
+                .unwrap()
+                .push((key.to_string(), value.to_string()));
+            self.settings
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), Some(value.to_string()));
+            Box::pin(async { Ok(()) })
+        }
+        fn supported<'a>(
+            &'a self,
+            _udid: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<(Vec<String>, Vec<String>)>> {
+            Box::pin(async {
+                Ok((
+                    vec!["en-IN".into(), "de".into(), "en-GB".into()],
+                    vec!["en_IN".into(), "de_DE".into(), "en_GB".into()],
+                ))
+            })
+        }
+        fn wipe_container<'a>(
+            &'a self,
+            _udid: &'a str,
+            _bundle_id: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
+            Box::pin(async { Ok(false) })
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_iphone_gets_its_region_then_its_language_and_never_under_a_runner() {
+        let settings = Arc::new(Mutex::new(crate::cleanup::Settings::from([
+            (LANGUAGE.to_string(), Some("en-IN".to_string())),
+            (REGION.to_string(), Some("en_IN".to_string())),
+        ])));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let config = DeviceConfig::new(
+            "adb".into(),
+            None,
+            Features::default(),
+            granted(),
+            Arc::default(),
+            Box::new(FakePhone {
+                settings: settings.clone(),
+                writes: writes.clone(),
+            }),
+            Arc::new(crate::ios_location::IosLocations::default()),
+        )
+        .with_language_settle(Duration::ZERO);
+        let de = configure(json!({"locale": "de-DE"}), 7);
+        // A runner or WebDriver session is up: the language would kill it.
+        let busy = config.run(&de, Some(Platform::Ios), true).await;
+        assert_eq!(busy.error.unwrap().code, "device_busy");
+        assert!(writes.lock().unwrap().is_empty());
+        // Free: region first, then the language the phone lists (de, not de-DE).
+        let ok = config.run(&de, Some(Platform::Ios), false).await;
+        assert_eq!(ok.status, xenon_proto::CommandStatus::Ok, "{ok:?}");
+        assert_eq!(
+            *writes.lock().unwrap(),
+            [
+                (REGION.to_string(), "de_DE".to_string()),
+                (LANGUAGE.to_string(), "de".to_string())
+            ]
+        );
+        // A region the phone does not offer is refused before anything is written.
+        let bad = config
+            .run(
+                &configure(json!({"locale": "xx-QQ"}), 7),
+                Some(Platform::Ios),
+                false,
+            )
+            .await;
+        assert_eq!(bad.error.unwrap().code, "invalid_params");
+        // Already set: nothing to write, so a running runner does not stop it.
+        writes.lock().unwrap().clear();
+        let unchanged = config
+            .run(
+                &configure(json!({"locale": "de-DE"}), 7),
+                Some(Platform::Ios),
+                true,
+            )
+            .await;
+        assert_eq!(unchanged.status, xenon_proto::CommandStatus::Ok);
+        assert!(writes.lock().unwrap().is_empty());
+    }
+}

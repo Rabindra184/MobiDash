@@ -37,6 +37,7 @@ export type AuditAction =
   | 'app.launch'
   | 'app.terminate'
   | 'session.screenshot'
+  | 'session.configure_device'
   | 'pool.create'
   | 'pool.update'
   | 'pool.delete'
@@ -91,6 +92,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'app.launch',
   'app.terminate',
   'session.screenshot',
+  'session.configure_device',
   'pool.create',
   'pool.update',
   'pool.delete',

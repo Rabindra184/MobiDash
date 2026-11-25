@@ -12,6 +12,7 @@ code: no tests, not part of the pnpm workspace, not linted. Results are written 
 | S1    | Can Rust drive scrcpy video and control sockets directly?                | `android-scrcpy/` |
 | S4    | Can speech said on one phone be verified as heard on another in a call?  | `call-audio/`     |
 | S5    | What can a Mac clear and reset on an iPhone after a lease?               | `ios-cleanup/`    |
+| S6    | Which device settings can a Mac set on an iPhone, and put back?          | `device-config/`  |
 
 ## Status
 
@@ -59,3 +60,7 @@ open -W -n $APP --stdout out.json --stderr err.log --args measure --seconds 20
   is stopped, and stays empty only if wiped again after iOS writes its preferences back; App Store
   apps refuse, and keychain items survive even a reinstall. Five accessibility switches can be read
   and written over lockdown. Results in `docs/adr/0013-device-cleanup-after-every-lease.md`.
+- **S6**: lockdown takes an iPhone's language (restarting every app) and region, and ignores time
+  zone and clock writes; GPS can be simulated through CoreDeviceProxy and the instruments location
+  service without `devicectl`, for as long as the connection is held. `ios-probe` is the tool.
+  Results in `docs/adr/0024-device-configuration-per-session.md`.
