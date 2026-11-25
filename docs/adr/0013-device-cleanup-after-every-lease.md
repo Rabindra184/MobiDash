@@ -1,6 +1,7 @@
 # ADR-0013: Device cleanup after every lease
 
-Status: accepted, 2026-11-22; iOS app data and settings added 2026-11-25
+Status: accepted, 2026-11-22; iOS app data, settings and reinstall from the app library added
+2026-11-25
 
 ## Context
 
@@ -112,7 +113,9 @@ ADR-0006):
    that cannot clean an iPhone must not hand it out again.
 2. Data of baseline apps (amended 2026-11-25; see "iOS app data" below): cleared for
    development-signed apps, by stopping the app through the input runner and emptying its data
-   container. Every other app keeps its data, and the step says how many.
+   container. Every other app keeps its data, and the step says how many. An app the phone keeps
+   closed is reinstalled from the Hub's app library when the library holds its exact build (see
+   "iOS reinstall from the app library" below).
 3. Settings (amended 2026-11-25; see "iOS settings" below): five accessibility switches, read at
    the grant, are put back.
 4. Home screen through the device's input runner when a stream is running one or step 2 started
@@ -201,6 +204,54 @@ Xenon's own helpers are never touched: `dev.xenon.*`, `io.appium.*`, WebDriverAg
 `*.xctrunner`, plus `XENON_CLEANUP_KEEP` (comma-separated package or bundle ids) for anything an
 operator wants kept.
 
+#### iOS reinstall from the app library
+
+Uninstalling an app removes its data container, so installing the same build again clears the app
+(not its keychain items, as measured above). This is the only way to the apps `house_arrest`
+refuses, and to development-signed ones on a Node with no input runner. Until now cleanup never
+removed an app that belongs on the device; this step does, so the rules are about never ending a
+cleanup one app short.
+
+- **Who is reinstalled.** Baseline apps that are not on the keep list and that the cleanup could
+  not wipe in place: apps that are not development-signed, and development-signed ones when the
+  Node has no input runner to stop them with. Never an App Store install (signer
+  `Apple iPhone OS Application Signing`, read from the 108 store apps on the test phone; TestFlight
+  installs are expected to carry the same signer, not measured): a library build must not replace one. A wipe in place
+  wins whenever it is possible: it is cheaper and removes nothing.
+- **Which build.** The Node asks the Hub for one app at a time, with the bundle id,
+  `CFBundleShortVersionString` and `CFBundleVersion` the phone reports
+  (`app.reinstall_request`, `docs/spec/node-protocol.md`). The Hub (`apps/CleanupReinstall.ts`)
+  names a build only if it is in the **device's** organisation, has exactly that id, version and
+  build number, and can be installed on that device now (profile not expired, device listed); and
+  only while the device is in `CLEANUP` for the round the request names. Otherwise the answer is
+  `none` and the app keeps its data. Same version and build number is taken to mean the same build:
+  the library is the operator's statement of what belongs on the phone.
+- **Why the Node asks**, rather than the Hub listing builds in `device.cleanup`: only the Node knows
+  what is installed, and a signed download lasts 60 s and is a bearer secret, so it is minted for
+  one build at the moment it is needed. A Hub that does not know the request closes the Node's
+  connection, so the Node asks only when the cleanup command carries `reinstall: true`.
+- **Order.** Download, check size and SHA-256, record the app in `<state>.cleanup.reinstall.json`,
+  uninstall, install (a second try if the first fails), remove the record. Nothing is uninstalled
+  before its build is on the Node and verified. A build that cannot be fetched, or one the Hub does
+  not have, is not a failure: the app is untouched and the step says so.
+- **Time.** The whole cleanup has `XENON_CLEANUP_TIMEOUT_MS` (180 s). No app is uninstalled with
+  less than 100 s of it left (30 s for this uninstall, a minute for the install, 10 s for the steps
+  after), and a download may only use what is left above that.
+- **Failure.** An app that was uninstalled and would not install again fails the cleanup
+  (`cleanup_failed`, quarantine). Its record stays, across a Node restart, and the next cleanup of
+  that device puts it back before anything else, or fails again saying which app the device is
+  owed. An operator who installs it by hand settles the record.
+  The put-back runs under a new command id: a device leaving quarantine starts a new cleanup
+  round (`DeviceAdminService`), so the Node does not replay the failed round's stored result.
+- **Files.** Each cleanup downloads a build to its own file (named from the command, device and
+  app), so two iPhones on one Node reinstalling the same build cannot take each other's file.
+- **Audit.** The offer is not an audit event of its own. It is the Hub acting in a cleanup round
+  it started, on no user's behalf: the Hub logs the build and device, and the round's result is in
+  the device history. A build can only be fetched by the Node that owns a device in `CLEANUP`, for
+  that device's organisation.
+- **Cost.** The build is downloaded at every cleanup; the Node keeps no cache. `XENON_CLEANUP_KEEP`
+  takes an app out of this, and `XENON_CLEANUP_REINSTALL=0` on the Hub turns it off.
+
 ### Timeouts
 
 Hub command timeout `XENON_CLEANUP_TIMEOUT_MS` (default 180 s): an iOS uninstall of a large app can
@@ -226,11 +277,13 @@ definite `cleanup_timeout` rather than a silent `timeout`.
   is a follow-up, with CFG-020.
 - iOS reset is partial, and part of that cannot be fixed on a phone that is not jailbroken or
   supervised: App Store, TestFlight, ad-hoc and enterprise apps in the baseline keep their data,
-  every app keeps its keychain items, and so do app groups and iCloud. Reinstalling baseline apps
-  from the app library (XEN-111) would clear the files of the builds the Hub holds; it needs the
-  Hub to tell the Node which build belongs to which baseline app and is a follow-up. Erasing the
-  phone between sessions was not looked into: as far as we know it needs a supervised phone (MDM)
-  and a new trust pairing afterwards. Not planned.
+  every app keeps its keychain items, and so do app groups and iCloud. Ad-hoc and enterprise builds
+  are cleared only when the app library holds the exact build that is installed. Erasing the phone
+  between sessions was not looked into: as far as we know it needs a supervised phone (MDM) and a
+  new trust pairing afterwards. Not planned.
+- A reinstall can leave an iPhone one app short: uninstalled, and the install refused twice. The
+  device is then quarantined with the app named, and the Node puts the app back at the next cleanup
+  that can.
 - Device settings changed by a session: on Android the Node reads an allowlist of settings at
   each grant (`cleanup::ANDROID_SETTINGS`: animation scales, stay-awake, don't-keep-activities,
   screen timeout, rotation, font scale, show touches, pointer location, keyboards), keeps it beside
@@ -342,6 +395,37 @@ Not covered by this run:
   27.2.1, a paid team, a TestFlight, ad-hoc or enterprise build.
 - A Linux build of the Node with the new `idevice` dependency (CI builds one; none was built here).
 - VoiceOver, Invert Colours and Zoom changed through the Settings app rather than over lockdown.
+
+## Real-device run, reinstall and the Hub round trip (2026-11-25)
+
+Same iPhone, branch `rb/xen-110-ios-reinstall`. This time through a real Hub: `main`'s Hub with
+this change on Postgres 16 and MinIO, the release Rust Node enrolled into it, sessions through
+`POST /xenon/api/v1/sessions` and ended with `DELETE`. The probe app (version 1.4, build 14) was
+installed by hand as part of the baseline and its IPA uploaded to the app library; the 108 personal
+apps were on `XENON_CLEANUP_KEEP`.
+
+- The Hub read `1.4` / `14` from the uploaded IPA and `ideviceinstaller` reported `1.4` / `14` for
+  the installed app, so the request matched.
+- Node without an input runner (3 rounds, the last after the download file and time limits were
+  changed): the app, left running with its markers written, could
+  not be wiped in place; the Node asked, the Hub offered the build, the Node downloaded it,
+  uninstalled and installed. `CLEANUP → AVAILABLE` in 3.2–3.3 s, the device history reads
+  `0 app(s) removed, 1 cleared`, the same version is installed afterwards, and the next launch saw
+  none of the markers except the keychain item.
+- Node with `XENON_IOS_INPUT_XCTESTRUN` (1 round): no request was sent; the app was stopped and
+  wiped in place, `CLEANUP → AVAILABLE` in 16.7 s, same result. This is also the first run of the
+  in-place wipe through a Hub.
+- Afterwards the probe app was uninstalled; the phone has its 111 apps again.
+
+Not covered by this run:
+
+- An ad-hoc or enterprise build, which is what this step is for: a free team cannot make one. The
+  probe was development-signed and reached the reinstall only because the Node had no runner.
+- A failed install after the uninstall, and the next cleanup putting the app back: unit tests
+  against a fake `ideviceinstaller` only.
+- A large build (the probe is 59 kB), the 100 s rule against a real slow download, two apps to
+  reinstall, an expired or foreign provisioning profile on a real build (Postgres test only).
+- A Hub restart or a lost connection between the request and the install.
 
 ## Not verified
 

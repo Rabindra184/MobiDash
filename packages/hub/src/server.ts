@@ -554,10 +554,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
             'XENON_NODE_TLS_CERT and XENON_NODE_TLS_KEY (docs/adr/0016-node-mtls-and-enrollment.md)',
         );
       }
+      // Clearing an iPhone app's data by reinstalling its build from the app library (ADR-0013).
+      let reinstalls: import('./apps/CleanupReinstall').CleanupReinstallService | undefined;
+      if (artifactService && appLibrary && process.env.XENON_CLEANUP_REINSTALL !== '0') {
+        const { CleanupReinstallService } = await import('./apps/CleanupReinstall');
+        reinstalls = new CleanupReinstallService({ db, artifacts: artifactService });
+      }
       const gateway = new NodeGateway({
         db,
         enrollmentToken: config.nodeToken,
         artifacts: artifactService,
+        reinstalls,
         audit,
         trustProxy: config.trustProxy === true,
       });
@@ -568,6 +575,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         db: db as any,
         gateway,
         timeoutMs: Number(process.env.XENON_CLEANUP_TIMEOUT_MS) || undefined,
+        reinstall: reinstalls !== undefined,
       });
       cleanup.start();
       const { parseRecordingLimits } = await import('./session/recordingConfig');

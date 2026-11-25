@@ -19,6 +19,8 @@ const WRITERS = [
 ];
 /** Only read the state (filters, responses, messages). */
 const READERS = [
+  // A build is offered for reinstall only while the device is in CLEANUP (ADR-0013).
+  'apps/CleanupReinstall.ts',
   // The duplicate-identity rule of the grant queries (XEN-104).
   'device/identity.ts',
   'reservation/ReservationManager.ts',

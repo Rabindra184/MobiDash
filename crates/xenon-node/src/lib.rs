@@ -22,6 +22,7 @@ pub mod native;
 pub mod net_tunnel;
 pub mod process_tree;
 pub mod recording;
+pub mod reinstall;
 pub mod renewal;
 pub mod scrcpy;
 pub mod screenshot;

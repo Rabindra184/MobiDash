@@ -241,8 +241,9 @@ mode, a mock location; ADR-0024); on iOS it clears the data of development-signe
 five accessibility switches (AssistiveTouch, Invert Colours, Mono Audio, VoiceOver, Zoom), the
 language and region, and ends a simulated location. Not reset: Wi-Fi, airplane mode and accounts
 on either platform, an Android language list beyond its first entry, and on iOS every other
-setting, the data of App Store, TestFlight,
-ad-hoc and enterprise apps, and all keychain items, which an iPhone does not open to a Mac.
+setting, the data of App Store and TestFlight apps, and all keychain items, which an iPhone does
+not open to a Mac. Ad-hoc and enterprise apps are cleared by reinstalling them when the app library
+holds the exact installed build.
 
 CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0017) found
 an app-side debug audio source the only reliable route; acoustic playback is placement-dependent
@@ -429,7 +430,7 @@ evidence uploaded as artifacts. See `automation-runtime.md`.
 | SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
 | SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
 | SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
-| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps wiped (iOS: dev-signed only); system apps, accounts, storage ⬜; iOS store apps, keychain: cannot  |
+| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps wiped (iOS: dev-signed or library builds); Android system apps, accounts ⬜; iOS keychain: cannot  |
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
 | SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                        |
 | SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                        |
