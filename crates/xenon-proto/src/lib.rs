@@ -210,11 +210,15 @@ pub enum CommandType {
     /// Capture the screen and store it as a screenshot artifact of the session.
     #[serde(rename = "device.screenshot")]
     DeviceScreenshot,
+    /// Set locale, time zone, appearance, font scale, density, clock or location for the
+    /// session (docs/adr/0022); cleanup puts them back.
+    #[serde(rename = "device.configure")]
+    DeviceConfigure,
 }
 
 impl CommandType {
     /// Every command type, in protocol order.
-    pub const ALL: [CommandType; 12] = [
+    pub const ALL: [CommandType; 13] = [
         CommandType::LeaseGrant,
         CommandType::LeaseEnd,
         CommandType::StreamOpen,
@@ -227,6 +231,7 @@ impl CommandType {
         CommandType::AppLaunch,
         CommandType::AppTerminate,
         CommandType::DeviceScreenshot,
+        CommandType::DeviceConfigure,
     ];
 
     /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
@@ -251,6 +256,7 @@ impl CommandType {
                 | CommandType::AppLaunch
                 | CommandType::AppTerminate
                 | CommandType::DeviceScreenshot
+                | CommandType::DeviceConfigure
         )
     }
 
@@ -268,6 +274,7 @@ impl CommandType {
             CommandType::AppLaunch => "app.launch",
             CommandType::AppTerminate => "app.terminate",
             CommandType::DeviceScreenshot => "device.screenshot",
+            CommandType::DeviceConfigure => "device.configure",
         }
     }
 }

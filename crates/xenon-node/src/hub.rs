@@ -8,6 +8,9 @@ use crate::automation::Automation;
 use crate::capabilities::{self, Features};
 use crate::cleanup::Cleaner;
 use crate::config::Config;
+use crate::device_config::DeviceConfig;
+use crate::ios_device::Usb;
+use crate::ios_location::{IosLocations, LocationSim};
 use crate::leases::{LeaseBook, Verdict};
 use crate::recording::{self, Recorder};
 use crate::screenshot::Screenshots;
@@ -48,6 +51,7 @@ pub struct Agent {
     recorder: Arc<Recorder>,
     screenshots: Arc<Screenshots>,
     apps: Arc<Apps>,
+    configure: Arc<DeviceConfig>,
     locks: Arc<DeviceLocks>,
     features: Features,
 }
@@ -77,12 +81,17 @@ impl Agent {
             &config.hub_url,
             config.tls.clone(),
         ));
-        let cleaner = Arc::new(Cleaner::new(
-            config.adb.clone(),
-            config.ideviceinstaller.clone(),
-            config.cleanup_keep.clone(),
-            Cleaner::baseline_path(&config.state_path),
-        ));
+        // One held connection per iPhone with a simulated location, shared so cleanup can end it.
+        let locations: Arc<dyn LocationSim> = Arc::new(IosLocations::default());
+        let cleaner = Arc::new(
+            Cleaner::new(
+                config.adb.clone(),
+                config.ideviceinstaller.clone(),
+                config.cleanup_keep.clone(),
+                Cleaner::baseline_path(&config.state_path),
+            )
+            .with_locations(locations.clone()),
+        );
         let uploads = Arc::new(Uploads::new()?);
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
         let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
@@ -96,6 +105,15 @@ impl Agent {
             book.clone(),
             locks.clone(),
         )?);
+        let configure = Arc::new(DeviceConfig::new(
+            config.adb.clone(),
+            config.android_settings_apk.clone(),
+            features,
+            book.clone(),
+            locks.clone(),
+            Box::new(Usb),
+            locations,
+        ));
         Ok(Agent {
             config,
             state,
@@ -108,6 +126,7 @@ impl Agent {
             recorder,
             screenshots,
             apps,
+            configure,
             locks,
             features,
         })
@@ -393,6 +412,7 @@ impl Agent {
                 let automation = self.automation.clone();
                 let cleaner = self.cleaner.clone();
                 let apps = self.apps.clone();
+                let configure = self.configure.clone();
                 let locks = self.locks.clone();
                 let recorder = self.recorder.clone();
                 let screenshots = self.screenshots.clone();
@@ -424,6 +444,12 @@ impl Agent {
                         | CommandType::AppUninstall
                         | CommandType::AppLaunch
                         | CommandType::AppTerminate => apps.run(&command, platform).await,
+                        CommandType::DeviceConfigure => {
+                            let udid = &command.device_udid;
+                            let busy =
+                                automation.runs_on(udid) || streams.ios_runner(udid).is_some();
+                            configure.run(&command, platform, busy).await
+                        }
                         // No device lock: a screenshot changes nothing on the device.
                         CommandType::DeviceScreenshot => {
                             let runner = streams.ios_runner(&command.device_udid);
@@ -523,10 +549,11 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         | CommandType::AppUninstall
         | CommandType::AppLaunch
         | CommandType::AppTerminate
-        | CommandType::DeviceScreenshot => CommandResult::error(
+        | CommandType::DeviceScreenshot
+        | CommandType::DeviceConfigure => CommandResult::error(
             id,
             "internal_error",
-            "stream, automation, cleanup, app and screenshot commands have their own handlers",
+            "stream, automation, cleanup, app, screenshot and configure commands have their own handlers",
         ),
     }
 }

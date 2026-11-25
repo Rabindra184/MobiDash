@@ -19,6 +19,16 @@ use idevice::IdeviceService;
 
 /// The lockdown domain of the accessibility switches.
 const ACCESSIBILITY: &str = "com.apple.Accessibility";
+/// The lockdown domain of the language and region (docs/adr/0022).
+const INTERNATIONAL: &str = "com.apple.international";
+/// Settings of `INTERNATIONAL` carry this prefix in `Settings`; the accessibility switches none,
+/// as they did before these were recorded, so an older settings file still reads.
+pub const INTL_PREFIX: &str = "intl/";
+/// The UI language (`en-IN`, `de`). Writing it restarts the home screen and every app,
+/// the runners included.
+pub const LANGUAGE: &str = "intl/Language";
+/// The region format (`en_IN`, `de_DE`): dates, numbers, first weekday.
+pub const REGION: &str = "intl/Locale";
 
 /// iOS settings put back at cleanup to what they were at the grant (CFG-020): the switches of
 /// lockdown's accessibility domain that follow the Settings app and take a write, each exercised on
@@ -40,7 +50,8 @@ const MAX_DEPTH: usize = 64;
 
 /// The device operations cleanup uses, so tests can stand in for the phone.
 pub trait IosDevice: Send + Sync {
-    /// The settings of `IOS_SETTINGS` the device reports, by key.
+    /// The settings of `IOS_SETTINGS` the device reports, by key, and its language and region
+    /// (`LANGUAGE`, `REGION`).
     fn settings<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, Result<Settings>>;
     fn set_setting<'a>(
         &'a self,
@@ -48,6 +59,15 @@ pub trait IosDevice: Send + Sync {
         key: &'a str,
         value: &'a str,
     ) -> BoxFuture<'a, Result<()>>;
+    /// The languages and region formats the device offers (`SupportedLanguages`,
+    /// `SupportedLocales`), to refuse a locale it does not know before writing anything. Empty
+    /// lists: unknown, nothing is refused.
+    fn supported<'a>(
+        &'a self,
+        _udid: &'a str,
+    ) -> BoxFuture<'a, Result<(Vec<String>, Vec<String>)>> {
+        Box::pin(async { Ok((Vec::new(), Vec::new())) })
+    }
     /// Remove everything in the app's data container; `false` if it was empty already. The app
     /// must not be running, and one pass is not enough: iOS writes an app's preferences back a
     /// few seconds after it stops, so the caller repeats this until it stays `false`.
@@ -61,7 +81,7 @@ pub trait IosDevice: Send + Sync {
 /// The attached device, through usbmuxd.
 pub struct Usb;
 
-async fn provider(udid: &str) -> Result<UsbmuxdProvider> {
+pub(crate) async fn provider(udid: &str) -> Result<UsbmuxdProvider> {
     let mut mux = UsbmuxdConnection::default()
         .await
         .context("connecting to usbmuxd")?;
@@ -99,7 +119,7 @@ impl IosDevice for Usb {
             let all = value
                 .as_dictionary()
                 .ok_or_else(|| anyhow!("{ACCESSIBILITY} is not a dictionary"))?;
-            Ok(IOS_SETTINGS
+            let mut settings: Settings = IOS_SETTINGS
                 .iter()
                 .filter_map(|key| {
                     let value = all.get(key)?;
@@ -108,7 +128,18 @@ impl IosDevice for Usb {
                         .or_else(|| value.as_boolean().map(i64::from))?;
                     Some((key.to_string(), Some(number.to_string())))
                 })
-                .collect())
+                .collect();
+            for name in [LANGUAGE, REGION] {
+                let key = &name[INTL_PREFIX.len()..];
+                let value = client
+                    .get_value(Some(key), Some(INTERNATIONAL))
+                    .await
+                    .map_err(|e| anyhow!("reading {INTERNATIONAL} {key}: {e}"))?;
+                if let Some(text) = value.as_string() {
+                    settings.insert(name.to_string(), Some(text.to_string()));
+                }
+            }
+            Ok(settings)
         })
     }
 
@@ -119,6 +150,17 @@ impl IosDevice for Usb {
         value: &'a str,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
+            if let Some(intl) = key.strip_prefix(INTL_PREFIX) {
+                let mut client = lockdown(udid).await?;
+                return client
+                    .set_value(
+                        intl,
+                        plist::Value::String(value.to_string()),
+                        Some(INTERNATIONAL),
+                    )
+                    .await
+                    .map_err(|e| anyhow!("writing {intl}: {e}"));
+            }
             let number: i64 = value
                 .parse()
                 .with_context(|| format!("{key} is not a number: {value}"))?;
@@ -131,6 +173,31 @@ impl IosDevice for Usb {
                 )
                 .await
                 .map_err(|e| anyhow!("writing {key}: {e}"))
+        })
+    }
+
+    fn supported<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, Result<(Vec<String>, Vec<String>)>> {
+        Box::pin(async move {
+            let mut client = lockdown(udid).await?;
+            let list = |value: plist::Value| -> Vec<String> {
+                value
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_string().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let languages = client
+                .get_value(Some("SupportedLanguages"), Some(INTERNATIONAL))
+                .await
+                .map_err(|e| anyhow!("reading SupportedLanguages: {e}"))?;
+            let regions = client
+                .get_value(Some("SupportedLocales"), Some(INTERNATIONAL))
+                .await
+                .map_err(|e| anyhow!("reading SupportedLocales: {e}"))?;
+            Ok((list(languages), list(regions)))
         })
     }
 

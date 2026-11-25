@@ -71,6 +71,7 @@ shows nothing of it yet.
 | `automation.stop`   | `tunnel_id`                                                                                      | not fenced                                             |
 | `device.cleanup`    | `lease_id`, `reason` (ADR-0013)                                                                  | token must be ≥ newest; becomes newest; clears current |
 | `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                             | token must equal the device's **current** lease        |
+| `device.configure`  | any of `locale`, `time_zone`, `appearance`, `font_scale`, `display_density`, `time`, `location` (ADR-0022); answers `applied` | token must equal the device's **current** lease        |
 
 `recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
 "record this lease and upload the result as a `video` artifact of session `owner_id`". The Hub

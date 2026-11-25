@@ -576,6 +576,7 @@ mod tests {
             appium_args: Vec::new(),
             ideviceinstaller: "ideviceinstaller".into(),
             cleanup_keep: Vec::new(),
+            android_settings_apk: None,
         };
         Streams::new(&config, book, watch::channel(Vec::new()).1)
     }

@@ -57,14 +57,19 @@
           "platform": "android",
           "os_version": "17",
           "ready": true,
-          "audio": { "capture": ["voice-call-downlink", "playback"] }
+          "audio": {
+            "capture": ["voice-call-downlink", "playback"]
+          }
         },
         {
           "udid": "381103b720057ece",
           "platform": "android",
           "os_version": "10",
           "ready": true,
-          "audio": { "capture": [], "reason": "android_below_11" }
+          "audio": {
+            "capture": [],
+            "reason": "android_below_11"
+          }
         }
       ]
     }
@@ -526,6 +531,39 @@
           "capabilities": ["app.install", "app.uninstall", "device.cleanup", "automation.start"]
         }
       ]
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 40,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-configure",
+      "command_type": "device.configure",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-22T12:00:00.000Z",
+      "params": {
+        "locale": "de-DE",
+        "time_zone": "Europe/Berlin",
+        "font_scale": 1.3,
+        "location": {
+          "latitude": 52.5163,
+          "longitude": 13.3777
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 41,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-configure",
+      "status": "ok",
+      "result": {
+        "applied": ["locale", "time_zone", "font_scale", "location"]
+      }
     }
   }
 ]

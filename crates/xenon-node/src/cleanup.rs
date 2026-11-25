@@ -14,8 +14,10 @@
 //! the Mac, and only after the input runner has stopped the app (`ios_device.rs`). Everything else
 //! an iPhone keeps is listed in ADR-0013.
 
+use crate::device_config::{self, CLOCK_TOLERANCE_S, LOCATION_SERVICE, SETTINGS_APP};
 use crate::ios::InputRunner;
-use crate::ios_device::{IosDevice, Usb};
+use crate::ios_device::{IosDevice, Usb, LANGUAGE};
+use crate::ios_location::{IosLocations, LocationSim};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
@@ -137,9 +139,13 @@ pub fn parse_ios_dev_signed(output: &str) -> Result<BTreeSet<String>, String> {
 }
 
 /// Android settings put back at cleanup to what they were at the grant (CFG-020): ones a test or
-/// a person at the dashboard changes, and that `settings put` applies at once. Not covered: the
-/// locale, Wi-Fi and airplane mode (not applied by writing the setting), dark mode, accounts.
+/// a person at the dashboard changes, and that `settings put` applies at once. The locale, time
+/// zone, clock, density and dark mode are recorded too, but `settings put` does not apply them:
+/// see `ANDROID_STATE`. Not covered: Wi-Fi and airplane mode, accounts.
 pub const ANDROID_SETTINGS: &[(&str, &str)] = &[
+    // Automatic time and zone: `device.configure` turns them off to set either (ADR-0022).
+    ("global", "auto_time"),
+    ("global", "auto_time_zone"),
     ("global", "animator_duration_scale"),
     ("global", "transition_animation_scale"),
     ("global", "window_animation_scale"),
@@ -159,13 +165,85 @@ pub const ANDROID_SETTINGS: &[(&str, &str)] = &[
 /// Settings by `namespace/key`; `None` for one that is not set.
 pub type Settings = BTreeMap<String, Option<String>>;
 
-/// One device-shell script that prints every setting in `ANDROID_SETTINGS` as `@@ns/key=value`.
+/// Android state that `device.configure` changes and `settings put` cannot put back, recorded
+/// under these names beside `ANDROID_SETTINGS` (docs/adr/0022): name, and the shell that prints it.
+pub const ANDROID_STATE: &[(&str, &str)] = &[
+    (TIME_ZONE, "getprop persist.sys.timezone"),
+    (LOCALE, "getprop persist.sys.locale"),
+    // The last line is the density in effect: the override, else the physical one.
+    (DENSITY, "wm density | tail -n 1 | sed 's/.*: //'"),
+    (NIGHT, "cmd uimode night | sed 's/Night mode: //'"),
+    // Replaced by `CLOCK_OFFSET` as soon as it is read.
+    ("clock/epoch", "date +%s"),
+];
+pub const TIME_ZONE: &str = "prop/persist.sys.timezone";
+pub const LOCALE: &str = "prop/persist.sys.locale";
+pub const DENSITY: &str = "wm/density";
+pub const NIGHT: &str = "uimode/night";
+/// The device clock minus the Node's, in seconds.
+pub const CLOCK_OFFSET: &str = "clock/offset";
+
+/// One device-shell script that prints every setting in `ANDROID_SETTINGS` and `ANDROID_STATE`
+/// as `@@name=value`.
 pub fn settings_read_script() -> String {
     ANDROID_SETTINGS
         .iter()
         .map(|(ns, key)| format!("echo \"@@{ns}/{key}=$(settings get {ns} {key})\""))
+        .chain(
+            ANDROID_STATE
+                .iter()
+                .map(|(name, read)| format!("echo \"@@{name}=$({read})\"")),
+        )
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// The clock as an offset from the Node's (`now`, seconds), so it can be compared later.
+pub fn clock_to_offset(settings: &mut Settings, now: i64) {
+    let epoch = settings
+        .remove("clock/epoch")
+        .flatten()
+        .and_then(|e| e.trim().parse::<i64>().ok());
+    if let Some(epoch) = epoch {
+        settings.insert(CLOCK_OFFSET.into(), Some((epoch - now).to_string()));
+    }
+}
+
+/// Is this one of the plain `settings` names (`global/…`, `system/…`, `secure/…`)?
+fn is_plain(name: &str) -> bool {
+    ["global/", "system/", "secure/"]
+        .iter()
+        .any(|ns| name.starts_with(ns))
+}
+
+/// The recorded Android names whose value differs now. Clocks count as equal within
+/// `CLOCK_TOLERANCE_S`; state that could not be read (`None`, empty) is not compared.
+pub fn android_differences(wanted: &Settings, now: &Settings) -> Vec<String> {
+    let mut names = settings_restore_script(wanted, now).1;
+    for (name, value) in wanted {
+        if is_plain(name) {
+            continue;
+        }
+        let Some(value) = value.as_deref().filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let current = now.get(name).cloned().flatten();
+        let differs = if name == CLOCK_OFFSET {
+            match (
+                value.parse::<i64>(),
+                current.and_then(|c| c.parse::<i64>().ok()),
+            ) {
+                (Ok(w), Some(c)) => (w - c).abs() > CLOCK_TOLERANCE_S,
+                _ => false,
+            }
+        } else {
+            current.as_deref() != Some(value)
+        };
+        if differs {
+            names.push(name.clone());
+        }
+    }
+    names
 }
 
 /// The output of `settings_read_script`; `null` is how `settings get` says "not set".
@@ -191,7 +269,7 @@ pub fn settings_restore_script(wanted: &Settings, now: &Settings) -> (String, Ve
     let mut commands = Vec::new();
     let mut changed = Vec::new();
     for (name, value) in wanted {
-        if now.get(name) == Some(value) {
+        if !is_plain(name) || now.get(name) == Some(value) {
             continue;
         }
         let Some((ns, key)) = name.split_once('/') else {
@@ -419,6 +497,8 @@ pub struct Cleaner {
     /// The iPhone's own services; the attached device, except in tests.
     ios: Box<dyn IosDevice>,
     ios_settle: Duration,
+    /// iPhone location simulations `device.configure` holds open.
+    locations: Arc<dyn LocationSim>,
 }
 
 impl Cleaner {
@@ -442,7 +522,14 @@ impl Cleaner {
             settings_path,
             ios: Box::new(Usb),
             ios_settle: IOS_SETTLE,
+            locations: Arc::new(IosLocations::default()),
         }
+    }
+
+    /// Share the iPhone location simulations `device.configure` holds, so cleanup ends them.
+    pub fn with_locations(mut self, locations: Arc<dyn LocationSim>) -> Self {
+        self.locations = locations;
+        self
     }
 
     /// Where the baselines of a Node with this state file are kept.
@@ -483,14 +570,15 @@ impl Cleaner {
         }
         let script = settings_read_script();
         let out = tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await?;
-        let settings = parse_settings(&out);
-        if settings.len() != ANDROID_SETTINGS.len() {
+        let mut settings = parse_settings(&out);
+        let expected = ANDROID_SETTINGS.len() + ANDROID_STATE.len();
+        if settings.len() != expected {
             return Err(failed(format!(
-                "read {} of {} settings",
+                "read {} of {expected} settings",
                 settings.len(),
-                ANDROID_SETTINGS.len()
             )));
         }
+        clock_to_offset(&mut settings, Utc::now().timestamp());
         Ok(settings)
     }
 
@@ -519,17 +607,22 @@ impl Cleaner {
         self.save_settings();
     }
 
-    /// Put back the settings recorded at the grant; the step says which ones changed.
-    async fn restore_settings(&self, platform: Platform, udid: &str) -> Result<Step, Failure> {
-        let Some(wanted) = self.settings.lock().unwrap().get(udid).cloned() else {
-            return Ok(skipped(
-                "restore_settings",
-                "no settings were recorded at the grant",
-            ));
+    /// Put back the settings recorded at the grant, except `later` (kept recorded for a second
+    /// call); the step, named `step`, says which ones changed.
+    async fn restore_settings(
+        &self,
+        step: &'static str,
+        platform: Platform,
+        udid: &str,
+        later: &[&str],
+    ) -> Result<Step, Failure> {
+        let Some(mut wanted) = self.settings.lock().unwrap().get(udid).cloned() else {
+            return Ok(skipped(step, "no settings were recorded at the grant"));
         };
+        wanted.retain(|name, _| !later.contains(&name.as_str()));
         let now = self.read_settings(platform, udid).await?;
         let differing = |now: &Settings| match platform {
-            Platform::Android => settings_restore_script(&wanted, now).1,
+            Platform::Android => android_differences(&wanted, now),
             Platform::Ios => ios_settings_to_restore(&wanted, now)
                 .into_iter()
                 .map(|(name, _)| name)
@@ -538,10 +631,7 @@ impl Cleaner {
         let changed = differing(&now);
         if !changed.is_empty() {
             match platform {
-                Platform::Android => {
-                    let (script, _) = settings_restore_script(&wanted, &now);
-                    tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await?;
-                }
+                Platform::Android => self.restore_android(udid, &wanted, &now, &changed).await?,
                 Platform::Ios => {
                     for (name, value) in ios_settings_to_restore(&wanted, &now) {
                         timeout(STEP_TIMEOUT, self.ios.set_setting(udid, &name, &value))
@@ -559,16 +649,120 @@ impl Cleaner {
                 )));
             }
         }
-        self.settings.lock().unwrap().remove(udid);
-        self.save_settings();
+        if later.is_empty() {
+            self.settings.lock().unwrap().remove(udid);
+            self.save_settings();
+        }
         Ok(done(
-            "restore_settings",
+            step,
             Some(if changed.is_empty() {
                 "none changed".into()
             } else {
                 format!("restored {}", changed.join(", "))
             }),
         ))
+    }
+
+    /// Android: the zone and clock first (the automatic switches come back with the plain
+    /// settings after them), then locale, density and dark mode, then the plain settings.
+    async fn restore_android(
+        &self,
+        udid: &str,
+        wanted: &Settings,
+        now: &Settings,
+        changed: &[String],
+    ) -> Result<(), Failure> {
+        let adb = self.adb.as_str();
+        let value = |name: &str| wanted.get(name).cloned().flatten().unwrap_or_default();
+        let fail = |e: anyhow::Error| failed(format!("{e:#}"));
+        let shell = |script: String| async move {
+            tool(adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await
+        };
+        for name in changed {
+            match name.as_str() {
+                TIME_ZONE => {
+                    let zone = value(TIME_ZONE);
+                    if !device_config::valid_time_zone(&zone) {
+                        return Err(failed(format!("recorded time zone is unusable: {zone}")));
+                    }
+                    shell(format!("cmd alarm set-timezone {zone}")).await?;
+                }
+                CLOCK_OFFSET => {
+                    let offset: i64 = value(CLOCK_OFFSET).parse().unwrap_or(0);
+                    let ms = (Utc::now().timestamp() + offset) * 1000;
+                    shell(format!("cmd alarm set-time {ms}")).await?;
+                }
+                LOCALE => {
+                    let tag = value(LOCALE);
+                    let locale = device_config::Locale::parse(&tag)
+                        .ok_or_else(|| failed(format!("recorded locale is unusable: {tag}")))?;
+                    // Only a session that had Appium Settings can have changed it, so it is there.
+                    device_config::ensure_settings_app(adb, None, udid, true, false)
+                        .await
+                        .map_err(|f| failed(f.message))?;
+                    device_config::android_set_locale(adb, udid, &locale)
+                        .await
+                        .map_err(fail)?;
+                }
+                DENSITY => {
+                    let dpi: u32 = value(DENSITY)
+                        .parse()
+                        .map_err(|_| failed("recorded density is unusable"))?;
+                    device_config::android_set_density(adb, udid, dpi)
+                        .await
+                        .map_err(fail)?;
+                }
+                NIGHT => {
+                    let night = value(NIGHT);
+                    if !["yes", "no", "auto"].contains(&night.as_str()) {
+                        return Err(failed(format!("recorded night mode is unusable: {night}")));
+                    }
+                    device_config::android_set_night(adb, udid, &night)
+                        .await
+                        .map_err(|f| failed(f.message))?;
+                }
+                _ => {}
+            }
+        }
+        let (script, _) = settings_restore_script(wanted, now);
+        if !script.is_empty() {
+            shell(script).await?;
+        }
+        Ok(())
+    }
+
+    /// End a simulated location: Appium Settings' mock location service on Android, the held
+    /// developer connection on iOS.
+    async fn stop_location(&self, platform: Platform, udid: &str) -> Result<Step, Failure> {
+        match platform {
+            Platform::Android => {
+                let shell = |script: String| async move {
+                    tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await
+                };
+                let installed = shell(format!("pm path {SETTINGS_APP}")).await?;
+                if !installed.contains("package:") {
+                    return Ok(skipped("stop_location", "Appium Settings is not installed"));
+                }
+                shell(format!("am stopservice {LOCATION_SERVICE}")).await?;
+                let running =
+                    shell(format!("dumpsys activity services {LOCATION_SERVICE}")).await?;
+                if running.contains("ServiceRecord") {
+                    return Err(failed("the mock location service is still running"));
+                }
+                Ok(done("stop_location", None))
+            }
+            Platform::Ios => {
+                let cleared = timeout(STEP_TIMEOUT, self.locations.clear(udid))
+                    .await
+                    .map_err(|_| failed("stopping the simulated location timed out"))?
+                    .map_err(|e| failed(format!("stopping the simulated location: {e:#}")))?;
+                Ok(if cleared {
+                    done("stop_location", Some("simulated location cleared".into()))
+                } else {
+                    skipped("stop_location", "no location was simulated")
+                })
+            }
+        }
     }
 
     fn set_baseline(&self, udid: &str, apps: BTreeSet<String>) {
@@ -921,10 +1115,17 @@ impl Cleaner {
             }
         }
 
-        // Settings the session changed.
-        report
-            .steps
-            .push(self.restore_settings(platform, udid).await?);
+        // Settings the session changed. The iPhone's language comes last: writing it restarts
+        // every app, the runner the home step uses included.
+        report.steps.push(self.stop_location(platform, udid).await?);
+        let later: &[&str] = match platform {
+            Platform::Android => &[],
+            Platform::Ios => &[LANGUAGE],
+        };
+        report.steps.push(
+            self.restore_settings("restore_settings", platform, udid, later)
+                .await?,
+        );
 
         // Back to the home screen.
         match platform {
@@ -1002,6 +1203,12 @@ impl Cleaner {
             )));
         }
         report.steps.push(done("verify", None));
+        if platform == Platform::Ios {
+            report.steps.push(
+                self.restore_settings("restore_language", platform, udid, &[])
+                    .await?,
+            );
+        }
         // What is on the device now is what the next session's cleanup compares against.
         self.set_baseline(udid, after);
         Ok(report)
@@ -1322,7 +1529,7 @@ eval "$*"
         // A Node restarted mid-lease still knows what to put back.
         let restarted = Cleaner::new(adb.display().to_string(), "x".into(), Vec::new(), path);
         let step = restarted
-            .restore_settings(Platform::Android, "SER")
+            .restore_settings("restore_settings", Platform::Android, "SER", &[])
             .await
             .unwrap();
         assert_eq!(step.status, "done");
@@ -1338,10 +1545,110 @@ eval "$*"
 
         // Done once: the next cleanup has nothing recorded, and says so.
         let again = restarted
-            .restore_settings(Platform::Android, "SER")
+            .restore_settings("restore_settings", Platform::Android, "SER", &[])
             .await
             .unwrap();
         assert_eq!(again.status, "skipped");
+    }
+
+    /// Everything `device.configure` can change on Android is back after cleanup (CFG-020).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn puts_back_everything_device_configure_changed() {
+        use crate::device_config::fake::FakeAndroid;
+        let dir = tempfile::tempdir().unwrap();
+        let device = FakeAndroid::new(dir.path());
+        device.set("settings/global.auto_time", "1");
+        device.set("settings/global.auto_time_zone", "1");
+        device.set("settings/system.font_scale", "1.1");
+        let adb = device.adb.display().to_string();
+        let cleaner = Cleaner::new(
+            adb.clone(),
+            "x".into(),
+            Vec::new(),
+            dir.path().join("node.cleanup.json"),
+        );
+        cleaner
+            .remember_settings(Some(Platform::Android), "SER")
+            .await;
+        let recorded = cleaner
+            .settings
+            .lock()
+            .unwrap()
+            .get("SER")
+            .cloned()
+            .unwrap();
+        assert_eq!(recorded[TIME_ZONE].as_deref(), Some("Asia/Kolkata"));
+        assert_eq!(recorded[DENSITY].as_deref(), Some("420"));
+        assert_eq!(recorded[NIGHT].as_deref(), Some("no"));
+        assert_eq!(recorded[CLOCK_OFFSET].as_deref(), Some("0"));
+
+        let config = crate::device_config::tests::android_config(
+            &device.adb,
+            crate::device_config::tests::granted(),
+        );
+        let mut command = command();
+        command.command_type = xenon_proto::CommandType::DeviceConfigure;
+        command.fencing_token = "7".into();
+        command.params = object(json!({
+            "locale": "ja-JP",
+            "time_zone": "America/New_York",
+            "appearance": "dark",
+            "font_scale": 2.0,
+            "display_density": 560,
+            "time": (Utc::now() - chrono::Duration::days(30)).to_rfc3339(),
+            "location": {"latitude": 35.0, "longitude": 139.0},
+        }));
+        let result = config.run(&command, Some(Platform::Android), false).await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+
+        let location = cleaner
+            .stop_location(Platform::Android, "SER")
+            .await
+            .unwrap();
+        assert_eq!(location.status, "done");
+        let step = cleaner
+            .restore_settings("restore_settings", Platform::Android, "SER", &[])
+            .await
+            .unwrap();
+        assert_eq!(step.status, "done", "{step:?}");
+        assert_eq!(device.get("tz").unwrap(), "Asia/Kolkata");
+        assert_eq!(device.get("locale").unwrap(), "en-US");
+        assert_eq!(device.get("night").unwrap(), "no");
+        assert_eq!(device.get("density").unwrap(), "420");
+        assert_eq!(device.get("settings/system.font_scale").unwrap(), "1.1");
+        assert_eq!(device.get("settings/global.auto_time").unwrap(), "1");
+        assert_eq!(device.get("settings/global.auto_time_zone").unwrap(), "1");
+        assert_eq!(device.get("mock"), None);
+        let offset: i64 = device.get("offset").unwrap().trim().parse().unwrap();
+        assert!(offset.abs() <= CLOCK_TOLERANCE_S, "{offset}");
+    }
+
+    /// A settings file written before the locale, zone, clock and density were recorded still
+    /// restores what it has, and ignores what it lacks.
+    #[test]
+    fn an_older_settings_record_compares_only_what_it_holds() {
+        let wanted: Settings = [("system/font_scale".to_string(), Some("1".to_string()))].into();
+        let now: Settings = [
+            ("system/font_scale".to_string(), Some("1".to_string())),
+            (TIME_ZONE.to_string(), Some("UTC".to_string())),
+            (CLOCK_OFFSET.to_string(), Some("900".to_string())),
+        ]
+        .into();
+        assert!(android_differences(&wanted, &now).is_empty());
+        let mut later = wanted.clone();
+        later.insert(CLOCK_OFFSET.into(), Some("3".into()));
+        // A few seconds of drift is not a change; minutes are.
+        let drifted: Settings = [
+            ("system/font_scale".to_string(), Some("1".to_string())),
+            (CLOCK_OFFSET.to_string(), Some("1".to_string())),
+        ]
+        .into();
+        assert!(android_differences(&later, &drifted).is_empty());
+        assert_eq!(
+            android_differences(&later, &now),
+            [CLOCK_OFFSET.to_string()]
+        );
     }
 
     fn command() -> Command {
