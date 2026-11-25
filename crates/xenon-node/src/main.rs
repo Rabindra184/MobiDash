@@ -22,6 +22,7 @@
 //!   XENON_IOS_RENEW_BEFORE_HOURS  renew when less than this is left of a profile, default 48,
 //!                            at most 144
 //!   XENON_AUDIO_PROBE        0 skips probing Android audio capture when a device attaches
+//!   XENON_HEALTH_INTERVAL_S  seconds between health samples (ADR-0023), default 60 (5 to 240), 0 off
 //!   RUST_LOG                 log filter, default "info"
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the

@@ -135,6 +135,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and
   `/wd/hub`. `audit_events` is append-only (a trigger); reading and export
   (`/xenon/api/v1/audit`) need `audit:read`. Never pass a secret, capabilities or a query string.
+- **Health** (ADR-0023, XEN-105): the Node samples host resources and each ready device's battery,
+  storage, memory and thermal status in the background (`crates/xenon-node/src/health.rs`; iOS
+  battery and storage only, through lockdown) and puts the newest sample on a `node.heartbeat`.
+  The gateway keeps the latest only (`nodes.host_health`, `Device.health`, raw SQL so `updatedAt`
+  stays put); `node-gateway/health.ts` works out a Node's `degraded` status and a device's warnings
+  when read. Degraded is information only: nothing is granted differently.
 - **Legacy path**, kept working until `docs/spec/tasks.md` retires it, never extended: Socket.io
   `/nodes`, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`, the `packages/node` agent.
   See `docs/legacy-path.md`.
@@ -232,7 +238,8 @@ above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDIN
 
 Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
-`XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_WHISPER_MODEL` /
+`XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_HEALTH_INTERVAL_S` (60; 0 off)
+sets how often device and host health is sampled (ADR-0023); `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
 with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 
