@@ -163,6 +163,11 @@ Authorisation is enforced in the Hub at the API, in `LeaseService` (who may leas
   SSE-KMS, signed into every upload and verified before an artifact becomes available (Built).
   One bucket serves every organisation, keyed `orgs/<organization_id>/…`; only the Hub holds the
   storage credentials. Presigned URLs cannot be revoked before they expire.
+- A Node can obtain a signed download of an app-library build in two ways only: an `app.install`
+  the Hub sends for a session, and `app.reinstall_request` while one of its own devices is in a
+  cleanup round the Hub started, for a build of that device's organisation with exactly the
+  installed version (ADR-0013). A stolen Node credential therefore reaches builds of its own
+  organisation that are already installed on its devices, not the library.
 - Tests: a user of organisation A cannot list, view, stream, control, lease, or read the evidence of
   organisation B — at every surface (Built: `isolation-matrix.pg.spec.ts`, artifacts included;
   `artifacts.pg.spec.ts` against MinIO).

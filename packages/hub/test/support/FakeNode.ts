@@ -106,6 +106,11 @@ export class FakeNode {
     (answer: nodeProtocol.HubArtifactPayload) => void
   >();
 
+  private readonly reinstallAnswers = new Map<
+    string,
+    (answer: nodeProtocol.HubAppReinstallPayload) => void
+  >();
+
   constructor(
     private readonly url: string,
     /** Client certificate for a wss:// Hub; used on the control, media and tunnel channels. */
@@ -143,6 +148,10 @@ export class FakeNode {
         } else if (message.type === 'hub.artifact') {
           const waiting = this.artifactAnswers.get(message.payload.request_id);
           this.artifactAnswers.delete(message.payload.request_id);
+          waiting?.(message.payload);
+        } else if (message.type === 'hub.app_reinstall') {
+          const waiting = this.reinstallAnswers.get(message.payload.request_id);
+          this.reinstallAnswers.delete(message.payload.request_id);
           waiting?.(message.payload);
         } else {
           this.onCommand(message.payload);
@@ -191,6 +200,23 @@ export class FakeNode {
     done: nodeProtocol.ArtifactUploadCompletePayload,
   ): Promise<nodeProtocol.HubArtifactPayload> {
     return this.artifactExchange('artifact.upload_complete', done);
+  }
+
+  /** Send app.reinstall_request, as a Node cleaning a device does, and wait for the answer. */
+  requestReinstall(
+    request: nodeProtocol.AppReinstallRequestPayload,
+  ): Promise<nodeProtocol.HubAppReinstallPayload> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.reinstallAnswers.delete(request.request_id);
+        reject(new Error(`no hub.app_reinstall for ${request.request_id}`));
+      }, 10_000);
+      this.reinstallAnswers.set(request.request_id, (answer) => {
+        clearTimeout(timer);
+        resolve(answer);
+      });
+      this.send('app.reinstall_request', request);
+    });
   }
 
   /** PUT a file to the upload target the Hub issued, as a real Node would. */

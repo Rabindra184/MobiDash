@@ -7,11 +7,13 @@
 import Ajv, { type ValidateFunction } from 'ajv';
 import { NODE_PROTOCOL_V1_SCHEMA } from './v1.generated';
 import type {
+  AppReinstallRequest,
   ArtifactUploadComplete,
   ArtifactUploadRequest,
   Command,
   CommandAck,
   CommandResult,
+  HubAppReinstall,
   HubArtifact,
   HubError,
   HubWelcome,
@@ -44,8 +46,9 @@ export type NodeToHubMessage =
   | CommandAck
   | CommandResult
   | ArtifactUploadRequest
-  | ArtifactUploadComplete;
-export type HubToNodeMessage = HubWelcome | HubError | Command | HubArtifact;
+  | ArtifactUploadComplete
+  | AppReinstallRequest;
+export type HubToNodeMessage = HubWelcome | HubError | Command | HubArtifact | HubAppReinstall;
 
 export class ProtocolError extends Error {
   constructor(
@@ -69,6 +72,8 @@ const DEFINITION_BY_TYPE: Record<NodeProtocolV1Message['type'], string> = {
   'artifact.upload_request': 'ArtifactUploadRequest',
   'artifact.upload_complete': 'ArtifactUploadComplete',
   'hub.artifact': 'HubArtifact',
+  'app.reinstall_request': 'AppReinstallRequest',
+  'hub.app_reinstall': 'HubAppReinstall',
 };
 
 const NODE_TYPES = new Set([
@@ -79,6 +84,7 @@ const NODE_TYPES = new Set([
   'command.result',
   'artifact.upload_request',
   'artifact.upload_complete',
+  'app.reinstall_request',
 ]);
 
 const ajv = new Ajv({ strict: false, allErrors: false });

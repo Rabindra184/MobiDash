@@ -57,14 +57,19 @@
           "platform": "android",
           "os_version": "17",
           "ready": true,
-          "audio": { "capture": ["voice-call-downlink", "playback"] }
+          "audio": {
+            "capture": ["voice-call-downlink", "playback"]
+          }
         },
         {
           "udid": "381103b720057ece",
           "platform": "android",
           "os_version": "10",
           "ready": true,
-          "audio": { "capture": [], "reason": "android_below_11" }
+          "audio": {
+            "capture": [],
+            "reason": "android_below_11"
+          }
         }
       ]
     }
@@ -526,6 +531,71 @@
           "capabilities": ["app.install", "app.uninstall", "device.cleanup", "automation.start"]
         }
       ]
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 9,
+    "type": "app.reinstall_request",
+    "payload": {
+      "request_id": "reinstall-0001",
+      "device_udid": "00008150-000A1B2C3D4E5F6A",
+      "command_id": "cleanup:6f1d2c3b-4a5e-4f60-8b7a-9c0d1e2f3a4b",
+      "package_id": "com.example.shop",
+      "version": "2.4.1",
+      "build_number": "241"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 10,
+    "type": "app.reinstall_request",
+    "payload": {
+      "request_id": "reinstall-0002",
+      "device_udid": "00008150-000A1B2C3D4E5F6A",
+      "command_id": "cleanup:6f1d2c3b-4a5e-4f60-8b7a-9c0d1e2f3a4b",
+      "package_id": "com.example.bare"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 7,
+    "type": "hub.app_reinstall",
+    "payload": {
+      "request_id": "reinstall-0001",
+      "status": "ok",
+      "app": {
+        "app_id": "3c9e1f0a-7b2d-4c5e-9f8a-0b1c2d3e4f5a",
+        "size_bytes": 48211200,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "download": {
+          "url": "https://objects.example.com/xenon-artifacts/orgs/org_default/artifacts/3c9e1f0a?X-Amz-Signature=redacted",
+          "expires_at": "2026-11-25T10:15:00Z"
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 8,
+    "type": "hub.app_reinstall",
+    "payload": {
+      "request_id": "reinstall-0002",
+      "status": "none",
+      "reason": "no build of com.example.bare in the app library"
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 9,
+    "type": "hub.app_reinstall",
+    "payload": {
+      "request_id": "reinstall-0003",
+      "status": "error",
+      "error": {
+        "code": "not_cleaning",
+        "message": "the device is not in that cleanup round"
+      }
     }
   }
 ]

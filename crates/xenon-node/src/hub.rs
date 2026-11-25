@@ -10,6 +10,7 @@ use crate::cleanup::Cleaner;
 use crate::config::Config;
 use crate::leases::{LeaseBook, Verdict};
 use crate::recording::{self, Recorder};
+use crate::reinstall::HubBuilds;
 use crate::screenshot::Screenshots;
 use crate::state::State;
 use crate::stream::Streams;
@@ -45,6 +46,8 @@ pub struct Agent {
     automation: Arc<Automation>,
     cleaner: Arc<Cleaner>,
     uploads: Arc<Uploads>,
+    /// Builds from the Hub's app library, for cleanup's reinstall of iOS apps.
+    builds: Arc<HubBuilds>,
     recorder: Arc<Recorder>,
     screenshots: Arc<Screenshots>,
     apps: Arc<Apps>,
@@ -77,12 +80,18 @@ impl Agent {
             &config.hub_url,
             config.tls.clone(),
         ));
-        let cleaner = Arc::new(Cleaner::new(
-            config.adb.clone(),
-            config.ideviceinstaller.clone(),
-            config.cleanup_keep.clone(),
-            Cleaner::baseline_path(&config.state_path),
-        ));
+        let builds = Arc::new(HubBuilds::new(
+            config.state_path.with_extension("reinstall"),
+        )?);
+        let cleaner = Arc::new(
+            Cleaner::new(
+                config.adb.clone(),
+                config.ideviceinstaller.clone(),
+                config.cleanup_keep.clone(),
+                Cleaner::baseline_path(&config.state_path),
+            )
+            .with_builds(builds.clone()),
+        );
         let uploads = Arc::new(Uploads::new()?);
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
         let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
@@ -105,6 +114,7 @@ impl Agent {
             automation,
             cleaner,
             uploads,
+            builds,
             recorder,
             screenshots,
             apps,
@@ -142,6 +152,7 @@ impl Agent {
             self.automation.close_all().await;
             // Uploads waiting on the Hub fail over to the next connection.
             self.uploads.detach();
+            self.builds.detach();
             match ended {
                 Ended::Fatal(e) => return Err(e),
                 Ended::Retry(e) => warn!(error = %e, "disconnected from Hub"),
@@ -291,7 +302,8 @@ impl Agent {
         let (results_tx, mut results_rx) = mpsc::channel::<CommandResult>(64);
         // Artifact upload requests and completions, from Uploads, to send in order with the rest.
         let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<Body>(32);
-        self.uploads.attach(outgoing_tx);
+        self.uploads.attach(outgoing_tx.clone());
+        self.builds.attach(outgoing_tx);
         // Recordings finished while the Hub was away, or before a restart.
         let recorder = self.recorder.clone();
         tokio::spawn(async move { recorder.upload_pending().await });
@@ -321,6 +333,7 @@ impl Agent {
                             Body::Command(command) => self.on_command(sink, seq, command, &results_tx).await?,
                             Body::HubError(refusal) => bail!("Hub closed the session: {}", refusal.message),
                             Body::HubArtifact(answer) => self.uploads.deliver(answer),
+                            Body::HubAppReinstall(answer) => self.builds.deliver(answer),
                             _ => {}
                         },
                         Err(e) => warn!(error = %e, "ignoring a message the Node does not understand"),
