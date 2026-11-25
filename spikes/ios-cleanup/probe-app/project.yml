@@ -1,0 +1,23 @@
+# XcodeGen spec for the cleanup probe app (see ../README.md). Generate and build:
+#   PROBE_BUNDLE_ID=<an App ID your team already has> PROBE_TEAM=<team id> xcodegen generate
+#   xcodebuild build -project CleanupProbe.xcodeproj -scheme CleanupProbe -destination id=<udid> \
+#     -derivedDataPath build -allowProvisioningUpdates
+#   ideviceinstaller -u <udid> install build/Build/Products/Debug-iphoneos/CleanupProbe.app
+name: CleanupProbe
+options:
+  deploymentTarget:
+    iOS: '17.0'
+targets:
+  CleanupProbe:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${PROBE_BUNDLE_ID}
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        SWIFT_VERSION: '5.0'
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ${PROBE_TEAM}

@@ -1,0 +1,9 @@
+[package]
+name = "ios-cleanup-spike"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest"] }
+tokio = { version = "1", features = ["full"] }
+plist = "1"
+[workspace]

@@ -58,13 +58,23 @@ apps present at its first grant, refreshed after each cleanup and kept in
 - Android: `pm clear` on every other third-party app, `KEYCODE_HOME`, removes the device's adb
   forwards except a live stream's scrcpy forward, and `adb reverse --remove-all`.
 - iOS: uninstall through `ideviceinstaller` (`brew install ideviceinstaller`, or set
-  `XENON_IDEVICEINSTALLER`); Home through the input runner when a stream runs one. iOS cannot clear
-  the data of apps it keeps.
+  `XENON_IDEVICEINSTALLER`). Development-signed apps that stay have their data cleared: the Node
+  stops each through the input runner (a stream's, or one it starts for the cleanup from
+  `XENON_IOS_INPUT_XCTESTRUN`) and empties its data container until it stays empty. Without an input
+  runner configured that step is skipped. App Store, TestFlight, ad-hoc and enterprise apps keep
+  their data and every app keeps its keychain items: an iPhone does not let a Mac at them. Five
+  accessibility switches (AssistiveTouch, Invert Colours, Mono Audio, VoiceOver, Zoom) are put back
+  to what they were at the grant; no other iOS setting can be. Home through the input runner when
+  one is running.
 
 It then lists the apps again and fails if one it removed is still there. Any failure, a missing
-`ideviceinstaller` included, makes the Hub quarantine the device. `dev.xenon.*`, `io.appium.*`,
+`ideviceinstaller` or an input runner that will not start when an iPhone has app data to clear
+included, makes the Hub quarantine the device. `dev.xenon.*`, `io.appium.*`,
 WebDriverAgent and `*.xctrunner` are never touched; add more with `XENON_CLEANUP_KEEP`
 (comma-separated ids, `prefix*` allowed).
+
+`cargo run --example clean_device -- --udid <udid> --platform <android|ios>` runs the same cleanup
+on one attached device without a Hub (see the example's header).
 
 ## Session recording (ADR-0018)
 

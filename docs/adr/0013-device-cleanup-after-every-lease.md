@@ -1,6 +1,6 @@
 # ADR-0013: Device cleanup after every lease
 
-Status: accepted, 2026-11-22
+Status: accepted, 2026-11-22; iOS app data and settings added 2026-11-25
 
 ## Context
 
@@ -104,15 +104,98 @@ baseline were installed during a session.
    (`localabstract:scrcpy_*`), and `adb reverse --remove-all`.
 6. List packages again: an app that should be gone and is not fails the cleanup.
 
-**iOS** (libimobiledevice; never `xcrun devicectl`, ADR-0006):
+**iOS** (libimobiledevice and the phone's own lockdown services; never `xcrun devicectl`,
+ADR-0006):
 
 1. List user apps with `ideviceinstaller`; uninstall every app not in the baseline, then list
    again to verify. A missing `ideviceinstaller` is `cleanup_tool_missing`, which quarantines: a Node
    that cannot clean an iPhone must not hand it out again.
-2. Data of apps in the baseline cannot be cleared on iOS without reinstalling them; the step is
-   reported `skipped`.
-3. Home screen through the device's input runner when a stream is running one; otherwise
-   `skipped`. Uninstalling the foreground app already returns to the home screen.
+2. Data of baseline apps (amended 2026-11-25; see "iOS app data" below): cleared for
+   development-signed apps, by stopping the app through the input runner and emptying its data
+   container. Every other app keeps its data, and the step says how many.
+3. Settings (amended 2026-11-25; see "iOS settings" below): five accessibility switches, read at
+   the grant, are put back.
+4. Home screen through the device's input runner when a stream is running one or step 2 started
+   one; otherwise `skipped`. Uninstalling the foreground app already returns to the home screen.
+
+#### iOS app data
+
+What a paired Mac can do to an app's data on a phone that is not jailbroken, measured on an iPhone
+17 Pro Max (iOS 27.2.1, free developer team) on 2026-11-25:
+
+- The phone's `house_arrest` service opens an app's data container to the Mac only for
+  **development-signed** apps (entitlement `get-task-allow`, which `ideviceinstaller list --xml`
+  reports). For an App Store app it answers `InstallationLookupFailed`, for the whole container and
+  for `Documents` alone. So only development-signed baseline apps can be cleared in place. An App
+  Store app cannot; TestFlight, ad-hoc and enterprise builds are expected to be refused the same
+  way, since they lack the entitlement, but none was tried, and the Node leaves them alone either
+  way. Removing their data means uninstalling them, and the Node has nothing to reinstall them
+  from.
+- Emptying the container removes the app's files (`Documents`, `Library`, `tmp`). The phone keeps
+  the directories `Documents`, `Library`, `Library/Caches`, `Library/Preferences`, `tmp` and two
+  system entries, and refuses to remove some of them; the Node empties them and then checks that no
+  file is left.
+- **The app has to be stopped first.** With the app still running (in the background), a wipe
+  removed its files but the app came back with its preferences (`UserDefaults`) and everything it
+  held in memory. Nothing in libimobiledevice stops an app on iOS 17 and later, so the Node stops it
+  through the input runner (`/wda/apps/terminate`, then waits until the runner reports it not
+  running).
+- **One wipe is not enough.** iOS wrote the stopped app's preferences file back 1.1–4.7 s after
+  the wipe in 6 of 16 timed tries, and a launch after that saw the old preferences. The Node wipes
+  again until every container has stayed empty for 8 s (it gives up, and fails the cleanup, after
+  45 s). With that rule, 17 of 17 launches saw no files, no preferences and no memory of the
+  session: 9 with the rule applied by hand, 8 after a cleanup by the Node.
+- **The keychain is not in the container.** A keychain item the app stored survived the wipe and
+  also survived uninstalling and reinstalling the app. Nothing a Mac can do removes it, short of
+  erasing the phone. An app that keeps a login token in the keychain stays logged in.
+- App-group containers and iCloud data are outside the data container too (not measured: the probe
+  app had no app group).
+
+So the Node, for an iPhone:
+
+- reads which apps are development-signed (`ideviceinstaller list --user --xml`). If that cannot
+  be read, no app data is cleared and the step is `skipped` with the reason;
+- clears baseline apps that are development-signed and not on the keep list, in this order: stop
+  each through the input runner, empty each container, repeat the emptying until all stay empty.
+  It uses the runner a live stream already runs; if there is none it starts one for the cleanup
+  (`XENON_IOS_INPUT_XCTESTRUN`, 5 s on the test phone) and stops it afterwards. A stream that opens
+  meanwhile waits for that runner to stop before starting its own: two runners on one phone would
+  share a port and end each other's test session. For the same reason a cleanup that arrives
+  while a stream's runner is still starting waits and uses it, and one that arrives while it is
+  stopping waits until it has gone;
+- reports the step `skipped`, with nothing in `cleared[]`, when the Node has no input runner
+  configured: the apps cannot be stopped, and a wipe under a running app is not a wipe;
+- fails the cleanup (`cleanup_failed`, so the device is quarantined) when a runner is configured
+  but does not start, an app does not stop, or a container cannot be emptied or will not stay
+  empty.
+
+The container and lockdown are reached with the `idevice` crate (pure Rust over usbmuxd, built with
+the `ring` provider like the rest of the Node), not a new external tool: the Homebrew
+libimobiledevice has no `afcclient`, and a Python tool on every Node is a worse dependency.
+Listing a container, wiping it and writing a lockdown value while the capture helper streamed the
+phone did not interrupt the stream (ADR-0006's failure).
+
+#### iOS settings
+
+The Mac reads and writes iOS settings only through lockdown, and few are there. Checked on the same
+phone:
+
+- `com.apple.Accessibility` holds seven switches. Five follow the Settings app and take a write:
+  **AssistiveTouch, Invert Colours, Mono Audio, VoiceOver, Zoom**. AssistiveTouch was checked both
+  ways: turned on in Settings it read `1` over lockdown, and written over lockdown the button
+  appeared on and left the screen. The other four were written, read back and restored. The Node
+  records these five at each grant and puts back the ones that differ at cleanup, then reads them
+  again; one that does not take fails the cleanup, as on Android. They need no runner.
+- `ClosedCaptioningEnabledByiTunes` and `SpeakAutoCorrectionsEnabledByiTunes` are readable but a
+  write is ignored, so they are not covered.
+- Language and locale are readable (`com.apple.international`). Writing them was not tried: it
+  is expected to restart the home screen, and this was a personal phone. Not covered.
+- Dark or light appearance: the input runner can set it but reports the current one only as
+  `automatic`, so there is nothing to record and put back. Not covered.
+- Wi-Fi, Bluetooth, airplane mode, text size, wallpaper, notification settings, accounts and
+  everything else in the Settings app are not reachable from the Mac. Not covered.
+- Orientation is not restored: an iPhone's home screen is portrait only, so Home is expected to
+  leave the phone in portrait. Not measured, and not true of an iPad.
 
 Xenon's own helpers are never touched: `dev.xenon.*`, `io.appium.*`, WebDriverAgent and
 `*.xctrunner`, plus `XENON_CLEANUP_KEEP` (comma-separated package or bundle ids) for anything an
@@ -130,21 +213,33 @@ definite `cleanup_timeout` rather than a silent `timeout`.
   cleanup, including after expiry, unplug, Node crash, Hub restart or quarantine.
 - A Node that cannot clean (adb gone, `ideviceinstaller` missing, device wedged) quarantines its
   devices after one session. That is the intended safe failure; the reason names the step.
+- An iPhone with a development-signed app in its baseline is quarantined at its next cleanup when
+  the input runner cannot start: the phone is locked, or the runner's provisioning profile has
+  expired. On a free developer team that profile expires every seven days. Keeping the runner
+  signed, or keeping such apps on `XENON_CLEANUP_KEEP`, avoids it.
+- Clearing iOS app data adds time to a cleanup: about 12 s with a stream's runner running, 16 s
+  when the cleanup starts one (8 s of that is the wait for the containers to stay empty).
 - Cleanup adds seconds between sessions on the same device; queued requests are served once it
   ends (`DeviceCleanupService` triggers a dispatch).
 - Android reset covers third-party apps only (`pm list packages -3`): data of system apps (the
   browser, for one), accounts a session added and shared storage (`/sdcard`) survive. Wiping those
   is a follow-up, with CFG-020.
-- iOS reset is partial: data of preinstalled apps survives. Full iOS reset (erase, or reinstall of
-  baseline apps from the app library) is a follow-up, after XEN-111.
+- iOS reset is partial, and part of that cannot be fixed on a phone that is not jailbroken or
+  supervised: App Store, TestFlight, ad-hoc and enterprise apps in the baseline keep their data,
+  every app keeps its keychain items, and so do app groups and iCloud. Reinstalling baseline apps
+  from the app library (XEN-111) would clear the files of the builds the Hub holds; it needs the
+  Hub to tell the Node which build belongs to which baseline app and is a follow-up. Erasing the
+  phone between sessions was not looked into: as far as we know it needs a supervised phone (MDM)
+  and a new trust pairing afterwards. Not planned.
 - Device settings changed by a session: on Android the Node reads an allowlist of settings at
   each grant (`cleanup::ANDROID_SETTINGS`: animation scales, stay-awake, don't-keep-activities,
   screen timeout, rotation, font scale, show touches, pointer location, keyboards), keeps it beside
   the Node state, and cleanup puts back whatever differs, then reads them again; a setting that
   does not take fails the cleanup like any other step. The locale, Wi-Fi, airplane mode and dark
-  mode are not covered (writing the setting does not apply them), nor is any iOS setting, which the
-  Mac cannot read or change. CFG-020 stays partial. Verified on the Galaxy S9+ (2026-11-24): four
-  settings changed during a lease were back after its cleanup.
+  mode are not covered (writing the setting does not apply them). On iOS five accessibility
+  switches are put back and nothing else can be ("iOS settings" above). CFG-020 stays partial.
+  Verified on the Galaxy S9+ (2026-11-24): four settings changed during a lease were back after its
+  cleanup.
 - Old Nodes are not secure-reset until upgraded. The Hub logs it on every release.
 
 ## Real-device run (2026-11-22)
@@ -193,9 +288,60 @@ Found during the run:
   hand) is removed by the next cleanup. Today the only ways to keep it are `XENON_CLEANUP_KEEP` or
   deleting the device's entry from `<state>.cleanup.json` while the Node is stopped.
 
+## Real-device run, iOS app data and settings (2026-11-25)
+
+iPhone18,2 (iOS 27.2.1), free developer team, `ideviceinstaller` HEAD-5bdc4dc, branch
+`rb/xen-110-ios-cleanup`. No Hub: Docker did not answer on the test Mac, so the Node's cleanup ran
+through `cargo run --example clean_device` (the real `Cleaner`, `Streams::cleanup_runners`, input
+runner and phone; no `/ws/nodes`, no lease, no `CLEANUP → AVAILABLE`). The phone carries 108
+personal apps, all on `XENON_CLEANUP_KEEP`; cleanup acted on one development-signed probe app
+(`spikes/ios-cleanup/`) that writes a marker into `Documents`, `Library/Application Support`,
+`Library/Caches`, `tmp`, `UserDefaults`, the keychain and its own memory, and reports what it finds
+at each launch.
+
+Each round: record the baseline and settings as a grant does; launch the app (it writes its
+markers) and leave it running; turn AssistiveTouch on and Mono Audio off; run the cleanup; launch
+the app again and read what it sees.
+
+- No runner running, `XENON_IOS_INPUT_XCTESTRUN` set (3 rounds, the first before the wait for
+  containers to stay empty existed): the cleanup started a runner (ready in 4.6 s), stopped the app,
+  cleared it, pressed Home and stopped the runner; 16 s with the wait. The next launch saw none of
+  the markers except the keychain item. Both settings were back.
+- A runner already running (5 rounds; in the last it was started the way a stream starts one and
+  found through the stream manager): 12 s, same result in the last four. The first, before the wait
+  existed, passed its own check and still leaked the preferences to the next launch; that is where
+  the 8 s rule comes from.
+- The stream's runner let go 0.3 s before the cleanup, as when a session's stream closes while the
+  Hub sends `device.cleanup` (2 rounds): the cleanup waited for that runner to stop, started its
+  own 5 s later, and cleared the app. Same result.
+- No runner configured (1 round): `clear_app_data` `skipped` with the reason, `cleared` empty, the
+  app's data untouched, settings still put back, `home` skipped.
+- An app whose id starts with `dev.xenon.` was not cleared (the keep rule), though it is
+  development-signed like the runners.
+- Afterwards the probe app was uninstalled and the phone's 111 apps and seven switches were as
+  before.
+
+Not covered by this run:
+
+- The Hub: the result's way back, `cleared[]` in the Hub's log, the device reaching `AVAILABLE`,
+  or `QUARANTINED` after a failure. Unchanged code, covered by `device-cleanup.pg.spec.ts`.
+- A real stream. The runner rounds started and dropped the runner through the stream manager
+  without a capture or a media channel; a stream opening while a cleanup's runner is up, and a
+  cleanup arriving while a stream's runner is still starting, have never run on a device.
+- A cleanup through the Node while the capture helper streams. The same three device services were
+  used during a live capture by hand, without the Node.
+- A failing round on the phone: runner that will not start, app that will not stop, container
+  that will not empty. Unit tests only.
+- An App Store app outside the keep list (counted and left alone): unit tests only, for the sake
+  of the phone's owner.
+- More than one app to clear, an app with thousands of files, an iPad, an iOS version other than
+  27.2.1, a paid team, a TestFlight, ad-hoc or enterprise build.
+- A Linux build of the Node with the new `idevice` dependency (CI builds one; none was built here).
+- VoiceOver, Invert Colours and Zoom changed through the Settings app rather than over lockdown.
+
 ## Not verified
 
-- iOS Home through the input runner (no runner was configured).
+- iOS Home through the input runner on its own (it ran as part of the 2026-11-25 rounds).
 - A cleanup without the keep-list, wiping every third-party app's data.
 - Failure paths on a real device: a failing step quarantining it, an unplug in the middle of a
   round, a Node that dies mid-cleanup. `device-cleanup.pg.spec.ts` covers failure and unplug against

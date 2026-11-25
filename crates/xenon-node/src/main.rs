@@ -11,6 +11,7 @@
 //!                            the client certificate and key live beside it (<state>.cert.pem/.key.pem)
 //!   XENON_ADB                adb binary, default "adb"
 //!   XENON_IDEVICEINSTALLER   ideviceinstaller binary for iOS cleanup, default "ideviceinstaller"
+//!                            (clearing app data on iOS also needs XENON_IOS_INPUT_XCTESTRUN)
 //!   XENON_CLEANUP_KEEP       comma-separated package/bundle ids cleanup never touches (`id*` = prefix)
 //!   XENON_IOS_WDA_XCTESTRUN  xctestrun of the WebDriverAgent iOS WebDriver sessions run on
 //!                            (native/ios-wda/build.sh); without it iOS sessions are refused
