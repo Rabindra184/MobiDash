@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
-import type { NodeGateway } from '../node-gateway/NodeGateway';
+import { NETWORK_TUNNEL_CAPABILITY, type NodeGateway } from '../node-gateway/NodeGateway';
 import { safeEqual } from '../auth/secrets';
 import { hashCredential } from '../node-gateway/NodeGateway';
 import {
@@ -11,7 +11,13 @@ import {
   type NodeChannelMode,
 } from '../node-gateway/NodeTls';
 import type { AllocatedSession, LeasedSessionService } from '../session/LeasedSessionService';
-import type { Principal } from '../auth/principal';
+import { can, type Principal } from '../auth/principal';
+import type {
+  NetworkTunnelService,
+  TunnelRecord,
+  UseRefusal,
+} from '../network/NetworkTunnelService';
+import { hostAllowed, localTarget } from '../network/frames';
 import {
   SESSION_OWNED_BY_ANOTHER,
   mayActOnSession,
@@ -48,6 +54,11 @@ export interface AutomationOptions {
   gateway: Pick<NodeGateway, 'sendCommand'> & Partial<Pick<NodeGateway, 'supports'>>;
   /** Where every command is recorded (XEN-123); without it nothing is. */
   timeline?: CommandTimeline;
+  /** Private-network tunnels (ADR-0025); without it, sessions asking for one are refused. */
+  networkTunnels?: Pick<
+    NetworkTunnelService,
+    'authorizeUse' | 'openChannel' | 'closeChannel' | 'recordUse' | 'refuseAfterAllocation'
+  >;
   sessions: Pick<LeasedSessionService, 'create' | 'renew' | 'end' | 'get'>;
   /** Lease length for an automation session; renewed by every command. */
   leaseTtlMs?: number;
@@ -81,11 +92,70 @@ interface AutomationSession {
   /** Who created it: the actor `LeasedSessionService.create` recorded on its session request. */
   creator: SessionCreator;
   tunnel: Tunnel;
+  /** The private-network channel this session's Node opened (ADR-0025), if it asked for one. */
+  networkChannelId: string | null;
   lastRenewedAt: number;
   timeline: TimelineCursor;
   /** What the test said about itself with `xenon: status`; decides a quit's result. */
   declared: { result: 'success' | 'failed'; reason: string | null } | null;
 }
+
+/** What a new session asks of a private-network tunnel (ADR-0025). */
+export interface NetworkRequest {
+  tunnelId: string;
+  /** Phone `localhost` ports forwarded to the tester's `localhost`. */
+  ports: number[];
+  /** Route the phone's HTTP(S) through the tunnel as a system proxy. */
+  proxy: boolean;
+}
+
+/** At most this many forwarded ports per session. */
+export const MAX_NETWORK_PORTS = 16;
+
+/**
+ * `xenon:networkTunnel`, `xenon:networkPorts` and `xenon:networkProxy`, checked for shape only.
+ * Null when no tunnel is asked for; a string naming the problem when malformed.
+ */
+export function networkRequestOf(caps: Record<string, unknown>): NetworkRequest | null | string {
+  const tunnelId = caps['xenon:networkTunnel'];
+  const ports = caps['xenon:networkPorts'];
+  const proxy = caps['xenon:networkProxy'];
+  if (tunnelId === undefined || tunnelId === null) {
+    return ports !== undefined || proxy !== undefined
+      ? 'xenon:networkPorts and xenon:networkProxy need xenon:networkTunnel'
+      : null;
+  }
+  if (typeof tunnelId !== 'string' || tunnelId.length === 0 || tunnelId.length > 100) {
+    return 'xenon:networkTunnel must be a tunnel id';
+  }
+  if (proxy !== undefined && typeof proxy !== 'boolean') {
+    return 'xenon:networkProxy must be true or false';
+  }
+  const list = ports === undefined ? [] : ports;
+  if (
+    !Array.isArray(list) ||
+    list.length > MAX_NETWORK_PORTS ||
+    !list.every((p) => Number.isInteger(p) && p >= 1 && p <= 65535)
+  ) {
+    return `xenon:networkPorts must be a list of at most ${MAX_NETWORK_PORTS} port numbers`;
+  }
+  const request = { tunnelId, ports: [...new Set(list as number[])], proxy: proxy !== false };
+  if (!request.proxy && request.ports.length === 0) {
+    return 'xenon:networkProxy is false and xenon:networkPorts is empty: nothing to route';
+  }
+  return request;
+}
+
+const USE_REFUSALS: Record<UseRefusal, [number, string, (id: string) => string]> = {
+  unknown: [400, 'invalid argument', (id) => `Unknown network tunnel ${id}`],
+  not_owner: [403, 'session not created', () => 'network tunnel belongs to another user'],
+  closed: [400, 'invalid argument', (id) => `Network tunnel ${id} is closed or expired`],
+  not_connected: [
+    400,
+    'session not created',
+    (id) => `Network tunnel ${id} has no client attached; start xenon-tunnel first`,
+  ],
+};
 
 /** WebDriver error body, as clients expect it. */
 export function webdriverError(status: number, error: string, message: string): WebDriverReply {
@@ -182,6 +252,7 @@ const STEP_SCREENSHOT_TIMEOUT_MS = 30_000;
 export class AutomationService {
   private readonly db: any;
   private readonly gateway: AutomationOptions['gateway'];
+  private readonly networkTunnels: AutomationOptions['networkTunnels'] | null;
   private readonly sessions: AutomationOptions['sessions'];
   private readonly leaseTtlMs: number;
   private readonly queueTimeoutMs: number;
@@ -227,6 +298,7 @@ export class AutomationService {
   constructor(options: AutomationOptions) {
     this.db = options.db;
     this.gateway = options.gateway;
+    this.networkTunnels = options.networkTunnels ?? null;
     this.sessions = options.sessions;
     this.leaseTtlMs = options.leaseTtlMs ?? 10 * 60_000;
     this.queueTimeoutMs = options.queueTimeoutMs ?? 5 * 60_000;
@@ -288,6 +360,39 @@ export class AutomationService {
     const orgId = principal.orgId;
     const startedAt = new Date();
     const requested = mergeCapabilities(body);
+    // A tunnel is checked before any device is leased, so a refusal never holds one.
+    const network = networkRequestOf(requested);
+    if (typeof network === 'string') return webdriverError(400, 'invalid argument', network);
+    let tunnel: TunnelRecord | null = null;
+    if (network) {
+      if (!this.networkTunnels) {
+        return webdriverError(400, 'invalid argument', 'This Hub serves no network tunnels');
+      }
+      if (!can(principal, 'network_tunnels:use')) {
+        return webdriverError(403, 'session not created', 'Missing permission network_tunnels:use');
+      }
+      if (String(requested.platformName ?? '').toLowerCase() === 'ios') {
+        return webdriverError(
+          400,
+          'invalid argument',
+          'Network tunnels are not available on iOS (docs/adr/0025-private-network-tunnels.md)',
+        );
+      }
+      const use = await this.networkTunnels.authorizeUse(principal, network.tunnelId);
+      if (!use.ok) {
+        const [status, error, message] = USE_REFUSALS[use.refusal];
+        return webdriverError(status, error, message(network.tunnelId));
+      }
+      const outside = network.ports.filter((p) => !hostAllowed(use.tunnel.hosts, localTarget(p)));
+      if (outside.length > 0) {
+        return webdriverError(
+          400,
+          'invalid argument',
+          `xenon:networkPorts ${outside.join(', ')} are not in the tunnel's hosts as localhost:<port>`,
+        );
+      }
+      tunnel = use.tunnel;
+    }
     const queueTimeoutMs = Number(requested['xenon:queueTimeoutMs']) || this.queueTimeoutMs;
     let outcome;
     try {
@@ -339,8 +444,42 @@ export class AutomationService {
       return reply;
     }
 
-    const tunnel = this.openTunnel(outcome.device.nodeId);
-    const device = { detail: outcome.device.udid, tunnelId: tunnel.id };
+    // The device must be able to serve the tunnel; it never runs silently without it.
+    let channel: { channelId: string; connected: Promise<void> } | null = null;
+    if (network && tunnel) {
+      // Checked again: the queue may have waited minutes, and the tunnel may have closed or lost
+      // its client meanwhile.
+      const still = await this.networkTunnels!.authorizeUse(principal, tunnel.id);
+      if (still.ok) tunnel = still.tunnel;
+      const why = !still.ok
+        ? `the tunnel is no longer usable (${still.refusal})`
+        : (outcome.device.platform ?? '').toLowerCase() !== 'android'
+          ? 'network tunnels are served on Android devices only'
+          : !this.gateway.supports?.(outcome.device.nodeId, NETWORK_TUNNEL_CAPABILITY)
+            ? "the device's Node does not serve network tunnels"
+            : null;
+      if (why) {
+        await this.networkTunnels!.refuseAfterAllocation(principal, tunnel.id, why, {
+          sessionId: outcome.sessionId,
+          udid: outcome.device.udid,
+        });
+        await this.sessions.end(outcome.sessionId, orgId, 'network_tunnel_unsupported', 'failed');
+        const reply = started(
+          webdriverError(500, 'session not created', `Xenon could not route the tunnel: ${why}`),
+        );
+        await this.timeline?.flush();
+        return reply;
+      }
+      channel = this.networkTunnels!.openChannel({
+        tunnel,
+        nodeId: outcome.device.nodeId,
+        sessionId: outcome.sessionId,
+        udid: outcome.device.udid,
+      });
+    }
+
+    const appiumTunnel = this.openTunnel(outcome.device.nodeId);
+    const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
     try {
       await this.gateway.sendCommand(outcome.device.nodeId, {
         commandType: 'automation.start',
@@ -348,20 +487,42 @@ export class AutomationService {
         fencingToken: BigInt(outcome.fencingToken),
         timeoutMs: this.startTimeoutMs,
         params: {
-          tunnel_id: tunnel.id,
+          tunnel_id: appiumTunnel.id,
           platform: outcome.device.platform,
           // An older Node ignores both, and collects nothing (docs/adr/0026).
           session_id: outcome.sessionId,
           evidence: evidenceFor(requested),
+          ...(channel && network && tunnel
+            ? {
+                network: {
+                  channel_id: channel.channelId,
+                  hosts: tunnel.hosts,
+                  ports: network.ports,
+                  proxy: network.proxy,
+                },
+              }
+            : {}),
         },
       });
       await withTimeout(
-        tunnel.connected,
+        appiumTunnel.connected,
         this.startTimeoutMs,
         'the Node did not open its Appium tunnel',
       );
+      if (channel) {
+        await withTimeout(
+          channel.connected,
+          this.startTimeoutMs,
+          'the Node did not open its network channel',
+        );
+      }
     } catch (err) {
-      this.closeTunnel(tunnel, (err as Error).message);
+      this.closeTunnel(appiumTunnel, (err as Error).message);
+      if (channel) {
+        this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
+        // The Node may have started Appium and changed the phone's proxy: undo both.
+        await this.stopOnNode(outcome, appiumTunnel);
+      }
       await this.sessions.end(outcome.sessionId, orgId, 'appium_start_failed', 'failed');
       const reply = started(
         webdriverError(
@@ -377,7 +538,7 @@ export class AutomationService {
 
     const caps = capabilitiesForDevice(requested, outcome.device);
     const { reply, requestId } = await this.forward(
-      tunnel,
+      appiumTunnel,
       'POST',
       '/session',
       JSON.stringify({
@@ -386,8 +547,9 @@ export class AutomationService {
     );
     const appiumId = sessionIdOf(reply);
     if (!appiumId) {
-      this.closeTunnel(tunnel, 'appium refused the session');
-      await this.stopOnNode(outcome, tunnel);
+      if (channel) this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
+      this.closeTunnel(appiumTunnel, 'appium refused the session');
+      await this.stopOnNode(outcome, appiumTunnel);
       await this.sessions.end(outcome.sessionId, orgId, 'appium_session_failed', 'failed');
       const refused = started(
         reply.status >= 400
@@ -408,11 +570,20 @@ export class AutomationService {
       leaseSession: outcome,
       orgId,
       creator: { createdByType: principal.actor.type, createdById: principal.actor.id },
-      tunnel,
+      tunnel: appiumTunnel,
+      networkChannelId: channel?.channelId ?? null,
       lastRenewedAt: Date.now(),
       timeline: cursor ?? { orgId, sessionId: outcome.sessionId, nextSeq: 1, truncated: false },
       declared: null,
     });
+    if (channel && network && tunnel) {
+      await this.networkTunnels!.recordUse(principal, tunnel.id, {
+        sessionId: outcome.sessionId,
+        udid: outcome.device.udid,
+        ports: network.ports.join(','),
+        proxy: network.proxy,
+      });
+    }
     await this.db.session
       .updateMany({
         where: { id: outcome.sessionId },
@@ -628,6 +799,8 @@ export class AutomationService {
     byClient = false,
   ) {
     if (!this.active.delete(session.appiumId)) return;
+    if (session.networkChannelId)
+      this.networkTunnels?.closeChannel(session.networkChannelId, reason);
     if (!byClient) {
       // Why the session ended, when the client did not end it itself.
       this.record(session.timeline, {

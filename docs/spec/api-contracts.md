@@ -111,7 +111,9 @@ Actions: `auth.sign_in`, `auth.sign_out`, `auth.password_change`, `auth.password
 `node_enrollment_token.revoke`, `node.enroll`, `node.certificate_pin`, `node.certificate_mismatch`,
 `app.upload`, `app.delete`, `app.install`, `app.uninstall`, `app.launch`, `app.terminate`,
 `session.screenshot`, `pool.create`, `pool.update`, `pool.delete`, `group.create`, `group.update`,
-`group.delete`, `device.metadata_update`, `legacy.access`, `permission.denied`, `audit.export`.
+`group.delete`, `device.metadata_update`, `network_tunnel.create`, `network_tunnel.close`,
+`network_tunnel.connect`, `network_tunnel.disconnect`, `network_tunnel.use`, `legacy.access`,
+`permission.denied`, `audit.export`.
 
 ## v1 sessions — `/xenon/api/v1/sessions` (Built)
 
@@ -546,6 +548,29 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   marks a step (answered `{ value: { commandId, screenshotArtifactId, screenshotError } }`); with
   `xenon: status` and `[{ status: "passed" | "failed", reason? }]` it records the test's verdict,
   which a quit keeps as the session's result. Both are answered by the Hub, never by Appium.
+- Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
+  HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
+  phone's `localhost:3000` to the tester's (each must be an allowed `localhost:<port>`);
+  `xenon:networkProxy: false` forwards ports only. Checked before a device is leased: unknown,
+  another organisation's, closed or expired → `400 invalid argument`; someone else's (admins
+  included) or no `network_tunnels:use` → `403 session not created`; no client attached or
+  `platformName` iOS → `400`. A device or Node that cannot serve it ends the session with
+  `500 session not created`.
+
+## Private-network tunnels — `/xenon/api/v1/network-tunnels` (Built, ADR-0025)
+
+All need `network_tunnels:use` (engineers and up) and act on the caller's organisation only;
+another organisation's tunnel is `404`.
+
+| Request                                        | Result                                                                                                                         |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /` `{ name?, hosts, expiresInMinutes? }` | `201 { id, name, hosts, createdBy, connected, state, expiresAt, closedAt, closedReason, createdAt }`; 1–64 `host:port` entries |
+| `GET /`                                        | `{ tunnels: [...] }`, newest first; `state` is `open`, `expired` or `closed`                                                   |
+| `GET /:tunnelId`                               | the tunnel                                                                                                                     |
+| `DELETE /:tunnelId`                            | `200` closed (its owner, an org admin or a platform admin); `403` someone else's                                               |
+| WebSocket `GET /:tunnelId/connect` (API key)   | the tester's client (`xenon-tunnel`); its creator only (`403` otherwise), one at a time (`409`), `410` closed or expired       |
+
+A `hosts` entry is `host:port`; the host is exact, `*.suffix` or `*`, the port a number or `*`.
 
 ## Node enrollment tokens — `/xenon/api/v1/node-enrollment-tokens` (Built, ADR-0016)
 

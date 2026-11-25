@@ -13,10 +13,19 @@ Every channel is a WebSocket the **Node opens** to the Hub.
 | `/ws/nodes`                  | control: hello, inventory, heartbeats, commands                  | `node.hello` (enrollment token or node id + credential) |
 | `/ws/nodes/media/:streamId`  | one per stream: H.264 frames out, input in                       | headers `x-xenon-node-id`, `x-xenon-node-credential`    |
 | `/ws/nodes/tunnel/:tunnelId` | one per automation session: WebDriver requests in, responses out | same headers                                            |
+| `/ws/nodes/net/:channelId`   | one per automation session using a private-network tunnel        | same headers                                            |
 
-The Hub accepts a media or tunnel connection only for an id it issued, to the Node it issued it to.
+The Hub accepts a media, tunnel or network connection only for an id it issued, to the Node it
+issued it to.
 
-With the Hub's Node TLS listener on (ADR-0016), all three channels are served only there, over TLS
+The network channel (ADR-0025) carries binary relay frames, `[type u8][stream u32 BE][payload]`:
+`1 OPEN "host:port"` (Node to Hub only), `2 OPENED`, `3 DATA` (at most 32 KiB; an empty one means
+the sender has finished, a half-close), `4 ACK u32` (bytes written onward) and `5 CLOSE [reason]`.
+A stream closes once both sides have finished. Each side keeps at most 256 KiB of unacknowledged
+DATA per stream, and a channel has at most 256 open streams. The Node only accepts connections
+from the phone and relays them; it never dials a target.
+
+With the Hub's Node TLS listener on (ADR-0016), all four channels are served only there, over TLS
 with a client certificate, and refused (403) on the main listener. The Hub pins the SHA-256 of the
 certificate a Node presented at enrollment and refuses (401) any channel without a certificate,
 with an expired one, or with a certificate other than that Node's pin. A pinned Node is held to its
@@ -72,16 +81,16 @@ The Hub keeps the newest values and derives a Node's `degraded` state from `host
 
 ## Commands
 
-| `command_type`      | Params                                                                                                   | Fencing                                                |
-| ------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `lease.grant`       | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities`, optional `recording` (below)         | token must be ≥ newest; becomes newest and current     |
-| `lease.end`         | `lease_id`, `reason`                                                                                     | token must be ≥ newest; clears current if equal        |
-| `stream.open`       | `stream_id`, `max_size`                                                                                  | not fenced (token `"0"`); viewing is not ownership     |
-| `stream.close`      | `stream_id`                                                                                              | not fenced                                             |
-| `automation.start`  | `tunnel_id`, `platform`; optional `session_id`, `evidence {failure_screenshots, device_logs}` (ADR-0026) | token must equal the device's **current** lease        |
-| `automation.stop`   | `tunnel_id`                                                                                              | not fenced                                             |
-| `device.cleanup`    | `lease_id`, `reason` (ADR-0013)                                                                          | token must be ≥ newest; becomes newest; clears current |
-| `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                                     | token must equal the device's **current** lease        |
+| `command_type`      | Params                                                                                           | Fencing                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| `lease.grant`       | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities`, optional `recording` (below) | token must be ≥ newest; becomes newest and current     |
+| `lease.end`         | `lease_id`, `reason`                                                                             | token must be ≥ newest; clears current if equal        |
+| `stream.open`       | `stream_id`, `max_size`                                                                          | not fenced (token `"0"`); viewing is not ownership     |
+| `stream.close`      | `stream_id`                                                                                      | not fenced                                             |
+| `automation.start`  | `tunnel_id`, `platform`, optional `network` (ADR-0025), `session_id`, `evidence` (ADR-0026)      | token must equal the device's **current** lease        |
+| `automation.stop`   | `tunnel_id`                                                                                      | not fenced                                             |
+| `device.cleanup`    | `lease_id`, `reason` (ADR-0013)                                                                  | token must be ≥ newest; becomes newest; clears current |
+| `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                             | token must equal the device's **current** lease        |
 
 `recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
 "record this lease and upload the result as a `video` artifact of session `owner_id`". The Hub

@@ -27,6 +27,7 @@ const TABLE: Array<[Permission, boolean, boolean, boolean, boolean]> = [
   ['artifacts:read', true, true, true, true],
   ['streams:share', false, true, true, true],
   ['apps:manage', false, true, true, true],
+  ['network_tunnels:use', false, true, true, true],
   ['sessions:create', false, true, true, true],
   ['devices:control', false, true, true, true],
   ['reservations:own', false, true, true, true],

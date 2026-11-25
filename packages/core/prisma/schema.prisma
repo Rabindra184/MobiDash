@@ -482,6 +482,7 @@ model Organization {
   deviceEvents         DeviceStateEvent[]
   devicePools          DevicePool[]
   deviceGroups         DeviceGroup[]
+  networkTunnels       NetworkTunnel[]
 
   @@map("organizations")
 }
@@ -575,6 +576,26 @@ model NodeEnrollmentToken {
 
   @@index([organizationId])
   @@map("node_enrollment_tokens")
+}
+
+/// A private-network tunnel (ADR-0025): a tester's client serves `hosts` from their own network to
+/// the phones of Appium sessions its creator starts.
+model NetworkTunnel {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  name           String
+  /// Allowlist entries `host:port`; host exact, `*.suffix` or `*`; port a number or `*`.
+  hosts          String[]
+  createdByType  String       @map("created_by_type")
+  createdById    String       @map("created_by_id")
+  expiresAt      DateTime     @map("expires_at")
+  closedAt       DateTime?    @map("closed_at")
+  closedReason   String?      @map("closed_reason")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("network_tunnels")
 }
 
 /// A signed-in dashboard session (`xenon_session` cookie); `tokenHash` is SHA-256 hex.

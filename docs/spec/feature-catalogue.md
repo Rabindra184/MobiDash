@@ -382,7 +382,7 @@ evidence uploaded as artifacts. See `automation-runtime.md`.
 | INT-014 | Python SDK                      | P2  | ⬜     |                                          |
 | INT-015 | OpenAPI documentation           | P0  | ⬜     |                                          |
 | INT-016 | Build-to-execution traceability | P1  | ⬜     |                                          |
-| INT-017 | Private-network testing tunnel  | P1  | ⬜     | reuse the Node's outbound-tunnel pattern |
+| INT-017 | Private-network testing tunnel  | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜ |
 | INT-018 | MCP server for AI agents        | P1  | ⬜     | port: plugin `src/mcp`                   |
 
 ## 15. Identity and access management

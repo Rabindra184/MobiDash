@@ -250,6 +250,16 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       return tokenOf(res.body.url);
     }
 
+    /** A private-network tunnel of A's admin (ADR-0025). */
+    async function tunnelOfA(): Promise<string> {
+      const res = await call('post', `${V1}/network-tunnels`, asA, {
+        name: `a-${++n}`,
+        hosts: ['staging.a:443'],
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body.id;
+    }
+
     /** A pool or group of A holding A's pixel-a, made over the API by A's admin. */
     async function deviceSetOfA(plural: 'pools' | 'groups'): Promise<string> {
       const res = await call('post', `${V1}/${plural}`, asA, {
@@ -426,6 +436,57 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       // ── pools and groups (ADR-0020) ───
       ...deviceSetRows('pools'),
       ...deviceSetRows('groups'),
+      // Private-network tunnels (ADR-0025); the client upgrade has its own row below.
+      {
+        method: 'get',
+        path: `${V1}/network-tunnels`,
+        kind: 'collection',
+        check: async () => {
+          const id = await tunnelOfA();
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/network-tunnels`, h).expect(200)).body.tunnels.map(
+              (t: any) => t.id,
+            );
+          expect(await ids(asB)).to.not.include(id);
+          expect(await ids(asA)).to.include(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/network-tunnels`,
+        kind: 'create',
+        check: async () => {
+          const res = await call('post', `${V1}/network-tunnels`, asB, {
+            name: 'b',
+            hosts: ['staging.b:443'],
+            orgId: ORG_A,
+            organizationId: ORG_A,
+          }).expect(201);
+          const row = await db.networkTunnel.findUnique({ where: { id: res.body.id } });
+          expect(row.organizationId).to.equal(ORG_B);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/network-tunnels/:tunnelId`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await tunnelOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/network-tunnels/${x}`, id);
+          await call('get', `${V1}/network-tunnels/${id}`, asA).expect(200);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/network-tunnels/:tunnelId`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await tunnelOfA();
+          await expectHiddenFromB('delete', (x) => `${V1}/network-tunnels/${x}`, id);
+          expect((await db.networkTunnel.findUnique({ where: { id } })).closedAt).to.equal(null);
+          await call('delete', `${V1}/network-tunnels/${id}`, asA).expect(200);
+        },
+      },
       // ── audit trail ───
       {
         method: 'get',
@@ -1587,6 +1648,28 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         expect(nodeA.tunnelRequests.length).to.equal(seen);
         await wd('get', `/session/${id}/source`, asA).expect(200);
         await wd('delete', `/session/${id}`, asA).expect(200);
+      });
+    });
+
+    describe('network tunnel client WebSocket /xenon/api/v1/network-tunnels/:id/connect', () => {
+      const attach = (id: string, h: Headers) =>
+        new Promise<string>((resolve) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${port}${V1}/network-tunnels/${id}/connect`, {
+            headers: h,
+          });
+          ws.on('unexpected-response', (_req, res) => resolve(String(res.statusCode)));
+          ws.on('open', () => {
+            ws.close();
+            resolve('open');
+          });
+          ws.on('error', () => resolve('error'));
+        });
+
+      it("another organisation's tunnel is 404, like one that does not exist", async () => {
+        const id = await tunnelOfA();
+        expect(await attach(id, asB)).to.equal('404');
+        expect(await attach(`missing-${randomUUID()}`, asB)).to.equal('404');
+        expect(await attach(id, asA)).to.equal('open');
       });
     });
 

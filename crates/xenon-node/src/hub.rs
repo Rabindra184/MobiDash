@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::evidence::DeviceLogs;
 use crate::health;
 use crate::leases::{LeaseBook, Verdict};
+use crate::net_tunnel::{self, Network};
 use crate::recording::{self, Recorder};
 use crate::screenshot::Screenshots;
 use crate::state::State;
@@ -55,6 +56,7 @@ pub struct Agent {
     features: Features,
     /// The newest health sample (docs/adr/0023), sent on the heartbeat after it is taken.
     health: watch::Receiver<Option<Arc<NodeHealth>>>,
+    network: Arc<Network>,
 }
 
 /// The newest health sample, if this connection has not sent it yet.
@@ -86,6 +88,11 @@ impl Agent {
         let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
         let streams = Arc::new(Streams::new(&config, book.clone(), inventory.clone()));
         let uploads = Arc::new(Uploads::new()?);
+        let network = Arc::new(Network::new(
+            config.adb.clone(),
+            Network::records_path(&config.state_path),
+            config.net_proxy_device_port,
+        ));
         let automation = Arc::new(
             Automation::new(
                 config.appium.clone(),
@@ -102,7 +109,8 @@ impl Agent {
                 adb: config.adb.clone(),
                 uploads: uploads.clone(),
                 logs: DeviceLogs::from_env(&config.adb, &config.state_path),
-            }),
+            })
+            .with_network(network.clone()),
         );
         let cleaner = Arc::new(Cleaner::new(
             config.adb.clone(),
@@ -143,7 +151,13 @@ impl Agent {
             locks,
             features,
             health,
+            network,
         })
+    }
+
+    /// Phone network changes of private-network tunnels (ADR-0025).
+    pub fn network(&self) -> Arc<Network> {
+        self.network.clone()
     }
 
     /// Handles for stopping streams and Appium sessions from outside the connection loop.
@@ -214,7 +228,10 @@ impl Agent {
                 CommandType::ALL
                     .iter()
                     .map(|c| c.wire_name().to_string())
-                    .chain([recording::CAPABILITY.to_string()])
+                    .chain([
+                        recording::CAPABILITY.to_string(),
+                        net_tunnel::CAPABILITY.to_string(),
+                    ])
                     .collect(),
             ),
         };
