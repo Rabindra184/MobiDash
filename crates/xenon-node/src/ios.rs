@@ -262,10 +262,14 @@ pub struct InputRunner {
     session: std::sync::Mutex<String>,
     xcodebuild: ProcessTree,
     iproxy: ProcessTree,
+    /// Keeps a profile renewal from replacing the build while this runner runs from it.
+    _in_use: Option<crate::renewal::InUse>,
 }
 
 impl InputRunner {
     pub async fn start(xctestrun: &Path, udid: &str, port: u16) -> Result<InputRunner> {
+        // Waits here while a renewal is rebuilding the runner.
+        let in_use = crate::renewal::in_use().await;
         let log = std::env::temp_dir().join(format!("xenon-input-runner-{udid}.log"));
         let log_file = std::fs::File::create(&log)?;
         let mut command = Command::new("xcodebuild");
@@ -302,6 +306,7 @@ impl InputRunner {
             session: std::sync::Mutex::new(String::new()),
             xcodebuild,
             iproxy,
+            _in_use: Some(in_use),
         };
         let started = Instant::now();
         match runner.wait_ready(&log, READY_TIMEOUT).await {
@@ -311,7 +316,7 @@ impl InputRunner {
             }
             Err(e) => {
                 runner.stop().await;
-                return Err(e);
+                return Err(crate::renewal::explain(e, xctestrun));
             }
         }
         info!(
@@ -390,6 +395,7 @@ impl InputRunner {
             session: std::sync::Mutex::new(String::new()),
             xcodebuild,
             iproxy,
+            _in_use: None,
         }
     }
 
