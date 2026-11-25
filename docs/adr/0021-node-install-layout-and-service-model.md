@@ -84,8 +84,9 @@ Constraints:
 
 - The macOS release archive bundles `XenonCapture.app` (universal, ad-hoc signed). The input
   runner is **not bundled**: the operator builds and signs it (`native/ios-input-runner/build.sh`)
-  and passes `--ios-input-xctestrun`. Until then iOS streams are view-only. Stable signing of the
-  capture helper is XEN-046.
+  and passes `--ios-input-xctestrun`. Until then iOS streams are view-only. `--codesign-identity`
+  signs the capture helper on the Node's Mac so its camera permission survives upgrades
+  (ADR-0022).
 - `adb`, plus `libimobiledevice` and `ideviceinstaller` on macOS, come from the system package
   manager or Homebrew (`--no-deps` skips them). Appium is the operator's to install.
 

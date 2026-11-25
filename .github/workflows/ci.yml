@@ -182,7 +182,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Shellcheck
-        run: shellcheck -s bash scripts/*.sh native/ios-capture/build-app.sh
+        run: shellcheck -s bash scripts/*.sh native/ios-capture/build-app.sh native/ios-renew-runner.sh
 
       - name: Installer dry run (both platforms' files, no root)
         run: scripts/test-install-node-dry-run.sh
