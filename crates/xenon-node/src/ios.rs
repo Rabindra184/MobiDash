@@ -230,6 +230,8 @@ const RUNNER_STOP_GRACE: Duration = Duration::from_secs(10);
 const IPROXY_STOP_GRACE: Duration = Duration::from_secs(2);
 /// How long a runner may take to answer; it is usually ready in 5–10 s.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a stopped app may take to be reported as not running.
+const TERMINATE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The PNG in a WebDriver screenshot reply: base64 in `value`.
 fn png_from_reply(status: u16, body: &str) -> Result<Vec<u8>> {
@@ -424,8 +426,31 @@ impl InputRunner {
         self.post("/wda/homescreen", json!({})).await
     }
 
-    /// POST to one of the session's routes; if the session is gone, open a new one and retry.
+    /// Stop an app, and do not return before the device says it has stopped: cleanup wipes the
+    /// app's data next, and a running app would keep its preferences and memory.
+    pub async fn terminate(&self, bundle_id: &str) -> Result<()> {
+        let app = json!({ "bundleId": bundle_id });
+        self.post("/wda/apps/terminate", app.clone()).await?;
+        let started = Instant::now();
+        loop {
+            // XCUIApplicationState: 1 is "not running" (also what an unknown id gets).
+            let state = self.session_call("/wda/apps/state", app.clone()).await?;
+            if state["value"] == 1 {
+                return Ok(());
+            }
+            if started.elapsed() > TERMINATE_TIMEOUT {
+                bail!("{bundle_id} is still running (state {})", state["value"]);
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    }
+
     async fn session_post(&self, path: &str, body: Value) -> Result<()> {
+        self.session_call(path, body).await.map(|_| ())
+    }
+
+    /// POST to one of the session's routes; if the session is gone, open a new one and retry.
+    async fn session_call(&self, path: &str, body: Value) -> Result<Value> {
         for attempt in 0..2 {
             let id = self.session.lock().unwrap().clone();
             let (status, reply) = http(
@@ -436,7 +461,7 @@ impl InputRunner {
             )
             .await?;
             if status == 200 {
-                return Ok(());
+                return Ok(reply);
             }
             if status != 404 || attempt > 0 {
                 bail!("input runner {path} answered {status}: {reply}");

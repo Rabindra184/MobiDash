@@ -12,6 +12,7 @@ pub mod config;
 pub mod http;
 pub mod hub;
 pub mod ios;
+pub mod ios_device;
 pub mod leases;
 pub mod mp4;
 pub mod native;
