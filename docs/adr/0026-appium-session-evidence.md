@@ -1,0 +1,143 @@
+# ADR-0026: Evidence of Appium sessions: timeline, failure screenshots, device logs
+
+Status: accepted, 2026-11-25
+
+## Context
+
+When a test run through `/wd/hub` (ADR-0008) fails, the tester gets the WebDriver error and
+nothing else. There is no record of what the session did, no picture of the screen when it
+failed, and no device log. XEN-123 ("timeline and evidence") was planned for native-runtime
+executions (XEN-122), which are not being built now. This ADR applies it to Appium sessions, which
+are the main goal.
+
+These facts shape the design:
+
+- Every WebDriver command passes through `AutomationService` on the Hub, then the Node's tunnel,
+  then Appium. The Hub sees the method, path, status and body of each one.
+- A failing test usually quits at once. `DELETE /session` stops Appium and the lease ends, so any
+  capture after the reply races the session's end. The existing `device.screenshot` command
+  captures and uploads in one command of up to 60 s.
+- An Appium session on an iPhone has no input runner unless a stream of the phone is open, so the
+  iOS still path of `device.screenshot` (XEN-113) has nothing to ask. The session does have its own
+  WebDriverAgent (XEN-051), which answers `GET /screenshot` without a session.
+- Explicit waits poll `find element` and get `no such element` many times a second.
+- Artifacts (ADR-0012) accept a file for a session after its lease has ended, as recordings
+  already rely on (ADR-0018).
+- `xenon:record` already works through `/wd/hub`: `LeasedSessionService.create` reads it from the
+  merged capabilities, as for any v1 session.
+
+## Decision
+
+### Command timeline (DBG-014), on the Hub
+
+- `AutomationService` records each command in a new table, `session_commands`. Each row is keyed
+  by the v1 session id (`session_requests.id`, the id artifacts use) and carries `organization_id`.
+  It holds the method, the path below `/session/:id`, a readable name (`find element`, `click`,
+  `execute mobile: swipe`), the status, the duration, and the W3C error code and message
+  (truncated to 1000 characters) on failure.
+- The one detail kept is what helps a reader: the locator of a find, the name of a `mobile:`
+  script, an attribute name. Request and response bodies, typed text, other script bodies, URLs
+  and stacktraces are never stored. A failed send-keys keeps only its error code, because the
+  message could repeat the text.
+- The session's creation is entry 0, including a creation that failed. When the client did not
+  end the session itself, the end is an entry with its reason (lease lost, device connection
+  lost, lease expired).
+- Writes are queued and batched off the command path. A slow or failing database never delays a
+  reply; at worst it loses timeline rows. A session keeps at most its first 20 000 entries.
+- `GET /xenon/api/v1/sessions/:sessionId/commands?after=<seq>&limit=` reads a session's timeline.
+  Any member of the session's organisation may read it, like the session itself; another
+  organisation's session answers 404. Failure screenshots are joined in by request id (below).
+
+### Correlation ids (DBG-018)
+
+- Each reply carries `X-Xenon-Command-Id` (the row id) and `X-Xenon-Session-Id` (the v1 session).
+- Each row keeps Appium's session id, the tunnel id and the tunnel request id, plus the client's
+  own `X-Request-Id`, `X-Correlation-Id` or `traceparent` if it sent a plain token.
+- The Hub's log line for a failed command names the command id and `tunnel#request`. The Node's
+  log names the same tunnel and request id for the screenshot it took.
+
+### Steps and verdicts (AUT-027, DBG-003)
+
+- `executeScript('xenon: step', [{ name, screenshot? }])` marks a step on the timeline. With
+  `screenshot: true` the Hub sends `device.screenshot` under the session's lease and links the
+  artifact to the step.
+- `executeScript('xenon: status', [{ status: 'passed' | 'failed', reason }])` records the test's
+  own verdict. A quit then ends the session with that result, so a test that failed and then quit
+  cleanly is no longer recorded as `success`.
+- The Hub answers both itself; Appium never sees them. They are ordinary W3C `executeScript`
+  calls, so every client library can send them without a plugin.
+
+### Failure screenshots (DBG-001, DBG-017), on the Node, before the reply
+
+- `automation.start` gains optional `session_id` and `evidence { failure_screenshots,
+device_logs }`, both on by default. A client turns them off with `xenon:failureScreenshots:
+false` or `xenon:deviceLogs: false`. An older Node ignores both fields; an older Hub sends
+  neither, and nothing is collected.
+- When Appium answers a forwarded request with status 400 or above, the Node captures the screen
+  before it sends the reply back: `adb exec-out screencap -p` on Android, the session's own
+  WebDriverAgent on iOS. Only the capture holds the reply, bounded at 5 s. The upload runs on its
+  own task, with request id `failure:<tunnel>:<request>`, which is what the timeline joins on.
+- At most one screenshot per 5 s and 20 per session, so a polling wait costs one capture, not
+  hundreds. `DELETE`, `/screenshot`, session creation and `invalid session id` failures are never
+  captured.
+- `device.screenshot` on an iPhone falls back to that WebDriverAgent when no input runner runs. So
+  an iPhone on a Node with `XENON_IOS_WDA_XCTESTRUN` lists `device.screenshot` (ADR-0019): it works
+  while an Appium session runs, and is refused with `device_unreachable` otherwise.
+
+### Device logs (DBG-004, DBG-005, DBG-006), on the Node
+
+- From `automation.start` until the session's process tree stops, the Node runs
+  `adb -s <udid> logcat -v threadtime -v year -v UTC -T 1` (Android) or
+  `idevicesyslog -u <udid> --no-colors` (iOS; never `xcrun devicectl`, ADR-0006). It spools the
+  output to `<state>.device-logs/`, up to `XENON_DEVICE_LOG_MAX_BYTES` (default 64 MiB), and then
+  marks the file truncated. The capture starts before Appium does, so a session that fails to
+  start still has its log.
+- The capture stops wherever the session's tree stops: quit, a Hub-ended lease, a lost tunnel, a
+  cleanup or Node shutdown. It therefore stops before a cleanup acts, and the log never shows the
+  device being wiped.
+- The file is uploaded as a `device_log` artifact (`logcat.txt`, `ios-syslog.txt`) on its own
+  task, outside the device stop and the cleanup. It is retried for 10 minutes while the Hub is
+  unreachable, and dropped at once when the Hub refuses it.
+- The log child dies with the Node: `kill_on_drop`, and a dead Node closes its pipe. Logs a killed
+  Node left in the spool are deleted at the next start, because their session is over.
+
+### Recording stays opt-in (DBG-002, STR-010)
+
+Video is not turned on by default for Appium sessions; `xenon:record: true` keeps working through
+`/wd/hub`.
+
+| For recording by default                            | Against                                                                                                   |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| The most complete evidence of a failure             | No retention yet (XEN-067): every session's video would accumulate in storage                             |
+| Testers would not need to know about `xenon:record` | Android at scrcpy's bitrate reaches 1 GiB in under 15 minutes (ADR-0018); suites run hundreds of sessions |
+|                                                     | It doubles the encoding work on a device that is also viewed, and adds a capture to every session         |
+|                                                     | A video shows everything on screen, passwords included, for runs nobody looks at                          |
+
+A screenshot at the moment of failure, the timeline and the device log answer most "why did it
+fail" questions at a few hundred kilobytes a session. Revisit when retention exists. The likely
+next step is to record every session and keep the video only for failed ones, which needs a way
+to tell the Node to discard a recording.
+
+## Consequences
+
+- Timeline rows, screenshots and logs are now stored unasked, which ADR-0018 avoided for video. They
+  are bounded per session (20 000 rows, 20 screenshots, 64 MiB of log), and the client can turn the
+  Node-side ones off.
+- Device logs and screenshots are as sensitive as recordings: logcat can carry personal data and
+  tokens an app logs. They are organisation-scoped artifacts behind `artifacts:read`, with no share
+  links.
+- A failed command answers up to about 1 s later on Android (screencap) and about 0.5 s later on
+  iOS, at most once per 5 s per session.
+- Logs and screenshots accumulate until retention exists (XEN-067), like recordings.
+- The Appium server log is not collected. It records request bodies, typed text included.
+- The dashboard's Recordings screen becomes **Runs**: any session opens to its timeline, its
+  screenshots, its device log and, if recorded, its video.
+
+## Not in this change
+
+- Native-runtime executions (XEN-122) and their timeline.
+- Live, filtered log viewing (catalogue: "live, filtered device logs per session"). Logs are files
+  to download once the session ends.
+- iOS crash reports and sysdiagnose (DBG-006 beyond the syslog).
+- Screenshots before every command (DBG-003 "every step"). Steps get one only when they ask for it.
+- The legacy session view (`SessionDetail.tsx`), which reads legacy routes.
