@@ -610,7 +610,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       });
       relay.attach(server, nodeServer);
       streamRelay = relay;
-      const automation = new AutomationService({ db, gateway, sessions });
+      const { NetworkTunnelService } = await import('./network/NetworkTunnelService');
+      const { makeV1NetworkTunnelRouter } = await import('./routers/v1-network-tunnel.router');
+      // Private-network tunnels for Appium sessions (ADR-0025).
+      const networkTunnels = new NetworkTunnelService({
+        db,
+        resolver,
+        audit,
+        trustProxy: config.trustProxy === true,
+      });
+      networkTunnels.attach(server, nodeServer);
+      app.use('/xenon/api/v1/network-tunnels', makeV1NetworkTunnelRouter(networkTunnels));
+      const automation = new AutomationService({ db, gateway, sessions, networkTunnels });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use(
@@ -645,6 +656,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         sessions.stop();
         void relay.close();
         void automation.close();
+        void networkTunnels.close();
         void gateway.close();
       });
       log.info('Node protocol v1 gateway listening on /ws/nodes');

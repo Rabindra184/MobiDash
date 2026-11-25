@@ -23,6 +23,8 @@
 //!                            at most 144
 //!   XENON_AUDIO_PROBE        0 skips probing Android audio capture when a device attaches
 //!   XENON_HEALTH_INTERVAL_S  seconds between health samples (ADR-0023), default 60 (5 to 240), 0 off
+//!   XENON_NET_PROXY_DEVICE_PORT  phone port of a private-network tunnel's proxy (ADR-0025),
+//!                            default 18765
 //!   RUST_LOG                 log filter, default "info"
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the
@@ -93,6 +95,9 @@ async fn main() -> Result<()> {
     }
 
     let agent = hub::Agent::new(config, state, inventory_rx)?;
+    // Put back any phone proxy a crashed session left (ADR-0025); unattached phones wait.
+    let network = agent.network();
+    tokio::spawn(async move { network.restore_all().await });
     let streams = agent.streams();
     let automation = agent.automation();
     let recorder = agent.recorder();

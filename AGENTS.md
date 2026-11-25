@@ -47,7 +47,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   organisation token (`xne_…`, `NodeEnrollment.ts`, `POST /xenon/api/v1/node-enrollment-tokens`) and
   joins that organisation, or with the legacy shared `XENON_NODE_TOKEN` into `org_default`; it gets
   its own credential. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`)
-  are further Node-opened channels. With `XENON_NODE_TLS_PORT/_CERT/_KEY` all three are served only
+  and network tunnels (`/ws/nodes/net/:id`, ADR-0025) are further Node-opened channels. With
+  `XENON_NODE_TLS_PORT/_CERT/_KEY` all four are served only
   on a mutual-TLS listener and each Node's self-signed certificate is pinned (`NodeTls.ts`,
   ADR-0016); every Node-channel upgrade goes through `admitNodeChannel`.
 - **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
@@ -98,6 +99,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   Node starts Appium and tunnels traffic (ADR-0008). For iOS the Node also starts WebDriverAgent
   itself and the Hub drops a client's `webDriverAgentUrl` (XEN-051). `/wd/hub` parses its own
   bodies (64 MB); the global JSON parser skips it.
+- **Private-network tunnels** (ADR-0025, `packages/hub/src/network/`,
+  `crates/xenon-node/src/net_tunnel.rs`, client `packages/tunnel`): a tester's `xenon-tunnel`
+  attaches to `/xenon/api/v1/network-tunnels/:id/connect` with its key and dials only its own
+  `--allow` list; an Appium session of the tunnel's creator (no admin exception) passes
+  `xenon:networkTunnel` (and `xenon:networkPorts`), and the Android phone's `http_proxy` and
+  `adb reverse` point at per-session Node listeners relayed over `/ws/nodes/net/:id`. The Node and
+  Hub never dial a target. Not on iOS.
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
   wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub. Tests may
@@ -244,7 +252,8 @@ above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDIN
 Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
 `XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_HEALTH_INTERVAL_S` (60; 0 off)
-sets how often device and host health is sampled (ADR-0023); `XENON_WHISPER_MODEL` /
+sets how often device and host health is sampled (ADR-0023); `XENON_NET_PROXY_DEVICE_PORT`
+(18765) is the phone port of a tunnel session's proxy; `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
 with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 

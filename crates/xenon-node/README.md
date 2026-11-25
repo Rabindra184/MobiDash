@@ -113,6 +113,24 @@ default capability `appium:webDriverAgentUrl`. Without the variable iOS sessions
 Appium's own WebDriverAgent launch spawns `xcodebuild` detached, beyond the reach of the process
 watchdog, and on iOS 27 a runner launched by bundle id does not start (ADR-0006).
 
+## Private-network tunnels (ADR-0025)
+
+An Appium session with `xenon:networkTunnel` reaches hosts on the tester's own network through the
+`xenon-tunnel` client (`packages/tunnel`). On the Android phone the Node:
+
+- sets `http_proxy` to `127.0.0.1:18765` (`XENON_NET_PROXY_DEVICE_PORT`), behind `adb reverse`;
+- forwards the session's `xenon:networkPorts` the same way;
+- relays every connection over `/ws/nodes/net/<id>`, never dialling a target itself.
+
+What it changed is kept in `<state>.net.json` and put back at session end, at every Android
+`automation.start` and at Node start. To check a phone by hand:
+
+```bash
+cargo run --example net_tunnel -- --serial <serial> --channel <ws url> --state <dir>/node.json --hosts <host:port,...>
+```
+
+`--channel` must be a relay in front of `xenon-tunnel`. Not on iOS.
+
 ## iOS (macOS hosts)
 
 - Discovery: USB iPhones through usbmuxd (`idevice_id`, `ideviceinfo`; `brew install
