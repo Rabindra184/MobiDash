@@ -527,6 +527,7 @@ export class AutomationService {
         session,
         declared?.result === 'failed' ? (declared.reason ?? 'failed_by_test') : 'ended_by_client',
         declared?.result ?? 'success',
+        true,
       );
     }
     return { ...reply, headers: { ...reply.headers, ...headers } };
@@ -620,9 +621,14 @@ export class AutomationService {
     }
   }
 
-  private async finish(session: AutomationSession, reason: string, result: 'success' | 'failed') {
+  private async finish(
+    session: AutomationSession,
+    reason: string,
+    result: 'success' | 'failed',
+    byClient = false,
+  ) {
     if (!this.active.delete(session.appiumId)) return;
-    if (reason !== 'ended_by_client') {
+    if (!byClient) {
       // Why the session ended, when the client did not end it itself.
       this.record(session.timeline, {
         kind: 'status',
