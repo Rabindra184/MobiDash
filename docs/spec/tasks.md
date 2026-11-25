@@ -91,7 +91,7 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 | XEN-139    | CLI, OpenAPI, SDKs (TypeScript, Java/Kotlin)                                        | INT-003/012/013/015              | XEN-121          |
 | XEN-140    | CI integrations (GitHub Actions, Jenkins, GitLab, Azure DevOps), build traceability | INT-004–008/016                  | XEN-139          |
 | XEN-141    | Webhooks on v1; Slack, Teams, Jira                                                  | INT-002/009–011                  | XEN-122          |
-| XEN-142    | Private-network testing tunnel                                                      | INT-017                          | —                |
+| XEN-142    | Private-network tunnel 🟡 Android under Appium (ADR-0025); iOS ⬜                   | INT-017                          | —                |
 | XEN-143    | Manual takeover with automation pause                                               | CTRL-010/013                     | XEN-122          |
 
 ## Phase 4 — Enterprise management

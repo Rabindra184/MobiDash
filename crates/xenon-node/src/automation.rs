@@ -5,6 +5,7 @@
 //! WebDriverAgent the Node starts itself ([`Wda`], XEN-051), stopped after Appium.
 
 use crate::http;
+use crate::net_tunnel::{self, NetSession, Network, NetworkRequest};
 use crate::process_tree::ProcessTree;
 use crate::tls::HubSocket;
 use crate::wda::{appium_args_with_wda, Wda, WdaConfig};
@@ -39,6 +40,8 @@ struct Running {
     appium: ProcessTree,
     /// The iOS session's WebDriverAgent.
     wda: Option<Wda>,
+    /// The session's private-network tunnel (ADR-0025), stopped last: it puts the phone back.
+    net: Option<NetSession>,
 }
 
 /// Live sessions, and the Appium trees still being stopped (until their exit, a cleanup of that
@@ -78,6 +81,9 @@ impl Sessions {
                 if let Some(wda) = running.wda {
                     wda.stop().await;
                 }
+                if let Some(net) = running.net {
+                    net.stop().await;
+                }
                 drop(finished);
             });
             self.stopping.push((tunnel, running.device, done));
@@ -105,6 +111,10 @@ pub struct Automation {
     wda: Option<WdaConfig>,
     /// e.g. ws://hub:4723/ws/nodes/tunnel/
     tunnel_base: String,
+    /// e.g. ws://hub:4723/ws/nodes/net/
+    net_base: String,
+    /// Android phone network changes for tunnels; None on a Node without adb.
+    network: Option<Arc<Network>>,
     tls: crate::tls::HubTls,
     identity: Mutex<Option<(String, String)>>,
     running: Mutex<Sessions>,
@@ -115,6 +125,14 @@ pub fn tunnel_base(hub_url: &str) -> String {
     crate::stream::media_base(hub_url).replace(
         xenon_proto::NODE_MEDIA_WS_PREFIX,
         xenon_proto::NODE_TUNNEL_WS_PREFIX,
+    )
+}
+
+/// The network channel prefix on the same Hub as the Node endpoint (ADR-0025).
+pub fn net_base(hub_url: &str) -> String {
+    crate::stream::media_base(hub_url).replace(
+        xenon_proto::NODE_MEDIA_WS_PREFIX,
+        xenon_proto::NODE_NET_WS_PREFIX,
     )
 }
 
@@ -137,10 +155,18 @@ impl Automation {
             appium_args,
             wda,
             tunnel_base: tunnel_base(hub_url),
+            net_base: net_base(hub_url),
+            network: None,
             tls,
             identity: Mutex::new(None),
             running: Mutex::new(Sessions::default()),
         }
+    }
+
+    /// Serve private-network tunnels on Android phones (ADR-0025).
+    pub fn with_network(mut self, network: Arc<Network>) -> Self {
+        self.network = Some(network);
+        self
     }
 
     pub fn set_identity(&self, node_id: &str, credential: &str) {
@@ -182,9 +208,20 @@ impl Automation {
             .get("platform")
             .and_then(Value::as_str)
             .is_some_and(|p| p.eq_ignore_ascii_case("ios"));
+        let net = match net_tunnel::parse_request(&command.params) {
+            Ok(net) => net,
+            Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
+        };
+        if net.is_some() && ios {
+            return CommandResult::error(
+                id,
+                "unsupported",
+                "network tunnels are not available on iOS (ADR-0025)",
+            );
+        }
         match self
             .clone()
-            .run(&command.device_udid, &tunnel_id, ios)
+            .run(&command.device_udid, &tunnel_id, ios, net)
             .await
         {
             Ok(port) => CommandResult::ok(
@@ -219,13 +256,34 @@ impl Automation {
         CommandResult::ok(&command.command_id, Map::new())
     }
 
-    async fn run(self: Arc<Self>, udid: &str, tunnel_id: &str, ios: bool) -> Result<u16> {
+    async fn run(
+        self: Arc<Self>,
+        udid: &str,
+        tunnel_id: &str,
+        ios: bool,
+        net: Option<NetworkRequest>,
+    ) -> Result<u16> {
         let (node_id, credential) = self
             .identity
             .lock()
             .unwrap()
             .clone()
             .ok_or_else(|| anyhow!("not connected to the Hub"))?;
+        if net.is_some() && self.network.is_none() {
+            bail!("this Node serves no network tunnels");
+        }
+        // Every Android session starts from a phone pointed at nothing the Node left behind, so a
+        // crashed session's proxy can never reach this one's listener (ADR-0025).
+        if !ios {
+            if let Some(network) = &self.network {
+                if let Err(e) = network.restore_device(udid).await {
+                    if net.is_some() {
+                        return Err(e.context("putting the phone's network back"));
+                    }
+                    warn!(device = udid, error = %e, "could not check the phone's proxy setting");
+                }
+            }
+        }
         let port = free_port().await?;
         let (wda, appium_args) = if ios {
             let config = self.wda.clone().ok_or_else(|| {
@@ -279,9 +337,25 @@ impl Automation {
                 return Err(e);
             }
         };
+        let net = match net {
+            None => None,
+            Some(request) => match self
+                .start_network(&node_id, &credential, udid, request)
+                .await
+            {
+                Ok(net) => Some(net),
+                Err(e) => {
+                    appium.stop().await;
+                    if let Some(wda) = wda {
+                        wda.stop().await;
+                    }
+                    return Err(e);
+                }
+            },
+        };
         match self.open_tunnel(&node_id, &credential, tunnel_id).await {
             Ok(socket) => {
-                self.serve(udid, tunnel_id, port, socket, appium, wda);
+                self.serve(udid, tunnel_id, port, socket, appium, wda, net);
                 Ok(port)
             }
             Err(e) => {
@@ -289,9 +363,41 @@ impl Automation {
                 if let Some(wda) = wda {
                     wda.stop().await;
                 }
+                if let Some(net) = net {
+                    net.stop().await;
+                }
                 Err(e)
             }
         }
+    }
+
+    /// Open the session's network channel and point the phone at its listeners.
+    async fn start_network(
+        &self,
+        node_id: &str,
+        credential: &str,
+        udid: &str,
+        request: NetworkRequest,
+    ) -> Result<NetSession> {
+        let network = self
+            .network
+            .clone()
+            .ok_or_else(|| anyhow!("this Node serves no network tunnels"))?;
+        let mut channel =
+            format!("{}{}", self.net_base, request.channel_id).into_client_request()?;
+        channel
+            .headers_mut()
+            .insert("x-xenon-node-id", HeaderValue::from_str(node_id)?);
+        channel.headers_mut().insert(
+            "x-xenon-node-credential",
+            HeaderValue::from_str(credential)?,
+        );
+        let (socket, _) = self
+            .tls
+            .connect(channel)
+            .await
+            .context("opening the network tunnel channel")?;
+        network.start(udid, request, socket).await
     }
 
     /// Open the tunnel to the Hub for this session.
@@ -318,6 +424,7 @@ impl Automation {
     }
 
     /// Answer the Hub's WebDriver requests from Appium until the tunnel ends, then stop Appium.
+    #[allow(clippy::too_many_arguments)]
     fn serve(
         self: Arc<Self>,
         udid: &str,
@@ -326,6 +433,7 @@ impl Automation {
         socket: HubSocket,
         appium: ProcessTree,
         wda: Option<Wda>,
+        net: Option<NetSession>,
     ) {
         let (mut sink, mut inbound) = socket.split();
 
@@ -383,6 +491,7 @@ impl Automation {
                 task: task.abort_handle(),
                 appium,
                 wda,
+                net,
             },
         );
     }
@@ -494,6 +603,7 @@ mod tests {
                 task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
                 appium,
                 wda: None,
+                net: None,
             },
         );
         // The Hub closed the tunnel: its task starts the stop (and may be aborted mid-wait).
@@ -538,6 +648,7 @@ mod tests {
                 task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
                 appium,
                 wda: Some(wda),
+                net: None,
             },
         );
         let (count, gone) = sessions.stop_where(|_, device| device == "iphone");
@@ -560,7 +671,7 @@ mod tests {
         automation.set_identity("node", "secret");
         let error = automation
             .clone()
-            .run("iphone", "t1", true)
+            .run("iphone", "t1", true, None)
             .await
             .unwrap_err();
         assert!(
@@ -570,7 +681,7 @@ mod tests {
         // Android sessions are unaffected: they get as far as starting Appium.
         let error = automation
             .clone()
-            .run("pixel", "t2", false)
+            .run("pixel", "t2", false, None)
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("XENON_APPIUM"), "{error:#}");

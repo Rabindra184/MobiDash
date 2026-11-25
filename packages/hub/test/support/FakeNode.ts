@@ -77,6 +77,13 @@ export class FakeNode {
   readonly tunnels = new Map<string, WebSocket>();
   readonly tunnelRequests: nodeProtocol.TunnelRequest[] = [];
   private appiumSessions = 0;
+  /**
+   * Private-network channels (ADR-0025) opened for automation.start's `network` param, by channel
+   * id, and the params each session got. Tests speak relay frames on them as the real Node would.
+   */
+  readonly netChannels = new Map<string, WebSocket>();
+  readonly netParams: Record<string, any>[] = [];
+  private readonly netByTunnel = new Map<string, string>();
   /** What a stream.open does: connect a media channel, fail, or ignore it. */
   streamBehaviour: 'connect' | 'fail' | 'never-connect' = 'connect';
   /**
@@ -455,6 +462,10 @@ export class FakeNode {
       this.send('command.ack', { command_id: command.command_id, accepted: true });
       this.tunnels.get(tunnelId)?.close();
       this.tunnels.delete(tunnelId);
+      const channelId = this.netByTunnel.get(tunnelId);
+      if (channelId) this.netChannels.get(channelId)?.close();
+      if (channelId) this.netChannels.delete(channelId);
+      this.netByTunnel.delete(tunnelId);
       this.send('command.result', { command_id: command.command_id, status: 'ok', result: {} });
       return;
     }
@@ -476,6 +487,30 @@ export class FakeNode {
         error: { code: 'automation_failed', message: 'simulated: appium not installed' },
       });
       return;
+    }
+    const network = command.params.network as Record<string, any> | undefined;
+    if (network) {
+      this.netParams.push(network);
+      const channelId = String(network.channel_id);
+      const net = new WebSocket(this.url.replace(/\/ws\/nodes$/, `/ws/nodes/net/${channelId}`), {
+        ...this.tls,
+        headers: { 'x-xenon-node-id': this.nodeId!, 'x-xenon-node-credential': this.credential! },
+      });
+      const opened = await new Promise<boolean>((resolve) => {
+        net.once('open', () => resolve(true));
+        net.once('error', () => resolve(false));
+        net.once('unexpected-response', () => resolve(false));
+      });
+      if (!opened) {
+        this.send('command.result', {
+          command_id: command.command_id,
+          status: 'error',
+          error: { code: 'automation_failed', message: 'network channel refused' },
+        });
+        return;
+      }
+      this.netChannels.set(channelId, net);
+      this.netByTunnel.set(tunnelId, channelId);
     }
     const socket = new WebSocket(this.url.replace(/\/ws\/nodes$/, `/ws/nodes/tunnel/${tunnelId}`), {
       ...this.tls,

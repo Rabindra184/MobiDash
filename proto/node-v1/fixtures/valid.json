@@ -209,6 +209,28 @@
   },
   {
     "protocol_version": 1,
+    "seq": 4,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-a2",
+      "command_type": "automation.start",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "8",
+      "deadline": "2026-11-25T12:00:00.000Z",
+      "params": {
+        "tunnel_id": "tn-2",
+        "platform": "android",
+        "network": {
+          "channel_id": "6a0f3c1e-2b7d-4e59-9c1a-0d4b8e2f7a31",
+          "hosts": ["staging.example.test:443", "localhost:3000"],
+          "ports": [3000],
+          "proxy": true
+        }
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 7,
     "type": "artifact.upload_request",
     "payload": {

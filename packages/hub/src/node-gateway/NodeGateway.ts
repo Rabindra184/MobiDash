@@ -63,6 +63,9 @@ export interface ArtifactUploads {
   ): Promise<nodeProtocol.HubArtifactPayload>;
 }
 
+/** Listed in `supported_commands` by a Node that serves private-network tunnels (ADR-0025). */
+export const NETWORK_TUNNEL_CAPABILITY = 'network.tunnel';
+
 /**
  * Artifact and reinstall requests one Node connection may have in flight; more are refused with
  * `busy`.
@@ -255,7 +258,10 @@ export class NodeGateway extends EventEmitter {
    */
   supports(
     nodeId: string,
-    commandType: nodeProtocol.CommandPayload['command_type'] | 'session.recording',
+    commandType:
+      | nodeProtocol.CommandPayload['command_type']
+      | 'session.recording'
+      | typeof NETWORK_TUNNEL_CAPABILITY,
   ): boolean {
     return this.connections.get(nodeId)?.supported.has(commandType) ?? false;
   }

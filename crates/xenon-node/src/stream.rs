@@ -567,6 +567,7 @@ mod tests {
             tls: crate::tls::HubTls::plain(),
             state_path: "/tmp/unused.json".into(),
             adb: "adb".into(),
+            net_proxy_device_port: crate::net_tunnel::DEFAULT_DEVICE_PROXY_PORT,
             ios_capture_app: None,
             ios_input_xctestrun: None,
             ios_input_port_base: 8200,
