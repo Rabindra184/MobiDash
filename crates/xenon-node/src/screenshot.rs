@@ -5,7 +5,8 @@
 //! device's input runner (ADR-0007), which a stream starts, for a full-resolution PNG: the only
 //! still-capture path without a mounted developer disk image (`idevicescreenshot` needs one).
 //! So an iPhone can be captured while a stream of it runs with input ready, which is when the
-//! dashboard offers the button.
+//! dashboard offers the button. While an Appium session runs on the iPhone, the session's own
+//! WebDriverAgent takes it instead when there is no input runner (XEN-123).
 
 use crate::artifacts::{UploadError, UploadSpec, Uploads};
 use crate::ios::InputRunner;
@@ -55,12 +56,14 @@ impl Screenshots {
         Screenshots { adb, uploads }
     }
 
-    /// `ios_runner` is the device's running input runner, if a stream started one.
+    /// `ios_runner` is the device's running input runner, if a stream started one; `wda_port` the
+    /// WebDriverAgent of an Appium session on it, if one runs.
     pub async fn run(
         &self,
         command: &Command,
         platform: Option<Platform>,
         ios_runner: Option<Arc<InputRunner>>,
+        wda_port: Option<u16>,
     ) -> CommandResult {
         let id = &command.command_id;
         let udid = &command.device_udid;
@@ -73,19 +76,28 @@ impl Screenshots {
             return CommandResult::error(id, "invalid_params", "session_id is required");
         };
         let png = match platform {
-            Some(Platform::Android) => match self.capture_android(udid).await {
+            Some(Platform::Android) => match android_png(&self.adb, udid).await {
                 Ok(png) => png,
                 Err(message) => {
                     warn!(device = udid, error = message, "screenshot failed");
                     return CommandResult::error(id, "screenshot_failed", message);
                 }
             },
+            Some(Platform::Ios) if ios_runner.is_none() && wda_port.is_some() => {
+                match wda_png(wda_port.unwrap_or_default()).await {
+                    Ok(png) => png,
+                    Err(e) => {
+                        warn!(device = udid, error = %e, "screenshot failed");
+                        return CommandResult::error(id, "screenshot_failed", format!("{e:#}"));
+                    }
+                }
+            }
             Some(Platform::Ios) => {
                 let Some(runner) = ios_runner else {
                     return CommandResult::error(
                         id,
                         "device_unreachable",
-                        "the iPhone's input runner is not running: open its stream and wait until input works",
+                        "the iPhone's input runner is not running and no WebDriver session is open: open its stream and wait until input works",
                     );
                 };
                 match timeout(CAPTURE_TIMEOUT, runner.screenshot()).await {
@@ -165,34 +177,57 @@ impl Screenshots {
             Err(e) => CommandResult::error(id, "upload_failed", e.to_string()),
         }
     }
+}
 
-    async fn capture_android(&self, udid: &str) -> Result<Vec<u8>, String> {
-        let output = timeout(
-            CAPTURE_TIMEOUT,
-            Process::new(&self.adb)
-                .args(["-s", udid, "exec-out", "screencap", "-p"])
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .map_err(|_| "screencap timed out".to_string())?
-        .map_err(|e| format!("running adb: {e}"))?;
-        // adb writes some failures to stdout with a zero exit, so the bytes are checked too.
-        if !output.status.success() || !output.stdout.starts_with(PNG_SIGNATURE) {
-            let mut said = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            if said.is_empty() {
-                said = String::from_utf8_lossy(&output.stdout[..output.stdout.len().min(200)])
-                    .trim()
-                    .to_string();
-            }
-            return Err(format!("screencap failed: {said}"));
+/// `adb exec-out screencap -p`, checked to be a plausible PNG.
+pub async fn android_png(adb: &str, udid: &str) -> Result<Vec<u8>, String> {
+    let output = timeout(
+        CAPTURE_TIMEOUT,
+        Process::new(adb)
+            .args(["-s", udid, "exec-out", "screencap", "-p"])
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| "screencap timed out".to_string())?
+    .map_err(|e| format!("running adb: {e}"))?;
+    // adb writes some failures to stdout with a zero exit, so the bytes are checked too.
+    if !output.status.success() || !output.stdout.starts_with(PNG_SIGNATURE) {
+        let mut said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if said.is_empty() {
+            said = String::from_utf8_lossy(&output.stdout[..output.stdout.len().min(200)])
+                .trim()
+                .to_string();
         }
-        if output.stdout.len() > MAX_BYTES {
-            return Err("screencap returned an implausibly large image".into());
-        }
-        Ok(output.stdout)
+        return Err(format!("screencap failed: {said}"));
     }
+    if output.stdout.len() > MAX_BYTES {
+        return Err("screencap returned an implausibly large image".into());
+    }
+    Ok(output.stdout)
+}
+
+/// A still from a WebDriverAgent on `port` (`GET /screenshot`, base64 PNG; no session needed).
+pub async fn wda_png(port: u16) -> anyhow::Result<Vec<u8>> {
+    use base64::Engine;
+    let reply = crate::http::request(port, "GET", "/screenshot", None, CAPTURE_TIMEOUT).await?;
+    if reply.status != 200 {
+        anyhow::bail!("WebDriverAgent answered {}", reply.status);
+    }
+    let value: Value = serde_json::from_str(&reply.body)?;
+    let encoded = value
+        .get("value")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("WebDriverAgent sent no image"))?;
+    if encoded.len() > MAX_BYTES * 4 / 3 + 4 {
+        anyhow::bail!("WebDriverAgent returned an implausibly large image");
+    }
+    let png = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+    if !png.starts_with(PNG_SIGNATURE) {
+        anyhow::bail!("WebDriverAgent's image is not a PNG");
+    }
+    Ok(png)
 }
 
 fn object(value: Value) -> Map<String, Value> {
@@ -241,7 +276,7 @@ mod tests {
     async fn refuses_without_a_session_or_an_iphones_input_runner() {
         let shots = Screenshots::new("adb".into(), Arc::new(Uploads::new().unwrap()));
         let missing = shots
-            .run(&command(json!({})), Some(Platform::Android), None)
+            .run(&command(json!({})), Some(Platform::Android), None, None)
             .await;
         assert_eq!(missing.error.unwrap().code, "invalid_params");
         // No stream, so no input runner to take the still.
@@ -250,6 +285,7 @@ mod tests {
                 &command(json!({ "session_id": "s" })),
                 Some(Platform::Ios),
                 None,
+                None,
             )
             .await
             .error
@@ -257,7 +293,7 @@ mod tests {
         assert_eq!(ios.code, "device_unreachable");
         assert!(ios.message.contains("open its stream"), "{}", ios.message);
         let gone = shots
-            .run(&command(json!({ "session_id": "s" })), None, None)
+            .run(&command(json!({ "session_id": "s" })), None, None, None)
             .await;
         assert_eq!(gone.error.unwrap().code, "device_unreachable");
     }
@@ -280,6 +316,7 @@ mod tests {
             .run(
                 &command(json!({ "session_id": "s" })),
                 Some(Platform::Android),
+                None,
                 None,
             )
             .await;

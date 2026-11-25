@@ -61,6 +61,10 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
                     all.extend([INPUT, SCREENSHOT]);
                 }
             }
+            // Or the WebDriverAgent of an Appium session (XEN-123), while one runs.
+            if features.ios_wda && !all.contains(&SCREENSHOT) {
+                all.push(SCREENSHOT);
+            }
             // No way to launch or stop an app without WebDriverAgent or a developer disk image
             // (ADR-0006).
             all.extend([APP_INSTALL, APP_UNINSTALL]);

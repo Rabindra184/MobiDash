@@ -3,7 +3,13 @@
 //! answers each forwarded WebDriver request from that Appium server. Appium runs as a
 //! [`ProcessTree`], so the helpers it starts end with it (XEN-056). An iOS session also gets a
 //! WebDriverAgent the Node starts itself ([`Wda`], XEN-051), stopped after Appium.
+//!
+//! When the Hub names the session, the Node also keeps its evidence (XEN-123, docs/adr/0026): a
+//! screenshot when a command fails, taken before the failing reply is sent, and the device's log
+//! for the session's span, uploaded once the session's tree has stopped.
 
+use crate::artifacts::Uploads;
+use crate::evidence::{wants_shot, Capture, DeviceLogs, EvidenceRequest, FailureShots, LogCapture};
 use crate::http;
 use crate::process_tree::ProcessTree;
 use crate::tls::HubSocket;
@@ -39,6 +45,8 @@ struct Running {
     appium: ProcessTree,
     /// The iOS session's WebDriverAgent.
     wda: Option<Wda>,
+    /// The device's log, captured for the session, and where it goes when the session ends.
+    logs: Option<(LogCapture, Arc<Uploads>)>,
 }
 
 /// Live sessions, and the Appium trees still being stopped (until their exit, a cleanup of that
@@ -78,6 +86,11 @@ impl Sessions {
                 if let Some(wda) = running.wda {
                     wda.stop().await;
                 }
+                // Before a cleanup may act, so the log never shows the device being wiped; the
+                // upload itself runs on a task of its own.
+                if let Some((logs, uploads)) = running.logs {
+                    logs.finish(uploads).await;
+                }
                 drop(finished);
             });
             self.stopping.push((tunnel, running.device, done));
@@ -108,6 +121,16 @@ pub struct Automation {
     tls: crate::tls::HubTls,
     identity: Mutex<Option<(String, String)>>,
     running: Mutex<Sessions>,
+    /// Where failure screenshots and device logs go; None collects nothing.
+    evidence: Option<EvidenceConfig>,
+}
+
+/// What the Node needs to keep a session's evidence (docs/adr/0026).
+#[derive(Clone)]
+pub struct EvidenceConfig {
+    pub adb: String,
+    pub uploads: Arc<Uploads>,
+    pub logs: DeviceLogs,
 }
 
 /// The tunnel channel prefix on the same Hub as the Node endpoint.
@@ -140,7 +163,24 @@ impl Automation {
             tls,
             identity: Mutex::new(None),
             running: Mutex::new(Sessions::default()),
+            evidence: None,
         }
+    }
+
+    /// Keep failure screenshots and device logs of the sessions the Hub names.
+    pub fn with_evidence(mut self, evidence: EvidenceConfig) -> Self {
+        self.evidence = Some(evidence);
+        self
+    }
+
+    /// The WebDriverAgent of the Appium session running on `udid`, if there is one.
+    pub fn wda_port(&self, udid: &str) -> Option<u16> {
+        let sessions = self.running.lock().unwrap();
+        sessions
+            .live
+            .values()
+            .find(|r| r.device == udid)
+            .and_then(|r| r.wda.as_ref().map(|w| w.port))
     }
 
     pub fn set_identity(&self, node_id: &str, credential: &str) {
@@ -182,9 +222,10 @@ impl Automation {
             .get("platform")
             .and_then(Value::as_str)
             .is_some_and(|p| p.eq_ignore_ascii_case("ios"));
+        let evidence = EvidenceRequest::from_params(&command.params);
         match self
             .clone()
-            .run(&command.device_udid, &tunnel_id, ios)
+            .run(&command.device_udid, &tunnel_id, ios, evidence)
             .await
         {
             Ok(port) => CommandResult::ok(
@@ -219,43 +260,98 @@ impl Automation {
         CommandResult::ok(&command.command_id, Map::new())
     }
 
-    async fn run(self: Arc<Self>, udid: &str, tunnel_id: &str, ios: bool) -> Result<u16> {
+    async fn run(
+        self: Arc<Self>,
+        udid: &str,
+        tunnel_id: &str,
+        ios: bool,
+        evidence: Option<EvidenceRequest>,
+    ) -> Result<u16> {
         let (node_id, credential) = self
             .identity
             .lock()
             .unwrap()
             .clone()
             .ok_or_else(|| anyhow!("not connected to the Hub"))?;
-        let port = free_port().await?;
-        let (wda, appium_args) = if ios {
-            let config = self.wda.clone().ok_or_else(|| {
-                anyhow!("iOS WebDriver sessions need XENON_IOS_WDA_XCTESTRUN on this Node (native/ios-wda/build.sh)")
-            })?;
-            let wda_port = free_port().await?;
-            let args =
-                appium_args_with_wda(&self.appium_args, &format!("http://127.0.0.1:{wda_port}"))?;
-            (Some((config, wda_port)), args)
-        } else {
-            (None, self.appium_args.clone())
+        let collect = self.evidence.clone().zip(evidence);
+        // From before Appium starts, so a session that fails to start still has its log.
+        let logs = match &collect {
+            Some((config, request)) if request.device_logs => {
+                match config.logs.start(ios, udid, &request.session_id) {
+                    Ok(capture) => Some((capture, config.uploads.clone())),
+                    Err(e) => {
+                        warn!(device = udid, error = %e, "device log not captured");
+                        None
+                    }
+                }
+            }
+            _ => None,
         };
-        let log = std::env::temp_dir().join(format!("xenon-appium-{udid}.log"));
-        let log_file = std::fs::File::create(&log)?;
-        let mut command = Process::new(&self.appium);
-        command
-            .args([
-                "--address",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-                "--base-path",
-                "/",
-            ])
-            .args(&appium_args)
-            .stdin(Stdio::null())
-            .stdout(log_file.try_clone()?)
-            .stderr(log_file);
-        let appium = ProcessTree::spawn(command, STOP_GRACE)
-            .with_context(|| format!("starting {} (set XENON_APPIUM)", self.appium))?;
+        self.start_session(udid, tunnel_id, ios, &node_id, &credential, collect, logs)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_session(
+        self: Arc<Self>,
+        udid: &str,
+        tunnel_id: &str,
+        ios: bool,
+        node_id: &str,
+        credential: &str,
+        collect: Option<(EvidenceConfig, EvidenceRequest)>,
+        logs: Option<(LogCapture, Arc<Uploads>)>,
+    ) -> Result<u16> {
+        // A failed start still uploads what the log caught.
+        let fail = |e: anyhow::Error, logs: Option<(LogCapture, Arc<Uploads>)>| async move {
+            if let Some((logs, uploads)) = logs {
+                logs.finish(uploads).await;
+            }
+            Err(e)
+        };
+        let port = match free_port().await {
+            Ok(port) => port,
+            Err(e) => return fail(e, logs).await,
+        };
+        let prepared: Result<_> = async {
+            let (wda, appium_args) = if ios {
+                let config = self.wda.clone().ok_or_else(|| {
+                    anyhow!("iOS WebDriver sessions need XENON_IOS_WDA_XCTESTRUN on this Node (native/ios-wda/build.sh)")
+                })?;
+                let wda_port = free_port().await?;
+                let args = appium_args_with_wda(
+                    &self.appium_args,
+                    &format!("http://127.0.0.1:{wda_port}"),
+                )?;
+                (Some((config, wda_port)), args)
+            } else {
+                (None, self.appium_args.clone())
+            };
+            let log = std::env::temp_dir().join(format!("xenon-appium-{udid}.log"));
+            let log_file = std::fs::File::create(&log)?;
+            let mut command = Process::new(&self.appium);
+            command
+                .args([
+                    "--address",
+                    "127.0.0.1",
+                    "--port",
+                    &port.to_string(),
+                    "--base-path",
+                    "/",
+                ])
+                .args(&appium_args)
+                .stdin(Stdio::null())
+                .stdout(log_file.try_clone()?)
+                .stderr(log_file);
+            let appium = ProcessTree::spawn(command, STOP_GRACE)
+                .with_context(|| format!("starting {} (set XENON_APPIUM)", self.appium))?;
+            Ok((wda, appium, log))
+        }
+        .await;
+        let (wda, appium, log) = match prepared {
+            Ok(prepared) => prepared,
+            Err(e) => return fail(e, logs).await,
+        };
         // WebDriverAgent takes longer than Appium to come up; start both at once.
         let start_wda = async {
             match &wda {
@@ -271,17 +367,36 @@ impl Automation {
                     wda.stop().await;
                 }
                 appium.stop().await;
-                return Err(e);
+                return fail(e, logs).await;
             }
             // WebDriverAgent's reason is the more useful one when both failed.
             (_, Err(e)) => {
                 appium.stop().await;
-                return Err(e);
+                return fail(e, logs).await;
             }
         };
-        match self.open_tunnel(&node_id, &credential, tunnel_id).await {
+        let shots = collect.and_then(|(config, request)| {
+            if !request.failure_screenshots {
+                return None;
+            }
+            let capture = match &wda {
+                Some(wda) => Capture::Ios { wda_port: wda.port },
+                None if ios => return None,
+                None => Capture::Android {
+                    adb: config.adb.clone(),
+                },
+            };
+            Some(Arc::new(FailureShots::new(
+                udid,
+                &request.session_id,
+                tunnel_id,
+                capture,
+                config.uploads,
+            )))
+        });
+        match self.open_tunnel(node_id, credential, tunnel_id).await {
             Ok(socket) => {
-                self.serve(udid, tunnel_id, port, socket, appium, wda);
+                self.serve(udid, tunnel_id, port, socket, appium, wda, logs, shots);
                 Ok(port)
             }
             Err(e) => {
@@ -289,7 +404,7 @@ impl Automation {
                 if let Some(wda) = wda {
                     wda.stop().await;
                 }
-                Err(e)
+                fail(e, logs).await
             }
         }
     }
@@ -318,6 +433,7 @@ impl Automation {
     }
 
     /// Answer the Hub's WebDriver requests from Appium until the tunnel ends, then stop Appium.
+    #[allow(clippy::too_many_arguments)]
     fn serve(
         self: Arc<Self>,
         udid: &str,
@@ -326,6 +442,8 @@ impl Automation {
         socket: HubSocket,
         appium: ProcessTree,
         wda: Option<Wda>,
+        logs: Option<(LogCapture, Arc<Uploads>)>,
+        shots: Option<Arc<FailureShots>>,
     ) {
         let (mut sink, mut inbound) = socket.split();
 
@@ -354,8 +472,9 @@ impl Automation {
                                 };
                                 // Each request runs on its own, so a slow command never blocks others.
                                 let replies = replies_tx.clone();
+                                let shots = shots.clone();
                                 tokio::spawn(async move {
-                                    let _ = replies.send(answer(port, request).await).await;
+                                    let _ = replies.send(answer(port, request, shots).await).await;
                                 });
                             }
                             Some(Ok(_)) => {}
@@ -383,6 +502,7 @@ impl Automation {
                 task: task.abort_handle(),
                 appium,
                 wda,
+                logs,
             },
         );
     }
@@ -411,7 +531,27 @@ async fn wait_for_appium(udid: &str, port: u16, log: &std::path::Path) -> Result
     Ok(())
 }
 
-async fn answer(port: u16, request: TunnelRequest) -> TunnelResponse {
+async fn answer(
+    port: u16,
+    request: TunnelRequest,
+    shots: Option<Arc<FailureShots>>,
+) -> TunnelResponse {
+    let response = forward(port, &request).await;
+    if let Some(shots) = shots {
+        if wants_shot(
+            &request.method,
+            &request.path,
+            response.status,
+            &response.body,
+        ) {
+            // Before the reply: a failing test usually quits next, and the screen goes with it.
+            shots.take(request.id).await;
+        }
+    }
+    response
+}
+
+async fn forward(port: u16, request: &TunnelRequest) -> TunnelResponse {
     let refuse = |status: u16, error: &str, message: String| TunnelResponse {
         id: request.id,
         status,
@@ -494,6 +634,7 @@ mod tests {
                 task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
                 appium,
                 wda: None,
+                logs: None,
             },
         );
         // The Hub closed the tunnel: its task starts the stop (and may be aborted mid-wait).
@@ -538,6 +679,7 @@ mod tests {
                 task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
                 appium,
                 wda: Some(wda),
+                logs: None,
             },
         );
         let (count, gone) = sessions.stop_where(|_, device| device == "iphone");
@@ -560,7 +702,7 @@ mod tests {
         automation.set_identity("node", "secret");
         let error = automation
             .clone()
-            .run("iphone", "t1", true)
+            .run("iphone", "t1", true, None)
             .await
             .unwrap_err();
         assert!(
@@ -570,7 +712,7 @@ mod tests {
         // Android sessions are unaffected: they get as far as starting Appium.
         let error = automation
             .clone()
-            .run("pixel", "t2", false)
+            .run("pixel", "t2", false, None)
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("XENON_APPIUM"), "{error:#}");

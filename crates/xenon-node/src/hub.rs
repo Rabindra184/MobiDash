@@ -4,10 +4,11 @@
 use crate::adb;
 use crate::apps::{Apps, DeviceLocks};
 use crate::artifacts::Uploads;
-use crate::automation::Automation;
+use crate::automation::{Automation, EvidenceConfig};
 use crate::capabilities::{self, Features};
 use crate::cleanup::Cleaner;
 use crate::config::Config;
+use crate::evidence::DeviceLogs;
 use crate::health;
 use crate::leases::{LeaseBook, Verdict};
 use crate::recording::{self, Recorder};
@@ -84,23 +85,31 @@ impl Agent {
     ) -> Result<Self> {
         let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
         let streams = Arc::new(Streams::new(&config, book.clone(), inventory.clone()));
-        let automation = Arc::new(Automation::new(
-            config.appium.clone(),
-            config.appium_args.clone(),
-            config.ios_wda_xctestrun.clone().map(|xctestrun| WdaConfig {
-                xctestrun,
-                iproxy: config.iproxy.clone(),
+        let uploads = Arc::new(Uploads::new()?);
+        let automation = Arc::new(
+            Automation::new(
+                config.appium.clone(),
+                config.appium_args.clone(),
+                config.ios_wda_xctestrun.clone().map(|xctestrun| WdaConfig {
+                    xctestrun,
+                    iproxy: config.iproxy.clone(),
+                }),
+                &config.hub_url,
+                config.tls.clone(),
+            )
+            // Failure screenshots and device logs of Appium sessions (docs/adr/0026).
+            .with_evidence(EvidenceConfig {
+                adb: config.adb.clone(),
+                uploads: uploads.clone(),
+                logs: DeviceLogs::from_env(&config.adb, &config.state_path),
             }),
-            &config.hub_url,
-            config.tls.clone(),
-        ));
+        );
         let cleaner = Arc::new(Cleaner::new(
             config.adb.clone(),
             config.ideviceinstaller.clone(),
             config.cleanup_keep.clone(),
             Cleaner::baseline_path(&config.state_path),
         ));
-        let uploads = Arc::new(Uploads::new()?);
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
         let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
         let features = Features::from_config(&config);
@@ -456,7 +465,8 @@ impl Agent {
                         // No device lock: a screenshot changes nothing on the device.
                         CommandType::DeviceScreenshot => {
                             let runner = streams.ios_runner(&command.device_udid);
-                            screenshots.run(&command, platform, runner).await
+                            let wda = automation.wda_port(&command.device_udid);
+                            screenshots.run(&command, platform, runner, wda).await
                         }
                         CommandType::DeviceCleanup => {
                             // After any app command of the ended lease, so what it installed is
