@@ -517,10 +517,68 @@ pub struct HubArtifact {
     pub error: Option<CommandError>,
 }
 
+/// During `device.cleanup`, the Node asks whether the Hub's app library holds the build of an
+/// installed app, to clear the app's data by reinstalling it; the Hub answers with
+/// [`HubAppReinstall`]. Sent only when the cleanup's params carry `reinstall: true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppReinstallRequest {
+    pub request_id: String,
+    pub device_udid: String,
+    /// The `device.cleanup` command this is part of.
+    pub command_id: String,
+    pub package_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_number: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReinstallStatus {
+    /// `app` is the build to install.
+    Ok,
+    /// The library has no build this device can install; `reason` says why.
+    None,
+    Error,
+}
+
+/// Where to fetch a build. A bearer secret until `expires_at`: never log it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppReinstallDownload {
+    pub url: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppReinstallBuild {
+    pub app_id: String,
+    pub size_bytes: u64,
+    /// Lowercase hex SHA-256 of the file.
+    pub sha256: String,
+    pub download: AppReinstallDownload,
+}
+
+/// The Hub's answer to [`AppReinstallRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubAppReinstall {
+    pub request_id: String,
+    pub status: ReinstallStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppReinstallBuild>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<CommandError>,
+}
+
 /// Media channel path a Node opens per stream; append the stream id.
 pub const NODE_MEDIA_WS_PREFIX: &str = "/ws/nodes/media/";
 /// Tunnel channel path a Node opens per automation session; append the tunnel id.
 pub const NODE_TUNNEL_WS_PREFIX: &str = "/ws/nodes/tunnel/";
+/// Network channel path a Node opens per automation session that uses a private-network tunnel
+/// (ADR-0025); append the channel id. Binary relay frames, see `xenon_node::net_tunnel`.
+pub const NODE_NET_WS_PREFIX: &str = "/ws/nodes/net/";
 
 /// One HTTP request for the Node's Appium server, Hub to Node over a tunnel channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -610,6 +668,8 @@ pub enum Body {
     ArtifactUploadRequest(ArtifactUploadRequest),
     ArtifactUploadComplete(ArtifactUploadComplete),
     HubArtifact(HubArtifact),
+    AppReinstallRequest(AppReinstallRequest),
+    HubAppReinstall(HubAppReinstall),
 }
 
 impl Body {
@@ -626,6 +686,8 @@ impl Body {
             Body::ArtifactUploadRequest(_) => "artifact.upload_request",
             Body::ArtifactUploadComplete(_) => "artifact.upload_complete",
             Body::HubArtifact(_) => "hub.artifact",
+            Body::AppReinstallRequest(_) => "app.reinstall_request",
+            Body::HubAppReinstall(_) => "hub.app_reinstall",
         }
     }
 
@@ -639,6 +701,7 @@ impl Body {
                 | Body::CommandResult(_)
                 | Body::ArtifactUploadRequest(_)
                 | Body::ArtifactUploadComplete(_)
+                | Body::AppReinstallRequest(_)
         )
     }
 
@@ -655,6 +718,8 @@ impl Body {
             Body::ArtifactUploadRequest(p) => serde_json::to_value(p),
             Body::ArtifactUploadComplete(p) => serde_json::to_value(p),
             Body::HubArtifact(p) => serde_json::to_value(p),
+            Body::AppReinstallRequest(p) => serde_json::to_value(p),
+            Body::HubAppReinstall(p) => serde_json::to_value(p),
         };
         value.expect("protocol types always serialize")
     }
@@ -826,6 +891,48 @@ pub fn parse(text: &str) -> Result<Message, ProtocolError> {
                 return Err(invalid("hub.artifact upload must be a PUT with a url"));
             }
             Body::HubArtifact(answer)
+        }
+        "app.reinstall_request" => {
+            let request: AppReinstallRequest = from(kind, payload)?;
+            let too_long = |text: &Option<String>| matches!(text, Some(t) if t.len() > 255);
+            if request.request_id.is_empty()
+                || request.request_id.len() > 128
+                || request.device_udid.is_empty()
+                || request.command_id.is_empty()
+                || request.command_id.len() > 128
+                || request.package_id.is_empty()
+                || request.package_id.len() > 255
+                || too_long(&request.version)
+                || too_long(&request.build_number)
+            {
+                return Err(invalid(
+                    "app.reinstall_request needs request_id, device_udid, command_id and package_id",
+                ));
+            }
+            Body::AppReinstallRequest(request)
+        }
+        "hub.app_reinstall" => {
+            let answer: HubAppReinstall = from(kind, payload)?;
+            if answer.request_id.is_empty() {
+                return Err(invalid("hub.app_reinstall request_id must not be empty"));
+            }
+            let bad_build = |b: &AppReinstallBuild| {
+                b.app_id.is_empty()
+                    || b.size_bytes == 0
+                    || b.download.url.is_empty()
+                    || b.download.expires_at.is_empty()
+                    || b.sha256.len() != 64
+                    || !b
+                        .sha256
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            };
+            if matches!(&answer.app, Some(b) if bad_build(b)) {
+                return Err(invalid(
+                    "hub.app_reinstall app needs app_id, size_bytes, sha256 and download",
+                ));
+            }
+            Body::HubAppReinstall(answer)
         }
         other => return Err(invalid(format!("unknown message type {other:?}"))),
     };

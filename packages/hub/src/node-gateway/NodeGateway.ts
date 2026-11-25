@@ -39,6 +39,16 @@ export interface NodeGatewayOptions {
   helloTimeoutMs?: number;
   /** Answers artifact upload requests (docs/adr/0012); without it Nodes get storage_unavailable. */
   artifacts?: ArtifactUploads;
+  /** Answers app.reinstall_request during cleanup (docs/adr/0013); without it Nodes get `none`. */
+  reinstalls?: CleanupReinstalls;
+}
+
+/** What the gateway needs from CleanupReinstallService. */
+export interface CleanupReinstalls {
+  offer(
+    nodeId: string,
+    request: nodeProtocol.AppReinstallRequestPayload,
+  ): Promise<nodeProtocol.HubAppReinstallPayload>;
 }
 
 /** What the gateway needs from ArtifactService. */
@@ -53,7 +63,13 @@ export interface ArtifactUploads {
   ): Promise<nodeProtocol.HubArtifactPayload>;
 }
 
-/** Artifact requests one Node connection may have in flight; more are refused with `busy`. */
+/** Listed in `supported_commands` by a Node that serves private-network tunnels (ADR-0025). */
+export const NETWORK_TUNNEL_CAPABILITY = 'network.tunnel';
+
+/**
+ * Artifact and reinstall requests one Node connection may have in flight; more are refused with
+ * `busy`.
+ */
 const MAX_ARTIFACT_REQUESTS_IN_FLIGHT = 16;
 
 export type CommandErrorCode =
@@ -146,6 +162,7 @@ export class NodeGateway extends EventEmitter {
   private readonly ackTimeoutMs: number;
   private readonly helloTimeoutMs: number;
   private readonly artifacts: ArtifactUploads | null;
+  private readonly reinstalls: CleanupReinstalls | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   private readonly connections = new Map<string, Connection>();
   /** Every open socket, registered or not, so shutdown can wait for each to finish. */
@@ -181,6 +198,7 @@ export class NodeGateway extends EventEmitter {
     this.ackTimeoutMs = options.ackTimeoutMs ?? 3_000;
     this.helloTimeoutMs = options.helloTimeoutMs ?? 5_000;
     this.artifacts = options.artifacts ?? null;
+    this.reinstalls = options.reinstalls ?? null;
     this.registry = new DeviceRegistry(options.db);
   }
 
@@ -240,7 +258,10 @@ export class NodeGateway extends EventEmitter {
    */
   supports(
     nodeId: string,
-    commandType: nodeProtocol.CommandPayload['command_type'] | 'session.recording',
+    commandType:
+      | nodeProtocol.CommandPayload['command_type']
+      | 'session.recording'
+      | typeof NETWORK_TUNNEL_CAPABILITY,
   ): boolean {
     return this.connections.get(nodeId)?.supported.has(commandType) ?? false;
   }
@@ -438,6 +459,9 @@ export class NodeGateway extends EventEmitter {
       case 'artifact.upload_complete':
         this.onArtifactMessage(connection, connection.nodeId, message);
         break;
+      case 'app.reinstall_request':
+        this.onReinstallRequest(connection, connection.nodeId, message.payload);
+        break;
     }
   }
 
@@ -470,6 +494,37 @@ export class NodeGateway extends EventEmitter {
       .then((answer) => this.send(connection, 'hub.artifact', answer))
       .catch((err) => {
         log.error(`artifact ${message.type} from ${nodeId} failed: ${err?.message ?? err}`);
+        refuse('internal', 'the Hub could not handle the request');
+      })
+      .finally(() => connection.artifactRequests--);
+  }
+
+  /** Off the message queue and bounded, like artifact requests: it signs a download. */
+  private onReinstallRequest(
+    connection: Connection,
+    nodeId: string,
+    request: nodeProtocol.AppReinstallRequestPayload,
+  ): void {
+    const answer = (payload: nodeProtocol.HubAppReinstallPayload) =>
+      this.send(connection, 'hub.app_reinstall', payload);
+    const refuse = (code: string, text: string) =>
+      answer({ request_id: request.request_id, status: 'error', error: { code, message: text } });
+    if (!this.reinstalls) {
+      return answer({
+        request_id: request.request_id,
+        status: 'none',
+        reason: 'this Hub has no app library',
+      });
+    }
+    if (connection.artifactRequests >= MAX_ARTIFACT_REQUESTS_IN_FLIGHT) {
+      return refuse('busy', 'too many requests in flight; retry later');
+    }
+    connection.artifactRequests++;
+    this.reinstalls
+      .offer(nodeId, request)
+      .then(answer)
+      .catch((err) => {
+        log.error(`app.reinstall_request from ${nodeId} failed: ${err?.message ?? err}`);
         refuse('internal', 'the Hub could not handle the request');
       })
       .finally(() => connection.artifactRequests--);

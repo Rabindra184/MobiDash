@@ -61,15 +61,21 @@ apps present at its first grant, refreshed after each cleanup and kept in
   `XENON_IDEVICEINSTALLER`). Development-signed apps that stay have their data cleared: the Node
   stops each through the input runner (a stream's, or one it starts for the cleanup from
   `XENON_IOS_INPUT_XCTESTRUN`) and empties its data container until it stays empty. Without an input
-  runner configured that step is skipped. App Store, TestFlight, ad-hoc and enterprise apps keep
-  their data and every app keeps its keychain items: an iPhone does not let a Mac at them. Five
+  runner configured that step is skipped. An app the phone keeps closed (an ad-hoc or enterprise
+  build, or a development-signed one when there is no input runner) is cleared by reinstalling it:
+  if the Hub's app library holds the build with exactly the installed version and build number, the
+  Node downloads and verifies it, uninstalls the app and installs the build again. An app it could
+  not put back is recorded in `~/.xenon/node-<name>.cleanup.reinstall.json` and put back at the next
+  cleanup. App Store and TestFlight apps keep their data, and every app keeps its keychain items:
+  an iPhone does not let a Mac at them. Five
   accessibility switches (AssistiveTouch, Invert Colours, Mono Audio, VoiceOver, Zoom) are put back
   to what they were at the grant; no other iOS setting can be. Home through the input runner when
   one is running.
 
 It then lists the apps again and fails if one it removed is still there. Any failure, a missing
-`ideviceinstaller` or an input runner that will not start when an iPhone has app data to clear
-included, makes the Hub quarantine the device. `dev.xenon.*`, `io.appium.*`,
+`ideviceinstaller`, an input runner that will not start when an iPhone has app data to clear, or
+an app that was uninstalled for a reinstall and would not install again included, makes the Hub
+quarantine the device. `dev.xenon.*`, `io.appium.*`,
 WebDriverAgent and `*.xctrunner` are never touched; add more with `XENON_CLEANUP_KEEP`
 (comma-separated ids, `prefix*` allowed).
 
@@ -112,6 +118,24 @@ runner's). Per session the Node runs `xcodebuild test-without-building` and an `
 default capability `appium:webDriverAgentUrl`. Without the variable iOS sessions are refused:
 Appium's own WebDriverAgent launch spawns `xcodebuild` detached, beyond the reach of the process
 watchdog, and on iOS 27 a runner launched by bundle id does not start (ADR-0006).
+
+## Private-network tunnels (ADR-0025)
+
+An Appium session with `xenon:networkTunnel` reaches hosts on the tester's own network through the
+`xenon-tunnel` client (`packages/tunnel`). On the Android phone the Node:
+
+- sets `http_proxy` to `127.0.0.1:18765` (`XENON_NET_PROXY_DEVICE_PORT`), behind `adb reverse`;
+- forwards the session's `xenon:networkPorts` the same way;
+- relays every connection over `/ws/nodes/net/<id>`, never dialling a target itself.
+
+What it changed is kept in `<state>.net.json` and put back at session end, at every Android
+`automation.start` and at Node start. To check a phone by hand:
+
+```bash
+cargo run --example net_tunnel -- --serial <serial> --channel <ws url> --state <dir>/node.json --hosts <host:port,...>
+```
+
+`--channel` must be a relay in front of `xenon-tunnel`. Not on iOS.
 
 ## iOS (macOS hosts)
 

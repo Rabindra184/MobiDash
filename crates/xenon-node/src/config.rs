@@ -18,6 +18,8 @@ pub struct Config {
     /// Where the credential and fencing state are kept between runs.
     pub state_path: PathBuf,
     pub adb: String,
+    /// The phone port of a tunnel session's proxy (`XENON_NET_PROXY_DEVICE_PORT`, ADR-0025).
+    pub net_proxy_device_port: u16,
     /// XenonCapture.app (native/ios-capture); without it iOS devices are listed but not streamed.
     pub ios_capture_app: Option<PathBuf>,
     /// xctestrun of the Xenon input runner; without it iOS streams are view-only.
@@ -79,6 +81,14 @@ impl Config {
                 .filter(|t| !t.is_empty()),
             state_path,
             adb: std::env::var("XENON_ADB").unwrap_or_else(|_| "adb".to_string()),
+            net_proxy_device_port: match std::env::var("XENON_NET_PROXY_DEVICE_PORT") {
+                Ok(v) => v
+                    .parse()
+                    .ok()
+                    .filter(|p: &u16| *p > 0)
+                    .context("XENON_NET_PROXY_DEVICE_PORT must be a port number")?,
+                Err(_) => crate::net_tunnel::DEFAULT_DEVICE_PROXY_PORT,
+            },
             ios_capture_app: path_var("XENON_IOS_CAPTURE_APP"),
             ios_input_xctestrun: path_var("XENON_IOS_INPUT_XCTESTRUN"),
             ios_input_port_base: std::env::var("XENON_IOS_INPUT_PORT_BASE")

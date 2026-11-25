@@ -13,10 +13,19 @@ Every channel is a WebSocket the **Node opens** to the Hub.
 | `/ws/nodes`                  | control: hello, inventory, heartbeats, commands                  | `node.hello` (enrollment token or node id + credential) |
 | `/ws/nodes/media/:streamId`  | one per stream: H.264 frames out, input in                       | headers `x-xenon-node-id`, `x-xenon-node-credential`    |
 | `/ws/nodes/tunnel/:tunnelId` | one per automation session: WebDriver requests in, responses out | same headers                                            |
+| `/ws/nodes/net/:channelId`   | one per automation session using a private-network tunnel        | same headers                                            |
 
-The Hub accepts a media or tunnel connection only for an id it issued, to the Node it issued it to.
+The Hub accepts a media, tunnel or network connection only for an id it issued, to the Node it
+issued it to.
 
-With the Hub's Node TLS listener on (ADR-0016), all three channels are served only there, over TLS
+The network channel (ADR-0025) carries binary relay frames, `[type u8][stream u32 BE][payload]`:
+`1 OPEN "host:port"` (Node to Hub only), `2 OPENED`, `3 DATA` (at most 32 KiB; an empty one means
+the sender has finished, a half-close), `4 ACK u32` (bytes written onward) and `5 CLOSE [reason]`.
+A stream closes once both sides have finished. Each side keeps at most 256 KiB of unacknowledged
+DATA per stream, and a channel has at most 256 open streams. The Node only accepts connections
+from the phone and relays them; it never dials a target.
+
+With the Hub's Node TLS listener on (ADR-0016), all four channels are served only there, over TLS
 with a client certificate, and refused (403) on the main listener. The Hub pins the SHA-256 of the
 certificate a Node presented at enrollment and refuses (401) any channel without a certificate,
 with an expired one, or with a certificate other than that Node's pin. A pinned Node is held to its
@@ -49,6 +58,8 @@ pin on any listener. Nothing changes on the wire: `enrollment_token` is an organ
 | `artifact.upload_request`  | N→H             | `request_id`, `device_udid`, `session_id?`, `kind`, `content_type`, `size_bytes`, `sha256` (hex), `name?`                                                                                    |
 | `artifact.upload_complete` | N→H             | `request_id`, `artifact_id`                                                                                                                                                                  |
 | `hub.artifact`             | H→N             | `request_id`, `status` `ok`/`error`, `artifact_id?`, `state?` (`pending`/`available`/`failed`), `upload?`, `error?`                                                                          |
+| `app.reinstall_request`    | N→H             | `request_id`, `device_udid`, `command_id` (the `device.cleanup` it is part of), `package_id`, `version?`, `build_number?`                                                                    |
+| `hub.app_reinstall`        | H→N             | `request_id`, `status` `ok`/`none`/`error`, `reason?`, `app?` `{app_id, size_bytes, sha256, download{url, expires_at}}`, `error?`                                                            |
 
 `audio` (ADR-0017) is what the Node can capture from the device: `{ capture: [sources], reason? }`.
 The Android Node probes it once per attach, in the background, by briefly opening each of its two
@@ -78,9 +89,9 @@ The Hub keeps the newest values and derives a Node's `degraded` state from `host
 | `lease.end`         | `lease_id`, `reason`                                                                             | token must be ≥ newest; clears current if equal        |
 | `stream.open`       | `stream_id`, `max_size`                                                                          | not fenced (token `"0"`); viewing is not ownership     |
 | `stream.close`      | `stream_id`                                                                                      | not fenced                                             |
-| `automation.start`  | `tunnel_id`, `platform`                                                                          | token must equal the device's **current** lease        |
+| `automation.start`  | `tunnel_id`, `platform`, optional `network` (ADR-0025)                                           | token must equal the device's **current** lease        |
 | `automation.stop`   | `tunnel_id`                                                                                      | not fenced                                             |
-| `device.cleanup`    | `lease_id`, `reason` (ADR-0013)                                                                  | token must be ≥ newest; becomes newest; clears current |
+| `device.cleanup`    | `lease_id`, `reason`, `reinstall?` (ADR-0013)                                                    | token must be ≥ newest; becomes newest; clears current |
 | `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                             | token must equal the device's **current** lease        |
 
 `recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
@@ -110,6 +121,9 @@ before it acts on `device.cleanup`, before it answers a newer `lease.grant`, and
    removes port forwards, except a live viewer stream's. Result `ok` with
    `{ steps[], uninstalled[], cleared[] }`, or `error` `device_unreachable`, `cleanup_failed`,
    `cleanup_timeout`, `cleanup_tool_missing`. Finish before the deadline so the Hub gets an answer.
+   Only when the command's params carry `reinstall: true` may the Node send
+   `app.reinstall_request` during the cleanup ("Reinstall during cleanup" below): a Hub that does
+   not know the message closes the connection.
 10. **App commands** (`app.install`, `app.uninstall`, `app.launch`, `app.terminate`, XEN-111) run
     only under the device's current lease and never move its token. Re-check the package id
     (`[A-Za-z0-9._-]`, an Android package or iOS bundle id). Install fetches `download.url` (a bearer
@@ -164,6 +178,28 @@ than 16 requests in flight on the connection), `internal`.
 Built: the Hub side, the test Node (`FakeNode`) and the Rust Node's uploader
 (`crates/xenon-node/src/artifacts.rs`: at most 8 uploads at once, the same `request_id` retried
 after a reconnect). Nothing on the Rust Node produces an artifact yet (first: XEN-053, XEN-113).
+
+## Reinstall during cleanup
+
+On an iPhone the data of an app that is not development-signed can only be cleared by
+uninstalling it and installing the same build again (ADR-0013). The build comes from the Hub's app
+library:
+
+1. The Hub sets `reinstall: true` in the `device.cleanup` params when it answers these requests
+   (app library and artifact storage configured, `XENON_CLEANUP_REINSTALL` not `0`).
+2. While it carries out that command, the Node sends `app.reinstall_request` for one installed app:
+   its bundle id, `CFBundleShortVersionString` and `CFBundleVersion`, and the cleanup's `command_id`.
+3. The Hub answers `hub.app_reinstall`:
+   - `ok` with `app`: the newest build in the **device's** organisation with exactly that id,
+     version and build number, which the device can install now (its provisioning profile is not
+     expired and lists the device). `download.url` is a signed GET, a bearer secret, valid for
+     `XENON_ARTIFACT_DOWNLOAD_TTL_S`.
+   - `none` with `reason`: no such build. The app keeps its data.
+   - `error`: `unknown_device` (not this Node's device), `not_cleaning` (the device is not in
+     `CLEANUP` for that `command_id`), `storage_unavailable`, `busy`, `internal`.
+4. The Node fetches the file and checks its size and SHA-256 **before** it uninstalls the app, then
+   installs it. An app it has uninstalled and cannot install again fails the cleanup; the Node
+   keeps a record and puts the app back at the next cleanup before anything else.
 
 ## Media channel
 

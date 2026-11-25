@@ -554,10 +554,17 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
             'XENON_NODE_TLS_CERT and XENON_NODE_TLS_KEY (docs/adr/0016-node-mtls-and-enrollment.md)',
         );
       }
+      // Clearing an iPhone app's data by reinstalling its build from the app library (ADR-0013).
+      let reinstalls: import('./apps/CleanupReinstall').CleanupReinstallService | undefined;
+      if (artifactService && appLibrary && process.env.XENON_CLEANUP_REINSTALL !== '0') {
+        const { CleanupReinstallService } = await import('./apps/CleanupReinstall');
+        reinstalls = new CleanupReinstallService({ db, artifacts: artifactService });
+      }
       const gateway = new NodeGateway({
         db,
         enrollmentToken: config.nodeToken,
         artifacts: artifactService,
+        reinstalls,
         audit,
         trustProxy: config.trustProxy === true,
       });
@@ -568,6 +575,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         db: db as any,
         gateway,
         timeoutMs: Number(process.env.XENON_CLEANUP_TIMEOUT_MS) || undefined,
+        reinstall: reinstalls !== undefined,
       });
       cleanup.start();
       const { parseRecordingLimits } = await import('./session/recordingConfig');
@@ -610,7 +618,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       });
       relay.attach(server, nodeServer);
       streamRelay = relay;
-      const automation = new AutomationService({ db, gateway, sessions });
+      const { NetworkTunnelService } = await import('./network/NetworkTunnelService');
+      const { makeV1NetworkTunnelRouter } = await import('./routers/v1-network-tunnel.router');
+      // Private-network tunnels for Appium sessions (ADR-0025).
+      const networkTunnels = new NetworkTunnelService({
+        db,
+        resolver,
+        audit,
+        trustProxy: config.trustProxy === true,
+      });
+      networkTunnels.attach(server, nodeServer);
+      app.use('/xenon/api/v1/network-tunnels', makeV1NetworkTunnelRouter(networkTunnels));
+      const automation = new AutomationService({ db, gateway, sessions, networkTunnels });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use(
@@ -645,6 +664,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         sessions.stop();
         void relay.close();
         void automation.close();
+        void networkTunnels.close();
         void gateway.close();
       });
       log.info('Node protocol v1 gateway listening on /ws/nodes');

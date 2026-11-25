@@ -10,7 +10,9 @@ use crate::cleanup::Cleaner;
 use crate::config::Config;
 use crate::health;
 use crate::leases::{LeaseBook, Verdict};
+use crate::net_tunnel::{self, Network};
 use crate::recording::{self, Recorder};
+use crate::reinstall::HubBuilds;
 use crate::screenshot::Screenshots;
 use crate::state::State;
 use crate::stream::Streams;
@@ -47,6 +49,8 @@ pub struct Agent {
     automation: Arc<Automation>,
     cleaner: Arc<Cleaner>,
     uploads: Arc<Uploads>,
+    /// Builds from the Hub's app library, for cleanup's reinstall of iOS apps.
+    builds: Arc<HubBuilds>,
     recorder: Arc<Recorder>,
     screenshots: Arc<Screenshots>,
     apps: Arc<Apps>,
@@ -54,6 +58,7 @@ pub struct Agent {
     features: Features,
     /// The newest health sample (docs/adr/0023), sent on the heartbeat after it is taken.
     health: watch::Receiver<Option<Arc<NodeHealth>>>,
+    network: Arc<Network>,
 }
 
 /// The newest health sample, if this connection has not sent it yet.
@@ -84,22 +89,36 @@ impl Agent {
     ) -> Result<Self> {
         let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
         let streams = Arc::new(Streams::new(&config, book.clone(), inventory.clone()));
-        let automation = Arc::new(Automation::new(
-            config.appium.clone(),
-            config.appium_args.clone(),
-            config.ios_wda_xctestrun.clone().map(|xctestrun| WdaConfig {
-                xctestrun,
-                iproxy: config.iproxy.clone(),
-            }),
-            &config.hub_url,
-            config.tls.clone(),
-        ));
-        let cleaner = Arc::new(Cleaner::new(
+        let network = Arc::new(Network::new(
             config.adb.clone(),
-            config.ideviceinstaller.clone(),
-            config.cleanup_keep.clone(),
-            Cleaner::baseline_path(&config.state_path),
+            Network::records_path(&config.state_path),
+            config.net_proxy_device_port,
         ));
+        let automation = Arc::new(
+            Automation::new(
+                config.appium.clone(),
+                config.appium_args.clone(),
+                config.ios_wda_xctestrun.clone().map(|xctestrun| WdaConfig {
+                    xctestrun,
+                    iproxy: config.iproxy.clone(),
+                }),
+                &config.hub_url,
+                config.tls.clone(),
+            )
+            .with_network(network.clone()),
+        );
+        let builds = Arc::new(HubBuilds::new(
+            config.state_path.with_extension("reinstall"),
+        )?);
+        let cleaner = Arc::new(
+            Cleaner::new(
+                config.adb.clone(),
+                config.ideviceinstaller.clone(),
+                config.cleanup_keep.clone(),
+                Cleaner::baseline_path(&config.state_path),
+            )
+            .with_builds(builds.clone()),
+        );
         let uploads = Arc::new(Uploads::new()?);
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
         let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
@@ -128,13 +147,20 @@ impl Agent {
             automation,
             cleaner,
             uploads,
+            builds,
             recorder,
             screenshots,
             apps,
             locks,
             features,
             health,
+            network,
         })
+    }
+
+    /// Phone network changes of private-network tunnels (ADR-0025).
+    pub fn network(&self) -> Arc<Network> {
+        self.network.clone()
     }
 
     /// Handles for stopping streams and Appium sessions from outside the connection loop.
@@ -166,6 +192,7 @@ impl Agent {
             self.automation.close_all().await;
             // Uploads waiting on the Hub fail over to the next connection.
             self.uploads.detach();
+            self.builds.detach();
             match ended {
                 Ended::Fatal(e) => return Err(e),
                 Ended::Retry(e) => warn!(error = %e, "disconnected from Hub"),
@@ -205,7 +232,10 @@ impl Agent {
                 CommandType::ALL
                     .iter()
                     .map(|c| c.wire_name().to_string())
-                    .chain([recording::CAPABILITY.to_string()])
+                    .chain([
+                        recording::CAPABILITY.to_string(),
+                        net_tunnel::CAPABILITY.to_string(),
+                    ])
                     .collect(),
             ),
         };
@@ -315,7 +345,8 @@ impl Agent {
         let (results_tx, mut results_rx) = mpsc::channel::<CommandResult>(64);
         // Artifact upload requests and completions, from Uploads, to send in order with the rest.
         let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<Body>(32);
-        self.uploads.attach(outgoing_tx);
+        self.uploads.attach(outgoing_tx.clone());
+        self.builds.attach(outgoing_tx);
         // Recordings finished while the Hub was away, or before a restart.
         let recorder = self.recorder.clone();
         tokio::spawn(async move { recorder.upload_pending().await });
@@ -350,6 +381,7 @@ impl Agent {
                             Body::Command(command) => self.on_command(sink, seq, command, &results_tx).await?,
                             Body::HubError(refusal) => bail!("Hub closed the session: {}", refusal.message),
                             Body::HubArtifact(answer) => self.uploads.deliver(answer),
+                            Body::HubAppReinstall(answer) => self.builds.deliver(answer),
                             _ => {}
                         },
                         Err(e) => warn!(error = %e, "ignoring a message the Node does not understand"),

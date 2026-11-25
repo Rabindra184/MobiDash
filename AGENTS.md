@@ -47,7 +47,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   organisation token (`xne_…`, `NodeEnrollment.ts`, `POST /xenon/api/v1/node-enrollment-tokens`) and
   joins that organisation, or with the legacy shared `XENON_NODE_TOKEN` into `org_default`; it gets
   its own credential. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`)
-  are further Node-opened channels. With `XENON_NODE_TLS_PORT/_CERT/_KEY` all three are served only
+  and network tunnels (`/ws/nodes/net/:id`, ADR-0025) are further Node-opened channels. With
+  `XENON_NODE_TLS_PORT/_CERT/_KEY` all four are served only
   on a mutual-TLS listener and each Node's self-signed certificate is pinned (`NodeTls.ts`,
   ADR-0016); every Node-channel upgrade goes through `admitNodeChannel`.
 - **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
@@ -83,7 +84,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `cleanup_id` set; `DeviceCleanupService` sends `device.cleanup` to the Node and moves it to
   `AVAILABLE` on success, `QUARANTINED` on failure or timeout. `cleanup_id` stays set until a cleanup
   succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. Nodes that do not
-  list `device.cleanup` in `node.hello` `supported_commands` get the device back at once.
+  list `device.cleanup` in `node.hello` `supported_commands` get the device back at once. During a
+  round a Node may ask for an app-library build to reinstall an iPhone app whose data it cannot
+  clear in place (`app.reinstall_request`, `apps/CleanupReinstall.ts`); the Hub answers only for the
+  cleaning device's organisation and exact version.
 - **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
   only for the session holding the lease. Browser elements that cannot send headers use signed,
@@ -98,6 +102,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   Node starts Appium and tunnels traffic (ADR-0008). For iOS the Node also starts WebDriverAgent
   itself and the Hub drops a client's `webDriverAgentUrl` (XEN-051). `/wd/hub` parses its own
   bodies (64 MB); the global JSON parser skips it.
+- **Private-network tunnels** (ADR-0025, `packages/hub/src/network/`,
+  `crates/xenon-node/src/net_tunnel.rs`, client `packages/tunnel`): a tester's `xenon-tunnel`
+  attaches to `/xenon/api/v1/network-tunnels/:id/connect` with its key and dials only its own
+  `--allow` list; an Appium session of the tunnel's creator (no admin exception) passes
+  `xenon:networkTunnel` (and `xenon:networkPorts`), and the Android phone's `http_proxy` and
+  `adb reverse` point at per-session Node listeners relayed over `/ws/nodes/net/:id`. The Node and
+  Hub never dial a target. Not on iOS.
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
   wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub. Tests may
@@ -241,13 +252,16 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
 `XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
+`XENON_CLEANUP_REINSTALL=0` stops the Hub offering app-library builds to reinstall iPhone apps
+during cleanup (on by default when artifact storage is configured).
 Session recording (ADR-0018), limits sent to the Node: `XENON_RECORDING_MAX_BYTES` (1 GiB, never
 above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDING_MAX_SIZE` (1280).
 
 Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
 `XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_HEALTH_INTERVAL_S` (60; 0 off)
-sets how often device and host health is sampled (ADR-0023); `XENON_WHISPER_MODEL` /
+sets how often device and host health is sampled (ADR-0023); `XENON_NET_PROXY_DEVICE_PORT`
+(18765) is the phone port of a tunnel session's proxy; `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
 with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 
