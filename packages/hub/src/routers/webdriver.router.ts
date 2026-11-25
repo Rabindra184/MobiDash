@@ -8,6 +8,7 @@ import { can } from '../auth/principal';
 import { bindAuditPrincipal } from '../audit/context';
 import type { AutomationService, WebDriverReply } from '../automation/AutomationService';
 import { webdriverError } from '../automation/AutomationService';
+import { clientRequestIdOf } from '../automation/CommandTimeline';
 
 const log = createLogger('WebDriverRouter');
 
@@ -72,7 +73,12 @@ export function makeWebDriverRouter(
 
   router.post('/session', canDrive, async (req, res) => {
     try {
-      send(res, await automation.newSession(req.principal!, req.body));
+      send(
+        res,
+        await automation.newSession(req.principal!, req.body, {
+          clientRequestId: clientRequestIdOf(req.headers),
+        }),
+      );
     } catch (err: any) {
       send(res, webdriverError(500, 'session not created', err.message));
     }
@@ -88,7 +94,9 @@ export function makeWebDriverRouter(
       const body = method === 'POST' ? JSON.stringify(req.body ?? {}) : undefined;
       send(
         res,
-        await automation.command(req.principal!, method, decodeURIComponent(id), rest, body),
+        await automation.command(req.principal!, method, decodeURIComponent(id), rest, body, {
+          clientRequestId: clientRequestIdOf(req.headers),
+        }),
       );
     } catch (err: any) {
       send(res, webdriverError(500, 'unknown error', err.message));
@@ -99,5 +107,7 @@ export function makeWebDriverRouter(
 }
 
 function send(res: Response, reply: WebDriverReply): void {
+  // X-Xenon-Command-Id and X-Xenon-Session-Id: what to quote when reporting a failure.
+  for (const [name, value] of Object.entries(reply.headers ?? {})) res.setHeader(name, value);
   res.status(reply.status).type('application/json; charset=utf-8').send(reply.body);
 }

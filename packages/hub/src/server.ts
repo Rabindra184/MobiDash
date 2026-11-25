@@ -609,7 +609,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       });
       relay.attach(server, nodeServer);
       streamRelay = relay;
-      const automation = new AutomationService({ db, gateway, sessions });
+      const { CommandTimeline } = await import('./automation/CommandTimeline');
+      const timeline = new CommandTimeline(db);
+      const automation = new AutomationService({ db, gateway, sessions, timeline });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use(
@@ -631,7 +633,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
             audit,
           })
         : undefined;
-      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions, screenshots));
+      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions, screenshots, timeline));
       appLibrary?.attachDevices({
         leases,
         gateway,

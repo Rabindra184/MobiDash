@@ -22,6 +22,7 @@ import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
+import { CommandTimeline } from '../../src/automation/CommandTimeline';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -42,6 +43,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     let gateway: NodeGateway;
     let automation: AutomationService;
     let node: FakeNode;
+    let timeline: CommandTimeline;
 
     const wd = () => request(server);
     const stateOf = async (udid: string) =>
@@ -64,10 +66,12 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         gateway,
         history: new SessionHistory(db),
       });
+      timeline = new CommandTimeline(db);
       automation = new AutomationService({
         db,
         gateway,
         sessions,
+        timeline,
         startTimeoutMs: 3_000,
         ...options,
       });
@@ -97,6 +101,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
     beforeEach(async () => {
       await db.session.deleteMany();
+      await db.sessionCommand.deleteMany();
       await db.sessionRequest.deleteMany();
       await db.deviceLease.deleteMany();
       await db.device.deleteMany();
@@ -156,6 +161,133 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         'DELETE /session/appium-1',
       ]);
       await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(404);
+    });
+
+    it('records every command on the session timeline, without bodies, with correlation ids', async () => {
+      await start();
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .set('X-Request-Id', 'runner-42')
+        .send(ANDROID)
+        .expect(200);
+      const appiumId = created.body.value.sessionId;
+      const sessionId = created.headers['x-xenon-session-id'];
+      expect(sessionId).to.be.a('string');
+      expect(created.headers['x-xenon-command-id']).to.be.a('string');
+      // The Node is told which session to collect evidence for, and what to collect.
+      const [startCmd] = commandsOf('automation.start');
+      expect(startCmd.params).to.deep.include({
+        session_id: sessionId,
+        evidence: { failure_screenshots: true, device_logs: true },
+      });
+
+      await wd().get(`/wd/hub/session/${appiumId}/source`).set('Authorization', BASIC).expect(200);
+      const failed = await wd()
+        .post(`/wd/hub/session/${appiumId}/element`)
+        .set('Authorization', BASIC)
+        .send({ using: 'accessibility id', value: 'Log in' })
+        .expect(404);
+      const failedId = failed.headers['x-xenon-command-id'];
+      await wd()
+        .post(`/wd/hub/session/${appiumId}/element/el-1/value`)
+        .set('Authorization', BASIC)
+        .send({ text: 'hunter2' })
+        .expect(404);
+      // Steps and statuses are the Hub's: Appium never sees them.
+      const step = await wd()
+        .post(`/wd/hub/session/${appiumId}/execute/sync`)
+        .set('Authorization', BASIC)
+        .send({ script: 'xenon: step', args: [{ name: 'Open the login screen' }] })
+        .expect(200);
+      expect(step.body.value.commandId).to.equal(step.headers['x-xenon-command-id']);
+      await wd()
+        .post(`/wd/hub/session/${appiumId}/execute/sync`)
+        .set('Authorization', BASIC)
+        .send({
+          script: 'xenon: status',
+          args: [{ status: 'failed', reason: 'login button missing' }],
+        })
+        .expect(200);
+      await wd()
+        .post(`/wd/hub/session/${appiumId}/execute/sync`)
+        .set('Authorization', BASIC)
+        .send({ script: 'xenon: status', args: [{ status: 'maybe' }] })
+        .expect(400);
+      await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC).expect(200);
+      expect(node.tunnelRequests.map((r) => r.path)).to.not.include(
+        `/session/${appiumId}/execute/sync`,
+      );
+
+      const page = await timeline.list('org_default', sessionId);
+      const items = page!.items;
+      expect(items.map((c) => [c.seq, c.kind, c.name, c.status])).to.deep.equal([
+        [0, 'command', 'new session', 200],
+        [1, 'command', 'page source', 200],
+        [2, 'command', 'find element', 404],
+        [3, 'command', 'send keys', 404],
+        [4, 'step', 'Open the login screen', null],
+        [5, 'status', 'failed', null],
+        [6, 'command', 'end session', 200],
+      ]);
+      expect(items[0].correlation).to.include({
+        appiumSessionId: appiumId,
+        clientRequestId: 'runner-42',
+      });
+      expect(items[2]).to.include({
+        id: failedId,
+        detail: 'accessibility id Log in',
+        error: 'no such element',
+        message: 'simulated: not found',
+        path: '/element',
+      });
+      // Its tunnel request is the one the Node names a failure screenshot after.
+      expect(items[2].correlation.tunnelId).to.equal(startCmd.params.tunnel_id);
+      expect(items[2].correlation.tunnelRequestId).to.equal(2);
+      // What was typed is never kept, not even through an error message.
+      expect(items[3]).to.include({ error: 'unknown command', message: null, detail: null });
+      expect(JSON.stringify(items)).to.not.contain('hunter2');
+      // The test's own verdict decides the session's result.
+      const history = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+      expect(history.status).to.equal('failed');
+      expect(page!.next).to.equal(null);
+      const second = await timeline.list('org_default', sessionId, { after: 4, limit: 1 });
+      expect(second!.items.map((c) => c.seq)).to.deep.equal([5]);
+      expect(second!.next).to.equal(5);
+      expect(await timeline.list('org_other', sessionId)).to.equal(null);
+    });
+
+    it('records a session whose start failed, and why a session ended', async () => {
+      await start();
+      node.appiumBehaviour = 'refuse-session';
+      const refused = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(500);
+      const page = await timeline.list('org_default', refused.headers['x-xenon-session-id']);
+      expect(page!.items.map((c) => [c.name, c.status, c.error])).to.deep.equal([
+        ['new session', 500, 'session not created'],
+      ]);
+
+      node.appiumBehaviour = 'ok';
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(200);
+      for (const socket of node.tunnels.values()) socket.close();
+      const sessionId = created.headers['x-xenon-session-id'];
+      for (let i = 0; i < 100; i++) {
+        const items = (await timeline.list('org_default', sessionId))!.items;
+        if (items.length === 2) break;
+        await sleep(20);
+      }
+      const items = (await timeline.list('org_default', sessionId))!.items;
+      expect(items.map((c) => [c.kind, c.name, c.detail])).to.deep.equal([
+        ['command', 'new session', 'pixel'],
+        ['status', 'session ended', 'device connection lost'],
+      ]);
     });
 
     it("answers another organisation's session as unknown", async () => {

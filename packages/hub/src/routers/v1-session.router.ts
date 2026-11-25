@@ -6,6 +6,7 @@ import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { PoolAccessError, SelectorError } from '../device/selection';
 import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
 import { ScreenshotError, type ScreenshotService } from '../session/ScreenshotService';
+import type { CommandTimeline } from '../automation/CommandTimeline';
 
 const MAX_WAIT_MS = 120_000;
 
@@ -30,6 +31,7 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
  *   POST   /:sessionId/screenshots  capture the session's device; a screenshot artifact
+ *   GET    /:sessionId/commands     the timeline of an Appium session (?after=<seq>&limit=)
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
  *                            (?result=failed&reason=... records a failed run)
  *
@@ -41,6 +43,7 @@ const optionalNumber = (value: unknown): number | undefined =>
 export function makeV1SessionRouter(
   sessions: LeasedSessionService,
   screenshots?: ScreenshotService,
+  timeline?: CommandTimeline,
 ): Router {
   const router = Router();
   const canCreate = requirePermission('sessions:create');
@@ -109,6 +112,31 @@ export function makeV1SessionRouter(
       const outcome = await sessions.get(req.params.sessionId, req.principal!.orgId);
       if (!outcome) return res.status(404).json({ error: 'unknown session' });
       res.json(outcome);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Readable like the session itself: a viewer can follow a run (docs/adr/0026).
+  router.get('/:sessionId/commands', async (req, res) => {
+    if (!timeline) {
+      return res.status(503).json({ error: 'timeline_unavailable', message: 'not configured' });
+    }
+    const after = req.query.after === undefined ? undefined : Number(req.query.after);
+    const limit = req.query.limit === undefined ? undefined : Number(req.query.limit);
+    if (after !== undefined && (!Number.isInteger(after) || after < -1)) {
+      return res.status(400).json({ error: 'after must be a whole number' });
+    }
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+      return res.status(400).json({ error: 'limit must be a positive whole number' });
+    }
+    try {
+      const page = await timeline.list(req.principal!.orgId, req.params.sessionId, {
+        after,
+        limit,
+      });
+      if (!page) return res.status(404).json({ error: 'unknown session' });
+      res.json(page);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
