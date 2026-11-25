@@ -103,6 +103,162 @@ pub struct NodeInventory {
     pub devices: Vec<ReportedDevice>,
 }
 
+/// `node.heartbeat`'s payload. `health` rides on a heartbeat only when the Node took a new sample
+/// since the last one (docs/adr/0022), so an older Hub, which ignores unknown fields, still accepts
+/// every heartbeat.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeHeartbeat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<NodeHealth>,
+}
+
+/// One health sample: the Node's host and its devices, as read at `sampled_at`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeHealth {
+    /// RFC 3339.
+    pub sampled_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostHealth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<DeviceHealth>>,
+}
+
+/// The most devices one sample may carry, as the schema says.
+pub const MAX_HEALTH_DEVICES: usize = 256;
+
+/// The machine the Node runs on (NOD-007). Every field optional: absent means not read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostHealth {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_1m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_available_bytes: Option<u64>,
+    /// Of the file system holding the Node's state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free_bytes: Option<u64>,
+}
+
+/// One device's metrics (DEV-006).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeviceHealth {
+    pub udid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<BatteryHealth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<StorageHealth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemoryHealth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<ThermalStatus>,
+    /// Metrics the Node cannot read on this device at all, unlike a read that failed this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<Vec<String>>,
+    /// Why nothing could be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatteryHealth {
+    /// 0 to 100.
+    pub level_percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charging: Option<bool>,
+    /// Connected to external power.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub powered: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature_c: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<BatteryCondition>,
+}
+
+/// Android `BatteryManager.BATTERY_HEALTH_*`, without `unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatteryCondition {
+    Good,
+    Overheat,
+    Dead,
+    OverVoltage,
+    Failure,
+    Cold,
+}
+
+/// The user data partition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageHealth {
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryHealth {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+/// Android `PowerManager.THERMAL_STATUS_*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermalStatus {
+    None,
+    Light,
+    Moderate,
+    Severe,
+    Critical,
+    Emergency,
+    Shutdown,
+}
+
+impl ThermalStatus {
+    /// From `THERMAL_STATUS_*` (0 to 6); anything else is unknown.
+    pub fn from_android(status: i64) -> Option<Self> {
+        Some(match status {
+            0 => ThermalStatus::None,
+            1 => ThermalStatus::Light,
+            2 => ThermalStatus::Moderate,
+            3 => ThermalStatus::Severe,
+            4 => ThermalStatus::Critical,
+            5 => ThermalStatus::Emergency,
+            6 => ThermalStatus::Shutdown,
+            _ => return None,
+        })
+    }
+}
+
+impl NodeHealth {
+    /// The schema's limits serde cannot express.
+    fn check(&self) -> Result<(), ProtocolError> {
+        let devices = self.devices.as_deref().unwrap_or_default();
+        if devices.len() > MAX_HEALTH_DEVICES {
+            return Err(invalid("health carries too many devices"));
+        }
+        for device in devices {
+            if device.udid.is_empty() {
+                return Err(invalid("device health udid must not be empty"));
+            }
+            if device
+                .battery
+                .as_ref()
+                .is_some_and(|b| b.level_percent > 100)
+            {
+                return Err(invalid("battery level_percent must be 0 to 100"));
+            }
+        }
+        if self.host.as_ref().and_then(|h| h.cpu_count) == Some(0) {
+            return Err(invalid("cpu_count must be at least 1"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandAck {
     pub command_id: String,
@@ -445,7 +601,7 @@ pub fn encode_media_frame(config: bool, keyframe: bool, pts_us: u64, data: &[u8]
 pub enum Body {
     NodeHello(NodeHello),
     NodeInventory(NodeInventory),
-    NodeHeartbeat,
+    NodeHeartbeat(NodeHeartbeat),
     CommandAck(CommandAck),
     CommandResult(CommandResult),
     HubWelcome(HubWelcome),
@@ -461,7 +617,7 @@ impl Body {
         match self {
             Body::NodeHello(_) => "node.hello",
             Body::NodeInventory(_) => "node.inventory",
-            Body::NodeHeartbeat => "node.heartbeat",
+            Body::NodeHeartbeat(_) => "node.heartbeat",
             Body::CommandAck(_) => "command.ack",
             Body::CommandResult(_) => "command.result",
             Body::HubWelcome(_) => "hub.welcome",
@@ -478,7 +634,7 @@ impl Body {
             self,
             Body::NodeHello(_)
                 | Body::NodeInventory(_)
-                | Body::NodeHeartbeat
+                | Body::NodeHeartbeat(_)
                 | Body::CommandAck(_)
                 | Body::CommandResult(_)
                 | Body::ArtifactUploadRequest(_)
@@ -490,7 +646,7 @@ impl Body {
         let value = match self {
             Body::NodeHello(p) => serde_json::to_value(p),
             Body::NodeInventory(p) => serde_json::to_value(p),
-            Body::NodeHeartbeat => Ok(json!({})),
+            Body::NodeHeartbeat(p) => serde_json::to_value(p),
             Body::CommandAck(p) => serde_json::to_value(p),
             Body::CommandResult(p) => serde_json::to_value(p),
             Body::HubWelcome(p) => serde_json::to_value(p),
@@ -591,7 +747,13 @@ pub fn parse(text: &str) -> Result<Message, ProtocolError> {
             Body::NodeHello(hello)
         }
         "node.inventory" => Body::NodeInventory(from(kind, payload)?),
-        "node.heartbeat" => Body::NodeHeartbeat,
+        "node.heartbeat" => {
+            let heartbeat: NodeHeartbeat = from(kind, payload)?;
+            if let Some(health) = &heartbeat.health {
+                health.check()?;
+            }
+            Body::NodeHeartbeat(heartbeat)
+        }
         "command.ack" => Body::CommandAck(from(kind, payload)?),
         "command.result" => Body::CommandResult(from(kind, payload)?),
         "hub.welcome" => Body::HubWelcome(from(kind, payload)?),
