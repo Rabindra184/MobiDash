@@ -45,18 +45,35 @@ format. WebDriver (`/wd/hub`) is a separate compatibility adapter (ADR-0008).
   and their remaining steps are skipped. `teardown` steps run on every lane, pass or fail, but only
   after all lanes finished their steps, so one lane's teardown cannot cut into another's step (a
   caller closing the call app while the callee still listens). Teardown cannot hold a barrier.
+- **Shared data and events between roles (XEN-131, local):** `data:` seeds named values;
+  `set: { name, value }` and `storeText: { target, as }` (an element's text) write one; any later
+  step reads it as `${vars.<name>}` in its arguments (text, locators, URLs, app ids), resolved when
+  the step runs. Names (barriers, signals, values, screenshots) are never substituted. A read of a
+  value nothing writes is refused when the test loads; a read before it was written fails with
+  `unset_variable`. `signal: <name>` fires a one-way event that stays fired;
+  `awaitSignal: <name>` (default timeout 60 s) holds its lane until it has fired, and fails with
+  `group_aborted` when another lane failed or `no_signal` when every lane that could fire it
+  finished without doing so. A wait that only the same lane's later step could end, and signals in
+  teardown, are refused when the test loads. Values never appear in labels, the console or
+  `timeline.json`: labels show the `${vars.…}` reference.
+- **Group report:** `timeline.json` has `group`: `cause` (role, step, label, code, error of the
+  first step that failed on its own; steps that failed only because of it carry `group_aborted`),
+  `roles` (per role: status and passed / failed / skipped / unsupported counts, duration),
+  `signals` (who fired each and when) and `data` (each value's name and who last wrote it, never
+  the value). The console ends with the cause.
 - **Step status:** `passed`, `failed`, `skipped` or `unsupported`. `unsupported` means this device
   or host cannot do the step (constitution: never faked, never a pass); the lane continues. A run
   is `failed` if any step failed, else `unsupported` if any step was, else `passed`.
-- Examples: `examples/xenon-tests/` (`call-audio/` is the two-phone call-audio test).
+- Examples: `examples/xenon-tests/` (`call-audio/` is the two-phone call-audio test;
+  `two-device-handoff.yaml` passes a value and a signal from an Android phone to an iPhone).
 
 ### Call-audio steps (ADR-0017; Android only)
 
-| Step          | Fields                                                                                                                               | What it does                                                                                                                                                                                                                                                         |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `listen`      | `device`, `name`, `seconds` (≤ 300)                                                                                                  | Starts an audio-only scrcpy capture of the device for the window and returns once the source is open (its codec header arrived; a hung start is retried once). Source: `voice-call-downlink` when `dumpsys audio` says `MODE_IN_COMMUNICATION`/`MODE_IN_CALL`, else `playback`. |
-| `expectHeard` | `device`, `recording`, any of `marker` (WAV path, 48 kHz), `dtmf`, `keywords` + `minKeywords`, `phrase` + `maxWer`; `timeoutMs` (120 s) | Re-scores the growing recording every 500 ms until the marker and DTMF are found (and, when words are asked for, the recording has ended in 1.5 s of quiet after its last voice segment), the window ends or the timeout passes; then stops the capture, saves the WAV and transcribes with whisper.cpp when words are asked for. Words alone wait for the window.                                            |
-| `play`        | `device`, `file`                                                                                                                     | POSTs `{"type":"play","file":…}` to the role's `audioHook`: the app-side audio source the app under test exposes (the one injection route proven reliable). No hook: `unsupported`.                                                                                  |
+| Step          | Fields                                                                                                                                  | What it does                                                                                                                                                                                                                                                                                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `listen`      | `device`, `name`, `seconds` (≤ 300)                                                                                                     | Starts an audio-only scrcpy capture of the device for the window and returns once the source is open (its codec header arrived; a hung start is retried once). Source: `voice-call-downlink` when `dumpsys audio` says `MODE_IN_COMMUNICATION`/`MODE_IN_CALL`, else `playback`.                                                                                    |
+| `expectHeard` | `device`, `recording`, any of `marker` (WAV path, 48 kHz), `dtmf`, `keywords` + `minKeywords`, `phrase` + `maxWer`; `timeoutMs` (120 s) | Re-scores the growing recording every 500 ms until the marker and DTMF are found (and, when words are asked for, the recording has ended in 1.5 s of quiet after its last voice segment), the window ends or the timeout passes; then stops the capture, saves the WAV and transcribes with whisper.cpp when words are asked for. Words alone wait for the window. |
+| `play`        | `device`, `file`                                                                                                                        | POSTs `{"type":"play","file":…}` to the role's `audioHook`: the app-side audio source the app under test exposes (the one injection route proven reliable). No hook: `unsupported`.                                                                                                                                                                                |
 
 - Matching: marker by FFT normalised cross-correlation (found above 0.3), DTMF by Goertzel
   (both tones dominant), energy VAD for onsets, whisper keywords and WER (`XENON_WHISPER_MODEL`,
@@ -70,8 +87,8 @@ format. WebDriver (`/wd/hub`) is a separate compatibility adapter (ADR-0008).
 - The WAV stays in the output directory: `run-test` has no Hub connection, so nothing is uploaded
   as an artifact yet (ADR-0012 upload exists on the Node, unused here).
 
-Not yet: running through the Hub on leased devices (roles are assigned by hand), shared variables
-between roles, `say` (TTS), iOS listening (app-side tap), `scroll`/`swipe`, predicates and XPath,
+Not yet: running through the Hub on leased devices (roles are assigned by hand; Hub-driven
+multi-device executions need XEN-121/122, and the Hub side of a group is XEN-130), `say` (TTS), iOS listening (app-side tap), `scroll`/`swipe`, predicates and XPath,
 control flow, soft assertions, the tree/inspector.
 
 Agent commands and replies:

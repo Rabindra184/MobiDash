@@ -1,6 +1,7 @@
-//! Runs a test: one lane per device role, all at once, meeting at barriers. Each lane polls its
-//! agent for implicit waits, asserts, records audio and screenshots, and the run ends with a
-//! timeline written as timeline.json next to the evidence files.
+//! Runs a test: one lane per device role, all at once, meeting at barriers and passing values and
+//! signals between them. Each lane polls its agent for implicit waits, asserts, records audio and
+//! screenshots, and the run ends with a timeline written as timeline.json next to the evidence
+//! files, with a group summary saying which role's step stopped the run.
 
 use super::agent::{self, Agent, Reply};
 use super::sound;
@@ -33,6 +34,57 @@ pub struct Report {
     pub duration_ms: u64,
     pub devices: BTreeMap<String, DeviceRecord>,
     pub steps: Vec<StepRecord>,
+    /// How the lanes did together (MLT-009).
+    pub group: GroupRecord,
+}
+
+/// The run as a group: per role, the step that stopped the run, and what the lanes shared. Never
+/// a shared value itself: those may be one-time codes or credentials.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupRecord {
+    /// The first step that failed on its own; steps that failed only because of it carry the
+    /// code `group_aborted`. Absent when nothing failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Cause>,
+    pub roles: BTreeMap<String, RoleSummary>,
+    /// Signals in the order they fired.
+    pub signals: Vec<SharedEvent>,
+    /// Shared values by name, with who last wrote them; never the value.
+    pub data: Vec<SharedEvent>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Cause {
+    pub role: String,
+    pub index: usize,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    pub error: String,
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleSummary {
+    /// passed, failed, unsupported, or skipped when none of its steps ran.
+    pub status: String,
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub unsupported: usize,
+    /// Until its last step ended, since the test started.
+    pub duration_ms: u64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedEvent {
+    pub name: String,
+    /// The role that fired or wrote it; `data` for a value the test file gave.
+    pub by: String,
+    pub offset_ms: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -103,28 +155,159 @@ pub fn coded(code: &'static str, message: impl Into<String>) -> anyhow::Error {
     .into()
 }
 
-/// Barrier bookkeeping shared by the lanes. A barrier is identified by its step index, so a
-/// name may repeat. When a lane fails, the others stop waiting.
-pub struct Barriers {
+/// What the lanes share: barriers (identified by step index, so a name may repeat), signals,
+/// values, and the cause of the run's failure. When a lane fails, the others stop waiting.
+pub struct Shared {
     lanes: usize,
     arrived: Mutex<HashMap<usize, usize>>,
     notify: Notify,
     aborted: AtomicBool,
+    cause: Mutex<Option<Cause>>,
+    /// Roles whose steps have all run (or been skipped).
+    finished: Mutex<Vec<String>>,
+    signals: Mutex<Vec<SharedEvent>>,
+    values: Mutex<BTreeMap<String, (String, SharedEvent)>>,
 }
 
-impl Barriers {
+impl Shared {
     pub fn new(lanes: usize) -> Self {
-        Barriers {
+        Self::with_data(lanes, &BTreeMap::new())
+    }
+
+    pub fn with_data(lanes: usize, data: &BTreeMap<String, String>) -> Self {
+        let values = data
+            .iter()
+            .map(|(name, value)| {
+                let event = SharedEvent {
+                    name: name.clone(),
+                    by: "data".into(),
+                    offset_ms: 0,
+                };
+                (name.clone(), (value.clone(), event))
+            })
+            .collect();
+        Shared {
             lanes,
             arrived: Mutex::new(HashMap::new()),
             notify: Notify::new(),
             aborted: AtomicBool::new(false),
+            cause: Mutex::new(None),
+            finished: Mutex::new(Vec::new()),
+            signals: Mutex::new(Vec::new()),
+            values: Mutex::new(values),
         }
     }
 
-    pub fn abort(&self) {
+    /// Stop every lane's remaining steps. The first cause given is the run's cause.
+    pub fn abort(&self, cause: Option<Cause>) {
+        if let Some(cause) = cause {
+            self.cause.lock().unwrap().get_or_insert(cause);
+        }
         self.aborted.store(true, Ordering::SeqCst);
         self.notify.notify_waiters();
+    }
+
+    pub fn cause(&self) -> Option<Cause> {
+        self.cause.lock().unwrap().clone()
+    }
+
+    pub fn set(&self, name: &str, value: String, by: &str, offset_ms: u64) {
+        let event = SharedEvent {
+            name: name.into(),
+            by: by.into(),
+            offset_ms,
+        };
+        self.values
+            .lock()
+            .unwrap()
+            .insert(name.into(), (value, event));
+    }
+
+    /// A shared value, or `unset_variable` when nothing has written it yet.
+    pub fn get(&self, name: &str) -> Result<String> {
+        self.values
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(|(value, _)| value.clone())
+            .ok_or_else(|| {
+                coded(
+                    "unset_variable",
+                    format!(
+                        "'{name}' has not been set yet: write it, signal, and awaitSignal before reading it"
+                    ),
+                )
+            })
+    }
+
+    pub fn signal(&self, name: &str, by: &str, offset_ms: u64) {
+        let mut signals = self.signals.lock().unwrap();
+        if !signals.iter().any(|s| s.name == name) {
+            signals.push(SharedEvent {
+                name: name.into(),
+                by: by.into(),
+                offset_ms,
+            });
+        }
+        drop(signals);
+        self.notify.notify_waiters();
+    }
+
+    /// Waits until `name` has fired (before or after this call), another lane failed, every role
+    /// in `signallers` other than `me` finished its steps without firing it, or the timeout passed.
+    pub async fn await_signal(
+        &self,
+        name: &str,
+        me: &str,
+        signallers: &[String],
+        timeout: Duration,
+    ) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.signals.lock().unwrap().iter().any(|s| s.name == name) {
+                return Ok(());
+            }
+            if self.aborted() {
+                return Err(coded(
+                    "group_aborted",
+                    format!("another device failed before signalling '{name}'"),
+                ));
+            }
+            let nobody_left = {
+                let finished = self.finished.lock().unwrap();
+                signallers
+                    .iter()
+                    .filter(|r| r.as_str() != me)
+                    .all(|r| finished.contains(r))
+            };
+            if nobody_left {
+                return Err(coded(
+                    "no_signal",
+                    format!("every device that signals '{name}' finished without signalling it"),
+                ));
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                anyhow::bail!(
+                    "'{name}' was not signalled within {} ms",
+                    timeout.as_millis()
+                );
+            }
+        }
+    }
+
+    fn group(&self) -> (Vec<SharedEvent>, Vec<SharedEvent>) {
+        let signals = self.signals.lock().unwrap().clone();
+        let data = self
+            .values
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(_, event)| event.clone())
+            .collect();
+        (signals, data)
     }
 
     pub fn aborted(&self) -> bool {
@@ -133,7 +316,8 @@ impl Barriers {
 
     /// Waits until every lane has finished its steps, failed or not, so no lane's teardown
     /// (closing an app, say) cuts into a step another lane is still running.
-    pub async fn end_of_steps(&self, timeout: Duration) {
+    pub async fn end_of_steps(&self, role: &str, timeout: Duration) {
+        self.finished.lock().unwrap().push(role.into());
         *self.arrived.lock().unwrap().entry(usize::MAX).or_default() += 1;
         self.notify.notify_waiters();
         let deadline = tokio::time::Instant::now() + timeout;
@@ -162,7 +346,10 @@ impl Barriers {
                 return Ok(());
             }
             if self.aborted() {
-                anyhow::bail!("another device failed before reaching barrier '{name}'");
+                return Err(coded(
+                    "group_aborted",
+                    format!("another device failed before reaching barrier '{name}'"),
+                ));
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
                 anyhow::bail!(
@@ -177,6 +364,7 @@ impl Barriers {
 /// One role's device and what its steps have started on it.
 pub struct Lane<'a> {
     pub role: &'a Role,
+    test: &'a Test,
     pub udid: String,
     pub adb: String,
     pub out: &'a Path,
@@ -196,9 +384,10 @@ pub async fn run(
     let started = Instant::now();
     let started_at = chrono::Local::now().to_rfc3339();
     let adb = std::env::var("XENON_ADB").unwrap_or_else(|_| "adb".into());
-    let barriers = Barriers::new(test.roles.len());
+    let shared = Shared::with_data(test.roles.len(), &test.data);
     let lanes = test.roles.iter().map(|role| Lane {
         role,
+        test,
         udid: devices[&role.name].clone(),
         adb: adb.clone(),
         out,
@@ -207,7 +396,7 @@ pub async fn run(
         agent_start_ms: None,
         recordings: HashMap::new(),
     });
-    let results = futures_util::future::join_all(lanes.map(|lane| lane.run(test, &barriers))).await;
+    let results = futures_util::future::join_all(lanes.map(|lane| lane.run(test, &shared))).await;
 
     let mut steps = Vec::new();
     let mut device_records = BTreeMap::new();
@@ -216,6 +405,13 @@ pub async fn run(
         device_records.insert(device.0, device.1);
     }
     steps.sort_by_key(|s| (s.index, s.device.clone()));
+    let (signals, data) = shared.group();
+    let group = GroupRecord {
+        cause: shared.cause(),
+        roles: summarise(&steps, device_records.keys()),
+        signals,
+        data,
+    };
     let status = if steps.iter().any(|s| s.status == "failed") {
         "failed"
     } else if steps.iter().any(|s| s.status == "unsupported") {
@@ -231,6 +427,7 @@ pub async fn run(
         duration_ms: started.elapsed().as_millis() as u64,
         devices: device_records,
         steps,
+        group,
     };
     std::fs::write(
         out.join("timeline.json"),
@@ -239,11 +436,43 @@ pub async fn run(
     Ok(report)
 }
 
+/// Per role: how many steps passed, failed, were skipped or unsupported, and its status.
+fn summarise<'r>(
+    steps: &[StepRecord],
+    roles: impl Iterator<Item = &'r String>,
+) -> BTreeMap<String, RoleSummary> {
+    roles
+        .map(|role| {
+            let mut summary = RoleSummary::default();
+            for step in steps.iter().filter(|s| &s.device == role) {
+                match step.status.as_str() {
+                    "passed" => summary.passed += 1,
+                    "failed" => summary.failed += 1,
+                    "unsupported" => summary.unsupported += 1,
+                    _ => summary.skipped += 1,
+                }
+                summary.duration_ms = summary.duration_ms.max(step.offset_ms + step.duration_ms);
+            }
+            summary.status = if summary.failed > 0 {
+                "failed"
+            } else if summary.unsupported > 0 {
+                "unsupported"
+            } else if summary.passed == 0 && summary.skipped > 0 {
+                "skipped"
+            } else {
+                "passed"
+            }
+            .into();
+            (role.clone(), summary)
+        })
+        .collect()
+}
+
 impl<'a> Lane<'a> {
     async fn run(
         mut self,
         test: &Test,
-        barriers: &Barriers,
+        shared: &Shared,
     ) -> (Vec<StepRecord>, (String, DeviceRecord)) {
         let mut records = Vec::new();
         let mine =
@@ -266,7 +495,9 @@ impl<'a> Lane<'a> {
                 continue;
             }
             if teardown && !steps_done {
-                barriers.end_of_steps(END_OF_STEPS_TIMEOUT).await;
+                shared
+                    .end_of_steps(&self.role.name, END_OF_STEPS_TIMEOUT)
+                    .await;
                 steps_done = true;
             }
             let mut record = StepRecord {
@@ -278,13 +509,13 @@ impl<'a> Lane<'a> {
                 ..Default::default()
             };
             // Teardown always runs; other steps stop at this lane's or another lane's failure.
-            if !teardown && (failed || barriers.aborted()) {
+            if !teardown && (failed || shared.aborted()) {
                 record.status = "skipped".into();
                 records.push(record);
                 continue;
             }
             let step_started = Instant::now();
-            let outcome = self.execute(step, index, &mut record, barriers).await;
+            let outcome = self.execute(step, index, &mut record, shared).await;
             record.duration_ms = step_started.elapsed().as_millis() as u64;
             match outcome {
                 Ok(()) => record.status = "passed".into(),
@@ -301,7 +532,15 @@ impl<'a> Lane<'a> {
                         record.status = "failed".into();
                         if !teardown {
                             failed = true;
-                            barriers.abort();
+                            // Only a failure of its own is the run's cause.
+                            let cause = (code != Some("group_aborted")).then(|| Cause {
+                                role: self.role.name.clone(),
+                                index,
+                                label: record.label.clone(),
+                                code: record.code.clone(),
+                                error: record.error.clone().unwrap_or_default(),
+                            });
+                            shared.abort(cause);
                         }
                         // Evidence of the screen at the moment of failure, if an agent runs.
                         if self.agent.is_some() {
@@ -316,7 +555,9 @@ impl<'a> Lane<'a> {
         }
         // A lane without teardown steps of its own still counts as done.
         if !steps_done {
-            barriers.end_of_steps(END_OF_STEPS_TIMEOUT).await;
+            shared
+                .end_of_steps(&self.role.name, END_OF_STEPS_TIMEOUT)
+                .await;
         }
         // Recordings no step checked are still evidence.
         for (name, (listen_index, recording)) in std::mem::take(&mut self.recordings) {
@@ -406,10 +647,13 @@ impl<'a> Lane<'a> {
         step: &Step,
         index: usize,
         record: &mut StepRecord,
-        barriers: &Barriers,
+        shared: &Shared,
     ) -> Result<()> {
         let found = |r: &Reply| r.ok() && r.body["found"] == true;
-        match &step.action {
+        // Shared values are read now, when the step runs, not when the test was loaded.
+        let action = step.action.resolve(&|name| shared.get(name))?;
+        let offset_ms = self.started.elapsed().as_millis() as u64;
+        match &action {
             Action::LaunchApp(app) => {
                 self.once(record, json!({ "command": "launchApp", "appId": app }))
                     .await?;
@@ -454,7 +698,11 @@ impl<'a> Lane<'a> {
             Action::AssertText(target, expected) => {
                 let command = json!({ "command": "find", "target": target });
                 let matches = |r: &Reply| found(r) && r.body["element"]["text"] == json!(expected);
-                let what = format!("text never became '{expected}'");
+                // Said as written, so a shared value never reaches the timeline.
+                let what = match &step.action {
+                    Action::AssertText(_, written) => format!("text never became '{written}'"),
+                    _ => unreachable!("resolve keeps the action's kind"),
+                };
                 let reply = self.poll(record, step, command, matches, &what).await?;
                 record.element = Some(reply.body["element"].clone());
             }
@@ -473,7 +721,7 @@ impl<'a> Lane<'a> {
                 }
                 sound::open_url(&self.adb, &self.udid, url, app_id.as_deref()).await?;
             }
-            Action::Barrier(name) => barriers.arrive(index, name, step.timeout).await?,
+            Action::Barrier(name) => shared.arrive(index, name, step.timeout).await?,
             Action::Listen { name, window } => {
                 sound::listen(self, index, name, *window, record).await?;
             }
@@ -481,6 +729,28 @@ impl<'a> Lane<'a> {
                 sound::expect_heard(self, index, spec, step.timeout, record).await?;
             }
             Action::Play(file) => sound::play(self.role, file, step.timeout).await?,
+            Action::Set { name, value } => {
+                shared.set(name, value.clone(), &self.role.name, offset_ms)
+            }
+            Action::StoreText { target, name } => {
+                let command = json!({ "command": "find", "target": target });
+                let reply = self
+                    .poll(record, step, command, found, "element not visible")
+                    .await?;
+                let text = reply.body["element"]["text"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| coded("no_text", "the element has no text to store"))?
+                    .to_string();
+                shared.set(name, text, &self.role.name, offset_ms);
+            }
+            Action::Signal(name) => shared.signal(name, &self.role.name, offset_ms),
+            Action::AwaitSignal(name) => {
+                let signallers = self.test.signallers(name);
+                shared
+                    .await_signal(name, &self.role.name, &signallers, step.timeout)
+                    .await?
+            }
         }
         Ok(())
     }
@@ -526,21 +796,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_barrier_releases_once_every_lane_arrives() {
-        let barriers = Arc::new(Barriers::new(2));
-        let b = barriers.clone();
+        let shared = Arc::new(Shared::new(2));
+        let b = shared.clone();
         let first = tokio::spawn(async move { b.arrive(3, "x", Duration::from_secs(5)).await });
         sleep(Duration::from_millis(50)).await;
         assert!(
             !first.is_finished(),
             "released before the second lane arrived"
         );
-        barriers
-            .arrive(3, "x", Duration::from_secs(5))
-            .await
-            .unwrap();
+        shared.arrive(3, "x", Duration::from_secs(5)).await.unwrap();
         first.await.unwrap().unwrap();
         // The same name at another step is a new barrier.
-        let err = barriers
+        let err = shared
             .arrive(7, "x", Duration::from_millis(50))
             .await
             .unwrap_err();
@@ -549,16 +816,16 @@ mod tests {
 
     #[tokio::test]
     async fn teardown_waits_for_every_lane_even_after_a_failure() {
-        let barriers = Arc::new(Barriers::new(2));
-        barriers.abort();
-        let b = barriers.clone();
-        let first = tokio::spawn(async move { b.end_of_steps(Duration::from_secs(5)).await });
+        let shared = Arc::new(Shared::new(2));
+        shared.abort(None);
+        let b = shared.clone();
+        let first = tokio::spawn(async move { b.end_of_steps("a", Duration::from_secs(5)).await });
         sleep(Duration::from_millis(50)).await;
         assert!(
             !first.is_finished(),
             "teardown started while another lane still ran steps"
         );
-        barriers.end_of_steps(Duration::from_secs(5)).await;
+        shared.end_of_steps("b", Duration::from_secs(5)).await;
         tokio::time::timeout(Duration::from_secs(1), first)
             .await
             .unwrap()
@@ -567,16 +834,168 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_lane_releases_the_others_with_an_error() {
-        let barriers = Arc::new(Barriers::new(2));
-        let b = barriers.clone();
+        let shared = Arc::new(Shared::new(2));
+        let b = shared.clone();
         let waiting = tokio::spawn(async move { b.arrive(1, "x", Duration::from_secs(30)).await });
         sleep(Duration::from_millis(20)).await;
-        barriers.abort();
+        shared.abort(None);
         let err = tokio::time::timeout(Duration::from_secs(2), waiting)
             .await
             .expect("still waiting after abort")
             .unwrap()
             .unwrap_err();
         assert!(err.to_string().contains("another device failed"), "{err}");
+    }
+
+    async fn run_source(source: &str) -> Report {
+        let test = super::super::test::parse(source).unwrap();
+        let devices = test
+            .roles
+            .iter()
+            .map(|r| (r.name.clone(), format!("fake-{}", r.name)))
+            .collect();
+        let out = tempfile::tempdir().unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            run(&test, &devices, "r1", out.path()),
+        )
+        .await
+        .expect("the run did not end")
+        .unwrap()
+    }
+
+    fn status_of<'r>(report: &'r Report, role: &str, label: &str) -> &'r StepRecord {
+        report
+            .steps
+            .iter()
+            .find(|s| s.device == role && s.label == label)
+            .unwrap_or_else(|| panic!("no step '{label}' on {role}"))
+    }
+
+    #[tokio::test]
+    async fn a_value_written_on_one_lane_is_read_on_another_after_its_signal() {
+        let report = run_source(
+            r#"
+name: hand-over
+data: { prefix: otp }
+devices: { a: { platform: android }, b: { platform: android } }
+steps:
+  - wait: { device: a, ms: 100 }
+  - set: { device: a, name: code, value: '${vars.prefix}-4711' }
+  - signal: { device: a, name: ready }
+  - awaitSignal: { device: b, name: ready }
+  - set: { device: b, name: copy, value: '${vars.code}' }
+"#,
+        )
+        .await;
+        assert_eq!(
+            report.status,
+            "passed",
+            "{:?}",
+            report
+                .steps
+                .iter()
+                .map(|s| (&s.label, &s.error))
+                .collect::<Vec<_>>()
+        );
+        assert!(report.group.cause.is_none());
+        assert_eq!(report.group.signals.len(), 1);
+        assert_eq!(report.group.signals[0].by, "a");
+        let names: Vec<_> = report
+            .group
+            .data
+            .iter()
+            .map(|d| (d.name.as_str(), d.by.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("code", "a"), ("copy", "b"), ("prefix", "data")]
+        );
+        // Values never reach the timeline.
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("4711"), "{json}");
+        assert_eq!(report.group.roles["b"].status, "passed");
+    }
+
+    #[tokio::test]
+    async fn a_failing_lane_releases_a_waiter_and_is_named_the_cause() {
+        let report = run_source(
+            r#"
+name: broken
+devices: { a: { platform: android }, b: { platform: android } }
+steps:
+  - wait: { device: a, ms: 200 }
+  - set: { device: a, name: early, value: '${vars.late}' }
+  - signal: { device: a, name: ready }
+  - awaitSignal: { device: b, name: ready, timeoutMs: 30000 }
+  - set: { device: b, name: late, value: x }
+"#,
+        )
+        .await;
+        assert_eq!(report.status, "failed");
+        let cause = report.group.cause.as_ref().unwrap();
+        assert_eq!((cause.role.as_str(), cause.index), ("a", 1));
+        assert_eq!(cause.code.as_deref(), Some("unset_variable"));
+        let waiter = status_of(&report, "b", "awaitSignal ready");
+        assert_eq!(waiter.code.as_deref(), Some("group_aborted"));
+        assert_eq!(status_of(&report, "a", "signal ready").status, "skipped");
+        assert_eq!(status_of(&report, "b", "set late").status, "skipped");
+        assert_eq!(report.group.roles["a"].status, "failed");
+        assert_eq!(report.group.roles["a"].failed, 1);
+        assert_eq!(report.group.roles["b"].skipped, 1);
+    }
+
+    #[tokio::test]
+    async fn a_signal_fired_before_anyone_waits_still_releases_the_waiter() {
+        let report = run_source(
+            r#"
+name: latched
+devices: { a: { platform: android }, b: { platform: android } }
+steps:
+  - signal: { device: a, name: early }
+  - wait: { device: b, ms: 200 }
+  - awaitSignal: { device: b, name: early, timeoutMs: 1000 }
+"#,
+        )
+        .await;
+        assert_eq!(report.status, "passed");
+    }
+
+    #[tokio::test]
+    async fn a_wait_fails_at_once_when_no_device_is_left_to_signal() {
+        let shared = Arc::new(Shared::new(2));
+        let s = shared.clone();
+        let waiting = tokio::spawn(async move {
+            s.await_signal("x", "b", &["a".into()], Duration::from_secs(30))
+                .await
+        });
+        sleep(Duration::from_millis(20)).await;
+        let s = shared.clone();
+        // Lane a finishes its steps without signalling; it then waits for b at end of steps.
+        let done = tokio::spawn(async move { s.end_of_steps("a", Duration::from_secs(5)).await });
+        let err = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("still waiting with nobody left to signal")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.downcast_ref::<Coded>().unwrap().code, "no_signal");
+        shared.end_of_steps("b", Duration::from_secs(5)).await;
+        done.await.unwrap();
+    }
+
+    #[test]
+    fn the_first_cause_wins() {
+        let shared = Shared::new(2);
+        let cause = |role: &str| Cause {
+            role: role.into(),
+            index: 0,
+            label: "x".into(),
+            code: None,
+            error: "e".into(),
+        };
+        shared.abort(Some(cause("a")));
+        shared.abort(Some(cause("b")));
+        shared.abort(None);
+        assert_eq!(shared.cause().unwrap().role, "a");
     }
 }

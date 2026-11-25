@@ -28,14 +28,31 @@
 //! teardown:
 //!   - terminateApp: { device: caller, appId: com.android.chrome }
 //! ```
+//!
+//! Lanes share data and events (MLT-005–007): `data:` seeds named values, `set` and `storeText`
+//! write one, and `${vars.<name>}` reads it in any later step's arguments, resolved when the step
+//! runs. `signal: <name>` fires a one-way event; `awaitSignal: <name>` holds one lane until another
+//! has fired it:
+//!
+//! ```yaml
+//! data: { greeting: hello }
+//! steps:
+//!   - storeText: { device: a, target: { id: otp }, as: code }
+//!   - signal: { device: a, name: code-ready }
+//!   - awaitSignal: { device: b, name: code-ready }
+//!   - type: { device: b, text: '${vars.code}' }
+//! ```
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const BARRIER_TIMEOUT: Duration = Duration::from_secs(60);
+/// How a step reads a shared value: `${vars.<name>}`.
+const VAR_OPEN: &str = "${vars.";
 /// `expectHeard` waits at most this long, and never past its recording's window.
 const EXPECT_HEARD_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -62,6 +79,23 @@ pub struct Test {
     pub steps: Vec<Step>,
     /// Runs on every lane after its steps, whether they passed or not.
     pub teardown: Vec<Step>,
+    /// Shared values every lane starts with (`data:`).
+    pub data: BTreeMap<String, String>,
+}
+
+impl Test {
+    /// The roles with a step that fires `signal` (each awaitSignal waits on one of these).
+    pub fn signallers(&self, signal: &str) -> Vec<String> {
+        let mut roles: Vec<String> = self
+            .steps
+            .iter()
+            .filter(|s| matches!(&s.action, Action::Signal(n) if n == signal))
+            .filter_map(|s| s.role.clone())
+            .collect();
+        roles.sort();
+        roles.dedup();
+        roles
+    }
 }
 
 /// What `expectHeard` checks (see `audio::heard::Expect`), as written in the test.
@@ -108,6 +142,20 @@ pub enum Action {
     ExpectHeard(HeardSpec),
     /// Play a file through the role's app-side audio hook.
     Play(String),
+    /// Write a shared value.
+    Set {
+        name: String,
+        value: String,
+    },
+    /// Read an element's text into a shared value.
+    StoreText {
+        target: Value,
+        name: String,
+    },
+    /// Fire a one-way event other lanes can wait for; it stays fired.
+    Signal(String),
+    /// Hold this lane until another lane has fired the signal.
+    AwaitSignal(String),
 }
 
 impl Action {
@@ -121,8 +169,111 @@ impl Action {
                 | Action::Listen { .. }
                 | Action::ExpectHeard(_)
                 | Action::Play(_)
+                | Action::Set { .. }
+                | Action::Signal(_)
+                | Action::AwaitSignal(_)
         )
     }
+
+    /// The action with every `${vars.<name>}` in its arguments replaced through `lookup`. Names
+    /// (of barriers, signals, values, screenshots and recordings) are never substituted.
+    pub fn resolve(&self, lookup: &dyn Fn(&str) -> Result<String>) -> Result<Action> {
+        let s = |text: &str| substitute(text, lookup);
+        let v = |value: &Value| substitute_value(value, lookup);
+        Ok(match self {
+            Action::LaunchApp(app) => Action::LaunchApp(s(app)?),
+            Action::TerminateApp(app) => Action::TerminateApp(s(app)?),
+            Action::AssertApp(app) => Action::AssertApp(s(app)?),
+            Action::PressKey(key) => Action::PressKey(s(key)?),
+            Action::Tap(t) => Action::Tap(v(t)?),
+            Action::WaitFor(t) => Action::WaitFor(v(t)?),
+            Action::AssertVisible(t) => Action::AssertVisible(v(t)?),
+            Action::AssertNotVisible(t) => Action::AssertNotVisible(v(t)?),
+            Action::AssertText(t, text) => Action::AssertText(v(t)?, s(text)?),
+            Action::Type(text, t) => Action::Type(s(text)?, t.as_ref().map(v).transpose()?),
+            Action::OpenUrl { url, app_id } => Action::OpenUrl {
+                url: s(url)?,
+                app_id: app_id.as_deref().map(s).transpose()?,
+            },
+            Action::Play(file) => Action::Play(s(file)?),
+            Action::Set { name, value } => Action::Set {
+                name: name.clone(),
+                value: s(value)?,
+            },
+            Action::StoreText { target, name } => Action::StoreText {
+                target: v(target)?,
+                name: name.clone(),
+            },
+            other => other.clone(),
+        })
+    }
+}
+
+/// Replaces each `${vars.<name>}` in `text` with `lookup(name)`.
+fn substitute(text: &str, lookup: &dyn Fn(&str) -> Result<String>) -> Result<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(VAR_OPEN) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + VAR_OPEN.len()..];
+        let end = after
+            .find('}')
+            .ok_or_else(|| anyhow!("unclosed ${{vars. in '{text}'"))?;
+        out.push_str(&lookup(&after[..end])?);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn substitute_value(value: &Value, lookup: &dyn Fn(&str) -> Result<String>) -> Result<Value> {
+    Ok(match value {
+        Value::String(text) => Value::String(substitute(text, lookup)?),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| Ok((k.clone(), substitute_value(v, lookup)?)))
+                .collect::<Result<_>>()?,
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| substitute_value(v, lookup))
+                .collect::<Result<_>>()?,
+        ),
+        other => other.clone(),
+    })
+}
+
+/// Every `${vars.<name>}` a step's arguments read.
+fn references(value: &Value, out: &mut Vec<String>) -> Result<()> {
+    match value {
+        Value::String(text) => {
+            let found = std::cell::RefCell::new(Vec::new());
+            substitute(text, &|name| {
+                found.borrow_mut().push(name.to_string());
+                Ok(String::new())
+            })?;
+            out.extend(found.into_inner());
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                references(v, out)?;
+            }
+        }
+        Value::Array(items) => {
+            for v in items {
+                references(v, out)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +306,11 @@ impl Step {
             Action::Listen { name, window } => format!("listen {name} {} s", window.as_secs()),
             Action::ExpectHeard(spec) => format!("expectHeard {}", spec.recording),
             Action::Play(file) => format!("play {file}"),
+            // Never the value: shared data may be a one-time code or a credential.
+            Action::Set { name, .. } => format!("set {name}"),
+            Action::StoreText { target: t, name } => format!("storeText {} as {name}", target(t)),
+            Action::Signal(name) => format!("signal {name}"),
+            Action::AwaitSignal(name) => format!("awaitSignal {name}"),
         }
     }
 }
@@ -210,12 +366,82 @@ pub fn parse_in(source: &str, base: &Path) -> Result<Test> {
     {
         bail!("teardown cannot hold a barrier: it runs even after a lane failed");
     }
-    Ok(Test {
+    if teardown
+        .iter()
+        .any(|s| matches!(s.action, Action::Signal(_) | Action::AwaitSignal(_)))
+    {
+        bail!("teardown cannot signal or wait for a signal: it runs after every lane's steps");
+    }
+    let data = match &doc["data"] {
+        Value::Null => BTreeMap::new(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, v)| {
+                if !valid_name(k) {
+                    bail!("data name '{k}' must be letters, digits, '_' or '-'");
+                }
+                let value = match v {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Bool(b) => b.to_string(),
+                    _ => bail!("data '{k}' must be a string, number or boolean"),
+                };
+                Ok((k.clone(), value))
+            })
+            .collect::<Result<_>>()?,
+        _ => bail!("'data' must map names to values"),
+    };
+    let test = Test {
         name,
         roles,
         steps,
         teardown,
-    })
+        data,
+    };
+    check_shared(&test, &doc)?;
+    Ok(test)
+}
+
+/// Refuses, before anything runs, a read of a value nothing writes and a wait nothing can end.
+fn check_shared(test: &Test, doc: &Value) -> Result<()> {
+    let mut written: Vec<&str> = test.data.keys().map(String::as_str).collect();
+    for step in test.steps.iter().chain(&test.teardown) {
+        match &step.action {
+            Action::Set { name, .. } | Action::StoreText { name, .. } => written.push(name),
+            _ => {}
+        }
+    }
+    for key in ["steps", "teardown"] {
+        for (i, raw) in doc[key].as_array().into_iter().flatten().enumerate() {
+            let mut read = Vec::new();
+            references(raw, &mut read).with_context(|| format!("{key} step {}", i + 1))?;
+            if let Some(name) = read.iter().find(|n| !written.contains(&n.as_str())) {
+                bail!(
+                    "{key} step {}: no data entry, set or storeText writes '{name}'",
+                    i + 1
+                );
+            }
+        }
+    }
+    for (i, step) in test.steps.iter().enumerate() {
+        let Action::AwaitSignal(signal) = &step.action else {
+            continue;
+        };
+        let others = test
+            .signallers(signal)
+            .into_iter()
+            .any(|r| step.role.as_deref() != Some(&r));
+        let earlier_own = test.steps[..i]
+            .iter()
+            .any(|s| matches!(&s.action, Action::Signal(n) if n == signal) && s.role == step.role);
+        if !others && !earlier_own {
+            bail!(
+                "steps step {}: no other device signals '{signal}', so awaitSignal would never end",
+                i + 1
+            );
+        }
+    }
+    Ok(())
 }
 
 fn parse_step(step: &Value, roles: &[Role], base: &Path) -> Result<Step> {
@@ -303,8 +529,42 @@ fn parse_step(step: &Value, roles: &[Role], base: &Path) -> Result<Step> {
             Action::ExpectHeard(spec)
         }
         "play" => Action::Play(string("file")?),
+        "set" => {
+            let name = args["name"]
+                .as_str()
+                .ok_or_else(|| anyhow!("set needs 'name'"))?
+                .to_string();
+            let value = match &args["value"] {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => bail!("set needs a string, number or boolean 'value'"),
+            };
+            Action::Set { name, value }
+        }
+        "storeText" => Action::StoreText {
+            target: target(&args["target"])?,
+            name: args["as"]
+                .as_str()
+                .ok_or_else(|| anyhow!("storeText needs 'as': the name to store under"))?
+                .to_string(),
+        },
+        "signal" => Action::Signal(string("name")?),
+        "awaitSignal" => {
+            timeout = explicit_timeout.unwrap_or(BARRIER_TIMEOUT);
+            Action::AwaitSignal(string("name")?)
+        }
         other => bail!("unknown action '{other}'"),
     };
+    if let Action::Set { name, .. }
+    | Action::StoreText { name, .. }
+    | Action::Signal(name)
+    | Action::AwaitSignal(name) = &action
+    {
+        if !valid_name(name) {
+            bail!("name '{name}' must be letters, digits, '_' or '-'");
+        }
+    }
     let role = match (&action, args["device"].as_str()) {
         (Action::Barrier(_), Some(_)) => bail!("a barrier holds every device; drop 'device'"),
         (Action::Barrier(_), None) => None,
@@ -464,5 +724,88 @@ teardown:
         ))
         .is_err());
         assert!(parse(&format!("{base}steps:\n  - wait: {{ device: b, ms: 1 }}\n")).is_ok());
+    }
+
+    #[test]
+    fn parses_shared_data_values_and_signals() {
+        let test = parse(
+            r#"
+name: otp
+data: { pin: 1234, region: eu }
+devices: { a: { platform: android }, b: { platform: ios } }
+steps:
+  - storeText: { device: a, target: { id: otp }, as: code }
+  - signal: { device: a, name: code-ready }
+  - awaitSignal: { device: b, name: code-ready }
+  - type: { device: b, text: '${vars.code}', target: { accessibilityId: 'field-${vars.region}' } }
+  - set: { device: b, name: done, value: 'yes' }
+"#,
+        )
+        .unwrap();
+        assert_eq!(test.data["pin"], "1234");
+        assert_eq!(
+            test.steps[0].action,
+            Action::StoreText {
+                target: json!({ "id": "otp" }),
+                name: "code".into()
+            }
+        );
+        assert_eq!(test.steps[2].timeout, BARRIER_TIMEOUT);
+        assert_eq!(test.signallers("code-ready"), vec!["a".to_string()]);
+        assert!(test.steps[0].action.uses_agent());
+        assert!(!test.steps[1].action.uses_agent());
+        let values = |name: &str| -> Result<String> {
+            match name {
+                "code" => Ok("4711".into()),
+                "region" => Ok("eu".into()),
+                _ => bail!("unset"),
+            }
+        };
+        assert_eq!(
+            test.steps[3].action.resolve(&values).unwrap(),
+            Action::Type(
+                "4711".into(),
+                Some(json!({ "accessibilityId": "field-eu" }))
+            )
+        );
+        // Labels show the reference, never the value.
+        assert_eq!(test.steps[3].label(), "type '${vars.code}'");
+        assert_eq!(test.steps[4].label(), "set done");
+    }
+
+    #[test]
+    fn refuses_reads_nothing_writes_and_waits_nothing_ends() {
+        let base = "name: t\ndevices: { a: { platform: android }, b: { platform: android } }\n";
+        // A typo in a name is caught before anything runs.
+        assert!(parse(&format!(
+            "{base}steps:\n  - set: {{ device: a, name: code, value: x }}\n  - type: {{ device: b, text: '${{vars.cdoe}}' }}\n"
+        ))
+        .is_err());
+        // Only this lane signals, and only later: the wait could never end.
+        assert!(parse(&format!(
+            "{base}steps:\n  - awaitSignal: {{ device: a, name: s }}\n  - signal: {{ device: a, name: s }}\n"
+        ))
+        .is_err());
+        assert!(parse(&format!(
+            "{base}steps:\n  - signal: {{ device: a, name: s }}\n  - awaitSignal: {{ device: a, name: s }}\n"
+        ))
+        .is_ok());
+        assert!(parse(&format!(
+            "{base}steps:\n  - awaitSignal: {{ device: a, name: nobody }}\n"
+        ))
+        .is_err());
+        assert!(parse(&format!(
+            "{base}steps:\n  - signal: {{ device: a, name: s }}\nteardown:\n  - awaitSignal: {{ device: b, name: s }}\n"
+        ))
+        .is_err());
+        assert!(parse(&format!(
+            "{base}steps:\n  - set: {{ device: a, name: 'bad name', value: x }}\n"
+        ))
+        .is_err());
+        assert!(parse(&format!(
+            "{base}steps:\n  - type: {{ device: a, text: '${{vars.open' }}\n"
+        ))
+        .is_err());
+        assert!(parse(&format!("{base}data: {{ x: [1] }}\nsteps: []\n")).is_err());
     }
 }
