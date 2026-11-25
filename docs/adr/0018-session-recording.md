@@ -138,6 +138,22 @@ Scratch Hub, Postgres and MinIO on one Mac; every app on the phones kept by clea
 - Dashboard, Chromium: the player plays and seeks a 43 s recording straight from the signed URL;
   with a 20 s link lifetime, a seek after expiry fetched a new link and kept its position.
 
+## Android recordings were empty from 2026-11-22 to 2026-11-25
+
+Found and fixed in XEN-123 (ADR-0026). XEN-167 moved the Node to scrcpy-server 5.0.1 the same
+afternoon this recorder landed. 5.0.1 puts the packet flags one bit lower (session 63, config 62,
+keyframe 61). The live stream switched to the new reader (`scrcpy::read_packet`); the recorder
+kept `scrcpy::read_frame`, which reads the iOS capture helper's scrcpy 2.x layout.
+
+On Android every parameter-set packet therefore looked like an ordinary picture, no file was ever
+opened, and each recording ended with `parts=0`: nothing was uploaded and nothing was logged as an
+error. The runs above predate the change.
+
+`record_stream` now takes the source's framing (`Layout::Scrcpy5` for Android,
+`Layout::CaptureHelper` for iOS). A test feeds the same 5.0.1 bytes through both readers. On the
+Galaxy S9+ a 14 s recorded `/wd/hub` session then gave one 622×1280 H.264 file of 139 frames,
+13.7 s, which ffmpeg decodes and the dashboard plays.
+
 ## Not verified
 
 - Rotation during a recording (several parts) on a real device; covered by a unit test only.

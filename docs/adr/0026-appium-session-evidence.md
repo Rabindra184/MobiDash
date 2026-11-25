@@ -114,9 +114,8 @@ false` or `xenon:deviceLogs: false`. An older Node ignores both fields; an older
 ### Recording stays opt-in (DBG-002, STR-010)
 
 Video is not turned on by default for Appium sessions. A client asks for it with
-`xenon:record: true`, which `/wd/hub` passes through like any v1 session: the session answers
-`recording: on` and the Node starts the recorder. A video from a `/wd/hub` session has not been
-seen end to end yet (see "Not verified").
+`xenon:record: true`, which `/wd/hub` passes through like any v1 session; verified on the Galaxy
+S9+ (see the real-device run).
 
 | For recording by default                            | Against                                                                                                   |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -181,6 +180,14 @@ button that does not exist) twice in a row, a step with a screenshot, `xenon: st
   - The device log is offered for download.
   - A failed command shows its command id as text.
   - A recorded session shows the Recording section; with no file, its empty-state message.
+- **Recording through `/wd/hub`:** at first, sessions with `xenon:record: true` ended with
+  `parts=0`, as did a plain v1 session.
+  - Cause: Android recordings had been empty since scrcpy-server 5.0.1 (the recorder read the old
+    packet framing; ADR-0018 has the details). Fixed in this change.
+  - After the fix, a 14 s session that opened the notification shade gave one 622×1280 H.264
+    file: 139 frames, 13.7 s, decodable by ffmpeg. It was stored beside the session's failure
+    screenshot and logcat, and the Runs view played it from its signed link.
+- **iPhone recording:** not tried; this Node had no `XENON_IOS_CAPTURE_APP`.
 - **After the runs:** stopping the Node left no Appium, `xcodebuild`, `iproxy`, `idevicesyslog`
   or `logcat`. The Samsung was back on its home screen with its proxy setting unchanged.
 
@@ -189,13 +196,6 @@ button that does not exist) twice in a row, a step with a screenshot, `xenon: st
 - A device log upload while the Hub is unreachable (the 10-minute retry), and a Node killed
   mid-session (its spool is deleted at the next start). Both were checked by reading the code
   only.
-- A video of a `/wd/hub` session, and the embedded player playing one.
-  - Sessions with `xenon:record: true` were answered `recording: on`, and the Node started the
-    recorder, but it stopped with `parts=0` (no frames) and uploaded nothing.
-  - The same happened for a plain v1 session with no Appium, with the notification shade opened
-    and closed over adb during it. So it is the Samsung's recorder today (ADR-0018), not this
-    change; it needs its own look.
-  - The iPhone was not tried: this Node had no `XENON_IOS_CAPTURE_APP`.
 - The screenshot budget running out on a device (unit test only).
 - The iPhone's end state after the runs: it was left showing Settings, which the sessions opened.
   Its settings were not compared before and after.
