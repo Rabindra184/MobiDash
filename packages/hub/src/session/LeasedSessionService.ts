@@ -2,8 +2,8 @@ import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import { createLogger } from '@xenon/core';
 import type { SessionCreator } from '../auth/sessionOwnership';
-import type { AcquireResult, LeaseService } from '../lease/LeaseService';
-import { LeaseNotHeldError } from '../lease/LeaseService';
+import type { AcquireResult, LeaseService, LeasedDevice } from '../lease/LeaseService';
+import { LeaseNotHeldError, MAX_GROUP_SIZE } from '../lease/LeaseService';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
@@ -12,7 +12,7 @@ import type { DeviceCleanupService } from '../device/DeviceCleanupService';
 import type { Principal } from '../auth/principal';
 import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf, SYSTEM_ACTOR } from '../audit/context';
-import type { SessionQueue, SessionRequest } from './SessionQueue';
+import type { ClaimedRequest, SessionQueue, SessionRequest } from './SessionQueue';
 import { deviceSupports, type CapabilitiesOf } from '../device/capabilities';
 import { parseSelectors, SelectorError, type SelectionCheck } from '../device/selection';
 import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
@@ -72,6 +72,38 @@ export interface SettledSession {
 }
 
 export type SessionOutcome = AllocatedSession | QueuedSession | SettledSession;
+
+/** One device a multi-device request asks for (ADR-0022). */
+export interface GroupMemberRequest {
+  /** Names the member within its group, e.g. `caller`; unique in the group. */
+  role: string;
+  capabilities: Record<string, unknown>;
+}
+
+/**
+ * A multi-device request: every member is a session of its own (its id is the lease owner, as
+ * for any session) and all of them share one status, because they are granted, renewed and ended
+ * together.
+ */
+export interface SessionGroupOutcome {
+  groupId: string;
+  status: SessionOutcome['status'];
+  /** While QUEUED: requests ahead of the group, and when it gives up. */
+  position?: number;
+  deadlineAt?: string;
+  reason?: string | null;
+  members: (SessionOutcome & { role: string })[];
+}
+
+/** A group request that is malformed: wrong member count, a bad or repeated role. */
+export class GroupRequestError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GroupRequestError';
+  }
+}
+
+const ROLE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 export interface CreateSessionOptions {
   /** Lease length once a device is granted; the client renews before it runs out. */
@@ -193,20 +225,7 @@ export class LeasedSessionService {
     options: CreateSessionOptions,
   ): Promise<SessionOutcome> {
     const orgId = principal.orgId;
-    // A reservation is the caller's own: naming someone else's is refused before anything is queued.
-    // The bootstrap key (XENON_API_KEY) is the one subject of a pre-identity install, whose CI named
-    // reservations by free text: it keeps that contract and may name any owner.
-    const named = asString(capabilities['xenon:reservedBy']);
-    if (
-      named !== undefined &&
-      principal.actor.type !== 'bootstrap' &&
-      named !== principal.actor.id
-    ) {
-      throw new ReservationOwnerError('reservation belongs to another user');
-    }
-    // Malformed, unknown or forbidden selectors are refused here, never queued (ADR-0020).
-    const selectors = parseSelectors(capabilities);
-    await this.selection?.check(orgId, principal.actor, selectors);
+    await this.checkRequest(principal, capabilities);
     await this.queue.enqueue({
       id: sessionId,
       organizationId: orgId,
@@ -224,6 +243,167 @@ export class LeasedSessionService {
     return outcome;
   }
 
+  /** Refuse, before anything is queued, what could never be served or is not the caller's. */
+  private async checkRequest(
+    principal: Pick<Principal, 'orgId' | 'actor'>,
+    capabilities: Record<string, unknown>,
+  ): Promise<void> {
+    // A reservation is the caller's own: naming someone else's is refused before anything is queued.
+    // The bootstrap key (XENON_API_KEY) is the one subject of a pre-identity install, whose CI named
+    // reservations by free text: it keeps that contract and may name any owner.
+    const named = asString(capabilities['xenon:reservedBy']);
+    if (
+      named !== undefined &&
+      principal.actor.type !== 'bootstrap' &&
+      named !== principal.actor.id
+    ) {
+      throw new ReservationOwnerError('reservation belongs to another user');
+    }
+    // Malformed, unknown or forbidden selectors are refused here, never queued (ADR-0020).
+    const selectors = parseSelectors(capabilities);
+    await this.selection?.check(principal.orgId, principal.actor, selectors);
+  }
+
+  /**
+   * Ask for several devices at once (ADR-0022): every member gets its own device, or none does.
+   * The group waits in the queue as one request; while it waits, the free devices it could use
+   * are held back from requests behind it, so it is never starved by smaller ones.
+   */
+  async createGroup(
+    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'keyId'>>,
+    members: GroupMemberRequest[],
+    options: CreateSessionOptions = {},
+  ): Promise<SessionGroupOutcome> {
+    const groupId = randomUUID();
+    return audited(
+      this.audit,
+      {
+        orgId: principal.orgId,
+        action: 'session.create',
+        actor: actorOf(principal),
+        target: { type: 'session_group', id: groupId },
+      },
+      () => this.createSessionGroup(groupId, principal, members, options),
+      (outcome) => ({
+        detail: {
+          status: outcome.status,
+          members: outcome.members.length,
+          udids:
+            outcome.status === 'ALLOCATED'
+              ? outcome.members
+                  .map((m) => (m.status === 'ALLOCATED' ? m.device.udid : ''))
+                  .join(',')
+              : null,
+        },
+      }),
+    );
+  }
+
+  private async createSessionGroup(
+    groupId: string,
+    principal: Pick<Principal, 'orgId' | 'actor'>,
+    members: GroupMemberRequest[],
+    options: CreateSessionOptions,
+  ): Promise<SessionGroupOutcome> {
+    if (!Array.isArray(members) || members.length < 1 || members.length > MAX_GROUP_SIZE) {
+      throw new GroupRequestError(`devices must list 1 to ${MAX_GROUP_SIZE} members`);
+    }
+    const roles = new Set<string>();
+    for (const member of members) {
+      if (typeof member?.role !== 'string' || !ROLE.test(member.role)) {
+        throw new GroupRequestError(
+          'each member needs a role: letters, digits, "_", "." or "-", up to 64 characters',
+        );
+      }
+      if (roles.has(member.role)) throw new GroupRequestError(`role ${member.role} is repeated`);
+      roles.add(member.role);
+      const caps = member.capabilities ?? {};
+      if (typeof caps !== 'object' || Array.isArray(caps)) {
+        throw new GroupRequestError(`capabilities of ${member.role} must be an object`);
+      }
+      await this.checkRequest(principal, caps);
+    }
+    await this.queue.enqueueGroup({
+      groupId,
+      organizationId: principal.orgId,
+      createdBy: principal.actor,
+      members: members.map((m) => ({
+        id: randomUUID(),
+        role: m.role,
+        capabilities: m.capabilities ?? {},
+      })),
+      leaseTtlMs: options.ttlMs ?? this.defaultTtlMs,
+      queueTimeoutMs: options.queueTimeoutMs ?? this.defaultQueueTimeoutMs,
+      priority: options.priority,
+    });
+    await this.dispatch();
+    let outcome = (await this.getGroup(groupId, principal.orgId))!;
+    if (outcome.status === 'QUEUED' && options.waitMs && options.waitMs > 0) {
+      // The lead settles with the whole group; read the group once it has.
+      await this.waitUntilServed(outcome.members[0].sessionId, principal.orgId, options.waitMs);
+      outcome = (await this.getGroup(groupId, principal.orgId))!;
+    }
+    return outcome;
+  }
+
+  /**
+   * Current state of a multi-device request, or null when the id is unknown or the group belongs
+   * to another organisation than `orgId`.
+   */
+  async getGroup(groupId: string, orgId: string): Promise<SessionGroupOutcome | null> {
+    for (let attempt = 0; ; attempt++) {
+      const rows = await this.queue.groupMembers(groupId, orgId);
+      if (!rows.length) return null;
+      const members: SessionGroupOutcome['members'] = [];
+      for (const row of rows) {
+        const outcome = await this.get(row.id, orgId);
+        if (outcome) members.push({ role: row.groupRole ?? '', ...outcome });
+      }
+      // Members move together; a read that raced one transition sees them differ: read again.
+      const status = members[0].status;
+      if (members.some((m) => m.status !== status) && attempt < 2) continue;
+      const lead = members[0];
+      return {
+        groupId,
+        status,
+        ...(lead.status === 'QUEUED' && { position: lead.position, deadlineAt: lead.deadlineAt }),
+        ...('reason' in lead && { reason: lead.reason }),
+        members,
+      };
+    }
+  }
+
+  /** Who created the group (as `creatorOf`), or null when unknown or of another organisation. */
+  async creatorOfGroup(groupId: string, orgId: string): Promise<SessionCreator | null> {
+    const [lead] = await this.queue.groupMembers(groupId, orgId);
+    return lead ? { createdByType: lead.createdByType, createdById: lead.createdById } : null;
+  }
+
+  /** Extend every lease of the group at once; null when it is no longer held. */
+  async renewGroup(groupId: string, orgId: string, ttlMs?: number): Promise<string | null> {
+    const [lead] = await this.queue.groupMembers(groupId, orgId);
+    return lead ? this.renew(lead.id, orgId, ttlMs) : null;
+  }
+
+  /** Cancel a waiting group, or end every member's session. False when nothing was left. */
+  async endGroup(
+    groupId: string,
+    orgId: string,
+    reason = 'session_ended',
+    result: SessionResult = 'success',
+  ): Promise<boolean> {
+    const [lead] = await this.queue.groupMembers(groupId, orgId);
+    return lead ? this.end(lead.id, orgId, reason, result) : false;
+  }
+
+  /** The ids of a request's sessions: itself, or every member of its group. */
+  private async sessionsOf(request: SessionRequest): Promise<string[]> {
+    if (!request.groupId) return [request.id];
+    return (await this.queue.groupMembers(request.groupId, request.organizationId)).map(
+      (m) => m.id,
+    );
+  }
+
   /**
    * Current state of a session request, or null when the id is unknown or the request belongs
    * to another organisation than `orgId`.
@@ -235,15 +415,18 @@ export class LeasedSessionService {
     if (request.state === 'ALLOCATED') {
       const held = await this.leases.findActiveByOwner(orgId, { type: 'session', id: sessionId });
       if (held) return toAllocated(sessionId, held, request.recording);
+      // A group member is gone when any member's lease is (ADR-0022): the group ends with it.
       if (await this.queue.finish(sessionId, ['ALLOCATED'], 'EXPIRED', 'lease expired')) {
-        await this.history?.ended(sessionId, 'failed', 'lease expired');
-        await this.audit?.record({
-          orgId,
-          action: 'session.end',
-          actor: SYSTEM_ACTOR,
-          target: { type: 'session', id: sessionId },
-          detail: { reason: 'lease expired', result: 'failed' },
-        });
+        for (const id of await this.sessionsOf(request)) {
+          await this.history?.ended(id, 'failed', 'lease expired');
+          await this.audit?.record({
+            orgId,
+            action: 'session.end',
+            actor: SYSTEM_ACTOR,
+            target: { type: 'session', id },
+            detail: { reason: 'lease expired', result: 'failed' },
+          });
+        }
       }
       return { status: 'EXPIRED', sessionId, reason: 'lease expired' };
     }
@@ -319,22 +502,28 @@ export class LeasedSessionService {
         ...(outcome === 'failure' ? { reason: 'no such session, or nothing left to end' } : {}),
         detail: { reason: reason.slice(0, 100), result, ...detail },
       });
-    if (!(await this.queue.get(sessionId, orgId))) {
+    const request = await this.queue.get(sessionId, orgId);
+    if (!request) {
       await audit('failure', {});
       return false;
     }
+    // For a group member, everything below applies to the whole group (ADR-0022).
     if (await this.queue.finish(sessionId, ['QUEUED'], 'CANCELLED', reason)) {
-      this.settled.emit(sessionId);
+      for (const id of await this.sessionsOf(request)) this.settled.emit(id);
       await audit('success', { state: 'CANCELLED' });
       return true;
     }
-    const held = await this.leases.findActiveByOwner(orgId, { type: 'session', id: sessionId });
-    if (!held) {
+    const held: AcquireResult[] = [];
+    for (const id of await this.sessionsOf(request)) {
+      const lease = await this.leases.findActiveByOwner(orgId, { type: 'session', id });
+      if (lease) held.push(lease);
+    }
+    if (!held.length) {
       await audit('failure', {});
       return false;
     }
-    const { lease, device } = held;
-    if (device.nodeId) {
+    for (const { lease, device } of held) {
+      if (!device.nodeId) continue;
       // Best effort: the lease ends in the database whether or not the Node hears about it.
       await this.gateway
         .sendCommand(device.nodeId, {
@@ -346,10 +535,20 @@ export class LeasedSessionService {
         })
         .catch((err) => log.warn(`Session ${sessionId}: lease.end not delivered (${err.message})`));
     }
-    const released = await this.leases.release(lease.id, lease.fencingToken, reason);
+    // Releasing one lease of a group releases all of them.
+    const released = await this.leases.release(
+      held[0].lease.id,
+      held[0].lease.fencingToken,
+      reason,
+    );
     await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
-    await this.history?.ended(sessionId, result, reason);
-    await audit('success', { state: 'ENDED', udid: device.udid });
+    for (const id of await this.sessionsOf(request)) {
+      await this.history?.ended(id, result, reason);
+    }
+    await audit('success', {
+      state: 'ENDED',
+      udid: held.map((h) => h.device.udid).join(','),
+    });
     this.cleanup?.kick();
     // A device just came free (or will once cleaned): someone may be waiting for it.
     await this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`));
@@ -418,7 +617,8 @@ export class LeasedSessionService {
     }
   }
 
-  private async serve(request: SessionRequest): Promise<void> {
+  private async serve(request: ClaimedRequest): Promise<void> {
+    if (request.groupId) return this.serveGroup(request);
     const capabilities = request.capabilities;
     let selectors;
     try {
@@ -442,6 +642,8 @@ export class LeasedSessionService {
           ? { type: request.createdByType, id: request.createdById }
           : null,
       reservedBy: reservationOwnerFor(request),
+      // Free devices a waiting group ahead of this request is holding are its, not ours.
+      excludeDeviceIds: await this.queue.heldAhead(request.id),
     });
     if (!acquired) {
       await this.queue.unclaim(request.id);
@@ -449,46 +651,9 @@ export class LeasedSessionService {
     }
 
     const { lease, device } = acquired;
-    // Recording is asked for, never assumed, and never a reason to fail the session.
-    let recording: string | null = null;
-    let limits: RecordingLimits | null = null;
-    if (capabilities['xenon:record'] === true) {
-      limits = this.recording?.() ?? null;
-      if (!limits) recording = 'unavailable:storage_not_configured';
-      else if (!device.nodeId || !this.gateway.supports?.(device.nodeId, RECORDING_CAPABILITY)) {
-        limits = null;
-        recording = 'unavailable:node_unsupported';
-      } else if (
-        this.capabilitiesOf &&
-        !deviceSupports(await this.capabilitiesOf(device.id), RECORDING_CAPABILITY)
-      ) {
-        // The Node records, but not this device (an iPhone on a Node without the capture helper).
-        limits = null;
-        recording = 'unavailable:device_unsupported';
-      } else recording = 'on';
-    }
+    const { recording, limits } = await this.recordingFor(capabilities, device);
     try {
-      if (!device.nodeId) throw new CommandError('node_offline', 'device has no owning Node');
-      await this.gateway.sendCommand(device.nodeId, {
-        commandType: 'lease.grant',
-        deviceUdid: device.udid,
-        fencingToken: lease.fencingToken,
-        timeoutMs: this.commandTimeoutMs,
-        params: {
-          lease_id: lease.id,
-          owner_type: lease.ownerType,
-          owner_id: lease.ownerId,
-          expires_at: lease.expiresAt.toISOString(),
-          capabilities,
-          ...(limits && {
-            recording: {
-              max_size: limits.maxSize,
-              max_bytes: limits.maxBytes,
-              max_seconds: limits.maxSeconds,
-            },
-          }),
-        },
-      });
+      await this.grant(acquired, capabilities, limits);
     } catch (err) {
       // Releasing is safe even when the Node may have applied the grant: the next lease on
       // this device carries a larger fencing token, which makes the Node drop this one.
@@ -517,6 +682,167 @@ export class LeasedSessionService {
     });
     log.info(`Session ${request.id} allocated device ${device.udid} (token ${lease.fencingToken})`);
     this.settled.emit(request.id);
+  }
+
+  /**
+   * Serve a claimed group: all members' devices in one grant, or none and a hold on what was
+   * free (ADR-0022). Every Node is told; if any refuses, every lease is given back.
+   */
+  private async serveGroup(request: ClaimedRequest): Promise<void> {
+    const members = request.members;
+    const settle = () => {
+      for (const m of members) this.settled.emit(m.id);
+    };
+    let selectors;
+    try {
+      selectors = members.map((m) => parseSelectors(m.capabilities));
+    } catch (err) {
+      if (!(err instanceof SelectorError)) throw err;
+      if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) settle();
+      return;
+    }
+    const creator =
+      request.createdByType && request.createdById
+        ? { type: request.createdByType, id: request.createdById }
+        : null;
+    const result = await this.leases.acquireGroup({
+      organizationId: request.organizationId,
+      ttlMs: request.leaseTtlMs,
+      excludeDeviceIds: await this.queue.heldAhead(request.id),
+      members: members.map((m, i) => ({
+        owner: { type: 'session', id: m.id },
+        ...selectors[i],
+        creator,
+        reservedBy: reservationOwnerFor(m),
+      })),
+    });
+    if (!result.granted) {
+      await this.queue.hold(request.groupId!, result.partial);
+      await this.queue.unclaim(request.id);
+      return;
+    }
+
+    const granted = result.granted;
+    const recordings: (string | null)[] = [];
+    const accepted: AcquireResult[] = [];
+    let failure: { err: unknown; device: LeasedDevice } | null = null;
+    for (const [i, held] of granted.entries()) {
+      const { recording, limits } = await this.recordingFor(members[i].capabilities, held.device);
+      recordings.push(recording);
+      try {
+        await this.grant(held, members[i].capabilities, limits);
+        accepted.push(held);
+      } catch (err) {
+        failure = { err, device: held.device };
+        break;
+      }
+    }
+    if (failure) {
+      const reason = failure.err instanceof CommandError ? failure.err.code : 'internal_error';
+      // The Nodes that took their grant drop it now rather than at the next lease's token.
+      for (const { lease, device } of accepted) {
+        await this.gateway
+          .sendCommand(device.nodeId!, {
+            commandType: 'lease.end',
+            deviceUdid: device.udid,
+            fencingToken: lease.fencingToken,
+            timeoutMs: this.commandTimeoutMs,
+            params: { lease_id: lease.id, reason: `group_grant_failed:${reason}` },
+          })
+          .catch(() => undefined);
+      }
+      // One release ends every lease of the group; the client never received any of them.
+      await this.leases.release(
+        granted[0].lease.id,
+        granted[0].lease.fencingToken,
+        `grant_failed:${reason}`,
+        { cleanup: false },
+      );
+      if (reason === 'failed') {
+        await this.deviceAdmin?.recordGrantFailure(
+          failure.device.id,
+          (failure.err as Error).message,
+        );
+      }
+      // Keep its claim on the devices it just gave back, so a request behind it cannot take them
+      // before the group's next attempt.
+      await this.queue.hold(
+        request.groupId!,
+        granted.map((g) => g.device.id),
+      );
+      const state = await this.queue.recordFailedGrant(request.id, reason, this.maxGrantAttempts);
+      log.warn(
+        `Group ${request.groupId}: a Node did not accept its lease (${(failure.err as Error).message}); ${state}`,
+      );
+      if (state === 'FAILED') settle();
+      return;
+    }
+
+    await this.queue.markAllAllocated(
+      members.map((m, i) => ({
+        id: m.id,
+        leaseId: granted[i].lease.id,
+        recording: recordings[i],
+      })),
+    );
+    for (const [i, m] of members.entries()) {
+      await this.deviceAdmin?.recordGrantSuccess(granted[i].device.id);
+      await this.history?.started(m.id, m.capabilities, granted[i], request.organizationId, {
+        recording: recordings[i] === 'on',
+      });
+    }
+    log.info(`Group ${request.groupId} allocated ${granted.map((g) => g.device.udid).join(', ')}`);
+    settle();
+  }
+
+  /** Whether a lease is recorded: asked for, never assumed, never a reason to fail it. */
+  private async recordingFor(
+    capabilities: Record<string, unknown>,
+    device: LeasedDevice,
+  ): Promise<{ recording: string | null; limits: RecordingLimits | null }> {
+    if (capabilities['xenon:record'] !== true) return { recording: null, limits: null };
+    const limits = this.recording?.() ?? null;
+    if (!limits) return { recording: 'unavailable:storage_not_configured', limits: null };
+    if (!device.nodeId || !this.gateway.supports?.(device.nodeId, RECORDING_CAPABILITY)) {
+      return { recording: 'unavailable:node_unsupported', limits: null };
+    }
+    if (
+      this.capabilitiesOf &&
+      !deviceSupports(await this.capabilitiesOf(device.id), RECORDING_CAPABILITY)
+    ) {
+      // The Node records, but not this device (an iPhone on a Node without the capture helper).
+      return { recording: 'unavailable:device_unsupported', limits: null };
+    }
+    return { recording: 'on', limits };
+  }
+
+  /** Tell the owning Node about a lease. Throws CommandError when it does not accept it. */
+  private async grant(
+    { lease, device }: AcquireResult,
+    capabilities: Record<string, unknown>,
+    limits: RecordingLimits | null,
+  ): Promise<void> {
+    if (!device.nodeId) throw new CommandError('node_offline', 'device has no owning Node');
+    await this.gateway.sendCommand(device.nodeId, {
+      commandType: 'lease.grant',
+      deviceUdid: device.udid,
+      fencingToken: lease.fencingToken,
+      timeoutMs: this.commandTimeoutMs,
+      params: {
+        lease_id: lease.id,
+        owner_type: lease.ownerType,
+        owner_id: lease.ownerId,
+        expires_at: lease.expiresAt.toISOString(),
+        capabilities,
+        ...(limits && {
+          recording: {
+            max_size: limits.maxSize,
+            max_bytes: limits.maxBytes,
+            max_seconds: limits.maxSeconds,
+          },
+        }),
+      },
+    });
   }
 
   /** Wait for a queued request to leave the queue, without holding anything in memory. */

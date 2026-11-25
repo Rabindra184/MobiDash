@@ -232,6 +232,56 @@ Cancels a queued request or ends an allocated session, recording `result` in his
 `404` when there was nothing to end. Bound to the creator like renew (`403` for someone else's
 session unless org admin or platform admin with `devices:maintain` in scope). `GET` stays open to the whole organisation.
 
+## v1 session groups — `/xenon/api/v1/session-groups` (Built, XEN-130)
+
+Several devices for one request, all or none (ADR-0022). Each member is an ordinary session
+(above), with its own `sessionId`, lease and fencing token; the members are granted, renewed and
+ended together. Renewing or ending any member at `/xenon/api/v1/sessions/:sessionId` renews or
+ends the whole group. Permissions, creator binding and `404` for another organisation are those of
+sessions.
+
+### `POST /`
+
+```json
+{
+  "devices": [
+    { "role": "caller", "capabilities": { "platformName": "Android" } },
+    { "role": "callee", "capabilities": { "platformName": "iOS", "xenon:pool": "payments" } }
+  ],
+  "ttlMs": 300000,
+  "queueTimeoutMs": 300000,
+  "priority": 0,
+  "waitMs": 0
+}
+```
+
+1 to 10 members; `role` is unique in the group, letters, digits, `_`, `.`, `-`, up to 64
+characters. Each member's capabilities follow `POST /sessions` (selection, pools, reservations,
+`xenon:record`) and are refused the same way before anything is queued; a malformed group is
+`400 { error: "invalid_group", message }`. A queued group is one place in line; while it waits,
+the free devices it would take are held back from requests behind it.
+
+| Status | Body                                                                                          |
+| ------ | --------------------------------------------------------------------------------------------- |
+| `201`  | `{ groupId, status: "ALLOCATED", members: [{ role, ...allocated session }] }`                 |
+| `202`  | `{ groupId, status: "QUEUED", position, deadlineAt, members: [{ role, ...queued session }] }` |
+| `503`  | `{ groupId, status: "FAILED", reason, members }`                                              |
+| `408`  | `{ groupId, status: "TIMED_OUT", reason, members }`                                           |
+
+### `GET /:groupId`
+
+The current outcome (same shapes, plus `CANCELLED`, `ENDED`, `EXPIRED`: once any member's lease
+runs out, every member is `EXPIRED`). `404` if unknown.
+
+### `POST /:groupId/renew` — `{ "ttlMs": 300000 }`
+
+`200 { groupId, expiresAt }` for every member at once, or `409` once any member's lease is gone.
+
+### `DELETE /:groupId`
+
+Cancels a waiting group or ends every member's session (`?result=failed&reason=...`); `204`, or
+`404` when nothing was left.
+
 ## v1 devices — `/xenon/api/v1/devices` (Built)
 
 `GET /` (`devices:read`) → the caller's organisation's devices known through Nodes:

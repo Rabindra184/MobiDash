@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
   ConnectionState,
   DeviceEvent,
@@ -42,10 +43,26 @@ const LEASE_FIELDS: [column: string, property: string][] = [
   ['released_at', 'releasedAt'],
   ['release_reason', 'releaseReason'],
   ['note', 'note'],
+  ['group_id', 'groupId'],
 ];
 const leaseColumns = (prefix = ''): string =>
   LEASE_FIELDS.map(([column, property]) => `${prefix}${column} AS "${property}"`).join(', ');
 const LEASE_COLUMNS = leaseColumns();
+/**
+ * A lease of a multi-device grant is live only while every lease of its group is (ADR-0022): the
+ * sweep ends the rest, and until it does, readers already treat them as gone.
+ */
+const groupIntact = (l: string): string => `(${l}.group_id IS NULL OR NOT EXISTS (
+  SELECT 1 FROM device_leases g
+   WHERE g.group_id = ${l}.group_id AND (g.state <> 'ACTIVE' OR g.expires_at <= ${NOW})))`;
+/** Most devices in one multi-device grant (constitution 13). */
+export const MAX_GROUP_SIZE = 10;
+/**
+ * Candidates locked per member of a group. With at least MAX_GROUP_SIZE of them, truncating
+ * never hides a full assignment: a member cut short still has more choices than the others can
+ * take (ADR-0022).
+ */
+const GROUP_CANDIDATES = 32;
 const DEVICE_JSON = `json_build_object('id', d.id, 'udid', d.udid, 'host', d.host,
   'nodeId', d.node_id, 'platform', d.platform, 'sdk', d.sdk, 'name', d.name)`;
 
@@ -73,6 +90,8 @@ export interface Lease {
   releaseReason: string | null;
   /** Free text from whoever took the lease, e.g. why a device is reserved. */
   note: string | null;
+  /** Shared by every lease of one multi-device grant (ADR-0022); null otherwise. */
+  groupId: string | null;
 }
 
 export interface LeasedDevice {
@@ -91,9 +110,8 @@ export interface LeaseOwner {
   id: string;
 }
 
-export interface AcquireRequest {
-  owner: LeaseOwner;
-  ttlMs: number;
+/** Which devices may serve one request: the selectors and access rules of `acquire`. */
+export interface DeviceCriteria {
   platform?: string;
   /** Matches devices whose OS version starts with this, e.g. "17" or "17.4". */
   versionPrefix?: string;
@@ -121,7 +139,39 @@ export interface AcquireRequest {
    * preferred; without it, reserved devices are never granted.
    */
   reservedBy?: string;
+  /**
+   * Never these devices: the ones earlier waiting groups are holding (ADR-0022), which only a
+   * request ahead of them in the queue may take.
+   */
+  excludeDeviceIds?: string[];
 }
+
+export interface AcquireRequest extends DeviceCriteria {
+  owner: LeaseOwner;
+  ttlMs: number;
+}
+
+/** One device of a multi-device grant: who holds it and what it must be. */
+export interface GroupMember extends Omit<DeviceCriteria, 'organizationId' | 'excludeDeviceIds'> {
+  owner: LeaseOwner;
+}
+
+export interface AcquireGroupRequest {
+  organizationId: string;
+  ttlMs: number;
+  members: GroupMember[];
+  excludeDeviceIds?: string[];
+}
+
+/**
+ * Every member's device, in member order; or none, with the free device each member would have
+ * taken (null where none was free) so that a waiting group can hold them (ADR-0022). `feasible`
+ * says whether the organisation's devices could serve the group at all, busy or not; when they
+ * cannot, nothing is offered to hold.
+ */
+export type AcquireGroupResult =
+  | { granted: AcquireResult[] }
+  | { granted: null; feasible: boolean; partial: (string | null)[] };
 
 export interface ReserveRequest {
   /** The device must belong to this organisation; the reservation is stamped with it. */
@@ -183,6 +233,39 @@ export async function stateAfterCleanupTx(
   return next;
 }
 
+type Candidate = LeasedDevice & { lifecycleState: string };
+
+/**
+ * A maximum assignment of members to distinct devices, each member's options in order of
+ * preference (augmenting paths; groups are small). `null` where a member got none.
+ */
+export function assignDevices(options: string[][]): (string | null)[] {
+  const holder = new Map<string, number>();
+  const assigned: (string | null)[] = options.map(() => null);
+  const place = (member: number, seen: Set<string>): boolean => {
+    // A free device first, so a member keeps its preferred device unless another member needs it.
+    const free = options[member].find((d) => !seen.has(d) && !holder.has(d));
+    if (free !== undefined) {
+      seen.add(free);
+      holder.set(free, member);
+      assigned[member] = free;
+      return true;
+    }
+    for (const device of options[member]) {
+      if (seen.has(device)) continue;
+      seen.add(device);
+      if (place(holder.get(device)!, seen)) {
+        holder.set(device, member);
+        assigned[member] = device;
+        return true;
+      }
+    }
+    return false;
+  };
+  for (let member = 0; member < options.length; member++) place(member, new Set());
+  return assigned;
+}
+
 export class LeaseService {
   private sweepTimer: NodeJS.Timeout | null = null;
 
@@ -207,17 +290,113 @@ export class LeaseService {
   private async acquireTx(tx: LeaseTx, request: AcquireRequest): Promise<AcquireResult | null> {
     // An overdue lease the sweeper has not reached yet must not block a new grant.
     await this.expireDueTx(tx);
+    const [candidate] = await this.candidatesTx(tx, request, 1);
+    if (!candidate) return null;
+    return this.grantTx(tx, candidate, request.owner, request.organizationId, request.ttlMs, null);
+  }
 
+  /**
+   * Grant every member of a group its own device, or none at all (ADR-0022). One transaction
+   * decides: it locks each member's candidates, assigns distinct devices to all members at once
+   * (so a broad member never takes the only device a narrow one could use), and inserts every
+   * lease or none. Grants of one organisation's groups are serialised by an advisory lock, so two
+   * overlapping groups never each lock half of what the other needs and both fail.
+   */
+  async acquireGroup(request: AcquireGroupRequest): Promise<AcquireGroupResult> {
+    if (!(request.ttlMs > 0)) throw new Error('ttlMs must be positive');
+    if (request.members.length < 1 || request.members.length > MAX_GROUP_SIZE) {
+      throw new Error(`a group has 1 to ${MAX_GROUP_SIZE} members`);
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.db.$transaction(async (tx) => {
+          await tx.$queryRawUnsafe(
+            `SELECT pg_advisory_xact_lock(hashtext('xenon.lease-group'), hashtext($1))::text`,
+            request.organizationId,
+          );
+          await this.expireDueTx(tx);
+          const candidates: Candidate[][] = [];
+          for (const member of request.members) {
+            candidates.push(
+              await this.candidatesTx(
+                tx,
+                {
+                  ...member,
+                  organizationId: request.organizationId,
+                  excludeDeviceIds: request.excludeDeviceIds,
+                },
+                GROUP_CANDIDATES,
+              ),
+            );
+          }
+          const assigned = assignDevices(candidates.map((list) => list.map((d) => d.id)));
+          if (assigned.some((id) => id === null)) {
+            // Hold devices only for a group the organisation's devices could ever serve: one
+            // asking for a device that does not exist must not keep the others idle.
+            const possible: string[][] = [];
+            for (const member of request.members) {
+              const any = await this.candidatesTx(
+                tx,
+                { ...member, organizationId: request.organizationId },
+                GROUP_CANDIDATES,
+                true,
+              );
+              possible.push(any.map((d) => d.id));
+            }
+            const feasible = assignDevices(possible).every((id) => id !== null);
+            return {
+              granted: null,
+              feasible,
+              partial: feasible ? assigned : assigned.map(() => null),
+            };
+          }
+          // Fresh for every grant: an earlier, failed grant of the same request is a different group.
+          const groupId = randomUUID();
+          const granted: AcquireResult[] = [];
+          for (const [i, member] of request.members.entries()) {
+            const device = candidates[i].find((d) => d.id === assigned[i])!;
+            granted.push(
+              await this.grantTx(
+                tx,
+                device,
+                member.owner,
+                request.organizationId,
+                request.ttlMs,
+                groupId,
+              ),
+            );
+          }
+          return { granted };
+        }, TX_OPTIONS);
+      } catch (err) {
+        if (!isUniqueViolation(err) || attempt >= 2) throw err;
+      }
+    }
+  }
+
+  /**
+   * Free devices that may serve `criteria`, best first, locked for this transaction. Rows another
+   * transaction holds are skipped, never waited for. With `anyState`, every device of the
+   * organisation that matches and that the requester may use, free or not, unlocked.
+   */
+  private async candidatesTx(
+    tx: LeaseTx,
+    request: DeviceCriteria,
+    limit: number,
+    anyState = false,
+  ): Promise<Candidate[]> {
     const tags = request.tags?.length ? JSON.stringify(request.tags) : null;
     const capabilities = request.capabilities?.length ? JSON.stringify(request.capabilities) : null;
-    const candidates = await tx.$queryRawUnsafe<(LeasedDevice & { lifecycleState: string })[]>(
+    return tx.$queryRawUnsafe<Candidate[]>(
       `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
               d.lifecycle_state AS "lifecycleState"
          FROM "Device" d
          -- Pool membership is by udid within the organisation (docs/adr/0020).
          LEFT JOIN device_pool_devices pd
                 ON pd.organization_id = d.organization_id AND pd.udid = d.udid
-        WHERE ((d.lifecycle_state = $1
+        -- Whether it is free now; with $18 (could it ever serve?) only what it is counts.
+        WHERE ($18::boolean OR (
+              ((d.lifecycle_state = $1
                 AND NOT EXISTS (SELECT 1 FROM device_leases r
                                  WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
                                    AND r.state = 'ACTIVE'
@@ -226,20 +405,21 @@ export class LeaseService {
                 AND EXISTS (SELECT 1 FROM device_leases r
                              WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
                                AND r.state = 'ACTIVE' AND r.owner_id = $8)))
-          AND ($2::text IS NULL OR lower(d.platform) = lower($2))
-          AND ($3::text IS NULL OR starts_with(d.sdk, $3))
-          AND ($4::text IS NULL OR d.udid = $4)
-          AND d.organization_id = $5
           -- Unplugged, not ready, or its Node is gone: never handed out, whatever its lifecycle.
           AND d.connection_state = '${ConnectionState.CONNECTED}'
           -- Still holds an earlier session's data (ADR-0013): never handed out.
           AND d.cleanup_id IS NULL
           -- Another row of the same phone has a claim on it (XEN-104): never handed out.
           AND ${noDuplicateClaim('d')}
-          AND ($6::text IS NULL OR CASE WHEN pg_input_is_valid(d.tags, 'jsonb')
-                                        THEN d.tags::jsonb @> $6::jsonb ELSE false END)
           AND NOT EXISTS (SELECT 1 FROM device_leases l
                            WHERE l.device_id = d.id AND l.kind = $7 AND l.state = 'ACTIVE')
+          AND NOT (d.id = ANY($16::text[]))))
+          AND ($2::text IS NULL OR lower(d.platform) = lower($2))
+          AND ($3::text IS NULL OR starts_with(d.sdk, $3))
+          AND ($4::text IS NULL OR d.udid = $4)
+          AND d.organization_id = $5
+          AND ($6::text IS NULL OR CASE WHEN pg_input_is_valid(d.tags, 'jsonb')
+                                        THEN d.tags::jsonb @> $6::jsonb ELSE false END)
           AND ($9::text IS NULL OR lower(d.model) = lower($9))
           AND ($10::text IS NULL OR lower(d.manufacturer) = lower($10))
           AND ($11::text IS NULL OR EXISTS (
@@ -261,8 +441,8 @@ export class LeaseService {
                  -- Members get their pool's devices only once the shared ones are taken.
                  (pd.pool_id IS NULL) DESC,
                  d.last_leased_at ASC NULLS FIRST, d.udid ASC
-        LIMIT 1
-          FOR UPDATE OF d SKIP LOCKED`,
+        LIMIT $17
+        ${anyState ? '' : 'FOR UPDATE OF d SKIP LOCKED'}`,
       DeviceState.AVAILABLE,
       request.platform ?? null,
       request.versionPrefix ?? null,
@@ -278,29 +458,41 @@ export class LeaseService {
       request.creator?.type ?? null,
       request.creator?.id ?? null,
       capabilities,
+      request.excludeDeviceIds ?? [],
+      limit,
+      anyState,
     );
-    const candidate = candidates[0];
-    if (!candidate) return null;
+  }
 
+  /** Insert the ownership lease for a locked candidate and move the device to its leased state. */
+  private async grantTx(
+    tx: LeaseTx,
+    candidate: Candidate,
+    owner: LeaseOwner,
+    organizationId: string,
+    ttlMs: number,
+    groupId: string | null,
+  ): Promise<AcquireResult> {
     const { lifecycleState, ...device } = candidate;
     const [lease] = await tx.$queryRawUnsafe<Lease[]>(
       `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id,
-                                  organization_id, expires_at)
+                                  organization_id, expires_at, group_id)
        VALUES (gen_random_uuid()::text, $1, $2, 'ACTIVE', $3, $4, $5,
-               ${NOW} + ($6::double precision * interval '1 millisecond'))
+               ${NOW} + ($6::double precision * interval '1 millisecond'), $7)
        RETURNING ${LEASE_COLUMNS}`,
       device.id,
       OWNERSHIP,
-      request.owner.type,
-      request.owner.id,
-      request.organizationId,
-      request.ttlMs,
+      owner.type,
+      owner.id,
+      organizationId,
+      ttlMs,
+      groupId,
     );
     await deviceCauseTx(tx, {
       cause: 'lease.acquired',
       event: DeviceEvent.LEASE,
       ref: lease.id,
-      reason: `${request.owner.type}:${request.owner.id}`,
+      reason: `${owner.type}:${owner.id}`,
     });
     // Updating the device row in the same transaction is what makes a concurrent acquire,
     // which locked this row after we committed, re-check its state and skip it.
@@ -311,7 +503,7 @@ export class LeaseService {
       transition(lifecycleState as DeviceState, DeviceEvent.LEASE),
     );
     log.info(
-      `Leased device ${device.udid} to ${request.owner.type}:${request.owner.id} (token ${lease.fencingToken})`,
+      `Leased device ${device.udid} to ${owner.type}:${owner.id} (token ${lease.fencingToken})`,
     );
     return { lease, device };
   }
@@ -389,21 +581,55 @@ export class LeaseService {
     }
   }
 
-  /** Extend a lease the caller still holds. Throws LeaseNotHeldError otherwise. */
+  /**
+   * Extend a lease the caller still holds. Throws LeaseNotHeldError otherwise. A lease of a
+   * multi-device grant extends the whole group or nothing: once one member has run out, none can
+   * be renewed (ADR-0022).
+   */
   async renew(leaseId: string, fencingToken: bigint, ttlMs: number): Promise<Lease> {
     if (!(ttlMs > 0)) throw new Error('ttlMs must be positive');
-    const rows = await this.db.$queryRawUnsafe<Lease[]>(
-      `UPDATE device_leases
-          SET renewed_at = ${NOW},
-              expires_at = ${NOW} + ($3::double precision * interval '1 millisecond')
-        WHERE id = $1 AND fencing_token = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}
-        RETURNING ${LEASE_COLUMNS}`,
-      leaseId,
-      fencingToken,
-      ttlMs,
+    return this.db.$transaction(async (tx) => {
+      const [own] = await tx.$queryRawUnsafe<{ groupId: string | null }[]>(
+        `SELECT group_id AS "groupId" FROM device_leases WHERE id = $1 AND fencing_token = $2`,
+        leaseId,
+        fencingToken,
+      );
+      if (!own) throw new LeaseNotHeldError(leaseId, fencingToken);
+      if (own.groupId) {
+        const members = await this.lockGroupTx(tx, own.groupId);
+        if (members.some((m) => !m.live)) throw new LeaseNotHeldError(leaseId, fencingToken);
+      }
+      const rows = await tx.$queryRawUnsafe<Lease[]>(
+        `UPDATE device_leases
+            SET renewed_at = ${NOW},
+                expires_at = ${NOW} + ($3::double precision * interval '1 millisecond')
+          WHERE ((id = $1 AND fencing_token = $2) OR group_id = $4)
+            AND state = 'ACTIVE' AND expires_at > ${NOW}
+          RETURNING ${LEASE_COLUMNS}`,
+        leaseId,
+        fencingToken,
+        ttlMs,
+        own.groupId,
+      );
+      const renewed = rows.find((l) => l.id === leaseId);
+      if (!renewed) throw new LeaseNotHeldError(leaseId, fencingToken);
+      return renewed;
+    }, TX_OPTIONS);
+  }
+
+  /**
+   * Lock every lease of a group, in id order so that two transactions on one group never wait
+   * on each other crosswise. Says which are still live.
+   */
+  private async lockGroupTx(
+    tx: LeaseTx,
+    groupId: string,
+  ): Promise<{ id: string; live: boolean }[]> {
+    return tx.$queryRawUnsafe<{ id: string; live: boolean }[]>(
+      `SELECT id, (state = 'ACTIVE' AND expires_at > ${NOW}) AS live
+         FROM device_leases WHERE group_id = $1 ORDER BY id FOR UPDATE`,
+      groupId,
     );
-    if (!rows[0]) throw new LeaseNotHeldError(leaseId, fencingToken);
-    return rows[0];
   }
 
   /**
@@ -420,39 +646,58 @@ export class LeaseService {
     options: { cleanup?: boolean } = {},
   ): Promise<boolean> {
     return this.db.$transaction(async (tx) => {
-      const ended = await tx.$queryRawUnsafe<{ deviceId: string; kind: LeaseKind }[]>(
+      const [own] = await tx.$queryRawUnsafe<{ groupId: string | null }[]>(
+        `SELECT group_id AS "groupId" FROM device_leases WHERE id = $1 AND fencing_token = $2`,
+        leaseId,
+        fencingToken,
+      );
+      if (!own) throw new LeaseNotHeldError(leaseId, fencingToken);
+      // Ending one lease of a multi-device grant ends all of them (ADR-0022).
+      if (own.groupId) await this.lockGroupTx(tx, own.groupId);
+      const ended = await tx.$queryRawUnsafe<{ id: string; deviceId: string; kind: LeaseKind }[]>(
         `UPDATE device_leases
             SET state = 'RELEASED', released_at = ${NOW}, release_reason = $3
-          WHERE id = $1 AND fencing_token = $2 AND state = 'ACTIVE'
-          RETURNING device_id AS "deviceId", kind`,
+          WHERE ((id = $1 AND fencing_token = $2) OR group_id = $4) AND state = 'ACTIVE'
+          RETURNING id, device_id AS "deviceId", kind`,
         leaseId,
         fencingToken,
         reason,
+        own.groupId,
       );
-      if (ended[0]) {
-        await this.freeDeviceTx(tx, ended[0].deviceId, ended[0].kind, {
-          cause: ended[0].kind === RESERVATION ? 'reservation.released' : 'lease.released',
-          ref: leaseId,
-          reason,
-          cleanup: options.cleanup ?? true,
-        });
-        return true;
+      if (!ended.some((l) => l.id === leaseId)) {
+        // Already ended; its group (if any) ended with it, but finish any member left behind.
+        await this.freeAllTx(tx, ended, reason, 'released', options.cleanup ?? true);
+        return false;
       }
-      const known = await tx.$queryRawUnsafe<{ id: string }[]>(
-        `SELECT id FROM device_leases WHERE id = $1 AND fencing_token = $2`,
-        leaseId,
-        fencingToken,
-      );
-      if (!known[0]) throw new LeaseNotHeldError(leaseId, fencingToken);
-      return false;
+      await this.freeAllTx(tx, ended, reason, 'released', options.cleanup ?? true);
+      return true;
     }, TX_OPTIONS);
+  }
+
+  /** Free the devices of leases just ended, in device order (the lock order of every path). */
+  private async freeAllTx(
+    tx: LeaseTx,
+    ended: { id: string; deviceId: string; kind: LeaseKind }[],
+    reason: string,
+    how: 'released' | 'ended',
+    cleanup = true,
+  ): Promise<void> {
+    for (const lease of [...ended].sort((a, b) => a.deviceId.localeCompare(b.deviceId))) {
+      await this.freeDeviceTx(tx, lease.deviceId, lease.kind, {
+        cause: `${lease.kind === RESERVATION ? 'reservation' : 'lease'}.${how}`,
+        ref: lease.id,
+        reason,
+        cleanup,
+      });
+    }
   }
 
   /** True while `fencingToken` is the live owner of the device. The check Nodes rely on. */
   async isCurrent(deviceId: string, fencingToken: bigint): Promise<boolean> {
     const rows = await this.db.$queryRawUnsafe<{ id: string }[]>(
-      `SELECT id FROM device_leases
-        WHERE device_id = $1 AND fencing_token = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}`,
+      `SELECT id FROM device_leases l
+        WHERE device_id = $1 AND fencing_token = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}
+          AND ${groupIntact('l')}`,
       deviceId,
       fencingToken,
     );
@@ -461,8 +706,9 @@ export class LeaseService {
 
   async getActiveLease(deviceId: string, kind: LeaseKind = OWNERSHIP): Promise<Lease | null> {
     const rows = await this.db.$queryRawUnsafe<Lease[]>(
-      `SELECT ${LEASE_COLUMNS} FROM device_leases
-        WHERE device_id = $1 AND kind = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}`,
+      `SELECT ${LEASE_COLUMNS} FROM device_leases l
+        WHERE device_id = $1 AND kind = $2 AND state = 'ACTIVE' AND expires_at > ${NOW}
+          AND ${groupIntact('l')}`,
       deviceId,
       kind,
     );
@@ -475,6 +721,7 @@ export class LeaseService {
       `SELECT ${leaseColumns('l.')}, ${DEVICE_JSON} AS device
          FROM device_leases l JOIN "Device" d ON d.id = l.device_id
         WHERE l.kind = $1 AND l.state = 'ACTIVE' AND l.expires_at > ${NOW}
+          AND ${groupIntact('l')}
           AND ($2::text IS NULL OR d.udid = $2) AND l.organization_id = $3
         ORDER BY l.expires_at ASC`,
       kind,
@@ -505,6 +752,7 @@ export class LeaseService {
          FROM device_leases l JOIN "Device" d ON d.id = l.device_id
         WHERE l.owner_type = $1 AND l.owner_id = $2 AND l.kind = $3
           AND l.state = 'ACTIVE' AND l.expires_at > ${NOW} AND l.organization_id = $4
+          AND ${groupIntact('l')}
         ORDER BY l.fencing_token DESC
         LIMIT 1`,
       owner.type,
@@ -548,37 +796,54 @@ export class LeaseService {
       orgId,
       reason,
     );
-    for (const lease of ended) {
-      await this.freeDeviceTx(tx, lease.deviceId, lease.kind, {
-        cause: lease.kind === RESERVATION ? 'reservation.ended' : 'lease.ended',
-        ref: lease.id,
-        reason,
-      });
+    // A multi-device grant ends whole (ADR-0022): its members on other Nodes end too.
+    const siblings = ended.length
+      ? await tx.$queryRawUnsafe<{ id: string; deviceId: string; kind: LeaseKind }[]>(
+          `UPDATE device_leases
+              SET state = 'RELEASED', released_at = ${NOW}, release_reason = $2
+            WHERE state = 'ACTIVE' AND group_id IN (SELECT group_id FROM device_leases
+                                                     WHERE id = ANY($1::text[])
+                                                       AND group_id IS NOT NULL)
+            RETURNING id, device_id AS "deviceId", kind`,
+          ended.map((l) => l.id),
+          reason,
+        )
+      : [];
+    await this.freeAllTx(tx, [...ended, ...siblings], reason, 'ended');
+    for (const lease of [...ended, ...siblings]) {
       log.warn(`${lease.kind} lease ${lease.id} on device ${lease.deviceId} ended: ${reason}`);
     }
-    return ended.length;
+    return ended.length + siblings.length;
   }
 
   private async expireDueTx(tx: LeaseTx): Promise<number> {
     // SKIP LOCKED lets several Hub processes sweep at once without waiting on each other.
-    const expired = await tx.$queryRawUnsafe<{ id: string; deviceId: string; kind: LeaseKind }[]>(
+    // A live member of a multi-device grant whose group has lost a member is due as well
+    // (ADR-0022): the group ends whole. Members share one expiry, so normally all are due at once.
+    const expired = await tx.$queryRawUnsafe<
+      { id: string; deviceId: string; kind: LeaseKind; reason: string }[]
+    >(
       `WITH due AS (
-         SELECT id FROM device_leases
-          WHERE state = 'ACTIVE' AND expires_at <= ${NOW}
+         SELECT a.id FROM device_leases a
+          WHERE a.state = 'ACTIVE'
+            AND (a.expires_at <= ${NOW}
+                 OR (a.group_id IS NOT NULL AND NOT ${groupIntact('a')}))
             FOR UPDATE SKIP LOCKED)
        UPDATE device_leases l
-          SET state = 'EXPIRED', released_at = ${NOW}, release_reason = 'expired'
+          SET state = 'EXPIRED', released_at = ${NOW},
+              release_reason = CASE WHEN l.expires_at <= ${NOW} THEN 'expired'
+                                    ELSE 'group_member_ended' END
          FROM due
         WHERE l.id = due.id
-        RETURNING l.id, l.device_id AS "deviceId", l.kind`,
+        RETURNING l.id, l.device_id AS "deviceId", l.kind, l.release_reason AS reason`,
     );
-    for (const lease of expired) {
+    for (const lease of [...expired].sort((a, b) => a.deviceId.localeCompare(b.deviceId))) {
       await this.freeDeviceTx(tx, lease.deviceId, lease.kind, {
         cause: lease.kind === RESERVATION ? 'reservation.expired' : 'lease.expired',
         // Nobody asked: the lease ran out on the database clock.
         actor: { type: 'system', id: 'hub' },
         ref: lease.id,
-        reason: 'expired',
+        reason: lease.reason,
       });
       log.warn(`${lease.kind} lease ${lease.id} on device ${lease.deviceId} expired`);
     }
