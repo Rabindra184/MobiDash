@@ -16,7 +16,13 @@
 //!   XENON_IOS_WDA_XCTESTRUN  xctestrun of the WebDriverAgent iOS WebDriver sessions run on
 //!                            (native/ios-wda/build.sh); without it iOS sessions are refused
 //!   XENON_IPROXY             iproxy binary for that WebDriverAgent, default "iproxy"
+//!   XENON_IOS_RENEW_COMMAND  shell command that renews an iOS runner's provisioning profile, e.g.
+//!                            /path/to/native/ios-renew-runner.sh; the Node runs it while no iOS
+//!                            runner is in use. Without it the Node only warns (ADR-0022)
+//!   XENON_IOS_RENEW_BEFORE_HOURS  renew when less than this is left of a profile, default 48,
+//!                            at most 144
 //!   XENON_AUDIO_PROBE        0 skips probing Android audio capture when a device attaches
+//!   XENON_HEALTH_INTERVAL_S  seconds between health samples (ADR-0023), default 60 (5 to 240), 0 off
 //!   RUST_LOG                 log filter, default "info"
 //!
 //! `xenon-node run-test <test.yaml> --udid <udid>` runs a Xenon test on a local device with the
@@ -25,7 +31,7 @@
 use anyhow::Result;
 use tokio::sync::watch;
 use tracing::info;
-use xenon_node::{adb, config, hub, ios, native, state};
+use xenon_node::{adb, config, hub, ios, native, renewal, state};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -62,6 +68,29 @@ async fn main() -> Result<()> {
     }
     let (inventory_tx, inventory_rx) = watch::channel(Vec::new());
     tokio::spawn(merge_inventories(android_rx, ios_rx, inventory_tx));
+
+    // The iOS runners' provisioning profiles: say when they end, renew them when asked to.
+    let runners: Vec<renewal::Runner> = [
+        ("input", config.ios_input_xctestrun.clone()),
+        ("wda", config.ios_wda_xctestrun.clone()),
+    ]
+    .into_iter()
+    .filter_map(|(kind, xctestrun)| {
+        Some(renewal::Runner {
+            kind,
+            xctestrun: xctestrun?,
+        })
+    })
+    .collect();
+    if !runners.is_empty() {
+        tokio::spawn(renewal::watch(
+            runners,
+            renewal::Settings {
+                command: config.ios_renew_command.clone(),
+                before: config.ios_renew_before,
+            },
+        ));
+    }
 
     let agent = hub::Agent::new(config, state, inventory_rx)?;
     let streams = agent.streams();

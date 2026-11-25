@@ -109,6 +109,97 @@ export interface NodeHeartbeat {
   [k: string]: unknown;
 }
 export interface NodeHeartbeatPayload {
+  health?: NodeHealth;
+  [k: string]: unknown;
+}
+/**
+ * A health sample (ADR-0023): the Node's host resources and each attached device's battery, storage, memory and temperature, as read at sampled_at. Sent on a heartbeat only when a new sample was taken since the last one; absent from older Nodes and between samples. Every metric is optional: absent means not read this time.
+ */
+export interface NodeHealth {
+  sampled_at: string;
+  host?: HostHealth;
+  /**
+   * @maxItems 256
+   */
+  devices?: DeviceHealth[];
+  [k: string]: unknown;
+}
+/**
+ * The machine the Node runs on (NOD-007).
+ */
+export interface HostHealth {
+  cpu_count?: number;
+  /**
+   * One-minute load average.
+   */
+  load_1m?: number;
+  memory_total_bytes?: number;
+  memory_available_bytes?: number;
+  /**
+   * Of the file system that holds the Node's state.
+   */
+  disk_total_bytes?: number;
+  disk_free_bytes?: number;
+  [k: string]: unknown;
+}
+/**
+ * One device's metrics (DEV-006).
+ */
+export interface DeviceHealth {
+  udid: string;
+  battery?: BatteryHealth;
+  storage?: StorageHealth;
+  memory?: MemoryHealth;
+  /**
+   * The OS thermal status (Android PowerManager THERMAL_STATUS_*).
+   */
+  thermal?: 'none' | 'light' | 'moderate' | 'severe' | 'critical' | 'emergency' | 'shutdown';
+  /**
+   * Metrics this Node cannot read on this device at all (battery, storage, memory, temperature, thermal), as opposed to a failed read.
+   *
+   * @maxItems 8
+   */
+  unsupported?:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string];
+  /**
+   * Why the read failed, when nothing could be read.
+   */
+  error?: string;
+  [k: string]: unknown;
+}
+export interface BatteryHealth {
+  level_percent: number;
+  charging?: boolean;
+  /**
+   * Connected to external power.
+   */
+  powered?: boolean;
+  temperature_c?: number;
+  /**
+   * Android BatteryManager health.
+   */
+  condition?: 'good' | 'overheat' | 'dead' | 'over_voltage' | 'failure' | 'cold';
+  [k: string]: unknown;
+}
+/**
+ * The user data partition.
+ */
+export interface StorageHealth {
+  total_bytes: number;
+  free_bytes: number;
+  [k: string]: unknown;
+}
+export interface MemoryHealth {
+  total_bytes: number;
+  available_bytes: number;
   [k: string]: unknown;
 }
 /**
@@ -222,7 +313,7 @@ export interface CommandPayload {
    */
   deadline: string;
   /**
-   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG, uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0022): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed.
+   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG, uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0024): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed.
    */
   params: {
     [k: string]: unknown;
@@ -665,7 +756,184 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
         },
         "payload": {
           "title": "NodeHeartbeatPayload",
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "health": {
+              "$ref": "#/definitions/NodeHealth"
+            }
+          }
+        }
+      }
+    },
+    "NodeHealth": {
+      "title": "NodeHealth",
+      "description": "A health sample (ADR-0023): the Node's host resources and each attached device's battery, storage, memory and temperature, as read at sampled_at. Sent on a heartbeat only when a new sample was taken since the last one; absent from older Nodes and between samples. Every metric is optional: absent means not read this time.",
+      "type": "object",
+      "required": [
+        "sampled_at"
+      ],
+      "properties": {
+        "sampled_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "host": {
+          "$ref": "#/definitions/HostHealth"
+        },
+        "devices": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/definitions/DeviceHealth"
+          }
+        }
+      }
+    },
+    "HostHealth": {
+      "title": "HostHealth",
+      "description": "The machine the Node runs on (NOD-007).",
+      "type": "object",
+      "properties": {
+        "cpu_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "load_1m": {
+          "description": "One-minute load average.",
+          "type": "number",
+          "minimum": 0
+        },
+        "memory_total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "memory_available_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "disk_total_bytes": {
+          "description": "Of the file system that holds the Node's state.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "disk_free_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "DeviceHealth": {
+      "title": "DeviceHealth",
+      "description": "One device's metrics (DEV-006).",
+      "type": "object",
+      "required": [
+        "udid"
+      ],
+      "properties": {
+        "udid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "battery": {
+          "title": "BatteryHealth",
+          "type": "object",
+          "required": [
+            "level_percent"
+          ],
+          "properties": {
+            "level_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "charging": {
+              "type": "boolean"
+            },
+            "powered": {
+              "description": "Connected to external power.",
+              "type": "boolean"
+            },
+            "temperature_c": {
+              "type": "number"
+            },
+            "condition": {
+              "description": "Android BatteryManager health.",
+              "type": "string",
+              "enum": [
+                "good",
+                "overheat",
+                "dead",
+                "over_voltage",
+                "failure",
+                "cold"
+              ]
+            }
+          }
+        },
+        "storage": {
+          "title": "StorageHealth",
+          "description": "The user data partition.",
+          "type": "object",
+          "required": [
+            "total_bytes",
+            "free_bytes"
+          ],
+          "properties": {
+            "total_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "free_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "memory": {
+          "title": "MemoryHealth",
+          "type": "object",
+          "required": [
+            "total_bytes",
+            "available_bytes"
+          ],
+          "properties": {
+            "total_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "available_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "thermal": {
+          "description": "The OS thermal status (Android PowerManager THERMAL_STATUS_*).",
+          "type": "string",
+          "enum": [
+            "none",
+            "light",
+            "moderate",
+            "severe",
+            "critical",
+            "emergency",
+            "shutdown"
+          ]
+        },
+        "unsupported": {
+          "description": "Metrics this Node cannot read on this device at all (battery, storage, memory, temperature, thermal), as opposed to a failed read.",
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "error": {
+          "description": "Why the read failed, when nothing could be read.",
+          "type": "string",
+          "maxLength": 200
         }
       }
     },
@@ -938,7 +1206,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
             },
             "params": {
               "type": "object",
-              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG, uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0022): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed."
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform; the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG, uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0024): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed."
             }
           }
         }

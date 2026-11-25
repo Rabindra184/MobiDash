@@ -6,6 +6,15 @@
 #
 # It must run as its own app (started through LaunchServices) so macOS gives it its own camera
 # permission. The first stream on a host shows a camera prompt that an operator must allow once.
+#
+# Signing (XENON_CODESIGN_IDENTITY): macOS ties the camera permission to the code signature. An
+# ad-hoc signature names the exact binary, so every rebuild is a new app and prompts again; a
+# certificate's signature names the bundle id and the certificate, so the permission survives
+# rebuilds and upgrades. The free "Apple Development" certificate Xcode makes for any Apple ID is
+# enough (it lasts a year).
+#   unset or "auto"   the first Apple Development certificate in the keychain, else ad hoc
+#   "-"               ad hoc
+#   anything else     passed to codesign (a certificate name or SHA-1)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 bundle_id="${XENON_CAPTURE_BUNDLE_ID:-dev.xenon.ios-capture}"
@@ -36,5 +45,19 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app" >/dev/null
+identity="${XENON_CODESIGN_IDENTITY:-auto}"
+if [ "$identity" = "auto" ]; then
+  # The SHA-1, not the name: the name holds the Apple ID's email address.
+  identity="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: / { print $2; exit }')"
+  identity="${identity:--}"
+fi
+if [ "$identity" = "-" ]; then
+  echo "note: signing ad hoc: macOS will ask for camera permission again after every rebuild (see XENON_CODESIGN_IDENTITY above)" >&2
+fi
+# The identifier is fixed so the signature's requirement does not depend on the file name.
+if ! codesign --force --sign "$identity" --identifier "$bundle_id" "$app" >/dev/null 2>&1; then
+  [ "$identity" != "-" ] || { echo "error: codesign failed" >&2; exit 1; }
+  echo "warning: could not sign with the certificate (locked keychain?); signing ad hoc instead" >&2
+  codesign --force --sign - --identifier "$bundle_id" "$app" >/dev/null
+fi
 echo "$app"

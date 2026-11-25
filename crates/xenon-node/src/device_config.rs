@@ -1,4 +1,4 @@
-//! `device.configure` (docs/adr/0022): the settings a session may change on its device, applied
+//! `device.configure` (docs/adr/0024): the settings a session may change on its device, applied
 //! for the lease the device is under and put back by cleanup (`cleanup.rs`, CFG-020).
 //!
 //! Each setting is a capability of its own (`capabilities::SETTINGS`): what works differs per

@@ -143,7 +143,7 @@ pub fn parse_ios_dev_signed(output: &str) -> Result<BTreeSet<String>, String> {
 /// zone, clock, density and dark mode are recorded too, but `settings put` does not apply them:
 /// see `ANDROID_STATE`. Not covered: Wi-Fi and airplane mode, accounts.
 pub const ANDROID_SETTINGS: &[(&str, &str)] = &[
-    // Automatic time and zone: `device.configure` turns them off to set either (ADR-0022).
+    // Automatic time and zone: `device.configure` turns them off to set either (ADR-0024).
     ("global", "auto_time"),
     ("global", "auto_time_zone"),
     ("global", "animator_duration_scale"),
@@ -166,7 +166,7 @@ pub const ANDROID_SETTINGS: &[(&str, &str)] = &[
 pub type Settings = BTreeMap<String, Option<String>>;
 
 /// Android state that `device.configure` changes and `settings put` cannot put back, recorded
-/// under these names beside `ANDROID_SETTINGS` (docs/adr/0022): name, and the shell that prints it.
+/// under these names beside `ANDROID_SETTINGS` (docs/adr/0024): name, and the shell that prints it.
 pub const ANDROID_STATE: &[(&str, &str)] = &[
     (TIME_ZONE, "getprop persist.sys.timezone"),
     // A phone whose language was never changed has no persist.sys.locale: the build's default.

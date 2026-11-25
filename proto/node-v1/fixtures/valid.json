@@ -535,6 +535,62 @@
   },
   {
     "protocol_version": 1,
+    "seq": 20,
+    "type": "node.heartbeat",
+    "payload": {
+      "health": {
+        "sampled_at": "2026-11-25T10:00:00.000Z",
+        "host": {
+          "cpu_count": 10,
+          "load_1m": 2.5,
+          "memory_total_bytes": 34359738368,
+          "memory_available_bytes": 12884901888,
+          "disk_total_bytes": 994662584320,
+          "disk_free_bytes": 214748364800
+        },
+        "devices": [
+          {
+            "udid": "381103b720057ece",
+            "battery": {
+              "level_percent": 100,
+              "charging": false,
+              "powered": true,
+              "temperature_c": 29.2,
+              "condition": "good"
+            },
+            "storage": {
+              "total_bytes": 56421154816,
+              "free_bytes": 41932939264
+            },
+            "memory": {
+              "total_bytes": 5893885952,
+              "available_bytes": 3164602368
+            },
+            "thermal": "none"
+          },
+          {
+            "udid": "00008150-000E78612168C01C",
+            "battery": {
+              "level_percent": 65,
+              "charging": true,
+              "powered": true
+            },
+            "storage": {
+              "total_bytes": 246183153664,
+              "free_bytes": 51949690880
+            },
+            "unsupported": ["memory", "temperature", "thermal"]
+          },
+          {
+            "udid": "emulator-5554",
+            "error": "adb shell timed out"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
     "seq": 40,
     "type": "command",
     "payload": {

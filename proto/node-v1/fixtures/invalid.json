@@ -195,9 +195,65 @@
             "platform": "android",
             "os_version": "17",
             "ready": true,
-            "audio": { "reason": "android_below_11" }
+            "audio": {
+              "reason": "android_below_11"
+            }
           }
         ]
+      }
+    }
+  },
+  {
+    "why": "battery level above 100",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.heartbeat",
+      "payload": {
+        "health": {
+          "sampled_at": "2026-11-25T10:00:00Z",
+          "devices": [
+            {
+              "udid": "a",
+              "battery": {
+                "level_percent": 150
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "why": "device health without a udid",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.heartbeat",
+      "payload": {
+        "health": {
+          "sampled_at": "2026-11-25T10:00:00Z",
+          "devices": [
+            {
+              "thermal": "none"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "why": "health sample without sampled_at",
+    "message": {
+      "protocol_version": 1,
+      "seq": 0,
+      "type": "node.heartbeat",
+      "payload": {
+        "health": {
+          "host": {
+            "cpu_count": 4
+          }
+        }
       }
     }
   }

@@ -42,7 +42,7 @@ pin on any listener. Nothing changes on the wire: `enrollment_token` is an organ
 | `hub.welcome`              | H→N             | `node_id`, `credential` (only on enrollment), `heartbeat_interval_ms`, `dead_after_ms`                                                                                                       |
 | `hub.error`                | H→N, then close | `code`: `unauthorized`, `unsupported_version`, `invalid_message`, `hello_required`                                                                                                           |
 | `node.inventory`           | N→H             | `devices[]`: `udid`, `platform`, `os_version`, `model?`, `manufacturer?` (ADR-0020), `name?`, `device_type?`, `ready`, `capabilities?` (ADR-0019), `audio?` (ADR-0017) — a **full snapshot** |
-| `node.heartbeat`           | N→H             | `{}`                                                                                                                                                                                         |
+| `node.heartbeat`           | N→H             | `health?` (ADR-0023, below)                                                                                                                                                                  |
 | `command`                  | H→N             | `command_id`, `command_type`, `device_udid`, `fencing_token` (decimal string), `deadline` (RFC 3339), `params`                                                                               |
 | `command.ack`              | N→H             | `command_id`, `accepted`, `reason?`                                                                                                                                                          |
 | `command.result`           | N→H             | `command_id`, `status` `ok`/`error`, `result?`, `error?{code,message}`                                                                                                                       |
@@ -59,6 +59,17 @@ that hangs twice says `probe_hung:<source>` instead of reporting the source as m
 not probed yet, probing turned off (`XENON_AUDIO_PROBE=0`), or an iOS device. The Hub stores and
 shows nothing of it yet.
 
+`health` (ADR-0023) is the Node's newest health sample, sent on one heartbeat after it is taken
+(every 60 s by default, `XENON_HEALTH_INTERVAL_S`), so most heartbeats are `{}`:
+`{ sampled_at, host?, devices?[] }`. `host`: `cpu_count`, `load_1m`, `memory_total_bytes`,
+`memory_available_bytes`, `disk_total_bytes`, `disk_free_bytes` (the volume of the Node's state).
+Each device (ready devices only, at most 256): `udid`, `battery?{level_percent, charging?,
+powered?, temperature_c?, condition?}`, `storage?{total_bytes, free_bytes}` (the data partition),
+`memory?{total_bytes, available_bytes}`, `thermal?` (Android `THERMAL_STATUS_*` as `none` …
+`shutdown`), `unsupported?[]` (metrics the Node cannot read on that device at all; iOS:
+`memory`, `temperature`, `thermal`), `error?` (nothing could be read). Every metric is optional.
+The Hub keeps the newest values and derives a Node's `degraded` state from `host` when read.
+
 ## Commands
 
 | `command_type`      | Params                                                                                                                        | Fencing                                                |
@@ -71,7 +82,7 @@ shows nothing of it yet.
 | `automation.stop`   | `tunnel_id`                                                                                                                   | not fenced                                             |
 | `device.cleanup`    | `lease_id`, `reason` (ADR-0013)                                                                                               | token must be ≥ newest; becomes newest; clears current |
 | `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                                                          | token must equal the device's **current** lease        |
-| `device.configure`  | any of `locale`, `time_zone`, `appearance`, `font_scale`, `display_density`, `time`, `location` (ADR-0022); answers `applied` | token must equal the device's **current** lease        |
+| `device.configure`  | any of `locale`, `time_zone`, `appearance`, `font_scale`, `display_density`, `time`, `location` (ADR-0024); answers `applied` | token must equal the device's **current** lease        |
 
 `recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
 "record this lease and upload the result as a `video` artifact of session `owner_id`". The Hub

@@ -12,15 +12,17 @@
 #   XENON_DEVELOPMENT_TEAM        Apple team id; default: whatever the project is set to.
 #   XENON_IOS_DESTINATION         default generic/platform=iOS. Use id=<udid> if signing needs a
 #                                 registered device.
+#   XENON_BUILD_DIR               where to build, default native/ios-input-runner/build.
 #
 # Xcode registers the App IDs and profiles on first build (-allowProvisioningUpdates). A personal
-# team's profiles expire after 7 days: rebuild then. A lab needs a paid team.
+# (free) team's profiles expire after 7 days, and a plain rebuild reuses the cached profile:
+# native/ios-renew-runner.sh renews it, and the Node can run that by itself (ADR-0022).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source_dir="${XENON_WDA_SOURCE:?set XENON_WDA_SOURCE to a WebDriverAgent checkout with the direct-synthesis routes}"
 bundle_id="${XENON_INPUT_RUNNER_BUNDLE_ID:-dev.xenon.InputAgent}"
 destination="${XENON_IOS_DESTINATION:-generic/platform=iOS}"
-work="$here/build"
+work="${XENON_BUILD_DIR:-$here/build}"
 
 if [ ! -f "$source_dir/WebDriverAgentLib/Commands/FBGadsCommands.m" ]; then
   echo "error: $source_dir lacks the direct-synthesis routes (WebDriverAgentLib/Commands/FBGadsCommands.m)" >&2

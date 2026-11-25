@@ -16,7 +16,7 @@ pub const APP_LAUNCH: &str = "app.launch";
 pub const APP_TERMINATE: &str = "app.terminate";
 pub const CLEANUP: &str = "device.cleanup";
 pub const AUTOMATION: &str = "automation.start";
-/// Settings `device.configure` can change (docs/adr/0022), one capability each: support differs
+/// Settings `device.configure` can change (docs/adr/0024), one capability each: support differs
 /// per setting, so the command name alone says too little.
 pub const LOCALE: &str = "device.locale";
 pub const TIME_ZONE: &str = "device.time_zone";
@@ -35,7 +35,7 @@ pub struct Features {
     pub ios_input: bool,
     /// `XENON_IOS_WDA_XCTESTRUN` is set: WebDriver sessions on an iPhone (XEN-051).
     pub ios_wda: bool,
-    /// The Appium Settings APK is known: Android locale and simulated location (ADR-0022).
+    /// The Appium Settings APK is known: Android locale and simulated location (ADR-0024).
     pub android_settings: bool,
 }
 
@@ -87,7 +87,7 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
     all
 }
 
-/// The settings `device.configure` can change on a device (docs/adr/0022). What is missing was
+/// The settings `device.configure` can change on a device (docs/adr/0024). What is missing was
 /// measured impossible, or unproven, on that platform.
 fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
     match platform {

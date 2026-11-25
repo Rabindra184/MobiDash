@@ -65,6 +65,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   requests survive a Hub restart. Clients poll `GET /xenon/api/v1/sessions/:id` or pass `waitMs`.
   `SessionHistory` records runs in the dashboard's `Session` table; end one as failed with
   `DELETE /xenon/api/v1/sessions/:id?result=failed&reason=...`.
+- **Session groups** (ADR-0022): `POST /xenon/api/v1/session-groups` asks for several devices,
+  all or none. Each member is its own `session_requests` row and session (shared `group_id`); the
+  queue moves members together, and `LeaseService.acquireGroup` grants all leases in one
+  transaction (shared `device_leases.group_id`: renewed, released and expired together). A
+  waiting group holds the free devices it could use (`held_device_id`) against requests behind it.
 - **Pools** (ADR-0020): a device in a pool is granted, by session or reservation, only to a user or
   service account listed on it; the rule is a condition in `LeaseService.acquire` and `reserve`, so
   every caller must pass the request's creator (`creator`, `reservedByType`), or no pooled device is
@@ -130,7 +135,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
   the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs`. The legacy `App`
   table and `/xenon/api/apps` stay for the legacy path.
-- **Device configuration** (ADR-0022): `POST /xenon/api/v1/sessions/:id/device-config`
+- **Device configuration** (ADR-0024): `POST /xenon/api/v1/sessions/:id/device-config`
   (`DeviceConfigService`) sends the Node `device.configure` (`crates/xenon-node/src/device_config.rs`)
   with the lease token. Each setting is a capability of its own (`device.locale`, `device.time_zone`,
   ...); a request with one the device lacks is refused whole. Android locale and mock location go
@@ -142,6 +147,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and
   `/wd/hub`. `audit_events` is append-only (a trigger); reading and export
   (`/xenon/api/v1/audit`) need `audit:read`. Never pass a secret, capabilities or a query string.
+- **Health** (ADR-0023, XEN-105): the Node samples host resources and each ready device's battery,
+  storage, memory and thermal status in the background (`crates/xenon-node/src/health.rs`; iOS
+  battery and storage only, through lockdown) and puts the newest sample on a `node.heartbeat`.
+  The gateway keeps the latest only (`nodes.host_health`, `Device.health`, raw SQL so `updatedAt`
+  stays put); `node-gateway/health.ts` works out a Node's `degraded` status and a device's warnings
+  when read. Degraded is information only: nothing is granted differently.
 - **Legacy path**, kept working until `docs/spec/tasks.md` retires it, never extended: Socket.io
   `/nodes`, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`, the `packages/node` agent.
   See `docs/legacy-path.md`.
@@ -240,7 +251,8 @@ above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDIN
 Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
 `XENON_ANDROID_SETTINGS_APK` (Appium Settings, for Android locale and mock location; default:
-the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_WHISPER_MODEL` /
+the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_HEALTH_INTERVAL_S` (60; 0 off)
+sets how often device and host health is sampled (ADR-0023); `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
 with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 

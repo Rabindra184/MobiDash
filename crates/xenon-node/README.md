@@ -119,11 +119,18 @@ watchdog, and on iOS 27 a runner launched by bundle id does not start (ADR-0006)
 libimobiledevice`). A device that has not trusted the Mac is listed but not ready.
 - Video: set `XENON_IOS_CAPTURE_APP` to `XenonCapture.app` (build it with
   `native/ios-capture/build-app.sh`). The first stream on a Mac shows a camera prompt that someone at
-  the Mac must allow, and again after the helper is rebuilt. iPhones on one Mac need unique names.
+  the Mac must allow. The build signs the helper with your Apple Development certificate when the
+  keychain has one, so the permission survives rebuilds; signed ad hoc, macOS asks again after
+  each (ADR-0022). iPhones on one Mac need unique names.
 - Input: set `XENON_IOS_INPUT_XCTESTRUN` to the xctestrun of the Xenon input runner (ADR-0007),
   built with `native/ios-input-runner/build.sh`.
   Without it iOS streams are view-only. Ports from `XENON_IOS_INPUT_PORT_BASE` (default 8200), two
   per device.
+- Profiles: on a free Apple team the runners' provisioning profiles last 7 days. The Node logs when
+  each ends. Set `XENON_IOS_RENEW_COMMAND` (for example
+  `XENON_INPUT_RUNNER_SOURCE=/path/to/fork /path/to/native/ios-renew-runner.sh`) and it renews a profile
+  when less than `XENON_IOS_RENEW_BEFORE_HOURS` (default 48) is left, while no iOS runner is in
+  use (ADR-0022). Without the command it only warns.
 
 Rotation: scrcpy 5.0.1 announces the new frame size and the Node maps input to it; not yet
 checked on a phone.
@@ -134,6 +141,12 @@ checked on a phone.
   starts scrcpy audio captures (`playback` with `audio_dup`, so the phone stays audible).
   `cargo run --release -p xenon-node --example audio_check -- <serial> [seconds] [out.wav] [marker.wav]`
   probes, records and scores one device by hand.
+
+- Health (ADR-0023): every 60 s (`XENON_HEALTH_INTERVAL_S`, `0` off) the Node reads its host's
+  load, memory and free disk and, per ready device, battery, storage, memory and thermal status
+  (Android: one `adb shell`; iOS: battery and storage through lockdown, the rest `unsupported`),
+  and sends the sample on its next heartbeat.
+  `cargo run -p xenon-node --example health_sample` prints one sample of the attached devices.
 
 ## Test
 

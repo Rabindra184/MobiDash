@@ -41,9 +41,9 @@ at run time, and that stays a run-time error.
 | `device.cleanup`               | yes     | yes                                                             |
 | `automation.start`             | yes     | when `XENON_IOS_WDA_XCTESTRUN` is set (XEN-051)                 |
 
-Device settings (ADR-0022) add one capability per setting `device.configure` can change:
+Device settings (ADR-0024) add one capability per setting `device.configure` can change:
 `device.locale`, `device.time_zone`, `device.time`, `device.appearance`, `device.font_scale`,
-`device.display_density` and `device.location`; their rows are in ADR-0022.
+`device.display_density` and `device.location`; their rows are in ADR-0024.
 
 The same table decides the Node's own `unsupported` answers (`capabilities.rs`), so the list cannot
 drift from what the Node does.

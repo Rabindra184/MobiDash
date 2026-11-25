@@ -522,6 +522,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { AutomationService } = await import('./automation/AutomationService');
       const { makeWebDriverRouter } = await import('./routers/webdriver.router');
       const { makeV1SessionRouter } = await import('./routers/v1-session.router');
+      const { makeV1SessionGroupRouter } = await import('./routers/v1-session-group.router');
       const { DeviceSetService } = await import('./device/DeviceSetService');
       const { makeV1DeviceSetRouter } = await import('./routers/v1-device-set.router');
       const db = getDbClient();
@@ -640,6 +641,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         audit,
       });
       app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions, screenshots, deviceConfig));
+      app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions));
       appLibrary?.attachDevices({
         leases,
         gateway,
