@@ -16,10 +16,11 @@
 
 use crate::ios::InputRunner;
 use crate::ios_device::{IosDevice, Usb};
+use crate::reinstall::{BuildSource, Fetched, Installed};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,15 @@ const RUNNER_START_TIMEOUT: Duration = Duration::from_secs(75);
 const IOS_SETTLE: Duration = Duration::from_secs(8);
 /// Data that keeps coming back for this long fails the cleanup.
 const IOS_SETTLE_LIMIT: Duration = Duration::from_secs(45);
+/// An uninstall that is followed by a reinstall gets less time than any other: the install
+/// still has to fit into what is left of the cleanup.
+const REINSTALL_UNINSTALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// What must be left of the cleanup's time before an iOS app is uninstalled to be reinstalled:
+/// that uninstall, a minute for the install, and the steps after it. With less, the app keeps
+/// its data.
+const REINSTALL_MIN_BUDGET: Duration = Duration::from_secs(100);
+/// Kept back from an install's time for the steps after it.
+const REINSTALL_TAIL: Duration = Duration::from_secs(10);
 /// Answer before the Hub gives up on the command, so it gets a definite `cleanup_timeout`.
 const DEADLINE_MARGIN: Duration = Duration::from_secs(3);
 
@@ -107,9 +117,25 @@ pub fn parse_ios_apps(output: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// `ideviceinstaller list --xml` output: the ids of the development-signed apps (entitlement
-/// `get-task-allow`), the only ones whose data container the phone opens to the Mac.
-pub fn parse_ios_dev_signed(output: &str) -> Result<BTreeSet<String>, String> {
+/// What cleanup needs to know about an installed iOS app.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IosApp {
+    /// CFBundleShortVersionString.
+    pub version: Option<String>,
+    /// CFBundleVersion.
+    pub build_number: Option<String>,
+    /// Entitlement `get-task-allow`: the only apps whose data container the phone opens to the
+    /// Mac.
+    pub dev_signed: bool,
+    /// Signed by the App Store (TestFlight too). Never replaced by a library build.
+    pub store_signed: bool,
+}
+
+/// What the App Store signs every app it delivers with.
+const STORE_SIGNER: &str = "Apple iPhone OS Application Signing";
+
+/// `ideviceinstaller list --xml` output, by bundle id.
+pub fn parse_ios_app_info(output: &str) -> Result<BTreeMap<String, IosApp>, String> {
     let start = output
         .find("<?xml")
         .or_else(|| output.find("<plist"))
@@ -125,13 +151,24 @@ pub fn parse_ios_dev_signed(output: &str) -> Result<BTreeSet<String>, String> {
         .iter()
         .filter_map(|app| {
             let app = app.as_dictionary()?;
-            let id = app.get("CFBundleIdentifier")?.as_string()?;
+            let text = |key: &str| {
+                app.get(key)
+                    .and_then(|v| v.as_string())
+                    .filter(|t| !t.is_empty())
+                    .map(String::from)
+            };
             let debuggable = app
                 .get("Entitlements")
                 .and_then(|e| e.as_dictionary())
                 .and_then(|e| e.get("get-task-allow"))
                 .and_then(|v| v.as_boolean());
-            (debuggable == Some(true)).then(|| id.to_string())
+            let info = IosApp {
+                version: text("CFBundleShortVersionString"),
+                build_number: text("CFBundleVersion"),
+                dev_signed: debuggable == Some(true),
+                store_signed: text("SignerIdentity").as_deref() == Some(STORE_SIGNER),
+            };
+            Some((text("CFBundleIdentifier")?, info))
         })
         .collect())
 }
@@ -251,6 +288,41 @@ pub fn plan(
     }
 }
 
+/// The iOS apps whose data can only be cleared by reinstalling them from the Hub's app library:
+/// those staying with their data, except App Store installs (a library build must never replace
+/// one), plus the development-signed ones when nothing can stop them for a wipe in place. Kept
+/// ids are in neither list of the plan, so never here.
+pub fn reinstall_candidates(
+    plan: &Plan,
+    info: &BTreeMap<String, IosApp>,
+    can_wipe: bool,
+) -> Vec<String> {
+    let unwiped = plan.clear.iter().filter(|_| !can_wipe);
+    plan.left
+        .iter()
+        .chain(unwiped)
+        .filter(|id| info.get(*id).is_some_and(|app| !app.store_signed))
+        .cloned()
+        .collect()
+}
+
+/// An app cleanup uninstalled to reinstall it, until it is back: kept beside the Node state so
+/// a cleanup that died in between is finished by the next one instead of losing the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PendingApp {
+    package_id: String,
+    version: Option<String>,
+    build_number: Option<String>,
+}
+
+/// What a cleanup knows about the command it carries out.
+struct Round<'a> {
+    command_id: &'a str,
+    /// The Hub answers `app.reinstall_request` for this round.
+    reinstall: bool,
+    deadline: tokio::time::Instant,
+}
+
 /// What cleanup needs of an iOS input runner.
 pub trait Runner: Send + Sync {
     fn home(&self) -> BoxFuture<'_, Result<()>>;
@@ -297,6 +369,11 @@ impl Runners {
             start,
             stop: None,
         }
+    }
+
+    /// Is there a runner to stop apps with, running or startable?
+    fn available(&self) -> bool {
+        self.running.is_some() || self.start.is_some()
     }
 
     /// The runner, started if need be. `None`: the Node has none to start.
@@ -372,6 +449,8 @@ struct Report {
     steps: Vec<Step>,
     uninstalled: Vec<String>,
     cleared: Vec<String>,
+    /// iOS apps put back from the app library; they must be on the device at the end.
+    reinstalled: Vec<String>,
 }
 
 /// Run a tool; stdout and stderr together, since adb reports some failures on stdout.
@@ -419,6 +498,10 @@ pub struct Cleaner {
     /// The iPhone's own services; the attached device, except in tests.
     ios: Box<dyn IosDevice>,
     ios_settle: Duration,
+    /// Where builds to reinstall come from; `None`: this Node never reinstalls.
+    builds: Option<Arc<dyn BuildSource>>,
+    pending_path: PathBuf,
+    pending: Mutex<BTreeMap<String, Vec<PendingApp>>>,
 }
 
 impl Cleaner {
@@ -431,6 +514,7 @@ impl Cleaner {
                 .unwrap_or_default()
         }
         let settings_path = path.with_extension("settings.json");
+        let pending_path = path.with_extension("reinstall.json");
         Cleaner {
             adb,
             ideviceinstaller,
@@ -442,7 +526,44 @@ impl Cleaner {
             settings_path,
             ios: Box::new(Usb),
             ios_settle: IOS_SETTLE,
+            builds: None,
+            pending: Mutex::new(read(&pending_path)),
+            pending_path,
         }
+    }
+
+    /// Let cleanup clear iOS apps by reinstalling them from `builds` (the Hub's app library).
+    pub fn with_builds(mut self, builds: Arc<dyn BuildSource>) -> Self {
+        self.builds = Some(builds);
+        self
+    }
+
+    /// Record, durably and before the app is touched, that `app` is being reinstalled (or, with
+    /// `back`, that it is installed again).
+    fn set_pending(&self, udid: &str, app: &PendingApp, back: bool) -> Result<(), Failure> {
+        let mut all = self.pending.lock().unwrap();
+        let apps = all.entry(udid.to_string()).or_default();
+        apps.retain(|p| p.package_id != app.package_id);
+        if !back {
+            apps.push(app.clone());
+        }
+        if apps.is_empty() {
+            all.remove(udid);
+        }
+        let write = || -> Result<()> {
+            let text = serde_json::to_vec_pretty(&*all)?;
+            let tmp = self.pending_path.with_extension("json.tmp");
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, &self.pending_path)?;
+            Ok(())
+        };
+        // Not optional: without the record a cleanup that dies mid-way loses the app for good.
+        write().map_err(|e| {
+            failed(format!(
+                "cannot record the reinstall in {}: {e}",
+                self.pending_path.display()
+            ))
+        })
     }
 
     /// Where the baselines of a Node with this state file are kept.
@@ -638,12 +759,19 @@ impl Cleaner {
         }
     }
 
-    /// The development-signed apps on an iPhone. An error is a reason, not a failed cleanup: a
-    /// Node whose `ideviceinstaller` cannot say leaves app data alone and reports that.
-    async fn ios_dev_signed(&self, udid: &str) -> Result<BTreeSet<String>, String> {
-        let wanted = ["-a", "CFBundleIdentifier", "-a", "Entitlements"];
+    /// Signing and version of the apps on an iPhone. An error is a reason, not a failed
+    /// cleanup: a Node whose `ideviceinstaller` cannot say leaves app data alone and reports that.
+    async fn ios_app_info(&self, udid: &str) -> Result<BTreeMap<String, IosApp>, String> {
         let mut args = vec!["-u", udid, "list", "--user", "--xml"];
-        args.extend(wanted);
+        for attribute in [
+            "CFBundleIdentifier",
+            "CFBundleShortVersionString",
+            "CFBundleVersion",
+            "SignerIdentity",
+            "Entitlements",
+        ] {
+            args.extend(["-a", attribute]);
+        }
         let out = match tool(&self.ideviceinstaller, &args, STEP_TIMEOUT).await {
             Ok(out) => out,
             // ideviceinstaller before 1.1.2 knows only the flag form.
@@ -655,7 +783,196 @@ impl Cleaner {
             .await
             .map_err(|f| f.message)?,
         };
-        parse_ios_dev_signed(&out)
+        parse_ios_app_info(&out)
+    }
+
+    async fn ios_uninstall(&self, udid: &str, app: &str, limit: Duration) -> Result<(), Failure> {
+        let args = ["-u", udid, "uninstall", app];
+        if let Err(f) = tool(&self.ideviceinstaller, &args, limit).await {
+            if f.code != "cleanup_failed" {
+                return Err(f);
+            }
+            // ideviceinstaller before 1.1.2 knows only the flag form.
+            tool(&self.ideviceinstaller, &["-u", udid, "-U", app], limit).await?;
+        }
+        Ok(())
+    }
+
+    /// Install a build, at most until `deadline`. One more try after a failure: by now the app
+    /// is off the device, and a second attempt is cheaper than a quarantined phone without it.
+    async fn ios_install(
+        &self,
+        udid: &str,
+        file: &Path,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), Failure> {
+        let path = file.display().to_string();
+        let mut last = failed("no time left to install");
+        for _ in 0..2 {
+            let limit = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .saturating_sub(REINSTALL_TAIL);
+            if limit < Duration::from_secs(5) {
+                break;
+            }
+            let args = ["-u", udid, "install", path.as_str()];
+            match tool(&self.ideviceinstaller, &args, limit).await {
+                // ideviceinstaller reports some refusals with exit status 0.
+                Ok(out) if !out.contains("ERROR") => return Ok(()),
+                Ok(out) => last = failed(out.lines().last().unwrap_or("ERROR").trim()),
+                Err(f) => last = f,
+            }
+        }
+        Err(last)
+    }
+
+    /// Clear apps the phone will not open to the Mac by uninstalling each and installing the
+    /// same build again from the Hub's app library, and finish any reinstall an earlier cleanup
+    /// left half done. Nothing is uninstalled before its build is here and verified, and from
+    /// then on any failure fails the cleanup: the device is short of an app it had.
+    #[allow(clippy::too_many_arguments)]
+    async fn reinstall_ios(
+        &self,
+        udid: &str,
+        round: &Round<'_>,
+        candidates: &[String],
+        info: &BTreeMap<String, IosApp>,
+        installed: &BTreeSet<String>,
+        report: &mut Report,
+    ) -> Result<Step, Failure> {
+        const STEP: &str = "reinstall_apps";
+        // Removed by an earlier cleanup and not back yet. One an operator has put back is done.
+        let recorded = self
+            .pending
+            .lock()
+            .unwrap()
+            .get(udid)
+            .cloned()
+            .unwrap_or_default();
+        let mut missing = Vec::new();
+        for app in recorded {
+            if installed.contains(&app.package_id) {
+                self.set_pending(udid, &app, true)?;
+            } else {
+                missing.push(app);
+            }
+        }
+        if missing.is_empty() && candidates.is_empty() {
+            return Ok(done(STEP, Some("0 app(s)".into())));
+        }
+        let Some(builds) = self.builds.as_ref().filter(|_| round.reinstall) else {
+            if let Some(app) = missing.first() {
+                return Err(failed(format!(
+                    "{} was uninstalled to be reinstalled by an earlier cleanup, and the Hub offers no build to put it back",
+                    app.package_id
+                )));
+            }
+            return Ok(skipped(
+                STEP,
+                format!(
+                    "{} app(s) keep their data: the Hub offers no builds to reinstall them from",
+                    candidates.len()
+                ),
+            ));
+        };
+        let left = |deadline: tokio::time::Instant| {
+            deadline.saturating_duration_since(tokio::time::Instant::now())
+        };
+
+        for app in &missing {
+            let lost = |why: String| {
+                failed(format!(
+                    "{} was uninstalled to be reinstalled and could not be put back: {why}",
+                    app.package_id
+                ))
+            };
+            let wanted = Installed {
+                package_id: app.package_id.clone(),
+                version: app.version.clone(),
+                build_number: app.build_number.clone(),
+            };
+            let fetched = timeout(
+                left(round.deadline),
+                builds.fetch(round.command_id, udid, &wanted),
+            )
+            .await
+            .map_err(|_| lost("fetching its build took too long".into()))?
+            .map_err(|e| lost(format!("{e:#}")))?;
+            let file = match fetched {
+                Fetched::Build(file) => file,
+                Fetched::None(reason) => return Err(lost(reason)),
+            };
+            self.ios_install(udid, file.path(), round.deadline)
+                .await
+                .map_err(|f| lost(f.message))?;
+            self.set_pending(udid, app, true)?;
+            report.reinstalled.push(app.package_id.clone());
+        }
+
+        let mut no_build = 0;
+        let mut notes = Vec::new();
+        for id in candidates {
+            let app = info.get(id).cloned().unwrap_or_default();
+            let wanted = Installed {
+                package_id: id.clone(),
+                version: app.version,
+                build_number: app.build_number,
+            };
+            // The download comes out of the same time; it must leave enough to finish.
+            let spare = left(round.deadline).saturating_sub(REINSTALL_MIN_BUDGET);
+            if spare.is_zero() {
+                notes.push(format!("{id}: not enough time left"));
+                continue;
+            }
+            let fetched = timeout(spare, builds.fetch(round.command_id, udid, &wanted)).await;
+            let file = match fetched {
+                Ok(Ok(Fetched::Build(file))) => file,
+                Ok(Ok(Fetched::None(_))) => {
+                    no_build += 1;
+                    continue;
+                }
+                Ok(Err(e)) => {
+                    notes.push(format!("{id}: {e:#}"));
+                    continue;
+                }
+                Err(_) => {
+                    notes.push(format!("{id}: fetching its build took too long"));
+                    continue;
+                }
+            };
+            // Nothing has been touched yet; from here the app is at stake.
+            let pending = PendingApp {
+                package_id: id.clone(),
+                version: wanted.version.clone(),
+                build_number: wanted.build_number.clone(),
+            };
+            self.set_pending(udid, &pending, false)?;
+            self.ios_uninstall(udid, id, REINSTALL_UNINSTALL_TIMEOUT)
+                .await?;
+            self.ios_install(udid, file.path(), round.deadline)
+                .await
+                .map_err(|f| {
+                    failed(format!(
+                        "{id} was uninstalled and could not be installed again: {}",
+                        f.message
+                    ))
+                })?;
+            self.set_pending(udid, &pending, true)?;
+            report.cleared.push(id.clone());
+            report.reinstalled.push(id.clone());
+        }
+
+        let mut detail = format!("{} app(s)", report.reinstalled.len());
+        if no_build > 0 {
+            detail = format!("{detail}; {no_build} have no matching build in the app library");
+        }
+        if !notes.is_empty() {
+            detail = format!("{detail}; not reinstalled: {}", notes.join("; "));
+        }
+        Ok(match report.reinstalled.is_empty() {
+            true => skipped(STEP, detail),
+            false => done(STEP, Some(detail)),
+        })
     }
 
     async fn wipe_ios(&self, udid: &str, app: &str) -> Result<bool, Failure> {
@@ -756,7 +1073,16 @@ impl Cleaner {
                     .max(Duration::from_secs(1))
             })
             .unwrap_or(STEP_TIMEOUT);
-        let outcome = timeout(budget, self.clean(platform, udid, appium_stopped, runners)).await;
+        let round = Round {
+            command_id: id,
+            reinstall: command.params.get("reinstall").and_then(Value::as_bool) == Some(true),
+            deadline: tokio::time::Instant::now() + budget,
+        };
+        let outcome = timeout(
+            budget,
+            self.clean(platform, udid, appium_stopped, runners, &round),
+        )
+        .await;
         match outcome {
             Ok(Ok(report)) => {
                 info!(
@@ -800,9 +1126,10 @@ impl Cleaner {
         udid: &str,
         appium_stopped: usize,
         mut runners: Runners,
+        round: &Round<'_>,
     ) -> Result<Report, Failure> {
         let result = self
-            .clean_device(platform, udid, appium_stopped, &mut runners)
+            .clean_device(platform, udid, appium_stopped, &mut runners, round)
             .await;
         // Also after a failure: a runner started for this cleanup must not outlive it.
         runners.finish().await;
@@ -815,6 +1142,7 @@ impl Cleaner {
         udid: &str,
         appium_stopped: usize,
         runners: &mut Runners,
+        round: &Round<'_>,
     ) -> Result<Report, Failure> {
         let mut report = Report::default();
         report.steps.push(done(
@@ -840,12 +1168,20 @@ impl Cleaner {
         let baseline = self.baselines.lock().unwrap().get(udid).cloned();
         let signing = match platform {
             Platform::Android => None,
-            Platform::Ios => Some(self.ios_dev_signed(udid).await),
+            Platform::Ios => Some(self.ios_app_info(udid).await),
         };
-        // Signing unknown: nothing is clearable, and the step says why.
-        let clearable = signing
+        let info = signing
             .as_ref()
-            .map(|s| s.as_ref().ok().cloned().unwrap_or_default());
+            .and_then(|s| s.as_ref().ok())
+            .cloned()
+            .unwrap_or_default();
+        // Signing unknown: nothing is clearable, and the step says why.
+        let clearable: Option<BTreeSet<String>> = signing.as_ref().map(|_| {
+            info.iter()
+                .filter(|(_, app)| app.dev_signed)
+                .map(|(id, _)| id.clone())
+                .collect()
+        });
         let plan = plan(
             baseline.as_ref(),
             &installed,
@@ -867,20 +1203,7 @@ impl Cleaner {
                         return Err(failed(format!("uninstall {app}: {}", out.trim())));
                     }
                 }
-                Platform::Ios => {
-                    let args = ["-u", udid, "uninstall", app];
-                    if let Err(f) = tool(&self.ideviceinstaller, &args, UNINSTALL_TIMEOUT).await {
-                        if f.code != "cleanup_failed" {
-                            return Err(f);
-                        }
-                        tool(
-                            &self.ideviceinstaller,
-                            &["-u", udid, "-U", app],
-                            UNINSTALL_TIMEOUT,
-                        )
-                        .await?;
-                    }
-                }
+                Platform::Ios => self.ios_uninstall(udid, app, UNINSTALL_TIMEOUT).await?,
             }
             report.uninstalled.push(app.clone());
         }
@@ -914,8 +1237,14 @@ impl Cleaner {
             }
             Platform::Ios => {
                 let signing = signing.expect("read for iOS above").map(|_| ());
+                // Asked before the wipe: it uses up the way to start a runner.
+                let candidates = reinstall_candidates(&plan, &info, runners.available());
                 let step = self
                     .clear_ios(udid, signing, &plan, runners, &mut report)
+                    .await?;
+                report.steps.push(step);
+                let step = self
+                    .reinstall_ios(udid, round, &candidates, &info, &installed, &mut report)
                     .await?;
                 report.steps.push(step);
             }
@@ -999,6 +1328,11 @@ impl Cleaner {
                     .map(|s| s.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
+            )));
+        }
+        if let Some(app) = report.reinstalled.iter().find(|a| !after.contains(*a)) {
+            return Err(failed(format!(
+                "{app} is not installed after its reinstall"
             )));
         }
         report.steps.push(done("verify", None));
@@ -1138,23 +1472,72 @@ mod tests {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><array>
 <dict><key>CFBundleIdentifier</key><string>com.store.maps</string>
+  <key>SignerIdentity</key><string>Apple iPhone OS Application Signing</string>
+  <key>CFBundleShortVersionString</key><string>9.1</string><key>CFBundleVersion</key><string>910</string>
   <key>Entitlements</key><dict><key>application-identifier</key><string>T.com.store.maps</string></dict></dict>
 <dict><key>CFBundleIdentifier</key><string>com.corp.beta</string>
+  <key>SignerIdentity</key><string>Apple Development: someone (ABCDE12345)</string>
+  <key>CFBundleShortVersionString</key><string>2.4.1</string><key>CFBundleVersion</key><string>241</string>
   <key>Entitlements</key><dict><key>get-task-allow</key><true/></dict></dict>
 <dict><key>CFBundleIdentifier</key><string>com.corp.adhoc</string>
+  <key>SignerIdentity</key><string>iPhone Distribution: Corp Ltd (ABCDE12345)</string>
+  <key>CFBundleVersion</key><string>7</string>
   <key>Entitlements</key><dict><key>get-task-allow</key><false/></dict></dict>
 <dict><key>CFBundleIdentifier</key><string>com.corp.bare</string></dict>
 </array></plist>
 "#;
 
     #[test]
-    fn reads_which_ios_apps_are_development_signed() {
-        assert_eq!(parse_ios_dev_signed(APPS_XML), Ok(set(&["com.corp.beta"])));
+    fn reads_signing_and_version_of_ios_apps() {
+        let info = parse_ios_app_info(APPS_XML).unwrap();
+        assert_eq!(info.len(), 4);
+        assert_eq!(
+            info["com.corp.beta"],
+            IosApp {
+                version: Some("2.4.1".into()),
+                build_number: Some("241".into()),
+                dev_signed: true,
+                store_signed: false,
+            }
+        );
+        assert!(info["com.store.maps"].store_signed && !info["com.store.maps"].dev_signed);
+        assert_eq!(
+            info["com.corp.adhoc"],
+            IosApp {
+                version: None,
+                build_number: Some("7".into()),
+                dev_signed: false,
+                store_signed: false,
+            }
+        );
+        assert_eq!(info["com.corp.bare"], IosApp::default());
         // Tool chatter around the list does not matter; a cut or missing list is an error.
         let noisy = format!("WARNING: something\n{APPS_XML}trailing\n");
-        assert_eq!(parse_ios_dev_signed(&noisy), Ok(set(&["com.corp.beta"])));
-        assert!(parse_ios_dev_signed("ERROR: Could not connect to lockdownd").is_err());
-        assert!(parse_ios_dev_signed(&APPS_XML[..200]).is_err());
+        assert_eq!(parse_ios_app_info(&noisy).unwrap(), info);
+        assert!(parse_ios_app_info("ERROR: Could not connect to lockdownd").is_err());
+        assert!(parse_ios_app_info(&APPS_XML[..200]).is_err());
+    }
+
+    #[test]
+    fn only_apps_nothing_else_can_clear_are_candidates_for_a_reinstall() {
+        let info = parse_ios_app_info(APPS_XML).unwrap();
+        let plan = Plan {
+            uninstall: vec!["com.example.shop".into()],
+            clear: vec!["com.corp.beta".into()],
+            left: vec![
+                "com.corp.adhoc".into(),
+                "com.store.maps".into(),
+                "com.unknown.app".into(),
+            ],
+        };
+        // A runner can stop the development-signed app, so it is wiped in place; an App Store
+        // install is never replaced; an app the listing says nothing about is left alone.
+        assert_eq!(reinstall_candidates(&plan, &info, true), ["com.corp.adhoc"]);
+        // No runner: reinstalling is the only way left for the development-signed app.
+        assert_eq!(
+            reinstall_candidates(&plan, &info, false),
+            ["com.corp.adhoc", "com.corp.beta"]
+        );
     }
 
     #[test]
@@ -1553,24 +1936,30 @@ eval "$*"
     }
 
     /// A fake ideviceinstaller for an iPhone whose baseline holds a development-signed app
-    /// (com.corp.beta), a store app and Xenon's runner, and on which the session installed
-    /// com.example.shop.
+    /// (com.corp.beta), an ad-hoc build (com.corp.adhoc), a store app and Xenon's runner, and on
+    /// which the session installed com.example.shop. An app is listed until it is uninstalled
+    /// (a `gone.<id>` file) and again once a file holding its id is installed; installs fail
+    /// while `install-fails` exists.
     #[cfg(unix)]
     fn fake_ideviceinstaller(dir: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let gone = dir.join("uninstalled");
-        let entry = |id: &str, dev: bool| {
+        let entry = |id: &str, dev: bool, signer: &str| {
             format!(
-                "<dict><key>CFBundleIdentifier</key><string>{id}</string><key>Entitlements</key>\
+                "<dict><key>CFBundleIdentifier</key><string>{id}</string>\
+                 <key>CFBundleShortVersionString</key><string>3.0</string>\
+                 <key>CFBundleVersion</key><string>30</string>\
+                 <key>SignerIdentity</key><string>{signer}</string><key>Entitlements</key>\
                  <dict><key>get-task-allow</key><{dev}/></dict></dict>"
             )
         };
+        let dev = "Apple Development: someone (ABCDE12345)";
         let xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><array>{}{}{}{}</array></plist>",
-            entry("com.corp.beta", true),
-            entry("com.store.maps", false),
-            entry("dev.xenon.InputAgent.xctrunner", true),
-            entry("com.example.shop", true),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><array>{}{}{}{}{}</array></plist>",
+            entry("com.corp.beta", true, dev),
+            entry("com.corp.adhoc", false, "iPhone Distribution: Corp Ltd (ABCDE12345)"),
+            entry("com.store.maps", false, STORE_SIGNER),
+            entry("dev.xenon.InputAgent.xctrunner", true, dev),
+            entry("com.example.shop", true, dev),
         );
         std::fs::write(dir.join("apps.xml"), xml).unwrap();
         let script = format!(
@@ -1580,20 +1969,68 @@ case "$*" in
   *--xml*) cat "{dir}/apps.xml" ;;
   *"list --user"*)
     echo 'CFBundleIdentifier, CFBundleShortVersionString, CFBundleDisplayName'
-    echo 'com.corp.beta, "1", "Beta"'
-    echo 'com.store.maps, "1", "Maps"'
-    echo 'dev.xenon.InputAgent.xctrunner, "1", "Runner"'
-    [ -f "{gone}" ] || echo 'com.example.shop, "1", "Shop"' ;;
-  *"uninstall com.example.shop"*) touch "{gone}"; echo 'Uninstall: Complete' ;;
+    for id in com.corp.beta com.corp.adhoc com.store.maps dev.xenon.InputAgent.xctrunner com.example.shop; do
+      [ -f "{dir}/gone.$id" ] || echo "$id, \"3.0\", \"App\""
+    done ;;
+  *" uninstall "*) touch "{dir}/gone.$4"; echo 'Uninstall: Complete' ;;
+  *" install "*)
+    if [ -f "{dir}/install-fails" ]; then echo 'ERROR: Install failed. Got error "ApplicationVerificationFailed"'; exit 0; fi
+    rm -f "{dir}/gone.$(cat "$4")"; echo 'Install: Complete' ;;
 esac
 "#,
             dir = dir.display(),
-            gone = gone.display()
         );
         let path = dir.join("ideviceinstaller");
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    /// The Hub's app library standing in: it holds builds of the ids in `has`, and a build is
+    /// a file with the app's id in it (what the fake ideviceinstaller installs).
+    struct FakeLibrary {
+        calls: Calls,
+        has: Vec<&'static str>,
+        dir: PathBuf,
+    }
+
+    impl BuildSource for FakeLibrary {
+        fn fetch<'a>(
+            &'a self,
+            command_id: &'a str,
+            _udid: &'a str,
+            app: &'a Installed,
+        ) -> BoxFuture<'a, Result<Fetched>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push(format!(
+                    "fetch {} {} {} for {command_id}",
+                    app.package_id,
+                    app.version.as_deref().unwrap_or("-"),
+                    app.build_number.as_deref().unwrap_or("-"),
+                ));
+                if !self.has.contains(&app.package_id.as_str()) {
+                    return Ok(Fetched::None("no build with that version".into()));
+                }
+                let path = self.dir.join(format!("{}.ipa", app.package_id));
+                std::fs::write(&path, &app.package_id).unwrap();
+                Ok(Fetched::Build(crate::apps::TempFile::new(path)))
+            })
+        }
+    }
+
+    /// A `device.cleanup` from a Hub that offers builds to reinstall.
+    fn offering() -> Command {
+        let mut command = command();
+        command.params.insert("reinstall".into(), json!(true));
+        command
+    }
+
+    fn library(dir: &Path, calls: &Calls, has: &[&'static str]) -> Arc<dyn BuildSource> {
+        Arc::new(FakeLibrary {
+            calls: calls.clone(),
+            has: has.to_vec(),
+            dir: dir.to_path_buf(),
+        })
     }
 
     /// A cleaner for the fake iPhone "SER", its baseline recorded, and the phone's call log.
@@ -1605,7 +2042,7 @@ esac
         let baselines = dir.join("node.cleanup.json");
         std::fs::write(
             &baselines,
-            r#"{"SER":["com.corp.beta","com.store.maps","dev.xenon.InputAgent.xctrunner"]}"#,
+            r#"{"SER":["com.corp.adhoc","com.corp.beta","com.store.maps","dev.xenon.InputAgent.xctrunner"]}"#,
         )
         .unwrap();
         let mut cleaner = Cleaner::new(
@@ -1666,7 +2103,7 @@ esac
             clear["detail"]
                 .as_str()
                 .unwrap()
-                .contains("1 app(s) keep their data"),
+                .contains("2 app(s) keep their data"),
             "{clear}"
         );
         assert_eq!(step(&body, "restore_settings")["status"], "done");
@@ -1825,5 +2262,179 @@ esac
             error.message,
             "settings not restored: InvertDisplayEnabledByiTunes"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ios_app_the_phone_keeps_closed_is_reinstalled_from_the_app_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let cleaner = cleaner.with_builds(library(dir.path(), &calls, &["com.corp.adhoc"]));
+
+        let result = cleaner
+            .run(&offering(), Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        // The development-signed app is wiped in place, the ad-hoc one reinstalled.
+        assert_eq!(body["cleared"], json!(["com.corp.beta", "com.corp.adhoc"]));
+        let reinstall = step(&body, "reinstall_apps");
+        assert_eq!(reinstall["status"], "done", "{reinstall}");
+        assert_eq!(reinstall["detail"], "1 app(s)");
+        let phone = calls.lock().unwrap().join("\n");
+        assert!(
+            phone.contains("fetch com.corp.adhoc 3.0 30 for cleanup:1"),
+            "{phone}"
+        );
+        assert!(
+            !phone.contains("fetch com.store.maps"),
+            "an App Store install is never replaced"
+        );
+        assert!(
+            !phone.contains("fetch com.corp.beta"),
+            "wiped in place instead"
+        );
+        assert!(!phone.contains("xctrunner"), "the runner is never touched");
+
+        // The build was fetched before the app was removed, then installed and deleted.
+        let tool = std::fs::read_to_string(dir.path().join("calls.log")).unwrap();
+        let at = |needle: &str| {
+            tool.find(needle)
+                .unwrap_or_else(|| panic!("no {needle}: {tool}"))
+        };
+        assert!(at("uninstall com.corp.adhoc") < at("com.corp.adhoc.ipa"));
+        assert!(!dir.path().join("com.corp.adhoc.ipa").exists());
+        // Still part of the baseline, and nothing is owed to the device.
+        assert!(cleaner.baselines.lock().unwrap()["SER"].contains("com.corp.adhoc"));
+        assert!(cleaner.pending.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_uninstalled_without_a_build_in_hand() {
+        let untouched = |dir: &Path| {
+            let tool = std::fs::read_to_string(dir.join("calls.log")).unwrap();
+            assert!(!tool.contains("uninstall com.corp.adhoc"), "{tool}");
+        };
+        // A Hub that does not offer builds is never asked.
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let cleaner = cleaner.with_builds(library(dir.path(), &calls, &["com.corp.adhoc"]));
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        let body = result.result.unwrap();
+        assert_eq!(step(&body, "reinstall_apps")["status"], "skipped");
+        assert!(!calls.lock().unwrap().iter().any(|c| c.starts_with("fetch")));
+        untouched(dir.path());
+
+        // The library has no such build: the app stays, data and all.
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let cleaner = cleaner.with_builds(library(dir.path(), &calls, &[]));
+        let result = cleaner
+            .run(&offering(), Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        let body = result.result.unwrap();
+        let reinstall = step(&body, "reinstall_apps");
+        assert_eq!(reinstall["status"], "skipped");
+        assert!(reinstall["detail"]
+            .as_str()
+            .unwrap()
+            .contains("1 have no matching build"));
+        untouched(dir.path());
+
+        // Too little of the cleanup's time is left to risk it: not even asked.
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let cleaner = cleaner.with_builds(library(dir.path(), &calls, &["com.corp.adhoc"]));
+        let mut hurried = offering();
+        hurried.deadline = (Utc::now() + chrono::Duration::seconds(90)).to_rfc3339();
+        let result = cleaner
+            .run(&hurried, Some(Platform::Ios), 0, Runners::none())
+            .await;
+        let body = result.result.unwrap();
+        let reinstall = step(&body, "reinstall_apps");
+        assert!(
+            reinstall["detail"]
+                .as_str()
+                .unwrap()
+                .contains("not enough time left"),
+            "{reinstall}"
+        );
+        assert!(!calls.lock().unwrap().iter().any(|c| c.starts_with("fetch")));
+
+        untouched(dir.path());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_a_runner_a_development_signed_app_is_reinstalled_instead_of_wiped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let cleaner = cleaner.with_builds(library(dir.path(), &calls, &["com.corp.beta"]));
+        let result = cleaner
+            .run(&offering(), Some(Platform::Ios), 0, Runners::none())
+            .await;
+        let body = result.result.unwrap();
+        assert_eq!(step(&body, "clear_app_data")["status"], "skipped");
+        assert_eq!(body["cleared"], json!(["com.corp.beta"]));
+        let phone = calls.lock().unwrap().join("\n");
+        assert!(!phone.contains("wipe"), "{phone}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_app_that_could_not_be_put_back_fails_the_cleanup_and_is_owed_to_the_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let cleaner = cleaner.with_builds(library(dir.path(), &calls, &["com.corp.adhoc"]));
+        std::fs::write(dir.path().join("install-fails"), "").unwrap();
+
+        let result = cleaner
+            .run(&offering(), Some(Platform::Ios), 0, Runners::none())
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "cleanup_failed");
+        assert!(
+            error
+                .message
+                .contains("com.corp.adhoc was uninstalled and could not be installed again")
+                && error.message.contains("ApplicationVerificationFailed"),
+            "{error:?}"
+        );
+        let tool = std::fs::read_to_string(dir.path().join("calls.log")).unwrap();
+        assert_eq!(tool.matches(" install ").count(), 2, "tried twice: {tool}");
+
+        // A restarted Node still knows, and a Hub without builds cannot settle the debt.
+        let again = Cleaner::new(
+            "/nonexistent/adb".into(),
+            dir.path().join("ideviceinstaller").display().to_string(),
+            Vec::new(),
+            dir.path().join("node.cleanup.json"),
+        )
+        .with_builds(library(dir.path(), &calls, &["com.corp.adhoc"]));
+        let result = again
+            .run(&command(), Some(Platform::Ios), 0, Runners::none())
+            .await;
+        assert!(result
+            .error
+            .unwrap()
+            .message
+            .contains("offers no build to put it back"));
+
+        // The next round that can, puts it back: the device is whole again and so is its baseline.
+        std::fs::remove_file(dir.path().join("install-fails")).unwrap();
+        let result = again
+            .run(&offering(), Some(Platform::Ios), 0, Runners::none())
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        assert_eq!(
+            step(&result.result.unwrap(), "reinstall_apps")["status"],
+            "done"
+        );
+        assert!(!dir.path().join("gone.com.corp.adhoc").exists());
+        assert!(again.baselines.lock().unwrap()["SER"].contains("com.corp.adhoc"));
+        assert!(again.pending.lock().unwrap().is_empty());
     }
 }

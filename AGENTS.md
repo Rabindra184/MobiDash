@@ -84,7 +84,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `cleanup_id` set; `DeviceCleanupService` sends `device.cleanup` to the Node and moves it to
   `AVAILABLE` on success, `QUARANTINED` on failure or timeout. `cleanup_id` stays set until a cleanup
   succeeds, so an unplugged or unquarantined device comes back through `CLEANUP`. Nodes that do not
-  list `device.cleanup` in `node.hello` `supported_commands` get the device back at once.
+  list `device.cleanup` in `node.hello` `supported_commands` get the device back at once. During a
+  round a Node may ask for an app-library build to reinstall an iPhone app whose data it cannot
+  clear in place (`app.reinstall_request`, `apps/CleanupReinstall.ts`); the Hub answers only for the
+  cleaning device's organisation and exact version.
 - **Remote control**: the Node streams H.264 over the media channel; `StreamRelay`
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
   only for the session holding the lease. Browser elements that cannot send headers use signed,
@@ -246,6 +249,8 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
 `XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
+`XENON_CLEANUP_REINSTALL=0` stops the Hub offering app-library builds to reinstall iPhone apps
+during cleanup (on by default when artifact storage is configured).
 Session recording (ADR-0018), limits sent to the Node: `XENON_RECORDING_MAX_BYTES` (1 GiB, never
 above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDING_MAX_SIZE` (1280).
 
