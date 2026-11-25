@@ -109,6 +109,11 @@ impl ProcessTree {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// How the child itself ended, once it has.
+    pub fn exit_status(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.try_wait().ok().flatten()
+    }
+
     /// End the child and everything it started, and wait until they have gone: SIGTERM first, so
     /// Appium can delete its sessions (removing its port forwards), SIGKILL after the grace period.
     pub async fn stop(mut self) {

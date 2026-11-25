@@ -49,6 +49,11 @@ Install or upgrade:
   --capture-app DIR             macOS: install this XenonCapture.app (native/ios-capture)
   --ios-input-xctestrun FILE    macOS: xctestrun of the iOS input runner (native/ios-input-runner);
                                 without it iOS streams are view-only
+  --codesign-identity ID        macOS: sign the capture helper with this certificate, so an
+                                upgrade does not ask for camera permission again. "auto" takes
+                                the first Apple Development certificate in the keychain (a free
+                                Apple ID has one once Xcode is signed in); or a certificate's
+                                SHA-1; "-" goes back to ad hoc. Remembered for upgrades.
   --env KEY=VALUE               extra Node setting (XENON_* or RUST_LOG), repeatable; not for secrets
   --user NAME                   Linux: run the service as NAME instead of the "xenon" user
   --no-deps                     do not install adb / libimobiledevice / ideviceinstaller
@@ -135,6 +140,7 @@ ARCHIVE=""
 BINARY=""
 CAPTURE_APP=""
 INPUT_XCTESTRUN=""
+CODESIGN=""
 EXTRA_ENV=()
 RUN_USER=""
 NO_DEPS=0
@@ -161,6 +167,7 @@ parse_args() {
       --binary) BINARY="${2:?--binary needs a file}"; shift 2 ;;
       --capture-app) CAPTURE_APP="${2:?--capture-app needs a directory}"; shift 2 ;;
       --ios-input-xctestrun) INPUT_XCTESTRUN="${2:?--ios-input-xctestrun needs a file}"; shift 2 ;;
+      --codesign-identity) CODESIGN="${2:?--codesign-identity needs auto, a SHA-1 or -}"; shift 2 ;;
       --env) EXTRA_ENV+=("${2:?--env needs KEY=VALUE}"); shift 2 ;;
       --user) RUN_USER="${2:?--user needs a name}"; shift 2 ;;
       --no-deps) NO_DEPS=1; shift ;;
@@ -436,6 +443,7 @@ payload_has_capture() {
 STATE_PATH=""
 CAPTURE_SETTING=""
 XCTESTRUN_SETTING=""
+CODESIGN_SETTING=""
 resolve_config() {
   local old_token="" existing_state
 
@@ -482,6 +490,9 @@ resolve_config() {
     if [ -d "$CAPTURE_DEST" ] || payload_has_capture; then CAPTURE_SETTING="$CAPTURE_DEST"; fi
     XCTESTRUN_SETTING="${INPUT_XCTESTRUN:-$(config_get XENON_IOS_INPUT_XCTESTRUN "$CONFIG" || true)}"
     if [ -n "$XCTESTRUN_SETTING" ] && [ ! -f "$XCTESTRUN_SETTING" ]; then warn "no xctestrun at $XCTESTRUN_SETTING"; fi
+    CODESIGN_SETTING="${CODESIGN:-$(config_get XENON_CODESIGN_IDENTITY "$CONFIG" || true)}"
+    if [ "$CODESIGN_SETTING" = "-" ]; then CODESIGN_SETTING=""; fi
+    [ -z "$CODESIGN_SETTING" ] || check_value XENON_CODESIGN_IDENTITY "$CODESIGN_SETTING"
   else
     SVC_USER="${RUN_USER:-$(config_get XENON_SERVICE_USER "$CONFIG" || true)}"
     SVC_USER="${SVC_USER:-xenon}"
@@ -521,6 +532,7 @@ render_config() {
   if [ -n "$XCTESTRUN_SETTING" ]; then printf "XENON_IOS_INPUT_XCTESTRUN='%s'\n" "$XCTESTRUN_SETTING"; fi
   # The installer's own bookkeeping for upgrades; the Node ignores it.
   if [ -n "$SVC_USER" ]; then printf "XENON_SERVICE_USER='%s'\n" "$SVC_USER"; fi
+  if [ -n "$CODESIGN_SETTING" ]; then printf "XENON_CODESIGN_IDENTITY='%s'\n" "$CODESIGN_SETTING"; fi
   # Keep settings added earlier with --env (or by hand) unless this run sets them again.
   if [ -f "$CONFIG" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
@@ -529,7 +541,7 @@ render_config() {
       esac
       lkey="${line%%=*}"
       case "$lkey" in
-        XENON_HUB_URL | XENON_NODE_NAME | XENON_NODE_STATE | XENON_ENROLLMENT_TOKEN | XENON_IOS_CAPTURE_APP | XENON_IOS_INPUT_XCTESTRUN | XENON_SERVICE_USER) continue ;;
+        XENON_HUB_URL | XENON_NODE_NAME | XENON_NODE_STATE | XENON_ENROLLMENT_TOKEN | XENON_IOS_CAPTURE_APP | XENON_IOS_INPUT_XCTESTRUN | XENON_SERVICE_USER | XENON_CODESIGN_IDENTITY) continue ;;
       esac
       if extra_sets "$lkey"; then continue; fi
       printf '%s\n' "$line"
@@ -590,8 +602,32 @@ macos_install_files() {
     rm -rf "$CAPTURE_DEST.new"
     cp -R "$PAYLOAD/XenonCapture.app" "$CAPTURE_DEST.new"
     xattr -dr com.apple.quarantine "$CAPTURE_DEST.new" >/dev/null 2>&1 || true
+    sign_capture "$CAPTURE_DEST.new"
     rm -rf "$CAPTURE_DEST"
     mv "$CAPTURE_DEST.new" "$CAPTURE_DEST"
+  fi
+}
+
+# The release archive's helper is signed ad hoc, and macOS ties camera permission to the
+# signature: a new ad-hoc build is a new app and prompts again. Signed with a certificate, the
+# permission follows the bundle id and the certificate instead, across upgrades (XEN-046).
+# A failure leaves the ad-hoc signature in place: the helper still works, it just prompts.
+sign_capture() {
+  local app="$1" identity="$CODESIGN_SETTING" bundle_id
+  [ -n "$identity" ] || return 0
+  if [ "$identity" = auto ]; then
+    # The SHA-1, not the name: the name holds the Apple ID's email address.
+    identity="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: / { print $2; exit }')"
+    if [ -z "$identity" ]; then
+      warn "no Apple Development certificate in the keychain (sign in to Xcode with an Apple ID and build once); the capture helper stays ad-hoc signed and will ask for camera permission after upgrades"
+      return 0
+    fi
+  fi
+  bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)"
+  if codesign --force --sign "$identity" --identifier "${bundle_id:-dev.xenon.ios-capture}" "$app" >/dev/null 2>&1; then
+    log "capture helper signed with your certificate: camera permission now survives upgrades"
+  else
+    warn "could not sign the capture helper (keychain locked? over SSH, run 'security unlock-keychain' first); it stays ad-hoc signed and will ask for camera permission after upgrades"
   fi
 }
 
@@ -910,6 +946,7 @@ dry_run_install() {
     printf '  wrapper   %s\n' "$WRAPPER"
     printf '  logs      %s/node.log\n' "$LOG_DIR"
     if [ -n "$CAPTURE_SETTING" ]; then printf '  helper    %s\n' "$CAPTURE_DEST"; fi
+    if [ -n "$CAPTURE_SETTING" ] && [ -n "$CODESIGN_SETTING" ]; then printf '  signing   the helper, with certificate %s\n' "$CODESIGN_SETTING"; fi
     if [ "$NO_DEPS" = 0 ]; then
       have idevice_id || printf '  brew      libimobiledevice\n'
       have ideviceinstaller || printf '  brew      ideviceinstaller\n'

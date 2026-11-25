@@ -120,6 +120,23 @@ grep -qx "XENON_APPIUM_ARGS='--use-plugins x'" "$config" || fail "upgrade did no
 [ -d "$x/XenonCapture.app" ] || fail "upgrade removed the capture helper"
 pass "upgrade keeps the config, adds new settings, keeps the helper"
 
+# A certificate that is in no keychain: signing fails, which must not fail the install.
+nocert="0000000000000000000000000000000000000000"
+out="$(run --upgrade --binary "$work/build/xenon-node" --capture-app "$work/build/XenonCapture.app" \
+  --codesign-identity "$nocert")" ||
+  {
+    printf '%s\n' "$out"
+    fail "upgrade with a certificate that cannot sign"
+  }
+printf '%s\n' "$out" | grep -q "could not sign the capture helper" || fail "no warning when signing fails"
+[ -d "$x/XenonCapture.app" ] || fail "a failed signing lost the capture helper"
+grep -qx "XENON_CODESIGN_IDENTITY='$nocert'" "$config" || fail "signing identity not remembered"
+run --upgrade --binary "$work/build/xenon-node" >/dev/null || fail "upgrade after a signing identity was set"
+grep -qx "XENON_CODESIGN_IDENTITY='$nocert'" "$config" || fail "upgrade dropped the signing identity"
+run --upgrade --binary "$work/build/xenon-node" --codesign-identity - >/dev/null || fail "upgrade back to ad hoc"
+grep -q '^XENON_CODESIGN_IDENTITY=' "$config" && fail "'-' did not clear the signing identity"
+pass "a helper that cannot be signed still installs; the identity is remembered until '-'"
+
 out="$(run --uninstall)" || {
   printf '%s\n' "$out"
   fail "uninstall"

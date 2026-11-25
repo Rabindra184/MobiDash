@@ -100,7 +100,7 @@ Latency here is measured end to end: from sending the request until the captured
 - The CoreDevice/HID route from the plan was not explored.
 - Signing at fleet scale: each runner needs a bundle id and provisioning profile per team. A
   personal Apple team allows 10 App IDs per 7 days and profiles expire after 7 days; a paid team
-  is needed for a real lab.
+  is needed for a real lab. (Until then the Node renews the profiles itself: ADR-0022.)
 - Both runners needed a host-initiated XCTest session (`xcodebuild`); see ADR-0006.
 - Tested on one device and one iOS version only.
 

@@ -187,6 +187,17 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
     async function endSession(id: string, headers = asA) {
       await call('delete', `${V1}/sessions/${id}`, headers);
     }
+    /** An allocated one-member session group of org A on pixel-a. */
+    async function groupOfA(): Promise<string> {
+      const res = await call('post', `${V1}/session-groups`, asA, {
+        devices: [
+          { role: 'only', capabilities: { platformName: 'Android', 'appium:udid': 'pixel-a' } },
+        ],
+        waitMs: 10_000,
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body.groupId;
+    }
     /** An available artifact of `orgId`, written straight to the table (the matrix runs no store). */
     async function artifactOf(orgId: string) {
       const id = randomUUID();
@@ -574,6 +585,73 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
             'ALLOCATED',
           );
           await call('delete', `${V1}/sessions/${id}`, asA).expect(204);
+        },
+      },
+
+      // ── session groups (ADR-0022) ───
+      {
+        method: 'post',
+        path: `${V1}/session-groups`,
+        kind: 'create',
+        check: async () => {
+          // Naming A's device by udid never reaches it; the group lands in B on B's device.
+          const aimed = await call('post', `${V1}/session-groups`, asB, {
+            devices: [
+              { role: 'x', capabilities: { platformName: 'Android', 'appium:udid': 'pixel-a' } },
+            ],
+            queueTimeoutMs: 300,
+            waitMs: 2_000,
+          });
+          expect(aimed.status, JSON.stringify(aimed.body)).to.equal(408);
+          const own = await call('post', `${V1}/session-groups`, asB, {
+            devices: [
+              { role: 'x', capabilities: { platformName: 'Android', 'appium:udid': 'shared' } },
+            ],
+            waitMs: 10_000,
+          });
+          expect(own.status, JSON.stringify(own.body)).to.equal(201);
+          const lease = await db.deviceLease.findFirst({
+            where: { ownerId: own.body.members[0].sessionId },
+            include: { device: true },
+          });
+          expect(lease.organizationId).to.equal(ORG_B);
+          expect(lease.device).to.include({ organizationId: ORG_B, host: 'mac-b' });
+          await call('delete', `${V1}/session-groups/${own.body.groupId}`, asB).expect(204);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/session-groups/:groupId`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await groupOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/session-groups/${x}`, id);
+          const own = await call('get', `${V1}/session-groups/${id}`, asA).expect(200);
+          expect(own.body.status).to.equal('ALLOCATED');
+          await call('delete', `${V1}/session-groups/${id}`, asA).expect(204);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/session-groups/:groupId/renew`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await groupOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/session-groups/${x}/renew`, id, {});
+          await call('post', `${V1}/session-groups/${id}/renew`, asA, {}).expect(200);
+          await call('delete', `${V1}/session-groups/${id}`, asA).expect(204);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/session-groups/:groupId`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await groupOfA();
+          await expectHiddenFromB('delete', (x) => `${V1}/session-groups/${x}`, id);
+          const own = await call('get', `${V1}/session-groups/${id}`, asA).expect(200);
+          expect(own.body.status).to.equal('ALLOCATED');
+          await call('delete', `${V1}/session-groups/${id}`, asA).expect(204);
         },
       },
 

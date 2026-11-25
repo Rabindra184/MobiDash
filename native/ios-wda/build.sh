@@ -15,15 +15,17 @@
 #   XENON_DEVELOPMENT_TEAM  Apple team id; default: whatever the project is set to.
 #   XENON_IOS_DESTINATION   default generic/platform=iOS. Use id=<udid> if signing needs a
 #                           registered device.
+#   XENON_BUILD_DIR         where to build, default native/ios-wda/build.
 #
-# A personal team's profiles expire after 7 days: rebuild then. A lab needs a paid team.
+# A personal (free) team's profiles expire after 7 days, and a plain rebuild reuses the cached
+# profile: native/ios-renew-runner.sh renews it, and the Node can run that by itself (ADR-0022).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 default_source="${APPIUM_HOME:-$HOME/.appium}/node_modules/appium-xcuitest-driver/node_modules/appium-webdriveragent"
 source_dir="${XENON_WDA_SOURCE:-$default_source}"
 bundle_id="${XENON_WDA_BUNDLE_ID:-com.xenon.WebDriverAgentRunner}"
 destination="${XENON_IOS_DESTINATION:-generic/platform=iOS}"
-work="$here/build"
+work="${XENON_BUILD_DIR:-$here/build}"
 
 if [ ! -d "$source_dir/WebDriverAgent.xcodeproj" ]; then
   echo "error: no WebDriverAgent.xcodeproj in $source_dir (install the xcuitest driver or set XENON_WDA_SOURCE)" >&2

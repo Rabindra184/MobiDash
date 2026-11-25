@@ -141,12 +141,22 @@ starts `xenon-node-service`, which loads `node.env`.
 - **Installing over SSH.** It works if the user is also logged in at the Mac. If not, the agent is
   written and starts at the next login.
 - **Camera prompt.** The first iOS stream shows a camera prompt that someone at the Mac must allow.
-  The helper is signed ad hoc, so an upgrade that changes the helper prompts again. Stable signing
-  is XEN-046.
+  The helper in the archive is signed ad hoc, so an upgrade that changes it prompts again. To stop
+  that, pass `--codesign-identity auto`: the installer signs the helper with the Mac's Apple
+  Development certificate (any Apple ID has one once Xcode is signed in and has built for a phone),
+  and macOS then keeps the permission across upgrades. Expect one last prompt on the switch. The
+  choice is remembered; `--codesign-identity -` goes back. Over SSH the keychain is locked and
+  signing fails with a warning: run `security unlock-keychain` first, or install at the Mac.
 - **iOS input.** The input runner cannot ship in the archive, because it is built from a
   WebDriverAgent fork and signed by your own Apple team. Build it with
   `native/ios-input-runner/build.sh`, then run the installer again with
   `--ios-input-xctestrun <file>`. Until then, iOS streams are view-only.
+- **Weekly profiles on a free Apple team.** A free team's provisioning profiles last 7 days; when
+  one runs out, iOS input and iOS WebDriver sessions stop working. Let the Node renew them: pass
+  `--env XENON_IOS_RENEW_COMMAND="XENON_INPUT_RUNNER_SOURCE=<fork checkout> <repo>/native/ios-renew-runner.sh"`.
+  The Node then rebuilds a runner when less than 48 hours are left on its profile
+  (`XENON_IOS_RENEW_BEFORE_HOURS`), at a moment when no iOS stream or session is using it. The Mac
+  needs to be online with Xcode signed in to the Apple ID. Details and limits: ADR-0022.
 - The service starts with the installer's `PATH`, plus the Homebrew prefixes. This lets it find
   `adb`, `idevice_id` and `appium`. If you install those somewhere else later, run the installer
   again.

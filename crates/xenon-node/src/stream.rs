@@ -571,6 +571,8 @@ mod tests {
             ios_input_xctestrun: None,
             ios_input_port_base: 8200,
             ios_wda_xctestrun: None,
+            ios_renew_command: None,
+            ios_renew_before: std::time::Duration::from_secs(0),
             iproxy: "iproxy".into(),
             appium: "appium".into(),
             appium_args: Vec::new(),
