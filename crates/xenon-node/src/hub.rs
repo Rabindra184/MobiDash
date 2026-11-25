@@ -436,8 +436,8 @@ impl Agent {
                             recorder.stop(&command.device_udid, None, "cleanup").await;
                             let _device = locks.lock(&command.device_udid).await;
                             let stopped = automation.stop_device(&command.device_udid).await;
-                            let runner = streams.ios_runner(&command.device_udid);
-                            cleaner.run(&command, platform, stopped, runner).await
+                            let runners = streams.cleanup_runners(&command.device_udid);
+                            cleaner.run(&command, platform, stopped, runners).await
                         }
                         CommandType::LeaseGrant => {
                             // Held from before the grant is answered until the baseline is

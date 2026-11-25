@@ -14,8 +14,13 @@ anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 futures-util = "0.3"
+# iOS cleanup (docs/adr/0013): lockdown and an app's data container through usbmuxd, without an
+# external tool. The ring provider, like everything else here.
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "house_arrest"] }
 # kill(2) on process groups, so Appium's helpers end with it (XEN-056).
 libc = "0.2"
+# Property lists: lockdown values and `ideviceinstaller list --xml` (iOS cleanup).
+plist = "1"
 # Artifact uploads to S3/MinIO (docs/adr/0012). rustls with the OS trust store, so an on-premises
 # MinIO behind a private CA works once that CA is trusted by the host; no OpenSSL to link.
 # FFT cross-correlation for call-audio marker matching (ADR-0016).

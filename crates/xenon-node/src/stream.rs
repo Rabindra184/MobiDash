@@ -2,6 +2,7 @@
 //! on Android, the XenonCapture helper on iOS) and opens an outbound media channel to the Hub,
 //! sending H.264 frames and applying the input the Hub forwards.
 
+use crate::cleanup::{Runner, Runners, Started};
 use crate::config::Config;
 use crate::ios::{self, InputRunner};
 use crate::leases::LeaseBook;
@@ -13,6 +14,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
@@ -25,6 +27,9 @@ use xenon_proto::{
     encode_media_frame, Command, CommandResult, InputEvent, MediaInput, MediaMeta, Platform,
     ReportedDevice, TouchAction,
 };
+
+/// Longer than the grace a dropped runner's process trees get to end.
+const CLEANUP_RUNNER_RETRY: Duration = Duration::from_secs(12);
 
 pub struct Streams {
     adb: String,
@@ -41,6 +46,10 @@ pub struct Streams {
     /// The input runner of each iOS device with a stream, while it runs; cleanup presses Home
     /// through it.
     ios_runners: Mutex<HashMap<String, Weak<InputRunner>>>,
+    /// Held per iOS device from before an input runner starts until it has fully stopped,
+    /// whether a stream or a cleanup started it: two runners on one phone would share a port
+    /// and end each other's test session, and a stopping one still holds both for seconds.
+    ios_runner_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     book: Arc<Mutex<LeaseBook>>,
     inventory: watch::Receiver<Vec<ReportedDevice>>,
 }
@@ -92,6 +101,7 @@ impl Streams {
             identity: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
             ios_ports: Mutex::new(HashMap::new()),
+            ios_runner_gates: Mutex::new(HashMap::new()),
             ios_runners: Mutex::new(HashMap::new()),
             book,
             inventory,
@@ -356,7 +366,7 @@ impl Streams {
 
     /// Start the iOS input runner in the background; the receiver yields it once it is ready.
     /// It stops when the stream's input task ends and drops the last handle.
-    fn start_input_runner(
+    pub fn start_input_runner(
         self: Arc<Self>,
         udid: &str,
     ) -> watch::Receiver<Option<Arc<InputRunner>>> {
@@ -365,17 +375,27 @@ impl Streams {
             return rx;
         };
         let port = self.ios_port(udid);
+        let gate = self.ios_runner_gate(udid);
         let udid = udid.to_string();
         tokio::spawn(async move {
             // A stream that ends while the runner is starting drops the start, and with it the
             // runner's process trees, whose watchdogs then end xcodebuild and iproxy.
             let started = tokio::select! {
-                started = InputRunner::start(&xctestrun, &udid, port) => started,
+                // After a cleanup's own runner has gone; from then on cleanup uses this one.
+                // A start dropped half-way lets go of the gate at once, while the watchdogs are
+                // still ending xcodebuild: a cleanup's start that loses to that is tried again.
+                started = async {
+                    let starting = gate.lock_owned().await;
+                    (InputRunner::start(&xctestrun, &udid, port).await, starting)
+                } => started,
                 _ = tx.closed() => {
                     info!(udid, "stream ended before the iOS input runner was ready");
                     return;
                 }
             };
+            // Held until the runner has stopped, so a cleanup never starts a second one beside
+            // it or beside what is left of it; a cleanup finds a listed runner without the gate.
+            let (started, _gate) = started;
             match started {
                 Ok(runner) => {
                     let runner = Arc::new(runner);
@@ -392,6 +412,63 @@ impl Streams {
             }
         });
         rx
+    }
+
+    fn ios_runner_gate(&self, udid: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.ios_runner_gates.lock().unwrap();
+        gates.entry(udid.to_string()).or_default().clone()
+    }
+
+    /// How a cleanup reaches the device's input runner: the one a stream runs, else one started
+    /// for the cleanup (only if it asks) and stopped when it is done. Streams wait meanwhile, and
+    /// the cleanup waits for a stream's runner that is starting (then uses it) or stopping.
+    pub fn cleanup_runners(self: &Arc<Self>, udid: &str) -> Runners {
+        let running = self.ios_runner(udid).map(|r| r as Arc<dyn Runner>);
+        let Some(xctestrun) = self.ios_input_xctestrun.clone() else {
+            return Runners::new(running, None);
+        };
+        let (streams, udid) = (self.clone(), udid.to_string());
+        let start = async move {
+            let gate = loop {
+                // A stream holds the gate for as long as its runner lives, so look for that
+                // runner rather than wait for the gate alone.
+                if let Some(runner) = streams.ios_runner(&udid) {
+                    return Ok(Started {
+                        runner,
+                        stop: Box::pin(async {}),
+                    });
+                }
+                match streams.ios_runner_gate(&udid).try_lock_owned() {
+                    Ok(gate) => break gate,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
+                }
+            };
+            let port = streams.ios_port(&udid);
+            let runner = match InputRunner::start(&xctestrun, &udid, port).await {
+                Ok(runner) => runner,
+                // Once more: the remains of a runner whose start was dropped may have been in
+                // the way, and they are gone within the watchdogs' grace.
+                Err(e) => {
+                    warn!(udid, error = %e, "input runner for cleanup did not start; trying once more");
+                    tokio::time::sleep(CLEANUP_RUNNER_RETRY).await;
+                    InputRunner::start(&xctestrun, &udid, port).await?
+                }
+            };
+            let runner = Arc::new(runner);
+            let ours = runner.clone();
+            Ok(Started {
+                runner,
+                stop: Box::pin(async move {
+                    // By now cleanup has let go of its handle; if not, the drop stops it.
+                    if let Ok(runner) = Arc::try_unwrap(ours) {
+                        runner.stop().await;
+                    }
+                    info!(udid, "iOS input runner started for cleanup stopped");
+                    drop(gate);
+                }),
+            })
+        };
+        Runners::new(running, Some(Box::pin(start)))
     }
 
     /// The running input runner of an iOS device, if a stream started one.

@@ -227,8 +227,11 @@ files before a test (CFG-011 covers the camera feed only).
 CFG-020 so far: after every lease the Node removes session-installed apps, clears app data
 (Android), returns to the home screen and drops port forwards (ADR-0013). On Android it also puts
 back the settings it read at the grant: animation scales, stay-awake, don't-keep-activities, screen
-timeout, rotation, font scale, show touches, pointer location and keyboards. Not reset: the locale,
-Wi-Fi, airplane mode, dark mode and accounts on Android, and any iOS setting.
+timeout, rotation, font scale, show touches, pointer location and keyboards; on iOS it clears the
+data of development-signed apps and puts back five accessibility switches (AssistiveTouch, Invert
+Colours, Mono Audio, VoiceOver, Zoom). Not reset: the locale, Wi-Fi, airplane mode, dark mode and
+accounts on either platform, and on iOS every other setting, the data of App Store, TestFlight,
+ad-hoc and enterprise apps, and all keychain items, which an iPhone does not open to a Mac.
 
 CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0017) found
 an app-side debug audio source the only reliable route; acoustic playback is placement-dependent
@@ -415,7 +418,7 @@ evidence uploaded as artifacts. See `automation-runtime.md`.
 | SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
 | SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
 | SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
-| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps removed or wiped; system apps, accounts, shared storage, iOS kept-app data, settings ⬜            |
+| SEC-009 | Secure device reset between sessions | P0  | 🟡     | ADR-0013: user apps wiped (iOS: dev-signed only); system apps, accounts, storage ⬜; iOS store apps, keychain: cannot  |
 | SEC-010 | Customer-managed keys                | P2  | ⬜     |                                                                                                                        |
 | SEC-011 | Data residency                       | P2  | ⬜     |                                                                                                                        |
 | SEC-012 | Private device pools                 | P1  | ⬜     |                                                                                                                        |

@@ -6,13 +6,19 @@
 //! refreshed after every successful cleanup and kept beside the Node state, so a restart does not
 //! forget it. Apps outside the baseline were installed during a session.
 //!
-//! On Android, a few settings sessions commonly change (animation scales, rotation, screen
-//! timeout, keyboards, ...) are read at each grant and put back at cleanup (CFG-020), also kept
-//! beside the Node state until that cleanup.
+//! A few settings sessions commonly change are read at each grant and put back at cleanup
+//! (CFG-020), also kept beside the Node state until that cleanup: on Android animation scales,
+//! rotation, screen timeout, keyboards, ...; on iOS the accessibility switches lockdown exposes.
+//!
+//! On iOS, data is cleared only for development-signed apps, whose container the phone opens to
+//! the Mac, and only after the input runner has stopped the app (`ios_device.rs`). Everything else
+//! an iPhone keeps is listed in ADR-0013.
 
 use crate::ios::InputRunner;
+use crate::ios_device::{IosDevice, Usb};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +37,15 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const UNINSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Recording a baseline at a grant is best effort; it never holds anything up for long.
 const BASELINE_TIMEOUT: Duration = Duration::from_secs(10);
+/// An input runner cleanup starts itself is usually ready in 5–10 s; past this the phone is
+/// locked or the runner's profile has expired.
+const RUNNER_START_TIMEOUT: Duration = Duration::from_secs(75);
+/// How long the data containers of stopped iOS apps must stay empty before they count as cleared.
+/// iOS writes an app's preferences back after it stops: 1–5 s later on an iPhone 17 Pro Max
+/// (iOS 27.2), and a wipe that returned before that left the next launch its old preferences.
+const IOS_SETTLE: Duration = Duration::from_secs(8);
+/// Data that keeps coming back for this long fails the cleanup.
+const IOS_SETTLE_LIMIT: Duration = Duration::from_secs(45);
 /// Answer before the Hub gives up on the command, so it gets a definite `cleanup_timeout`.
 const DEADLINE_MARGIN: Duration = Duration::from_secs(3);
 
@@ -90,6 +105,35 @@ pub fn parse_ios_apps(output: &str) -> BTreeSet<String> {
             looks_like_id.then(|| id.to_string())
         })
         .collect()
+}
+
+/// `ideviceinstaller list --xml` output: the ids of the development-signed apps (entitlement
+/// `get-task-allow`), the only ones whose data container the phone opens to the Mac.
+pub fn parse_ios_dev_signed(output: &str) -> Result<BTreeSet<String>, String> {
+    let start = output
+        .find("<?xml")
+        .or_else(|| output.find("<plist"))
+        .ok_or("no property list in the output")?;
+    let end = output[start..]
+        .rfind("</plist>")
+        .map(|at| start + at + "</plist>".len())
+        .ok_or("the property list is cut short")?;
+    let list: plist::Value =
+        plist::from_bytes(&output.as_bytes()[start..end]).map_err(|e| e.to_string())?;
+    let apps = list.as_array().ok_or("not a list of apps")?;
+    Ok(apps
+        .iter()
+        .filter_map(|app| {
+            let app = app.as_dictionary()?;
+            let id = app.get("CFBundleIdentifier")?.as_string()?;
+            let debuggable = app
+                .get("Entitlements")
+                .and_then(|e| e.as_dictionary())
+                .and_then(|e| e.get("get-task-allow"))
+                .and_then(|v| v.as_boolean());
+            (debuggable == Some(true)).then(|| id.to_string())
+        })
+        .collect())
 }
 
 /// Android settings put back at cleanup to what they were at the grant (CFG-020): ones a test or
@@ -162,33 +206,126 @@ pub fn settings_restore_script(wanted: &Settings, now: &Settings) -> (String, Ve
     (commands.join("; "), changed)
 }
 
+/// The settings of `wanted` that `now` does not have, with the value to write. iOS settings
+/// are only ever written, never deleted: one that was not reported at the grant is left alone.
+pub fn ios_settings_to_restore(wanted: &Settings, now: &Settings) -> Vec<(String, String)> {
+    wanted
+        .iter()
+        .filter(|(name, value)| now.get(*name) != Some(*value))
+        .filter_map(|(name, value)| Some((name.clone(), value.clone()?)))
+        .collect()
+}
+
 /// What to do to a device's apps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
     /// Installed during a session: removed with their data.
     pub uninstall: Vec<String>,
-    /// Part of the baseline: kept, data wiped (Android only; iOS cannot).
+    /// Part of the baseline: kept, data wiped.
     pub clear: Vec<String>,
+    /// Part of the baseline, kept, and their data stays too, because nothing can clear it: iOS
+    /// apps that are not development-signed. Always empty on Android.
+    pub left: Vec<String>,
 }
 
+/// `clearable` is the set of apps whose data can be cleared; `None` when all can (Android).
+/// Kept ids are in none of the three lists, whatever their signing.
 pub fn plan(
-    platform: Platform,
     baseline: Option<&BTreeSet<String>>,
     installed: &BTreeSet<String>,
     keep: &[String],
+    clearable: Option<&BTreeSet<String>>,
 ) -> Plan {
     let candidates = installed.iter().filter(|id| !is_kept(id, keep));
     // Without a baseline nothing is known to be new, so nothing is uninstalled.
     let (uninstall, rest): (Vec<String>, Vec<String>) = candidates
         .cloned()
         .partition(|id| baseline.is_some_and(|b| !b.contains(id)));
+    let (clear, left) = rest
+        .into_iter()
+        .partition(|id| clearable.is_none_or(|c| c.contains(id)));
     Plan {
         uninstall,
-        clear: if platform == Platform::Android {
-            rest
-        } else {
-            Vec::new()
-        },
+        clear,
+        left,
+    }
+}
+
+/// What cleanup needs of an iOS input runner.
+pub trait Runner: Send + Sync {
+    fn home(&self) -> BoxFuture<'_, Result<()>>;
+    /// Stop an app; returns once it is no longer running.
+    fn terminate<'a>(&'a self, bundle_id: &'a str) -> BoxFuture<'a, Result<()>>;
+}
+
+impl Runner for InputRunner {
+    fn home(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(InputRunner::home(self))
+    }
+
+    fn terminate<'a>(&'a self, bundle_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(InputRunner::terminate(self, bundle_id))
+    }
+}
+
+/// A runner started for one cleanup, and how to stop it again.
+pub struct Started {
+    pub runner: Arc<dyn Runner>,
+    pub stop: BoxFuture<'static, ()>,
+}
+
+/// The input runner of the iOS device being cleaned: the one a stream already runs, or a way to
+/// start one for this cleanup. Neither on Android, or when the Node has no runner configured.
+#[derive(Default)]
+pub struct Runners {
+    running: Option<Arc<dyn Runner>>,
+    start: Option<BoxFuture<'static, Result<Started>>>,
+    stop: Option<BoxFuture<'static, ()>>,
+}
+
+impl Runners {
+    pub fn none() -> Runners {
+        Runners::default()
+    }
+
+    pub fn new(
+        running: Option<Arc<dyn Runner>>,
+        start: Option<BoxFuture<'static, Result<Started>>>,
+    ) -> Runners {
+        Runners {
+            running,
+            start,
+            stop: None,
+        }
+    }
+
+    /// The runner, started if need be. `None`: the Node has none to start.
+    async fn get_or_start(&mut self) -> Result<Option<Arc<dyn Runner>>, Failure> {
+        if self.running.is_none() {
+            let Some(start) = self.start.take() else {
+                return Ok(None);
+            };
+            let started = timeout(RUNNER_START_TIMEOUT, start)
+                .await
+                .map_err(|_| {
+                    failed(format!(
+                        "the input runner did not start within {} s",
+                        RUNNER_START_TIMEOUT.as_secs()
+                    ))
+                })?
+                .map_err(|e| failed(format!("the input runner did not start: {e:#}")))?;
+            self.running = Some(started.runner);
+            self.stop = Some(started.stop);
+        }
+        Ok(self.running.clone())
+    }
+
+    /// Stop a runner this cleanup started; one a stream runs is left running.
+    async fn finish(&mut self) {
+        self.running = None;
+        if let Some(stop) = self.stop.take() {
+            stop.await;
+        }
     }
 }
 
@@ -276,9 +413,12 @@ pub struct Cleaner {
     path: PathBuf,
     baselines: Mutex<BTreeMap<String, BTreeSet<String>>>,
     baseline_timeout: Duration,
-    /// Android settings at each device's current grant, until its cleanup puts them back.
+    /// Settings at each device's current grant, until its cleanup puts them back.
     settings_path: PathBuf,
     settings: Mutex<BTreeMap<String, Settings>>,
+    /// The iPhone's own services; the attached device, except in tests.
+    ios: Box<dyn IosDevice>,
+    ios_settle: Duration,
 }
 
 impl Cleaner {
@@ -300,6 +440,8 @@ impl Cleaner {
             baseline_timeout: BASELINE_TIMEOUT,
             settings: Mutex::new(read(&settings_path)),
             settings_path,
+            ios: Box::new(Usb),
+            ios_settle: IOS_SETTLE,
         }
     }
 
@@ -332,7 +474,13 @@ impl Cleaner {
         }
     }
 
-    async fn read_settings(&self, udid: &str) -> Result<Settings, Failure> {
+    async fn read_settings(&self, platform: Platform, udid: &str) -> Result<Settings, Failure> {
+        if platform == Platform::Ios {
+            return timeout(STEP_TIMEOUT, self.ios.settings(udid))
+                .await
+                .map_err(|_| failed("reading the iOS settings timed out"))?
+                .map_err(|e| failed(format!("reading the iOS settings: {e:#}")));
+        }
         let script = settings_read_script();
         let out = tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await?;
         let settings = parse_settings(&out);
@@ -346,12 +494,10 @@ impl Cleaner {
         Ok(settings)
     }
 
-    /// Called on a grant: the Android settings now are what this lease's cleanup puts back.
+    /// Called on a grant: the settings now are what this lease's cleanup puts back.
     pub async fn remember_settings(&self, platform: Option<Platform>, udid: &str) {
-        if platform != Some(Platform::Android) {
-            return;
-        }
-        let read = timeout(self.baseline_timeout, self.read_settings(udid))
+        let Some(platform) = platform else { return };
+        let read = timeout(self.baseline_timeout, self.read_settings(platform, udid))
             .await
             .unwrap_or_else(|_| Err(failed("reading settings timed out")));
         let mut all = self.settings.lock().unwrap();
@@ -374,19 +520,38 @@ impl Cleaner {
     }
 
     /// Put back the settings recorded at the grant; the step says which ones changed.
-    async fn restore_settings(&self, udid: &str) -> Result<Step, Failure> {
+    async fn restore_settings(&self, platform: Platform, udid: &str) -> Result<Step, Failure> {
         let Some(wanted) = self.settings.lock().unwrap().get(udid).cloned() else {
             return Ok(skipped(
                 "restore_settings",
                 "no settings were recorded at the grant",
             ));
         };
-        let now = self.read_settings(udid).await?;
-        let (script, changed) = settings_restore_script(&wanted, &now);
+        let now = self.read_settings(platform, udid).await?;
+        let differing = |now: &Settings| match platform {
+            Platform::Android => settings_restore_script(&wanted, now).1,
+            Platform::Ios => ios_settings_to_restore(&wanted, now)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect(),
+        };
+        let changed = differing(&now);
         if !changed.is_empty() {
-            tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await?;
-            let after = self.read_settings(udid).await?;
-            let (_, left) = settings_restore_script(&wanted, &after);
+            match platform {
+                Platform::Android => {
+                    let (script, _) = settings_restore_script(&wanted, &now);
+                    tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await?;
+                }
+                Platform::Ios => {
+                    for (name, value) in ios_settings_to_restore(&wanted, &now) {
+                        timeout(STEP_TIMEOUT, self.ios.set_setting(udid, &name, &value))
+                            .await
+                            .map_err(|_| failed(format!("writing {name} timed out")))?
+                            .map_err(|e| failed(format!("{e:#}")))?;
+                    }
+                }
+            }
+            let left = differing(&self.read_settings(platform, udid).await?);
             if !left.is_empty() {
                 return Err(failed(format!(
                     "settings not restored: {}",
@@ -473,14 +638,110 @@ impl Cleaner {
         }
     }
 
+    /// The development-signed apps on an iPhone. An error is a reason, not a failed cleanup: a
+    /// Node whose `ideviceinstaller` cannot say leaves app data alone and reports that.
+    async fn ios_dev_signed(&self, udid: &str) -> Result<BTreeSet<String>, String> {
+        let wanted = ["-a", "CFBundleIdentifier", "-a", "Entitlements"];
+        let mut args = vec!["-u", udid, "list", "--user", "--xml"];
+        args.extend(wanted);
+        let out = match tool(&self.ideviceinstaller, &args, STEP_TIMEOUT).await {
+            Ok(out) => out,
+            // ideviceinstaller before 1.1.2 knows only the flag form.
+            Err(_) => tool(
+                &self.ideviceinstaller,
+                &["-u", udid, "-l", "-o", "xml"],
+                STEP_TIMEOUT,
+            )
+            .await
+            .map_err(|f| f.message)?,
+        };
+        parse_ios_dev_signed(&out)
+    }
+
+    async fn wipe_ios(&self, udid: &str, app: &str) -> Result<bool, Failure> {
+        timeout(STEP_TIMEOUT, self.ios.wipe_container(udid, app))
+            .await
+            .map_err(|_| failed(format!("clearing {app} timed out")))?
+            .map_err(|e| failed(format!("clearing {app}: {e:#}")))
+    }
+
+    /// Stop each app, then empty its data container, until the containers stay empty. Stopping
+    /// comes first and is not optional: a running app keeps its preferences and memory through a
+    /// wipe of its files.
+    async fn clear_ios(
+        &self,
+        udid: &str,
+        signing: Result<(), String>,
+        plan: &Plan,
+        runners: &mut Runners,
+        report: &mut Report,
+    ) -> Result<Step, Failure> {
+        const STEP: &str = "clear_app_data";
+        if let Err(reason) = signing {
+            return Ok(skipped(
+                STEP,
+                format!("could not tell which apps are development-signed: {reason}"),
+            ));
+        }
+        let left = match plan.left.len() {
+            0 => String::new(),
+            n => format!(
+                "{n} app(s) keep their data: only development-signed apps open their data to the Mac"
+            ),
+        };
+        if plan.clear.is_empty() {
+            return Ok(match left.is_empty() {
+                true => done(STEP, Some("0 app(s)".into())),
+                false => skipped(STEP, left),
+            });
+        }
+        let Some(runner) = runners.get_or_start().await? else {
+            return Ok(skipped(
+                STEP,
+                format!(
+                    "{} development-signed app(s) not cleared: stopping them first needs the input runner (XENON_IOS_INPUT_XCTESTRUN)",
+                    plan.clear.len()
+                ),
+            ));
+        };
+        for app in &plan.clear {
+            timeout(STEP_TIMEOUT, runner.terminate(app))
+                .await
+                .map_err(|_| failed(format!("stopping {app} timed out")))?
+                .map_err(|e| failed(format!("stopping {app}: {e:#}")))?;
+            self.wipe_ios(udid, app).await?;
+        }
+        // One wait for all of them: wipe again whatever iOS wrote back, until nothing has
+        // come back for the whole settle time.
+        let started = tokio::time::Instant::now();
+        let mut quiet_since = started;
+        while quiet_since.elapsed() < self.ios_settle {
+            tokio::time::sleep(self.ios_settle / 8).await;
+            for app in &plan.clear {
+                if self.wipe_ios(udid, app).await? {
+                    if started.elapsed() > IOS_SETTLE_LIMIT {
+                        return Err(failed(format!("the data of {app} keeps coming back")));
+                    }
+                    quiet_since = tokio::time::Instant::now();
+                }
+            }
+        }
+        report.cleared.extend(plan.clear.iter().cloned());
+        let mut detail = format!("{} app(s)", plan.clear.len());
+        if !left.is_empty() {
+            detail = format!("{detail}; {left}");
+        }
+        Ok(done(STEP, Some(detail)))
+    }
+
     /// Carry out a `device.cleanup` command. `appium_stopped` is how many Appium sessions the
-    /// caller stopped for the device; `runner` is its iOS input runner, if a stream runs one.
+    /// caller stopped for the device; `runners` reaches its iOS input runner.
     pub async fn run(
         &self,
         command: &Command,
         platform: Option<Platform>,
         appium_stopped: usize,
-        runner: Option<Arc<InputRunner>>,
+        runners: Runners,
     ) -> CommandResult {
         let id = &command.command_id;
         let udid = &command.device_udid;
@@ -495,7 +756,7 @@ impl Cleaner {
                     .max(Duration::from_secs(1))
             })
             .unwrap_or(STEP_TIMEOUT);
-        let outcome = timeout(budget, self.clean(platform, udid, appium_stopped, runner)).await;
+        let outcome = timeout(budget, self.clean(platform, udid, appium_stopped, runners)).await;
         match outcome {
             Ok(Ok(report)) => {
                 info!(
@@ -538,7 +799,22 @@ impl Cleaner {
         platform: Platform,
         udid: &str,
         appium_stopped: usize,
-        runner: Option<Arc<InputRunner>>,
+        mut runners: Runners,
+    ) -> Result<Report, Failure> {
+        let result = self
+            .clean_device(platform, udid, appium_stopped, &mut runners)
+            .await;
+        // Also after a failure: a runner started for this cleanup must not outlive it.
+        runners.finish().await;
+        result
+    }
+
+    async fn clean_device(
+        &self,
+        platform: Platform,
+        udid: &str,
+        appium_stopped: usize,
+        runners: &mut Runners,
     ) -> Result<Report, Failure> {
         let mut report = Report::default();
         report.steps.push(done(
@@ -562,7 +838,20 @@ impl Cleaner {
 
         let installed = self.installed(platform, udid).await?;
         let baseline = self.baselines.lock().unwrap().get(udid).cloned();
-        let plan = plan(platform, baseline.as_ref(), &installed, &self.keep);
+        let signing = match platform {
+            Platform::Android => None,
+            Platform::Ios => Some(self.ios_dev_signed(udid).await),
+        };
+        // Signing unknown: nothing is clearable, and the step says why.
+        let clearable = signing
+            .as_ref()
+            .map(|s| s.as_ref().ok().cloned().unwrap_or_default());
+        let plan = plan(
+            baseline.as_ref(),
+            &installed,
+            &self.keep,
+            clearable.as_ref(),
+        );
 
         // Remove what the session installed.
         for app in &plan.uninstall {
@@ -623,20 +912,19 @@ impl Cleaner {
                     Some(format!("{} app(s)", plan.clear.len())),
                 ));
             }
-            Platform::Ios => report.steps.push(skipped(
-                "clear_app_data",
-                "iOS cannot clear an app's data without reinstalling it",
-            )),
+            Platform::Ios => {
+                let signing = signing.expect("read for iOS above").map(|_| ());
+                let step = self
+                    .clear_ios(udid, signing, &plan, runners, &mut report)
+                    .await?;
+                report.steps.push(step);
+            }
         }
 
         // Settings the session changed.
-        report.steps.push(match platform {
-            Platform::Android => self.restore_settings(udid).await?,
-            Platform::Ios => skipped(
-                "restore_settings",
-                "iOS settings cannot be read or changed from the Mac",
-            ),
-        });
+        report
+            .steps
+            .push(self.restore_settings(platform, udid).await?);
 
         // Back to the home screen.
         match platform {
@@ -649,7 +937,8 @@ impl Cleaner {
                 .await?;
                 report.steps.push(done("home", None));
             }
-            Platform::Ios => report.steps.push(match runner {
+            // Through a stream's runner or the one started above; not worth starting one for.
+            Platform::Ios => report.steps.push(match runners.running.clone() {
                 Some(runner) => match runner.home().await {
                     Ok(()) => done("home", None),
                     Err(e) => skipped("home", format!("input runner: {e:#}")),
@@ -787,27 +1076,115 @@ mod tests {
         let baseline = set(&["com.example.notes", "dev.xenon.agent"]);
         let installed = set(&["com.example.notes", "com.example.shop", "dev.xenon.agent"]);
         assert_eq!(
-            plan(Platform::Android, Some(&baseline), &installed, &[]),
+            plan(Some(&baseline), &installed, &[], None),
             Plan {
                 uninstall: vec!["com.example.shop".into()],
                 clear: vec!["com.example.notes".into()],
+                left: vec![],
             }
         );
+        // No baseline: nothing is known to be new; the data is still wiped.
         assert_eq!(
-            plan(Platform::Ios, Some(&baseline), &installed, &[]),
-            Plan {
-                uninstall: vec!["com.example.shop".into()],
-                clear: vec![],
-            }
-        );
-        // No baseline: nothing is known to be new; Android still wipes the data.
-        assert_eq!(
-            plan(Platform::Android, None, &installed, &[]),
+            plan(None, &installed, &[], None),
             Plan {
                 uninstall: vec![],
                 clear: vec!["com.example.notes".into(), "com.example.shop".into()],
+                left: vec![],
             }
         );
+    }
+
+    #[test]
+    fn on_ios_only_development_signed_baseline_apps_are_cleared() {
+        let baseline = set(&[
+            "com.corp.beta",
+            "com.corp.vpn",
+            "com.store.maps",
+            "dev.xenon.InputAgent.xctrunner",
+            "com.xenon.WebDriverAgentRunner.xctrunner",
+        ]);
+        let mut installed = baseline.clone();
+        installed.insert("com.example.shop".into());
+        // The runners and the operator's kept app are development-signed too.
+        let dev_signed = set(&[
+            "com.corp.beta",
+            "com.corp.vpn",
+            "com.example.shop",
+            "dev.xenon.InputAgent.xctrunner",
+            "com.xenon.WebDriverAgentRunner.xctrunner",
+        ]);
+        let keep = vec!["com.corp.vpn".to_string()];
+        assert_eq!(
+            plan(Some(&baseline), &installed, &keep, Some(&dev_signed)),
+            Plan {
+                // Installed in the session: removed, whatever its signing.
+                uninstall: vec!["com.example.shop".into()],
+                clear: vec!["com.corp.beta".into()],
+                left: vec!["com.store.maps".into()],
+            }
+        );
+        // Signing unknown: nothing is cleared, and nothing is uninstalled that was not before.
+        assert_eq!(
+            plan(Some(&baseline), &installed, &keep, Some(&set(&[]))),
+            Plan {
+                uninstall: vec!["com.example.shop".into()],
+                clear: vec![],
+                left: vec!["com.corp.beta".into(), "com.store.maps".into()],
+            }
+        );
+    }
+
+    const APPS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><array>
+<dict><key>CFBundleIdentifier</key><string>com.store.maps</string>
+  <key>Entitlements</key><dict><key>application-identifier</key><string>T.com.store.maps</string></dict></dict>
+<dict><key>CFBundleIdentifier</key><string>com.corp.beta</string>
+  <key>Entitlements</key><dict><key>get-task-allow</key><true/></dict></dict>
+<dict><key>CFBundleIdentifier</key><string>com.corp.adhoc</string>
+  <key>Entitlements</key><dict><key>get-task-allow</key><false/></dict></dict>
+<dict><key>CFBundleIdentifier</key><string>com.corp.bare</string></dict>
+</array></plist>
+"#;
+
+    #[test]
+    fn reads_which_ios_apps_are_development_signed() {
+        assert_eq!(parse_ios_dev_signed(APPS_XML), Ok(set(&["com.corp.beta"])));
+        // Tool chatter around the list does not matter; a cut or missing list is an error.
+        let noisy = format!("WARNING: something\n{APPS_XML}trailing\n");
+        assert_eq!(parse_ios_dev_signed(&noisy), Ok(set(&["com.corp.beta"])));
+        assert!(parse_ios_dev_signed("ERROR: Could not connect to lockdownd").is_err());
+        assert!(parse_ios_dev_signed(&APPS_XML[..200]).is_err());
+    }
+
+    #[test]
+    fn ios_settings_are_written_back_only_where_they_differ() {
+        let settings = |pairs: &[(&str, Option<&str>)]| -> Settings {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.map(str::to_string)))
+                .collect()
+        };
+        let wanted = settings(&[
+            ("AssistiveTouchEnabledByiTunes", Some("0")),
+            ("MonoAudioEnabledByiTunes", Some("1")),
+            ("ZoomTouchEnabledByiTunes", Some("0")),
+            ("Unreported", None),
+        ]);
+        let now = settings(&[
+            ("AssistiveTouchEnabledByiTunes", Some("1")),
+            ("MonoAudioEnabledByiTunes", Some("1")),
+            // ZoomTouch is no longer reported: written back all the same.
+            ("Unreported", Some("1")),
+        ]);
+        assert_eq!(
+            ios_settings_to_restore(&wanted, &now),
+            [
+                ("AssistiveTouchEnabledByiTunes".to_string(), "0".to_string()),
+                ("ZoomTouchEnabledByiTunes".to_string(), "0".to_string()),
+            ]
+        );
+        assert!(ios_settings_to_restore(&wanted, &wanted).is_empty());
     }
 
     /// A fake adb that answers like a device on which the session installed com.example.shop.
@@ -944,7 +1321,10 @@ eval "$*"
 
         // A Node restarted mid-lease still knows what to put back.
         let restarted = Cleaner::new(adb.display().to_string(), "x".into(), Vec::new(), path);
-        let step = restarted.restore_settings("SER").await.unwrap();
+        let step = restarted
+            .restore_settings(Platform::Android, "SER")
+            .await
+            .unwrap();
         assert_eq!(step.status, "done");
         assert_eq!(get("global.animator_duration_scale").as_deref(), Some("1"));
         assert_eq!(get("secure.default_input_method").as_deref(), Some("1"));
@@ -957,7 +1337,10 @@ eval "$*"
         assert!(step.detail.unwrap().contains("system/pointer_location"));
 
         // Done once: the next cleanup has nothing recorded, and says so.
-        let again = restarted.restore_settings("SER").await.unwrap();
+        let again = restarted
+            .restore_settings(Platform::Android, "SER")
+            .await
+            .unwrap();
         assert_eq!(again.status, "skipped");
     }
 
@@ -992,7 +1375,7 @@ eval "$*"
         );
 
         let result = cleaner
-            .run(&command(), Some(Platform::Android), 1, None)
+            .run(&command(), Some(Platform::Android), 1, Runners::none())
             .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         let body = result.result.unwrap();
@@ -1060,13 +1443,387 @@ eval "$*"
             Vec::new(),
             std::env::temp_dir().join("xenon-cleanup-unused.json"),
         );
-        let ios = cleaner.run(&command(), Some(Platform::Ios), 0, None).await;
+        let ios = cleaner
+            .run(&command(), Some(Platform::Ios), 0, Runners::none())
+            .await;
         assert_eq!(ios.error.unwrap().code, "cleanup_tool_missing");
         let android = cleaner
-            .run(&command(), Some(Platform::Android), 0, None)
+            .run(&command(), Some(Platform::Android), 0, Runners::none())
             .await;
         assert_eq!(android.error.unwrap().code, "device_unreachable");
-        let gone = cleaner.run(&command(), None, 0, None).await;
+        let gone = cleaner.run(&command(), None, 0, Runners::none()).await;
         assert_eq!(gone.error.unwrap().code, "device_unreachable");
+    }
+
+    /// What a fake iPhone was asked to do, in order.
+    type Calls = Arc<Mutex<Vec<String>>>;
+
+    /// A fake iPhone: its accessibility switches, and containers that can be wiped unless the
+    /// app is `stuck`.
+    struct FakePhone {
+        calls: Calls,
+        settings: Arc<Mutex<Settings>>,
+        stuck: Option<&'static str>,
+        /// How many more wipes find data that iOS wrote back.
+        comes_back: Mutex<usize>,
+    }
+
+    impl IosDevice for FakePhone {
+        fn settings<'a>(&'a self, _udid: &'a str) -> BoxFuture<'a, Result<Settings>> {
+            Box::pin(async move { Ok(self.settings.lock().unwrap().clone()) })
+        }
+
+        fn set_setting<'a>(
+            &'a self,
+            _udid: &'a str,
+            key: &'a str,
+            value: &'a str,
+        ) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push(format!("set {key}={value}"));
+                self.settings
+                    .lock()
+                    .unwrap()
+                    .insert(key.to_string(), Some(value.to_string()));
+                Ok(())
+            })
+        }
+
+        fn wipe_container<'a>(
+            &'a self,
+            _udid: &'a str,
+            bundle_id: &'a str,
+        ) -> BoxFuture<'a, Result<bool>> {
+            Box::pin(async move {
+                let mut calls = self.calls.lock().unwrap();
+                if self.stuck == Some(bundle_id) {
+                    anyhow::bail!("still in the container: /Documents/a");
+                }
+                let mut comes_back = self.comes_back.lock().unwrap();
+                let first = !calls.contains(&format!("wipe {bundle_id}"));
+                if first || *comes_back > 0 {
+                    if !first {
+                        *comes_back -= 1;
+                    }
+                    calls.push(format!("wipe {bundle_id}"));
+                    return Ok(true);
+                }
+                Ok(false)
+            })
+        }
+    }
+
+    struct FakeRunner(Calls);
+
+    impl Runner for FakeRunner {
+        fn home(&self) -> BoxFuture<'_, Result<()>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push("home".into());
+                Ok(())
+            })
+        }
+
+        fn terminate<'a>(&'a self, bundle_id: &'a str) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push(format!("stop {bundle_id}"));
+                Ok(())
+            })
+        }
+    }
+
+    /// A way to start a `FakeRunner`, as the stream manager offers one for a cleanup.
+    fn startable(calls: &Calls) -> Runners {
+        let calls = calls.clone();
+        Runners::new(
+            None,
+            Some(Box::pin(async move {
+                calls.lock().unwrap().push("runner started".into());
+                let stopping = calls.clone();
+                Ok(Started {
+                    runner: Arc::new(FakeRunner(calls)) as Arc<dyn Runner>,
+                    stop: Box::pin(async move {
+                        stopping.lock().unwrap().push("runner stopped".into());
+                    }),
+                })
+            })),
+        )
+    }
+
+    /// A fake ideviceinstaller for an iPhone whose baseline holds a development-signed app
+    /// (com.corp.beta), a store app and Xenon's runner, and on which the session installed
+    /// com.example.shop.
+    #[cfg(unix)]
+    fn fake_ideviceinstaller(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let gone = dir.join("uninstalled");
+        let entry = |id: &str, dev: bool| {
+            format!(
+                "<dict><key>CFBundleIdentifier</key><string>{id}</string><key>Entitlements</key>\
+                 <dict><key>get-task-allow</key><{dev}/></dict></dict>"
+            )
+        };
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><array>{}{}{}{}</array></plist>",
+            entry("com.corp.beta", true),
+            entry("com.store.maps", false),
+            entry("dev.xenon.InputAgent.xctrunner", true),
+            entry("com.example.shop", true),
+        );
+        std::fs::write(dir.join("apps.xml"), xml).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+echo "$@" >> "{dir}/calls.log"
+case "$*" in
+  *--xml*) cat "{dir}/apps.xml" ;;
+  *"list --user"*)
+    echo 'CFBundleIdentifier, CFBundleShortVersionString, CFBundleDisplayName'
+    echo 'com.corp.beta, "1", "Beta"'
+    echo 'com.store.maps, "1", "Maps"'
+    echo 'dev.xenon.InputAgent.xctrunner, "1", "Runner"'
+    [ -f "{gone}" ] || echo 'com.example.shop, "1", "Shop"' ;;
+  *"uninstall com.example.shop"*) touch "{gone}"; echo 'Uninstall: Complete' ;;
+esac
+"#,
+            dir = dir.display(),
+            gone = gone.display()
+        );
+        let path = dir.join("ideviceinstaller");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A cleaner for the fake iPhone "SER", its baseline recorded, and the phone's call log.
+    #[cfg(unix)]
+    fn ios_cleaner(
+        dir: &Path,
+        stuck: Option<&'static str>,
+    ) -> (Cleaner, Calls, Arc<Mutex<Settings>>) {
+        let baselines = dir.join("node.cleanup.json");
+        std::fs::write(
+            &baselines,
+            r#"{"SER":["com.corp.beta","com.store.maps","dev.xenon.InputAgent.xctrunner"]}"#,
+        )
+        .unwrap();
+        let mut cleaner = Cleaner::new(
+            "/nonexistent/adb".into(),
+            fake_ideviceinstaller(dir).display().to_string(),
+            Vec::new(),
+            baselines,
+        );
+        let calls = Calls::default();
+        let settings: Settings = crate::ios_device::IOS_SETTINGS
+            .iter()
+            .map(|key| (key.to_string(), Some("0".to_string())))
+            .collect();
+        let settings = Arc::new(Mutex::new(settings));
+        cleaner.ios = Box::new(FakePhone {
+            calls: calls.clone(),
+            settings: settings.clone(),
+            stuck,
+            comes_back: Mutex::new(0),
+        });
+        cleaner.ios_settle = Duration::from_millis(40);
+        (cleaner, calls, settings)
+    }
+
+    fn step<'a>(body: &'a Map<String, Value>, name: &str) -> &'a Value {
+        body["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["step"] == name)
+            .unwrap_or_else(|| panic!("no {name} step"))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleans_an_iphone_stopping_each_app_before_wiping_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, settings) = ios_cleaner(dir.path(), None);
+        cleaner.remember_settings(Some(Platform::Ios), "SER").await;
+        // The session turns two switches on.
+        for key in ["VoiceOverTouchEnabledByiTunes", "ZoomTouchEnabledByiTunes"] {
+            settings
+                .lock()
+                .unwrap()
+                .insert(key.into(), Some("1".into()));
+        }
+
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert_eq!(body["uninstalled"], json!(["com.example.shop"]));
+        assert_eq!(body["cleared"], json!(["com.corp.beta"]));
+        let clear = step(&body, "clear_app_data");
+        assert_eq!(clear["status"], "done");
+        assert!(
+            clear["detail"]
+                .as_str()
+                .unwrap()
+                .contains("1 app(s) keep their data"),
+            "{clear}"
+        );
+        assert_eq!(step(&body, "restore_settings")["status"], "done");
+        assert_eq!(step(&body, "home")["status"], "done");
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                "runner started",
+                "stop com.corp.beta",
+                "wipe com.corp.beta",
+                "set VoiceOverTouchEnabledByiTunes=0",
+                "set ZoomTouchEnabledByiTunes=0",
+                "home",
+                "runner stopped",
+            ],
+            "the runner and the store app are never stopped or wiped"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ios_data_written_back_after_the_app_stopped_is_wiped_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cleaner, calls, settings) = ios_cleaner(dir.path(), None);
+        cleaner.ios = Box::new(FakePhone {
+            calls: calls.clone(),
+            settings,
+            stuck: None,
+            comes_back: Mutex::new(2),
+        });
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        assert_eq!(result.result.unwrap()["cleared"], json!(["com.corp.beta"]));
+        let wipes = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| *c == "wipe com.corp.beta")
+            .count();
+        assert_eq!(
+            wipes, 3,
+            "the first wipe, and one for each time data came back"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_an_input_runner_ios_app_data_is_left_and_the_step_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, Runners::none())
+            .await;
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert_eq!(body["cleared"], json!([]));
+        let clear = step(&body, "clear_app_data");
+        assert_eq!(clear["status"], "skipped");
+        assert!(clear["detail"].as_str().unwrap().contains("input runner"));
+        // No settings were recorded at a grant either.
+        assert_eq!(step(&body, "restore_settings")["status"], "skipped");
+        assert!(calls.lock().unwrap().is_empty(), "nothing was wiped");
+
+        // A runner a stream already runs is used, and left running.
+        let running = Runners::new(Some(Arc::new(FakeRunner(calls.clone()))), None);
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, running)
+            .await;
+        assert_eq!(result.result.unwrap()["cleared"], json!(["com.corp.beta"]));
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["stop com.corp.beta", "wipe com.corp.beta", "home"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_iphone_that_cannot_be_cleared_fails_its_cleanup() {
+        // The app's data will not go.
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), Some("com.corp.beta"));
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "cleanup_failed");
+        assert!(
+            error.message.contains("clearing com.corp.beta"),
+            "{error:?}"
+        );
+        assert_eq!(
+            calls.lock().unwrap().last().map(String::as_str),
+            Some("runner stopped"),
+            "a runner started for the cleanup does not outlive it"
+        );
+
+        // The runner is configured and will not start (a locked phone, an expired profile).
+        let dir = tempfile::tempdir().unwrap();
+        let (cleaner, calls, _) = ios_cleaner(dir.path(), None);
+        let broken = Runners::new(
+            None,
+            Some(Box::pin(async { anyhow::bail!("xcodebuild exited") })),
+        );
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, broken)
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(error.code, "cleanup_failed");
+        assert!(
+            error.message.contains("input runner did not start"),
+            "{error:?}"
+        );
+        assert!(calls.lock().unwrap().is_empty(), "nothing was wiped");
+
+        // A setting that does not take is a failure too.
+        struct Deaf(FakePhone);
+        impl IosDevice for Deaf {
+            fn settings<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, Result<Settings>> {
+                self.0.settings(udid)
+            }
+            fn set_setting<'a>(
+                &'a self,
+                _: &'a str,
+                _: &'a str,
+                _: &'a str,
+            ) -> BoxFuture<'a, Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn wipe_container<'a>(
+                &'a self,
+                udid: &'a str,
+                bundle_id: &'a str,
+            ) -> BoxFuture<'a, Result<bool>> {
+                self.0.wipe_container(udid, bundle_id)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (mut cleaner, calls, settings) = ios_cleaner(dir.path(), None);
+        cleaner.ios = Box::new(Deaf(FakePhone {
+            calls: calls.clone(),
+            settings: settings.clone(),
+            stuck: None,
+            comes_back: Mutex::new(0),
+        }));
+        cleaner.remember_settings(Some(Platform::Ios), "SER").await;
+        settings
+            .lock()
+            .unwrap()
+            .insert("InvertDisplayEnabledByiTunes".into(), Some("1".into()));
+        let result = cleaner
+            .run(&command(), Some(Platform::Ios), 0, startable(&calls))
+            .await;
+        let error = result.error.unwrap();
+        assert_eq!(
+            error.message,
+            "settings not restored: InvertDisplayEnabledByiTunes"
+        );
     }
 }

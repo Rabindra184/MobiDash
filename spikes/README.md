@@ -11,6 +11,7 @@ code: no tests, not part of the pnpm workspace, not linted. Results are written 
 | S3    | Can manual input reach an iPhone separately from the automation session? | `ios-input/`      |
 | S1    | Can Rust drive scrcpy video and control sockets directly?                | `android-scrcpy/` |
 | S4    | Can speech said on one phone be verified as heard on another in a call?  | `call-audio/`     |
+| S5    | What can a Mac clear and reset on an iPhone after a lease?               | `ios-cleanup/`    |
 
 ## Status
 
@@ -53,3 +54,8 @@ APP=.build/XenonCapture.app && mkdir -p $APP/Contents/MacOS && cp .build/release
 codesign --force --sign - $APP
 open -W -n $APP --stdout out.json --stderr err.log --args measure --seconds 20
 ```
+
+- **S5**: a development-signed app's data container can be emptied over `house_arrest` once the app
+  is stopped, and stays empty only if wiped again after iOS writes its preferences back; App Store
+  apps refuse, and keychain items survive even a reinstall. Five accessibility switches can be read
+  and written over lockdown. Results in `docs/adr/0013-device-cleanup-after-every-lease.md`.
