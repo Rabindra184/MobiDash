@@ -15,7 +15,9 @@ export type NodeProtocolV1Message =
   | Command
   | ArtifactUploadRequest
   | ArtifactUploadComplete
-  | HubArtifact;
+  | HubArtifact
+  | AppReinstallRequest
+  | HubAppReinstall;
 export type ProtocolVersion = 1;
 /**
  * Per-connection counter of the sender, starting at 0 and increasing by one.
@@ -312,7 +314,7 @@ export interface CommandPayload {
    */
   deadline: string;
   /**
-   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start), and optionally session_id and evidence {failure_screenshots, device_logs} (both default true); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. With session_id the Node keeps the session's evidence (docs/adr/0026): before answering a failed tunnel request it captures the screen and uploads it as a screenshot artifact of that session with request_id failure:{tunnel_id}:{request id}, rate-limited; and it captures the device log (logcat, iOS syslog) from start to stop and uploads it as a device_log artifact. An older Node ignores both. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG (an iPhone through its stream's input runner, else through the WebDriverAgent of an Appium session running on it), uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands.
+   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start), and optionally session_id and evidence {failure_screenshots, device_logs} (both default true); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. With session_id the Node keeps the session's evidence (docs/adr/0026): before answering a failed tunnel request it captures the screen and uploads it as a screenshot artifact of that session with request_id failure:{tunnel_id}:{request id}, rate-limited; and it captures the device log (logcat, iOS syslog) from start to stop and uploads it as a device_log artifact. An older Node ignores both. automation.stop: tunnel_id. device.cleanup: lease_id, reason, and optionally reinstall (true when this Hub answers app.reinstall_request for the round); wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG (an iPhone through its stream's input runner, else through the WebDriverAgent of an Appium session running on it), uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands.
    */
   params: {
     [k: string]: unknown;
@@ -413,6 +415,90 @@ export interface ArtifactUploadTarget {
 export interface HubArtifactError {
   /**
    * storage_unavailable, unknown_device, unknown_session, too_large, invalid_request, unknown_artifact, verification_failed, internal.
+   */
+  code: string;
+  message: string;
+  [k: string]: unknown;
+}
+/**
+ * During device.cleanup, the Node asks whether the Hub's app library holds the build of an app that is installed on the device, so it can clear the app's data by reinstalling it (docs/adr/0013). Sent only when the cleanup command's params carry reinstall: true; a Hub that does not know this message closes the connection.
+ */
+export interface AppReinstallRequest {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'app.reinstall_request';
+  payload: AppReinstallRequestPayload;
+  [k: string]: unknown;
+}
+export interface AppReinstallRequestPayload {
+  /**
+   * Chosen by the Node; the answer carries it.
+   */
+  request_id: string;
+  /**
+   * The device being cleaned; must belong to this Node.
+   */
+  device_udid: string;
+  /**
+   * The device.cleanup command this is part of; the device must still be in that cleanup round.
+   */
+  command_id: string;
+  /**
+   * The installed app's bundle id.
+   */
+  package_id: string;
+  /**
+   * CFBundleShortVersionString of the installed app, if it has one.
+   */
+  version?: string;
+  /**
+   * CFBundleVersion of the installed app, if it has one.
+   */
+  build_number?: string;
+  [k: string]: unknown;
+}
+/**
+ * The Hub's answer to app.reinstall_request.
+ */
+export interface HubAppReinstall {
+  protocol_version: ProtocolVersion;
+  seq: Seq;
+  type: 'hub.app_reinstall';
+  payload: HubAppReinstallPayload;
+  [k: string]: unknown;
+}
+export interface HubAppReinstallPayload {
+  request_id: string;
+  /**
+   * ok: app is the build to install. none: the library has no build of that id, version and build number that this device can install; reason says why. error: the request was refused.
+   */
+  status: 'ok' | 'none' | 'error';
+  reason?: string;
+  app?: AppReinstallBuild;
+  error?: HubAppReinstallError;
+  [k: string]: unknown;
+}
+/**
+ * Present when status is ok. download.url is a bearer secret until expires_at: never log it.
+ */
+export interface AppReinstallBuild {
+  app_id: string;
+  size_bytes: number;
+  sha256: string;
+  download: AppReinstallDownload;
+  [k: string]: unknown;
+}
+export interface AppReinstallDownload {
+  url: string;
+  /**
+   * RFC 3339.
+   */
+  expires_at: string;
+  [k: string]: unknown;
+}
+export interface HubAppReinstallError {
+  /**
+   * unknown_device, not_cleaning, storage_unavailable, busy, internal.
    */
   code: string;
   message: string;
@@ -526,6 +612,12 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     {
       "$ref": "#/definitions/HubArtifact"
+    },
+    {
+      "$ref": "#/definitions/AppReinstallRequest"
+    },
+    {
+      "$ref": "#/definitions/HubAppReinstall"
     }
   ],
   "definitions": {
@@ -1204,7 +1296,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
             },
             "params": {
               "type": "object",
-              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start), and optionally session_id and evidence {failure_screenshots, device_logs} (both default true); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. With session_id the Node keeps the session's evidence (docs/adr/0026): before answering a failed tunnel request it captures the screen and uploads it as a screenshot artifact of that session with request_id failure:{tunnel_id}:{request id}, rate-limited; and it captures the device log (logcat, iOS syslog) from start to stop and uploads it as a device_log artifact. An older Node ignores both. automation.stop: tunnel_id. device.cleanup: lease_id, reason; wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG (an iPhone through its stream's input runner, else through the WebDriverAgent of an Appium session running on it), uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands."
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start), and optionally session_id and evidence {failure_screenshots, device_logs} (both default true); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. With session_id the Node keeps the session's evidence (docs/adr/0026): before answering a failed tunnel request it captures the screen and uploads it as a screenshot artifact of that session with request_id failure:{tunnel_id}:{request id}, rate-limited; and it captures the device log (logcat, iOS syslog) from start to stop and uploads it as a device_log artifact. An older Node ignores both. automation.stop: tunnel_id. device.cleanup: lease_id, reason, and optionally reinstall (true when this Hub answers app.reinstall_request for the round); wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG (an iPhone through its stream's input runner, else through the WebDriverAgent of an Appium session running on it), uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands."
             }
           }
         }
@@ -1615,6 +1707,184 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
               "properties": {
                 "code": {
                   "description": "storage_unavailable, unknown_device, unknown_session, too_large, invalid_request, unknown_artifact, verification_failed, internal.",
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "AppReinstallRequest": {
+      "title": "AppReinstallRequest",
+      "description": "During device.cleanup, the Node asks whether the Hub's app library holds the build of an app that is installed on the device, so it can clear the app's data by reinstalling it (docs/adr/0013). Sent only when the cleanup command's params carry reinstall: true; a Hub that does not know this message closes the connection.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "app.reinstall_request"
+        },
+        "payload": {
+          "title": "AppReinstallRequestPayload",
+          "type": "object",
+          "required": [
+            "request_id",
+            "device_udid",
+            "command_id",
+            "package_id"
+          ],
+          "properties": {
+            "request_id": {
+              "description": "Chosen by the Node; the answer carries it.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "device_udid": {
+              "description": "The device being cleaned; must belong to this Node.",
+              "type": "string",
+              "minLength": 1
+            },
+            "command_id": {
+              "description": "The device.cleanup command this is part of; the device must still be in that cleanup round.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "package_id": {
+              "description": "The installed app's bundle id.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "version": {
+              "description": "CFBundleShortVersionString of the installed app, if it has one.",
+              "type": "string",
+              "maxLength": 255
+            },
+            "build_number": {
+              "description": "CFBundleVersion of the installed app, if it has one.",
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        }
+      }
+    },
+    "HubAppReinstall": {
+      "title": "HubAppReinstall",
+      "description": "The Hub's answer to app.reinstall_request.",
+      "type": "object",
+      "required": [
+        "protocol_version",
+        "seq",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "protocol_version": {
+          "$ref": "#/definitions/ProtocolVersion"
+        },
+        "seq": {
+          "$ref": "#/definitions/Seq"
+        },
+        "type": {
+          "type": "string",
+          "const": "hub.app_reinstall"
+        },
+        "payload": {
+          "title": "HubAppReinstallPayload",
+          "type": "object",
+          "required": [
+            "request_id",
+            "status"
+          ],
+          "properties": {
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "description": "ok: app is the build to install. none: the library has no build of that id, version and build number that this device can install; reason says why. error: the request was refused.",
+              "type": "string",
+              "enum": [
+                "ok",
+                "none",
+                "error"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "app": {
+              "title": "AppReinstallBuild",
+              "description": "Present when status is ok. download.url is a bearer secret until expires_at: never log it.",
+              "type": "object",
+              "required": [
+                "app_id",
+                "size_bytes",
+                "sha256",
+                "download"
+              ],
+              "properties": {
+                "app_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "size_bytes": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "download": {
+                  "title": "AppReinstallDownload",
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "expires_at"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "expires_at": {
+                      "description": "RFC 3339.",
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            },
+            "error": {
+              "title": "HubAppReinstallError",
+              "type": "object",
+              "required": [
+                "code",
+                "message"
+              ],
+              "properties": {
+                "code": {
+                  "description": "unknown_device, not_cleaning, storage_unavailable, busy, internal.",
                   "type": "string"
                 },
                 "message": {
