@@ -89,9 +89,12 @@ false` or `xenon:deviceLogs: false`. An older Node ignores both fields; an older
 - From `automation.start` until the session's process tree stops, the Node runs
   `adb -s <udid> logcat -v threadtime -v year -v UTC -T 1` (Android) or
   `idevicesyslog -u <udid> --no-colors` (iOS; never `xcrun devicectl`, ADR-0006). It spools the
-  output to `<state>.device-logs/`, up to `XENON_DEVICE_LOG_MAX_BYTES` (default 64 MiB), and then
-  marks the file truncated. The capture starts before Appium does, so a session that fails to
-  start still has its log.
+  output to `<state>.device-logs/`. A log longer than `XENON_DEVICE_LOG_MAX_BYTES` (default
+  64 MiB) keeps its **end**, because that is where a failure usually is: the spool is written in
+  two halves, the newer replacing the older, and the file starts with a note saying how much was
+  dropped. An iPhone's syslog runs at about 1 MB/s (measured below), so keeping the start would
+  lose the failure within a minute. The capture starts before Appium does, so a session that
+  fails to start still has its log.
 - The capture stops wherever the session's tree stops: quit, a Hub-ended lease, a lost tunnel, a
   cleanup or Node shutdown. It therefore stops before a cleanup acts, and the log never shows the
   device being wiped.
@@ -126,12 +129,57 @@ to tell the Node to discard a recording.
 - Device logs and screenshots are as sensitive as recordings: logcat can carry personal data and
   tokens an app logs. They are organisation-scoped artifacts behind `artifacts:read`, with no share
   links.
-- A failed command answers up to about 1 s later on Android (screencap) and about 0.5 s later on
-  iOS, at most once per 5 s per session.
+- A failed command answers later by the capture's time, measured at about 2.1 s on a Galaxy S9+
+  (`screencap` of a 1080×2220 PNG) and 0.24 s on an iPhone 17 Pro Max (WebDriverAgent). This
+  happens at most once per 5 s per session.
+- logcat lines carry UTC with the year, which lines up with the timeline. iOS syslog lines carry
+  the phone's local time without a year (`Nov 25 23:39:18`), as `idevicesyslog` prints them.
 - Logs and screenshots accumulate until retention exists (XEN-067), like recordings.
 - The Appium server log is not collected. It records request bodies, typed text included.
 - The dashboard's Recordings screen becomes **Runs**: any session opens to its timeline, its
   screenshots, its device log and, if recorded, its video.
+
+## Real-device run (2026-11-25)
+
+Scratch Hub (this branch) on its own Postgres and MinIO, and a Node with `XENON_CLEANUP_KEEP='*'`,
+on one Mac. Appium 3.1.1. Each session was driven through `/wd/hub` with plain W3C HTTP calls:
+step, page source, a find that works, the deliberate failure (a find by accessibility id of a
+button that does not exist) twice in a row, a step with a screenshot, `xenon: status` failed, quit.
+
+- **Samsung SM-G965F (Android 10):** session in 5.5 s. The timeline held all 9 entries with the
+  locator and the W3C error, and the client's `X-Request-Id` on entry 0.
+  - The first failed find took 2229 ms with its screenshot; the second, 0.2 s later, took 166 ms
+    and had none, so the rate limit worked.
+  - `failure-3.png` (1080×2220) was stored before the quit and joined to the failed entry. It
+    showed the home screen: Appium had not brought Settings to the front, which is the kind of
+    thing the screenshot is for.
+  - The step screenshot was linked to its step. `logcat.txt` (103 KB, 759 lines, UTC) started 3 s
+    before the session and ended at the quit.
+  - The session was recorded `failed` with the test's reason.
+- **iPhone 17 Pro Max (iOS 27.2.1):** session in 10.5 s, Settings by bundle id.
+  - The failure screenshot (1320×2868, WebDriverAgent, no stream open) added 240 ms.
+  - The step screenshot came through `device.screenshot`'s WebDriverAgent fallback.
+  - `ios-syslog.txt` was 13.9 MB for a 14 s session (CommCenter about a third of the lines).
+  - Rerun with `XENON_DEVICE_LOG_MAX_BYTES=4000000`: about 12 MB in, the last 3.4 MB kept behind
+    the note.
+- **Dashboard (Chromium, light and dark):**
+  - Runs lists the sessions.
+  - A session opens to its timeline: the failed command's message, its screenshot inline, the
+    step marked, the verdict as a dot and a word.
+  - The device log is offered for download.
+- **After the runs:** stopping the Node left no Appium, `xcodebuild`, `iproxy`, `idevicesyslog`
+  or `logcat`. The Samsung was back on its home screen with its proxy setting unchanged.
+
+## Not verified
+
+- A device log upload while the Hub is unreachable (the 10-minute retry), and a Node killed
+  mid-session (its spool is deleted at the next start). Both were checked by reading the code
+  only.
+- Failure screenshots once the per-session cap of 20 is reached, on a device; unit test only.
+- A session longer than a few seconds on a real device. The rotation was proven at a 4 MB cap,
+  not at the default 64 MiB.
+- Step screenshots and verdicts sent from a real client library (Java, Python); the run used raw
+  W3C calls, which is what those libraries send for `executeScript`.
 
 ## Not in this change
 

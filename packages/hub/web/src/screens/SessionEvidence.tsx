@@ -152,7 +152,7 @@ export function SessionEvidence({
     () => (entries ?? []).filter((e) => !onlyFailures || failed(e) || e.kind !== 'command'),
     [entries, onlyFailures],
   );
-  const failures = (entries ?? []).filter(failed).length;
+  const failures = (entries ?? []).filter((e) => e.kind === 'command' && failed(e)).length;
 
   const download = (id: string) =>
     artifactDownloadUrl(id)
@@ -229,6 +229,7 @@ export function SessionEvidence({
                             style={{
                               color: 'var(--text-primary)',
                               fontWeight: e.kind === 'step' ? 600 : 400,
+                              whiteSpace: 'nowrap',
                             }}
                           >
                             {e.kind === 'status' && e.name !== 'session ended'

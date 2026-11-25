@@ -90,14 +90,25 @@ export const RecordingsScreen = () => {
                 {sessions.map((s) => (
                   <tr key={s.id}>
                     <td>
-                      <span
+                      <button
+                        type="button"
+                        onClick={() => setOpenId(s.id)}
                         // A session without a name is shown by its id, which is machine text.
                         className={s.name ? 'primary' : 'primary mono'}
-                        title={s.name ? undefined : s.id}
-                        style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}
+                        title={s.name ? `Open ${s.name}` : s.id}
+                        style={{
+                          color: 'var(--text-primary)',
+                          whiteSpace: 'nowrap',
+                          background: 'none',
+                          border: 0,
+                          padding: 0,
+                          font: 'inherit',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
                       >
                         {titleOf(s)}
-                      </span>
+                      </button>
                       {s.name && (
                         <span
                           className="mono"

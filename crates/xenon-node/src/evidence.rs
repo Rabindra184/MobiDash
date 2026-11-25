@@ -202,7 +202,8 @@ pub struct DeviceLogs {
 }
 
 impl DeviceLogs {
-    /// `XENON_IDEVICESYSLOG` (default `idevicesyslog`), `XENON_DEVICE_LOG_MAX_BYTES` (64 MiB).
+    /// `XENON_IDEVICESYSLOG` (default `idevicesyslog`), `XENON_DEVICE_LOG_MAX_BYTES` (64 MiB; the
+    /// end of a longer log is kept).
     /// Logs left by a Node that was killed are deleted: their session is long over.
     pub fn from_env(adb: &str, state_path: &Path) -> Self {
         let spool = state_path.with_extension("device-logs");
@@ -282,38 +283,67 @@ impl DeviceLogs {
     }
 }
 
-/// Copy the log into the spool file, up to `max_bytes`, then drain the rest unread.
+/// Copy the log into the spool file, keeping its **end**: a failure is usually near the end of a
+/// session, and an iPhone's syslog runs at about 1 MB/s (measured, iOS 27), so keeping the start
+/// would lose it within a minute. The log is written in two halves of `max_bytes / 2`: when the
+/// current half is full it replaces the previous one. At the end the two are joined, behind a note
+/// saying how much was dropped, so the file holds the last `max_bytes / 2` to `max_bytes` bytes.
 async fn spool(
     mut from: impl tokio::io::AsyncRead + Unpin,
     path: PathBuf,
     max_bytes: u64,
 ) -> Result<(u64, bool)> {
+    let half = (max_bytes / 2).max(1);
+    let previous = path.with_extension("previous");
     let mut file = tokio::fs::File::create(&path).await?;
     let mut buf = vec![0u8; 64 * 1024];
-    let mut written = 0u64;
-    let mut truncated = false;
+    let mut current = 0u64;
+    let mut kept_before = 0u64;
+    let mut dropped = 0u64;
     loop {
         let n = from.read(&mut buf).await?;
         if n == 0 {
             break;
         }
-        if truncated {
-            continue;
-        }
-        let room = (max_bytes - written) as usize;
-        if n > room {
-            file.write_all(&buf[..room]).await?;
-            written += room as u64;
-            let note = format!("\n[xenon: log truncated at {max_bytes} bytes]\n");
-            file.write_all(note.as_bytes()).await?;
-            truncated = true;
-        } else {
-            file.write_all(&buf[..n]).await?;
-            written += n as u64;
+        let mut chunk = &buf[..n];
+        while !chunk.is_empty() {
+            if current >= half {
+                // This half is full: it becomes the previous one, whose bytes are dropped.
+                file.flush().await?;
+                drop(file);
+                dropped += kept_before;
+                tokio::fs::rename(&path, &previous).await?;
+                kept_before = current;
+                file = tokio::fs::File::create(&path).await?;
+                current = 0;
+            }
+            let take = chunk.len().min((half - current) as usize);
+            file.write_all(&chunk[..take]).await?;
+            current += take as u64;
+            chunk = &chunk[take..];
         }
     }
     file.flush().await?;
-    Ok((written, truncated))
+    drop(file);
+    if kept_before == 0 {
+        return Ok((current, false));
+    }
+    // Join: note, the previous half, then the current one.
+    let joined = path.with_extension("joined");
+    let mut out = tokio::fs::File::create(&joined).await?;
+    let note = format!(
+        "[xenon: the first {dropped} bytes of this log were dropped to stay within {max_bytes} bytes; it starts mid-line]\n"
+    );
+    out.write_all(note.as_bytes()).await?;
+    for part in [&previous, &path] {
+        let mut input = tokio::fs::File::open(part).await?;
+        tokio::io::copy(&mut input, &mut out).await?;
+    }
+    out.flush().await?;
+    drop(out);
+    let _ = tokio::fs::remove_file(&previous).await;
+    tokio::fs::rename(&joined, &path).await?;
+    Ok((kept_before + current, true))
 }
 
 /// One session's device log being captured.
@@ -491,14 +521,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spools_up_to_the_limit_and_says_so() {
+    async fn keeps_the_end_of_a_long_log_and_says_what_was_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("log.txt");
-        let input: &[u8] = b"0123456789abcdef";
+        // Within the limit: kept whole, no note.
+        let (written, truncated) = spool(&b"short"[..], path.clone(), 10).await.unwrap();
+        assert_eq!((written, truncated), (5, false));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "short");
+        // Over it: halves of 5 bytes; the last full half and the partial one are kept.
+        let input: &[u8] = b"0123456789abcdefghijKLM";
         let (written, truncated) = spool(input, path.clone(), 10).await.unwrap();
-        assert_eq!((written, truncated), (10, true));
+        assert_eq!((written, truncated), (8, true));
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("0123456789\n[xenon: log truncated at 10 bytes]"));
+        assert!(
+            text.starts_with("[xenon: the first 15 bytes of this log were dropped"),
+            "{text}"
+        );
+        assert!(text.ends_with("]\nfghijKLM"), "{text}");
+        assert!(!dir.path().join("log.previous").exists());
     }
 
     /// A fake logcat that prints and keeps running, like the real one.
