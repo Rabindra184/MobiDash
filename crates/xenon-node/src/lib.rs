@@ -14,6 +14,7 @@ pub mod http;
 pub mod hub;
 pub mod ios;
 pub mod ios_device;
+pub mod ios_instruments;
 pub mod ios_location;
 pub mod leases;
 pub mod mp4;

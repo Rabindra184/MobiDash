@@ -5,14 +5,15 @@ Throwaway experiments for phase 0 of the standalone device farm
 code: no tests, not part of the pnpm workspace, not linted. Results are written up as ADRs in
 `docs/adr/`; the code is rewritten, not promoted.
 
-| Spike | Question                                                                 | Directory         |
-| ----- | ------------------------------------------------------------------------ | ----------------- |
-| S2    | Can an iPhone screen be captured at 30 FPS without WebDriverAgent?       | `ios-capture/`    |
-| S3    | Can manual input reach an iPhone separately from the automation session? | `ios-input/`      |
-| S1    | Can Rust drive scrcpy video and control sockets directly?                | `android-scrcpy/` |
-| S4    | Can speech said on one phone be verified as heard on another in a call?  | `call-audio/`     |
-| S5    | What can a Mac clear and reset on an iPhone after a lease?               | `ios-cleanup/`    |
-| S6    | Which device settings can a Mac set on an iPhone, and put back?          | `device-config/`  |
+| Spike | Question                                                                  | Directory           |
+| ----- | ------------------------------------------------------------------------- | ------------------- |
+| S2    | Can an iPhone screen be captured at 30 FPS without WebDriverAgent?        | `ios-capture/`      |
+| S3    | Can manual input reach an iPhone separately from the automation session?  | `ios-input/`        |
+| S1    | Can Rust drive scrcpy video and control sockets directly?                 | `android-scrcpy/`   |
+| S4    | Can speech said on one phone be verified as heard on another in a call?   | `call-audio/`       |
+| S5    | What can a Mac clear and reset on an iPhone after a lease?                | `ios-cleanup/`      |
+| S6    | Which device settings can a Mac set on an iPhone, and put back?           | `device-config/`    |
+| S7    | Can an iPhone launch, stop apps and take stills without WDA or devicectl? | `ios-dev-services/` |
 
 ## Status
 

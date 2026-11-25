@@ -1,6 +1,6 @@
 # ADR-0019: Device capabilities reported by the Node
 
-Status: accepted, 2026-11-22
+Status: accepted, 2026-11-22; iOS launch, terminate and stills added 2026-11-25
 
 ## Context
 
@@ -30,16 +30,16 @@ from the device's platform and its own configuration only: no probing of the dev
 started. A capability means "this Node will attempt it on this device"; an attempt can still fail
 at run time, and that stays a run-time error.
 
-| Capability                     | Android | iOS                                                             |
-| ------------------------------ | ------- | --------------------------------------------------------------- |
-| `stream.open`                  | yes     | when `XENON_IOS_CAPTURE_APP` is set                             |
-| `screen.input`                 | yes     | when the capture helper and `XENON_IOS_INPUT_XCTESTRUN` are set |
-| `session.recording`            | yes     | when `XENON_IOS_CAPTURE_APP` is set                             |
-| `device.screenshot`            | yes     | no (no still capture yet)                                       |
-| `app.install`, `app.uninstall` | yes     | yes                                                             |
-| `app.launch`, `app.terminate`  | yes     | no                                                              |
-| `device.cleanup`               | yes     | yes                                                             |
-| `automation.start`             | yes     | when `XENON_IOS_WDA_XCTESTRUN` is set (XEN-051)                 |
+| Capability                     | Android | iOS                                                                                       |
+| ------------------------------ | ------- | ----------------------------------------------------------------------------------------- |
+| `stream.open`                  | yes     | when `XENON_IOS_CAPTURE_APP` is set                                                       |
+| `screen.input`                 | yes     | when the capture helper and `XENON_IOS_INPUT_XCTESTRUN` are set                           |
+| `session.recording`            | yes     | when `XENON_IOS_CAPTURE_APP` is set                                                       |
+| `device.screenshot`            | yes     | when `XENON_IOS_INPUT_XCTESTRUN` or `XENON_IOS_WDA_XCTESTRUN` is set (instruments, below) |
+| `app.install`, `app.uninstall` | yes     | yes                                                                                       |
+| `app.launch`, `app.terminate`  | yes     | when `XENON_IOS_INPUT_XCTESTRUN` or `XENON_IOS_WDA_XCTESTRUN` is set (instruments, below) |
+| `device.cleanup`               | yes     | yes                                                                                       |
+| `automation.start`             | yes     | when `XENON_IOS_WDA_XCTESTRUN` is set (XEN-051)                                           |
 
 Device settings (ADR-0022) add one capability per setting `device.configure` can change:
 `device.locale`, `device.time_zone`, `device.time`, `device.appearance`, `device.font_scale`,
@@ -66,6 +66,30 @@ unsupported` without sending anything (app actions, screenshots). A recording th
 - The dashboard shows Take control, Screenshot and similar actions from the list, and falls back to
   today's checks when it is unknown.
 
+### iOS launch, terminate and stills through instruments (2026-11-25)
+
+An iPhone launches and stops apps and takes screenshots through the instruments services Xcode
+uses, reached without `devicectl` (ADR-0006) or WebDriverAgent: CoreDeviceProxy over usbmuxd, the
+`idevice` crate's user-space TCP stack, RSD, then `processcontrol` and `screenshot` on the
+instruments service hub (`crates/xenon-node/src/ios_instruments.rs`, the route `device.location`
+takes, ADR-0022). Each call opens its own connection on a thread of its own.
+
+- `app.launch` launches without `KillExisting`: a running app comes forward with the same process,
+  as `monkey` does on Android. A bundle the phone cannot launch is `not_launchable`.
+- `app.terminate` looks the process up (`processIdentifierForBundleIdentifier:`), sends
+  `killPid:` and waits until the process is gone. An app that is not running is a success, as
+  `am force-stop` is. The `idevice` crate's own `kill_app` sends the pid as a bare integer; the
+  phone answers that by closing the whole instruments connection and stopping nothing, so the Node
+  sends the pid as an archived number, as pymobiledevice3 does.
+- `device.screenshot` still asks the stream's input runner when one is up, and instruments
+  otherwise.
+
+The services come from the developer disk image, so they need Developer Mode and an image mounted
+since the phone last started. The Node does not probe for that (the rule above): it offers the
+three where it is configured with a runner (the input runner or WebDriverAgent), which needs both,
+the same condition as `device.location`. A phone that cannot be reached that way answers
+`device_unreachable`, naming Developer Mode and the disk image.
+
 ## Consequences
 
 - An iPhone on a Node without the capture helper is no longer answered `recording: on`.
@@ -87,6 +111,29 @@ unsupported` without sending anything (app actions, screenshots). A recording th
 - Postgres suites: the list is stored, returned by `GET /v1/devices`, cleared to `null` when a Node
   stops reporting it; screenshots and recordings are refused from the list without asking the Node.
 
+## Verified: iOS through instruments (2026-11-25)
+
+iPhone 17 Pro Max (iPhone18,2), iOS 27.2.1, Developer Mode on, personalized developer disk image
+mounted, over USB; probe `spikes/ios-dev-services`, then the Node's own code
+(`real_iphone_launch_screenshot_terminate`).
+
+| Step                                                  | Time                                                   |
+| ----------------------------------------------------- | ------------------------------------------------------ |
+| Connect: CoreDeviceProxy, tunnel, RSD, hub            | 98–110 ms typical (52–66 + 15 + 31–51 ms), 300 ms once |
+| Launch (connection open)                              | 29–63 ms; once 572 ms                                  |
+| Screenshot, 1320×2868 16-bit PNG, about 390 KB        | 232–281 ms                                             |
+| Find the process of a bundle                          | 3–10 ms                                                |
+| `killPid:`, then gone                                 | 2–4 ms, gone within 250 ms                             |
+| Node, new connection each: launch / still / terminate | 167 ms / 360 ms / 216 ms                               |
+
+- With the capture helper streaming (588×1280, 40–60 frames a second), five rounds of
+  launch, screenshot and terminate on one connection plus three fresh connections: no frame gap
+  above 74 ms (73 ms before the runs), the stream never ended. The ADR-0006 failure (`devicectl`
+  making macOS drop the capture device) does not happen on this route.
+- A second connection next to a held one (polled every 0.5 s for 20 s) left both working, so a
+  held location simulation and these calls coexist.
+- A backgrounded app launched again came to the front with its old process.
+
 ## Not verified
 
 - An app launch refused by the Hub on a real iPhone (covered through the shared helper only).
@@ -94,3 +141,8 @@ unsupported` without sending anything (app actions, screenshots). A recording th
   a device that lacks `screen.input` or `stream.open`.
 - An iPhone with `XENON_IOS_INPUT_XCTESTRUN` set (no runner was started), so `screen.input` on iOS
   is unit-tested only.
+- iOS instruments calls while the input runner or WebDriverAgent is running on the same phone, and
+  through a Hub (`POST /xenon/api/v1/apps/:id/launch`, screenshots): the Node's code was run
+  directly.
+- An iPhone restarted since a runner last mounted the developer disk image: the calls are expected
+  to answer `device_unreachable` until one runs, but this was not measured.
