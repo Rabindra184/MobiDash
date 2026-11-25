@@ -14,7 +14,7 @@
 //! the Mac, and only after the input runner has stopped the app (`ios_device.rs`). Everything else
 //! an iPhone keeps is listed in ADR-0013.
 
-use crate::device_config::{self, CLOCK_TOLERANCE_S, LOCATION_SERVICE, SETTINGS_APP};
+use crate::device_config::{self, CLOCK_TOLERANCE_S, SETTINGS_APP};
 use crate::ios::InputRunner;
 use crate::ios_device::{IosDevice, Usb, LANGUAGE};
 use crate::ios_location::{IosLocations, LocationSim};
@@ -731,6 +731,40 @@ impl Cleaner {
         Ok(())
     }
 
+    /// The configuration part of a cleanup alone, in cleanup's order: the simulated location,
+    /// the recorded settings, and on iOS the language last. For real-device checks of
+    /// `device.configure` on phones whose apps must not be touched (`examples/configure_device`).
+    pub async fn restore_configuration(
+        &self,
+        platform: Platform,
+        udid: &str,
+    ) -> Result<Vec<Step>, (String, String)> {
+        let err = |f: Failure| (f.code.to_string(), f.message);
+        let mut steps = vec![self.stop_location(platform, udid).await.map_err(err)?];
+        let later: &[&str] = match platform {
+            Platform::Android => &[],
+            Platform::Ios => &[LANGUAGE],
+        };
+        steps.push(
+            self.restore_settings("restore_settings", platform, udid, later)
+                .await
+                .map_err(err)?,
+        );
+        if platform == Platform::Ios {
+            steps.push(
+                self.restore_settings("restore_language", platform, udid, &[])
+                    .await
+                    .map_err(err)?,
+            );
+        }
+        Ok(steps)
+    }
+
+    /// What was recorded at the grant for a device, if anything.
+    pub fn recorded_settings(&self, udid: &str) -> Option<Settings> {
+        self.settings.lock().unwrap().get(udid).cloned()
+    }
+
     /// End a simulated location: Appium Settings' mock location service on Android, the held
     /// developer connection on iOS.
     async fn stop_location(&self, platform: Platform, udid: &str) -> Result<Step, Failure> {
@@ -743,12 +777,9 @@ impl Cleaner {
                 if !installed.contains("package:") {
                     return Ok(skipped("stop_location", "Appium Settings is not installed"));
                 }
-                shell(format!("am stopservice {LOCATION_SERVICE}")).await?;
-                let running =
-                    shell(format!("dumpsys activity services {LOCATION_SERVICE}")).await?;
-                if running.contains("ServiceRecord") {
-                    return Err(failed("the mock location service is still running"));
-                }
+                device_config::android_stop_location(&self.adb, udid)
+                    .await
+                    .map_err(|e| failed(format!("{e:#}")))?;
                 Ok(done("stop_location", None))
             }
             Platform::Ios => {
@@ -1622,6 +1653,12 @@ eval "$*"
         assert_eq!(device.get("mock"), None);
         let offset: i64 = device.get("offset").unwrap().trim().parse().unwrap();
         assert!(offset.abs() <= CLOCK_TOLERANCE_S, "{offset}");
+        // A cleanup with no mock location running, where `am stopservice` fails, still passes.
+        let again = cleaner
+            .stop_location(Platform::Android, "SER")
+            .await
+            .unwrap();
+        assert_eq!(again.status, "done");
     }
 
     /// A settings file written before the locale, zone, clock and density were recorded still

@@ -61,16 +61,16 @@ shows nothing of it yet.
 
 ## Commands
 
-| `command_type`      | Params                                                                                           | Fencing                                                |
-| ------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
-| `lease.grant`       | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities`, optional `recording` (below) | token must be ≥ newest; becomes newest and current     |
-| `lease.end`         | `lease_id`, `reason`                                                                             | token must be ≥ newest; clears current if equal        |
-| `stream.open`       | `stream_id`, `max_size`                                                                          | not fenced (token `"0"`); viewing is not ownership     |
-| `stream.close`      | `stream_id`                                                                                      | not fenced                                             |
-| `automation.start`  | `tunnel_id`, `platform`                                                                          | token must equal the device's **current** lease        |
-| `automation.stop`   | `tunnel_id`                                                                                      | not fenced                                             |
-| `device.cleanup`    | `lease_id`, `reason` (ADR-0013)                                                                  | token must be ≥ newest; becomes newest; clears current |
-| `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                             | token must equal the device's **current** lease        |
+| `command_type`      | Params                                                                                                                        | Fencing                                                |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `lease.grant`       | `lease_id`, `owner_type`, `owner_id`, `expires_at`, `capabilities`, optional `recording` (below)                              | token must be ≥ newest; becomes newest and current     |
+| `lease.end`         | `lease_id`, `reason`                                                                                                          | token must be ≥ newest; clears current if equal        |
+| `stream.open`       | `stream_id`, `max_size`                                                                                                       | not fenced (token `"0"`); viewing is not ownership     |
+| `stream.close`      | `stream_id`                                                                                                                   | not fenced                                             |
+| `automation.start`  | `tunnel_id`, `platform`                                                                                                       | token must equal the device's **current** lease        |
+| `automation.stop`   | `tunnel_id`                                                                                                                   | not fenced                                             |
+| `device.cleanup`    | `lease_id`, `reason` (ADR-0013)                                                                                               | token must be ≥ newest; becomes newest; clears current |
+| `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                                                          | token must equal the device's **current** lease        |
 | `device.configure`  | any of `locale`, `time_zone`, `appearance`, `font_scale`, `display_density`, `time`, `location` (ADR-0022); answers `applied` | token must equal the device's **current** lease        |
 
 `recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means

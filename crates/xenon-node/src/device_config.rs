@@ -39,6 +39,29 @@ const LOCATION_WAIT: Duration = Duration::from_secs(8);
 pub const SETTINGS_APP: &str = "io.appium.settings";
 const LOCALE_RECEIVER: &str = "io.appium.settings/.receivers.LocaleSettingReceiver";
 pub const LOCATION_SERVICE: &str = "io.appium.settings/.LocationService";
+/// `Intent.FLAG_RECEIVER_FOREGROUND`.
+const FOREGROUND: &str = "0x10000000";
+
+/// Stop the mock location service; `am stopservice` fails when it was not running, which is
+/// fine. Checked afterwards: the service must be gone.
+pub async fn android_stop_location(adb: &str, udid: &str) -> Result<()> {
+    shell(
+        adb,
+        udid,
+        &format!("am stopservice {LOCATION_SERVICE}; true"),
+    )
+    .await?;
+    let running = shell(
+        adb,
+        udid,
+        &format!("dumpsys activity services {LOCATION_SERVICE}"),
+    )
+    .await?;
+    if running.contains("ServiceRecord") {
+        bail!("the mock location service is still running");
+    }
+    Ok(())
+}
 
 /// A BCP 47 tag reduced to what phones take: language, optional script and region.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,8 +404,10 @@ pub async fn ensure_settings_app(
 
 /// Set the system locale through Appium Settings and check it took.
 pub async fn android_set_locale(adb: &str, udid: &str, locale: &Locale) -> Result<()> {
+    // On the foreground queue: after the clock is set, Android 10's background broadcast queue
+    // stalled for about a minute on the Galaxy S9+, and the broadcast with it.
     let mut script = format!(
-        "am broadcast -a io.appium.settings.locale -n {LOCALE_RECEIVER} --es lang {}",
+        "am broadcast -f {FOREGROUND} -a io.appium.settings.locale -n {LOCALE_RECEIVER} --es lang {}",
         locale.language
     );
     if let Some(region) = &locale.region {
@@ -503,11 +528,24 @@ pub async fn android_set_font_scale(adb: &str, udid: &str, scale: f64) -> Result
     Ok(())
 }
 
+/// Whether `dumpsys location` shows a mock GPS fix at `at`. Android formats the numbers in the
+/// device's locale: `52.516300,13.377700` in English, `52,516300,13,377700` in German.
+pub fn reports_mock_location(dumpsys: &str, at: Location) -> bool {
+    let dot = format!("gps {:.6},{:.6}", at.latitude, at.longitude);
+    let comma = format!(
+        "gps {},{}",
+        format!("{:.6}", at.latitude).replace('.', ","),
+        format!("{:.6}", at.longitude).replace('.', ",")
+    );
+    dumpsys
+        .lines()
+        .any(|l| (l.contains(&dot) || l.contains(&comma)) && l.contains("mock"))
+}
+
 /// Start or stop Appium Settings' mock location; a set one is checked in the location service.
 pub async fn android_set_location(adb: &str, udid: &str, location: Option<Location>) -> Result<()> {
     let Some(at) = location else {
-        shell(adb, udid, &format!("am stopservice {LOCATION_SERVICE}")).await?;
-        return Ok(());
+        return android_stop_location(adb, udid).await;
     };
     let mut script = format!(
         "am start-foreground-service --user 0 -n {LOCATION_SERVICE} --es longitude {} --es latitude {}",
@@ -524,10 +562,7 @@ pub async fn android_set_location(adb: &str, udid: &str, location: Option<Locati
     let started = tokio::time::Instant::now();
     loop {
         let now = shell(adb, udid, "dumpsys location").await?;
-        if now
-            .lines()
-            .any(|l| l.contains(&format!("gps {wanted}")) && l.contains("mock"))
-        {
+        if reports_mock_location(&now, at) {
             return Ok(());
         }
         if started.elapsed() > LOCATION_WAIT {
@@ -605,7 +640,9 @@ am() {{
         case "$1 $2" in "--es latitude") lat="$3" ;; "--es longitude") lon="$3" ;; esac; shift
       done
       printf '%s' "$lat,$lon" > "$S/mock" ; echo "Starting service" ;;
-    stopservice) rm -f "$S/mock"; echo "Service stopped" ;;
+    stopservice)
+      if [ -f "$S/mock" ]; then rm -f "$S/mock"; echo "Service stopped"
+      else echo "Service not stopped: was not running."; return 255; fi ;;
   esac
 }}
 dumpsys() {{
@@ -969,6 +1006,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn finds_the_mock_location_in_any_locale() {
+        let at = Location {
+            latitude: 52.5163,
+            longitude: 13.3777,
+            altitude: None,
+        };
+        // As a Galaxy S9+ printed it in English and in German.
+        assert!(reports_mock_location(
+            "    gps: Location[gps 52.516300,13.377700 hAcc=1 et=+13d mock]",
+            at
+        ));
+        assert!(reports_mock_location(
+            "    gps: Location[gps 52,516300,13,377700 hAcc=1 et=+13d21h49m35s707ms vAcc=??? mock]",
+            at
+        ));
+        assert!(!reports_mock_location(
+            "    gps: Location[gps 52.516300,13.377700 hAcc=1]",
+            at
+        ));
+    }
+
+    #[test]
     fn capability_names_follow_the_setting_names() {
         for name in ORDER {
             assert_eq!(capability(name), format!("device.{name}"));
@@ -1113,5 +1172,112 @@ pub(crate) mod tests {
             .await;
         assert_eq!(result.error.unwrap().code, "unsupported");
         assert_eq!(device.get("night").unwrap(), "no");
+    }
+
+    /// An iPhone in memory: lockdown settings and the lists it offers.
+    struct FakePhone {
+        settings: Arc<Mutex<crate::cleanup::Settings>>,
+        writes: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl IosDevice for FakePhone {
+        fn settings<'a>(
+            &'a self,
+            _udid: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<crate::cleanup::Settings>> {
+            let now = self.settings.lock().unwrap().clone();
+            Box::pin(async move { Ok(now) })
+        }
+        fn set_setting<'a>(
+            &'a self,
+            _udid: &'a str,
+            key: &'a str,
+            value: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+            self.writes
+                .lock()
+                .unwrap()
+                .push((key.to_string(), value.to_string()));
+            self.settings
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), Some(value.to_string()));
+            Box::pin(async { Ok(()) })
+        }
+        fn supported<'a>(
+            &'a self,
+            _udid: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<(Vec<String>, Vec<String>)>> {
+            Box::pin(async {
+                Ok((
+                    vec!["en-IN".into(), "de".into(), "en-GB".into()],
+                    vec!["en_IN".into(), "de_DE".into(), "en_GB".into()],
+                ))
+            })
+        }
+        fn wipe_container<'a>(
+            &'a self,
+            _udid: &'a str,
+            _bundle_id: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
+            Box::pin(async { Ok(false) })
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_iphone_gets_its_region_then_its_language_and_never_under_a_runner() {
+        let settings = Arc::new(Mutex::new(crate::cleanup::Settings::from([
+            (LANGUAGE.to_string(), Some("en-IN".to_string())),
+            (REGION.to_string(), Some("en_IN".to_string())),
+        ])));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let config = DeviceConfig::new(
+            "adb".into(),
+            None,
+            Features::default(),
+            granted(),
+            Arc::default(),
+            Box::new(FakePhone {
+                settings: settings.clone(),
+                writes: writes.clone(),
+            }),
+            Arc::new(crate::ios_location::IosLocations::default()),
+        );
+        let de = configure(json!({"locale": "de-DE"}), 7);
+        // A runner or WebDriver session is up: the language would kill it.
+        let busy = config.run(&de, Some(Platform::Ios), true).await;
+        assert_eq!(busy.error.unwrap().code, "device_busy");
+        assert!(writes.lock().unwrap().is_empty());
+        // Free: region first, then the language the phone lists (de, not de-DE).
+        let ok = config.run(&de, Some(Platform::Ios), false).await;
+        assert_eq!(ok.status, xenon_proto::CommandStatus::Ok, "{ok:?}");
+        assert_eq!(
+            *writes.lock().unwrap(),
+            [
+                (REGION.to_string(), "de_DE".to_string()),
+                (LANGUAGE.to_string(), "de".to_string())
+            ]
+        );
+        // A region the phone does not offer is refused before anything is written.
+        let bad = config
+            .run(
+                &configure(json!({"locale": "xx-QQ"}), 7),
+                Some(Platform::Ios),
+                false,
+            )
+            .await;
+        assert_eq!(bad.error.unwrap().code, "invalid_params");
+        // Already set: nothing to write, so a running runner does not stop it.
+        writes.lock().unwrap().clear();
+        let unchanged = config
+            .run(
+                &configure(json!({"locale": "de-DE"}), 7),
+                Some(Platform::Ios),
+                true,
+            )
+            .await;
+        assert_eq!(unchanged.status, xenon_proto::CommandStatus::Ok);
+        assert!(writes.lock().unwrap().is_empty());
     }
 }

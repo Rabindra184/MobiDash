@@ -240,6 +240,10 @@ definite `cleanup_timeout` rather than a silent `timeout`.
   switches are put back and nothing else can be ("iOS settings" above). CFG-020 stays partial.
   Verified on the Galaxy S9+ (2026-11-24): four settings changed during a lease were back after its
   cleanup.
+- Settings a session sets through `device.configure` (ADR-0022) are recorded at the grant and put
+  back too: on Android the time zone, clock, automatic time switches, locale, density and night
+  mode, and a mock location is stopped; on iOS the language and region (the language last, after
+  the home step, since writing it restarts every app) and a simulated location is cleared.
 - Old Nodes are not secure-reset until upgraded. The Hub logs it on every release.
 
 ## Real-device run (2026-11-22)

@@ -130,6 +130,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
   the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs`. The legacy `App`
   table and `/xenon/api/apps` stay for the legacy path.
+- **Device configuration** (ADR-0022): `POST /xenon/api/v1/sessions/:id/device-config`
+  (`DeviceConfigService`) sends the Node `device.configure` (`crates/xenon-node/src/device_config.rs`)
+  with the lease token. Each setting is a capability of its own (`device.locale`, `device.time_zone`,
+  ...); a request with one the device lacks is refused whole. Android locale and mock location go
+  through Appium Settings; iOS language and region through lockdown, GPS through the developer
+  location service (`ios_location.rs`, a held connection). Cleanup records all of it at the grant
+  and puts it back (`cleanup.rs`).
 - **Audit** (ADR-0014, `packages/hub/src/audit/`): services call `audit.record(...)` (or the
   `audited(...)` helper) next to the change they make, never routers; the actor and address come
   from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and
@@ -232,7 +239,8 @@ above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDIN
 
 Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
-`XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_WHISPER_MODEL` /
+`XENON_ANDROID_SETTINGS_APK` (Appium Settings, for Android locale and mock location; default:
+the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
 with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 
