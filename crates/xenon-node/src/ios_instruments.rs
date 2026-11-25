@@ -3,13 +3,14 @@
 //! RSD, then `processcontrol` and `screenshot` on the instruments service hub. No WebDriverAgent,
 //! no root, no tunnel daemon and no `devicectl` (ADR-0006).
 //!
-//! Measured on an iPhone 17 Pro Max (iOS 27.2.1, Developer Mode on, developer disk image mounted):
+//! Measured on an iPhone 17 Pro Max (iOS 27.2.1, Developer Mode on):
 //! connecting takes about 100 ms, a launch 30–50 ms, a full-resolution screenshot about 240 ms and
 //! a terminate 3 ms. A second connection next to a held one (a simulated location) and a capture
 //! helper stream both carried on undisturbed, so each call opens its own connection.
 //!
-//! The services come from the developer disk image: they need Developer Mode and an image a
-//! runner (WebDriverAgent, the input runner) has mounted since the phone last started.
+//! They need Developer Mode and a phone unlocked once since it started (before that, CoreDeviceProxy
+//! answers `PasswordProtected`). They do not need the developer disk image: after a restart, with
+//! nothing mounted, all three worked at the same speed.
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::future::BoxFuture;
@@ -31,8 +32,8 @@ const PROCESS_CONTROL: &str = "com.apple.instruments.server.services.processcont
 /// Why an instruments call failed, so app commands can answer with the right code.
 #[derive(Debug)]
 pub enum InstrumentsError {
-    /// The service hub could not be reached: no Developer Mode, no developer disk image, the
-    /// phone locked after a restart, or unplugged.
+    /// The service hub could not be reached: no Developer Mode, the phone not unlocked since it
+    /// started, or unplugged.
     Unavailable(String),
     /// The phone refused to launch the bundle: it is not installed, or not launchable.
     NotLaunched(String),
@@ -171,11 +172,7 @@ async fn run(udid: &str, op: Op) -> Result<Done, InstrumentsError> {
         .map_err(|e| unavailable(anyhow!("RSD handshake: {e}")))?;
     let mut server = RemoteServerClient::connect_rsd(&mut handle, &mut handshake)
         .await
-        .map_err(|e| {
-            unavailable(anyhow!(
-                "instruments service (is the developer disk image mounted? a runner mounts it): {e}"
-            ))
-        })?;
+        .map_err(|e| unavailable(anyhow!("instruments service: {e}")))?;
     server
         .read_message(0)
         .await
@@ -277,7 +274,7 @@ async fn kill<R: ReadWrite + 'static>(server: &mut RemoteServerClient<R>, pid: u
 mod tests {
     use super::*;
 
-    /// On a real iPhone with Developer Mode on and the developer disk image mounted:
+    /// On a real iPhone with Developer Mode on, unlocked since it started:
     /// `XENON_TEST_IOS_UDID=<udid> cargo test -p xenon-node real_iphone -- --ignored`.
     /// Launches and stops Calculator; nothing else on the phone changes.
     #[tokio::test]

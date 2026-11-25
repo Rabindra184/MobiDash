@@ -84,11 +84,13 @@ takes, ADR-0022). Each call opens its own connection on a thread of its own.
 - `device.screenshot` still asks the stream's input runner when one is up, and instruments
   otherwise.
 
-The services come from the developer disk image, so they need Developer Mode and an image mounted
-since the phone last started. The Node does not probe for that (the rule above): it offers the
-three where it is configured with a runner (the input runner or WebDriverAgent), which needs both,
-the same condition as `device.location`. A phone that cannot be reached that way answers
-`device_unreachable`, naming Developer Mode and the disk image.
+The services need Developer Mode and a phone unlocked once since it started; they do not need the
+developer disk image (measured below). The Node does not probe for Developer Mode (the rule
+above): it offers the three where it is configured with a runner (the input runner or
+WebDriverAgent), which needs Developer Mode too, the same condition as `device.location`. A phone
+that cannot be reached that way answers `device_unreachable`, naming Developer Mode and the unlock.
+Offering them on every iPhone, or reading `DeveloperModeStatus` from lockdown when a phone
+attaches, would widen this; it is left for a later decision.
 
 ## Consequences
 
@@ -113,8 +115,8 @@ the same condition as `device.location`. A phone that cannot be reached that way
 
 ## Verified: iOS through instruments (2026-11-25)
 
-iPhone 17 Pro Max (iPhone18,2), iOS 27.2.1, Developer Mode on, personalized developer disk image
-mounted, over USB; probe `spikes/ios-dev-services`, then the Node's own code
+iPhone 17 Pro Max (iPhone18,2), iOS 27.2.1, Developer Mode on, over USB, first with the
+personalized developer disk image mounted; probe `spikes/ios-dev-services`, then the Node's own code
 (`real_iphone_launch_screenshot_terminate`).
 
 | Step                                                  | Time                                                   |
@@ -133,6 +135,11 @@ mounted, over USB; probe `spikes/ios-dev-services`, then the Node's own code
 - A second connection next to a held one (polled every 0.5 s for 20 s) left both working, so a
   held location simulation and these calls coexist.
 - A backgrounded app launched again came to the front with its old process.
+- After a restart (`idevicediagnostics restart`): before the first unlock, CoreDeviceProxy and the
+  image mounter answer `PasswordProtected`, which the Node reports as `device_unreachable`. Once
+  unlocked, with `mobile_image_mounter` listing no image at all, launch (26–34 ms), screenshot
+  (247–251 ms, 1320×2868), terminate (2–8 ms) and connect (91 ms) matched the mounted runs, and
+  nothing got mounted along the way. So these services do not depend on a runner having run.
 
 ## Not verified
 
@@ -144,5 +151,3 @@ mounted, over USB; probe `spikes/ios-dev-services`, then the Node's own code
 - iOS instruments calls while the input runner or WebDriverAgent is running on the same phone, and
   through a Hub (`POST /xenon/api/v1/apps/:id/launch`, screenshots): the Node's code was run
   directly.
-- An iPhone restarted since a runner last mounted the developer disk image: the calls are expected
-  to answer `device_unreachable` until one runs, but this was not measured.

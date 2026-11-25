@@ -963,7 +963,7 @@ esac
     struct FakeInstruments {
         running: Mutex<Vec<String>>,
         installed: Vec<&'static str>,
-        /// The developer disk image is not mounted.
+        /// Developer Mode off, or not unlocked since a restart.
         unavailable: bool,
     }
 
@@ -975,7 +975,7 @@ esac
         ) -> futures_util::future::BoxFuture<'a, Result<u64, InstrumentsError>> {
             Box::pin(async move {
                 if self.unavailable {
-                    return Err(InstrumentsError::Unavailable("no disk image".into()));
+                    return Err(InstrumentsError::Unavailable("PasswordProtected".into()));
                 }
                 if !self.installed.contains(&bundle) {
                     return Err(InstrumentsError::NotLaunched(format!(
@@ -1058,7 +1058,7 @@ esac
         );
         let error = s.apps.run(&c, Some(Platform::Ios)).await.error.unwrap();
         assert_eq!(error.code, "device_unreachable");
-        assert!(error.message.contains("disk image"));
+        assert!(error.message.contains("PasswordProtected"));
     }
 
     /// On a real Android device: `XENON_TEST_ADB_SERIAL=<serial> XENON_TEST_APK=<apk>

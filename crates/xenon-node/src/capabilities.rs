@@ -50,9 +50,9 @@ impl Features {
     }
 }
 
-/// Whether the Node's iPhones are expected to have Developer Mode on and the developer disk image
-/// mounted: a runner is configured, and runners need both. A promise about the setup, not a probe;
-/// a phone restarted since a runner last ran fails at run time until one runs again.
+/// Whether the Node's iPhones are expected to have Developer Mode on: a runner is configured, and
+/// runners need it. A promise about the setup, not a probe; a phone without it, or not unlocked
+/// since it started, fails at run time.
 fn developer_services(features: Features) -> bool {
     features.ios_input || features.ios_wda
 }
@@ -80,8 +80,9 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
                 }
             }
             // Stills, launch and terminate go through the instruments services
-            // (`ios_instruments.rs`), which need Developer Mode and the developer disk image: what
-            // the runners this Node is configured with need too.
+            // (`ios_instruments.rs`), which need Developer Mode, as the runners this Node is
+            // configured with do. No developer disk image: they worked on a restarted phone with
+            // none mounted.
             if developer_services(features) {
                 all.push(SCREENSHOT);
             }

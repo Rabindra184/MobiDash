@@ -4,7 +4,7 @@
 //! Android uses `adb exec-out screencap -p`, which needs nothing on the device. iOS asks the
 //! device's input runner (ADR-0007) for a full-resolution PNG when a stream has started one, and
 //! otherwise the instruments screenshot service (`ios_instruments.rs`, docs/adr/0019), which
-//! needs Developer Mode and the developer disk image a runner mounts.
+//! needs Developer Mode and a phone unlocked since it started.
 
 use crate::artifacts::{UploadError, UploadSpec, Uploads};
 use crate::ios::InputRunner;
@@ -316,12 +316,11 @@ mod tests {
                     .unwrap()
             }
         };
-        // No developer disk image mounted since the phone started.
-        let unmounted =
-            ios(|| Err(InstrumentsError::Unavailable("mount the disk image".into()))).await;
+        // Developer Mode off, or not unlocked since a restart.
+        let unmounted = ios(|| Err(InstrumentsError::Unavailable("unlock the phone".into()))).await;
         assert_eq!(unmounted.code, "device_unreachable");
         assert!(
-            unmounted.message.contains("disk image"),
+            unmounted.message.contains("unlock"),
             "{}",
             unmounted.message
         );
