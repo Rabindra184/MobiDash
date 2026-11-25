@@ -528,6 +528,9 @@ pub struct HubArtifact {
 pub const NODE_MEDIA_WS_PREFIX: &str = "/ws/nodes/media/";
 /// Tunnel channel path a Node opens per automation session; append the tunnel id.
 pub const NODE_TUNNEL_WS_PREFIX: &str = "/ws/nodes/tunnel/";
+/// Network channel path a Node opens per automation session that uses a private-network tunnel
+/// (ADR-0025); append the channel id. Binary relay frames, see `xenon_node::net_tunnel`.
+pub const NODE_NET_WS_PREFIX: &str = "/ws/nodes/net/";
 
 /// One HTTP request for the Node's Appium server, Hub to Node over a tunnel channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

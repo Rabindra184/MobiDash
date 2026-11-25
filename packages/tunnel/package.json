@@ -1,0 +1,29 @@
+{
+  "name": "@xenon/tunnel",
+  "version": "0.1.0",
+  "description": "xenon-tunnel: serve hosts on your own network to the phones of your Xenon Appium sessions (ADR-0025)",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "xenon-tunnel": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "test": "mocha",
+    "lint": "eslint src --ext .ts",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/chai": "^4.3.0",
+    "@types/mocha": "^10.0.0",
+    "@types/node": "^20.0.0",
+    "@types/ws": "^8.5.0",
+    "chai": "^4.4.0",
+    "mocha": "^10.4.0",
+    "ts-node": "^10.9.0",
+    "typescript": "^5.5.4"
+  }
+}

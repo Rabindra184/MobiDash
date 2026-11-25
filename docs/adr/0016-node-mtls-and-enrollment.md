@@ -22,8 +22,8 @@ organisation; the Hub has no key-management service, HSM or KMS; protocol change
 
 ### Mutual TLS, with a pinned self-signed client certificate per Node
 
-- The Hub serves the three Node channels (`/ws/nodes`, `/ws/nodes/media/:id`,
-  `/ws/nodes/tunnel/:id`) on a **listener of their own** when `XENON_NODE_TLS_PORT`,
+- The Hub serves the Node channels (`/ws/nodes`, `/ws/nodes/media/:id`,
+  `/ws/nodes/tunnel/:id`, and since ADR-0025 `/ws/nodes/net/:id`) on a **listener of their own** when `XENON_NODE_TLS_PORT`,
   `XENON_NODE_TLS_CERT` and `XENON_NODE_TLS_KEY` are set (all three, or the Hub refuses to start;
   `XENON_NODE_TLS_HOST` picks the address). It asks every client for a certificate
   (`requestCert`), serves nothing else (other HTTP and upgrades get 404, including the browser's
