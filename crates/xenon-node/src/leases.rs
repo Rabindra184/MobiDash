@@ -131,7 +131,8 @@ impl LeaseBook {
             | CommandType::AppUninstall
             | CommandType::AppLaunch
             | CommandType::AppTerminate
-            | CommandType::DeviceScreenshot => {}
+            | CommandType::DeviceScreenshot
+            | CommandType::DeviceConfigure => {}
         }
         changed
     }

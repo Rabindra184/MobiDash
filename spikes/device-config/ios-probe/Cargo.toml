@@ -1,0 +1,14 @@
+# Throwaway probe for XEN-134 (spikes/README.md): what a Mac can set on an iPhone.
+[package]
+name = "ios-config-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+plist = "1"
+tokio = { version = "1", features = ["full"] }
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "location_simulation"] }

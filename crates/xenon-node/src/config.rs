@@ -44,6 +44,10 @@ pub struct Config {
     pub ideviceinstaller: String,
     /// Package or bundle ids cleanup never removes or clears (`*` suffix: prefix match).
     pub cleanup_keep: Vec<String>,
+    /// The Appium Settings APK (`io.appium.settings`), which sets an Android device's locale and
+    /// simulated location (docs/adr/0024). `XENON_ANDROID_SETTINGS_APK`, else the copy Appium's
+    /// UiAutomator2 driver installed under `~/.appium`; without one, neither is offered.
+    pub android_settings_apk: Option<PathBuf>,
 }
 
 impl Config {
@@ -120,9 +124,17 @@ impl Config {
                         .collect()
                 })
                 .unwrap_or_default(),
+            android_settings_apk: path_var("XENON_ANDROID_SETTINGS_APK").or_else(|| {
+                let home = PathBuf::from(std::env::var("HOME").ok()?);
+                let apk = home.join(APPIUM_SETTINGS_APK);
+                apk.is_file().then_some(apk)
+            }),
         })
     }
 }
+
+/// Where Appium's UiAutomator2 driver keeps the Appium Settings APK, under the home directory.
+const APPIUM_SETTINGS_APK: &str = ".appium/node_modules/appium-uiautomator2-driver/node_modules/io.appium.settings/apks/settings_apk-debug.apk";
 
 /// Accept the Hub's base URL in any of its usual forms and point it at the Node endpoint.
 pub fn node_endpoint(hub: &str) -> Result<String> {
