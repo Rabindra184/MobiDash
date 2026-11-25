@@ -65,7 +65,10 @@ This document states what protects that today, what does not yet, and the target
    attacker already holding such a Node's credential could pin first; the real Node is then refused
    and `node.certificate_mismatch` is audited). No route revokes a Node or its pin yet (re-enroll the
    name); the Node key is a file, not in the OS keychain.
-8. **Ad-hoc signed iOS helpers** and a personal-team input runner. → properly signed builds.
+8. **Free-team iOS signing** (XEN-046, ADR-0022). The capture helper is signed with the Mac's own
+   Apple Development certificate (ad hoc when there is none, and in the release archive until the
+   installer re-signs it); the runners use a personal team whose 7-day profiles the Node renews.
+   Not Developer ID, not notarized: each Mac trusts its own builds. → a paid team.
 9. ~~REST API-key check is not constant-time~~ — closed: every key and token check is constant-time.
 10. **Legacy Socket.io `/nodes` namespace is open when `XENON_NODE_TOKEN` is unset** (single-machine
     mode): any client can register as a Node there. With the token set it is checked in constant

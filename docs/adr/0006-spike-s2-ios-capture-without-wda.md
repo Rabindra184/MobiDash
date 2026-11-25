@@ -117,6 +117,7 @@ Findings from building it:
   helper therefore picks the device itself (by name, or the only one) instead of the Node listing
   devices in a separate process first.
 - **Camera permission follows the code signature.** Rebuilding the ad-hoc signed helper made macOS
-  ask again; someone at the Mac must click Allow. A real deployment needs a stably signed helper.
+  ask again; someone at the Mac must click Allow. A real deployment needs a stably signed helper
+  (done in ADR-0022: an Apple Development certificate is enough).
 - Starting a stream takes several seconds on iOS; the Hub's stream start timeout is 45 s.
 - Device ↔ capture-device mapping is by device name, so iPhones on one Mac need unique names.
