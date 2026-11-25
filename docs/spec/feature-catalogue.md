@@ -198,9 +198,9 @@ engine or WDA screenshots.
 
 | Id      | Feature                               | Pri | Status |
 | ------- | ------------------------------------- | --- | ------ |
-| CFG-001 | GPS location simulation               | P1  | ⬜     |
-| CFG-002 | Language and locale                   | P1  | ⬜     |
-| CFG-003 | Time zone                             | P1  | ⬜     |
+| CFG-001 | GPS location simulation               | P1  | ✅     |
+| CFG-002 | Language and locale                   | P1  | ✅     |
+| CFG-003 | Time zone                             | P1  | 🟡     |
 | CFG-004 | Orientation                           | P0  | ⬜     |
 | CFG-005 | Network switching                     | P1  | ⬜     |
 | CFG-006 | Network throttling                    | P1  | ⬜     |
@@ -214,9 +214,9 @@ engine or WDA screenshots.
 | CFG-014 | Biometric simulation                  | P1  | ⬜     |
 | CFG-015 | Passcode and authentication scenarios | P1  | ⬜     |
 | CFG-016 | Notifications and permissions         | P1  | ⬜     |
-| CFG-017 | Date / time manipulation              | P1  | ⬜     |
+| CFG-017 | Date / time manipulation              | P1  | 🟡     |
 | CFG-018 | Dark / light appearance               | P1  | ⬜     |
-| CFG-019 | Font size and display scaling         | P1  | ⬜     |
+| CFG-019 | Font size and display scaling         | P1  | 🟡     |
 | CFG-020 | Reset device configuration            | P0  | 🟡     |
 | CFG-021 | Media and file injection              | P1  | ⬜     |
 
@@ -224,15 +224,26 @@ Many of these need OS-specific mechanisms (and some are impossible on some OS ve
 with a row in the capability matrix. CFG-021 pushes photos, videos and documents into the gallery or
 files before a test (CFG-011 covers the camera feed only).
 
+CFG-001–003 and CFG-017–019 (XEN-134, ADR-0024): `POST /xenon/api/v1/sessions/:id/device-config`
+sets them for the session's lease, each a device capability of its own. Android: locale, time zone,
+clock, font scale, density and GPS (locale and GPS through Appium Settings). Dark mode (CFG-018) is
+not offered on either platform yet: Samsung locks it on Android 10 and no Android phone was seen to
+take it; cleanup restores it all the same. iOS: language, region and GPS; time zone, clock, appearance and
+text size cannot be set from a Mac on an unsupervised iPhone (lockdown ignores the writes, or the
+value cannot be read back to restore), so they are not offered.
+
 CFG-020 so far: after every lease the Node removes session-installed apps, clears app data
 (Android), returns to the home screen and drops port forwards (ADR-0013). On Android it also puts
 back the settings it read at the grant: animation scales, stay-awake, don't-keep-activities, screen
-timeout, rotation, font scale, show touches, pointer location and keyboards; on iOS it clears the
-data of development-signed apps and puts back five accessibility switches (AssistiveTouch, Invert
-Colours, Mono Audio, VoiceOver, Zoom). Not reset: the locale, Wi-Fi, airplane mode, dark mode and
-accounts on either platform, and on iOS every other setting, the data of App Store and TestFlight
-apps, and all keychain items, which an iPhone does not open to a Mac. Ad-hoc and enterprise apps are
-cleared by reinstalling them when the app library holds the exact installed build.
+timeout, rotation, font scale, show touches, pointer location and keyboards, and everything
+`device.configure` can change (locale, time zone, clock and its automatic switches, density, dark
+mode, a mock location; ADR-0024); on iOS it clears the data of development-signed apps, puts back
+five accessibility switches (AssistiveTouch, Invert Colours, Mono Audio, VoiceOver, Zoom), the
+language and region, and ends a simulated location. Not reset: Wi-Fi, airplane mode and accounts
+on either platform, an Android language list beyond its first entry, and on iOS every other
+setting, the data of App Store and TestFlight apps, and all keychain items, which an iPhone does
+not open to a Mac. Ad-hoc and enterprise apps are cleared by reinstalling them when the app library
+holds the exact installed build.
 
 CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0017) found
 an app-side debug audio source the only reliable route; acoustic playback is placement-dependent

@@ -659,7 +659,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
             audit,
           })
         : undefined;
-      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions, screenshots, timeline));
+      const { DeviceConfigService } = await import('./session/DeviceConfigService');
+      const deviceConfig = new DeviceConfigService({
+        sessions,
+        leases,
+        gateway,
+        capabilitiesOf: capabilitiesReader(db),
+        audit,
+      });
+      app.use(
+        '/xenon/api/v1/sessions',
+        makeV1SessionRouter(sessions, screenshots, deviceConfig, timeline),
+      );
       app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions));
       appLibrary?.attachDevices({
         leases,

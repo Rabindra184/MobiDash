@@ -221,6 +221,16 @@ impl Automation {
         gone.await;
     }
 
+    /// Whether an Appium session is running on the device.
+    pub fn runs_on(&self, udid: &str) -> bool {
+        self.running
+            .lock()
+            .unwrap()
+            .live
+            .values()
+            .any(|r| r.device == udid)
+    }
+
     /// Stop every Appium session on one device and wait until Appium and every helper it started
     /// (chromedriver, the adb clients of the UiAutomator2 server, xcodebuild) have exited, so a
     /// cleanup that follows does not race them, including a tree whose tunnel the Hub has just

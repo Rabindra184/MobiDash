@@ -202,6 +202,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/v1/sessions' },
         { method: 'post', path: '/xenon/api/v1/sessions/some-id/screenshots' },
         { method: 'get', path: '/xenon/api/v1/sessions/some-id/commands' },
+        { method: 'post', path: '/xenon/api/v1/sessions/some-id/device-config' },
         { method: 'post', path: '/xenon/api/v1/session-groups' },
         { method: 'get', path: '/xenon/api/v1/session-groups/some-id' },
         { method: 'delete', path: '/xenon/api/v1/session-groups/some-id' },

@@ -16,6 +16,15 @@ pub const APP_LAUNCH: &str = "app.launch";
 pub const APP_TERMINATE: &str = "app.terminate";
 pub const CLEANUP: &str = "device.cleanup";
 pub const AUTOMATION: &str = "automation.start";
+/// Settings `device.configure` can change (docs/adr/0024), one capability each: support differs
+/// per setting, so the command name alone says too little.
+pub const LOCALE: &str = "device.locale";
+pub const TIME_ZONE: &str = "device.time_zone";
+pub const APPEARANCE: &str = "device.appearance";
+pub const FONT_SCALE: &str = "device.font_scale";
+pub const DISPLAY_DENSITY: &str = "device.display_density";
+pub const TIME: &str = "device.time";
+pub const LOCATION: &str = "device.location";
 
 /// The parts of the Node's configuration that decide what it can do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -26,6 +35,8 @@ pub struct Features {
     pub ios_input: bool,
     /// `XENON_IOS_WDA_XCTESTRUN` is set: WebDriver sessions on an iPhone (XEN-051).
     pub ios_wda: bool,
+    /// The Appium Settings APK is known: Android locale and simulated location (ADR-0024).
+    pub android_settings: bool,
 }
 
 impl Features {
@@ -34,6 +45,7 @@ impl Features {
             ios_capture: config.ios_capture_app.is_some(),
             ios_input: config.ios_input_xctestrun.is_some(),
             ios_wda: config.ios_wda_xctestrun.is_some(),
+            android_settings: config.android_settings_apk.is_some(),
         }
     }
 }
@@ -75,8 +87,48 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
     if platform == Platform::Android || features.ios_wda {
         all.push(AUTOMATION);
     }
+    all.extend(settings(platform, features));
     all
 }
+
+/// The settings `device.configure` can change on a device (docs/adr/0024). What is missing was
+/// measured impossible, or unproven, on that platform.
+fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
+    match platform {
+        Platform::Android => {
+            // Not dark mode: `cmd uimode night` is refused by Samsung's lock, and no phone was
+            // seen to take it. The Node can still set and restore it; it is not offered.
+            let mut all = vec![TIME_ZONE, FONT_SCALE, DISPLAY_DENSITY, TIME];
+            // Locale and mock location go through Appium Settings, which the Node installs.
+            if features.android_settings {
+                all.extend([LOCALE, LOCATION]);
+            }
+            all
+        }
+        Platform::Ios => {
+            // Lockdown takes the language and region; it ignores time zone and clock writes, and
+            // nothing a Mac can reach sets appearance in a way that can be read back and restored.
+            let mut all = vec![LOCALE];
+            // Location simulation is a developer service: it needs Developer Mode and the
+            // developer disk image, as the runners this Node is configured with do.
+            if features.ios_input || features.ios_wda {
+                all.push(LOCATION);
+            }
+            all
+        }
+    }
+}
+
+/// Every setting capability, for the Node's own checks of `device.configure`.
+pub const SETTINGS: [&str; 7] = [
+    LOCALE,
+    TIME_ZONE,
+    APPEARANCE,
+    FONT_SCALE,
+    DISPLAY_DENSITY,
+    TIME,
+    LOCATION,
+];
 
 /// Whether `name` is in the vocabulary at all: lease and stream-close commands are not device
 /// capabilities and are never refused by this table.
@@ -94,6 +146,7 @@ pub fn is_capability(name: &str) -> bool {
         AUTOMATION,
     ]
     .contains(&name)
+        || SETTINGS.contains(&name)
 }
 
 pub fn supports(platform: Platform, features: Features, capability: &str) -> bool {
@@ -124,16 +177,24 @@ mod tests {
         ios_capture: false,
         ios_input: false,
         ios_wda: false,
+        android_settings: false,
     };
     const ALL: Features = Features {
         ios_capture: true,
         ios_input: true,
         ios_wda: true,
+        android_settings: true,
     };
 
     #[test]
-    fn android_needs_nothing_configured() {
-        assert_eq!(of(Platform::Android, NONE), of(Platform::Android, ALL));
+    fn android_needs_nothing_configured_but_the_settings_app() {
+        let without_settings = |f| {
+            of(Platform::Android, f)
+                .into_iter()
+                .filter(|c| ![LOCALE, LOCATION].contains(c))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(without_settings(NONE), without_settings(ALL));
         for c in [STREAM, INPUT, RECORDING, SCREENSHOT, APP_LAUNCH, CLEANUP] {
             assert!(supports(Platform::Android, NONE, c), "{c}");
         }
@@ -233,7 +294,41 @@ mod tests {
             .contains(&SCREENSHOT.to_string()));
         assert_eq!(
             stamped[1].capabilities.as_deref().unwrap(),
-            ["app.install", "app.uninstall", "device.cleanup"]
+            [
+                "app.install",
+                "app.uninstall",
+                "device.cleanup",
+                "device.locale"
+            ]
         );
+    }
+
+    #[test]
+    fn device_settings_follow_what_was_measured_per_platform() {
+        for c in [TIME_ZONE, FONT_SCALE, DISPLAY_DENSITY, TIME] {
+            assert!(supports(Platform::Android, NONE, c), "{c}");
+            assert!(!supports(Platform::Ios, ALL, c), "{c}");
+        }
+        // Dark mode is unproven on Android and impossible to restore on iOS.
+        assert!(!supports(Platform::Android, ALL, APPEARANCE));
+        assert!(!supports(Platform::Ios, ALL, APPEARANCE));
+        // Android locale and location need the Appium Settings APK.
+        assert!(!supports(Platform::Android, NONE, LOCALE));
+        assert!(!supports(Platform::Android, NONE, LOCATION));
+        assert!(supports(Platform::Android, ALL, LOCALE));
+        assert!(supports(Platform::Android, ALL, LOCATION));
+        // iOS: the language over lockdown always; location only where a runner implies
+        // Developer Mode.
+        assert!(supports(Platform::Ios, NONE, LOCALE));
+        assert!(!supports(Platform::Ios, NONE, LOCATION));
+        let wda_only = Features {
+            ios_wda: true,
+            ..NONE
+        };
+        assert!(supports(Platform::Ios, wda_only, LOCATION));
+        for c in SETTINGS {
+            assert!(is_capability(c), "{c}");
+        }
+        assert!(!is_capability("device.configure"));
     }
 }
