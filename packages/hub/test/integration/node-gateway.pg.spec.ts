@@ -559,6 +559,160 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
     });
   });
 
+  describe('health monitoring (docs/adr/0023)', () => {
+    const GiB = 1024 ** 3;
+    const host = {
+      cpu_count: 8,
+      load_1m: 1.5,
+      memory_total_bytes: 16 * GiB,
+      memory_available_bytes: 6 * GiB,
+      disk_total_bytes: 500 * GiB,
+      disk_free_bytes: 100 * GiB,
+    };
+
+    async function sample(node: FakeNode, health: any): Promise<void> {
+      const stored = once(gateway, 'health');
+      node.heartbeat(health);
+      await stored;
+    }
+
+    function as(path: string, router: express.Router): Promise<any[]> {
+      const app = express();
+      app.use((req, _res, next) => {
+        req.principal = {
+          orgId: ORG,
+          actor: { type: 'user', id: 'tester' },
+          role: 'viewer',
+          platformAdmin: false,
+          scopes: 'all',
+          via: 'key',
+        } as Principal;
+        next();
+      });
+      app.use(path, router);
+      return listenLocal(app).then(
+        async (server) => (await request(server).get(path).expect(200)).body,
+      );
+    }
+
+    it("stores each device sample on that Node's device only, and serves it with warnings", async () => {
+      const node = await enrolled('mac-1', ['pixel', 'iphone']);
+      // The same udid on another Node is another device: its row must not take this sample.
+      await enrolled('mac-2', ['pixel']);
+      const before = await db.device.findFirst({ where: { udid: 'pixel', host: 'mac-1' } });
+      const eventsBefore = await db.deviceStateEvent.count();
+      await sample(node, {
+        sampled_at: '2026-11-25T12:00:00.000Z',
+        host,
+        devices: [
+          {
+            udid: 'pixel',
+            battery: { level_percent: 12, charging: false, temperature_c: 31.5 },
+            storage: { total_bytes: 64 * GiB, free_bytes: 30 * GiB },
+            memory: { total_bytes: 8 * GiB, available_bytes: 3 * GiB },
+            thermal: 'none',
+          },
+          {
+            udid: 'iphone',
+            battery: { level_percent: 65, charging: true },
+            unsupported: ['memory', 'temperature', 'thermal'],
+          },
+          { udid: 'not-attached-here', battery: { level_percent: 1 } },
+        ],
+      });
+
+      const pixel = await db.device.findFirst({ where: { udid: 'pixel', host: 'mac-1' } });
+      expect(pixel.health).to.deep.include({
+        sampledAt: '2026-11-25T12:00:00.000Z',
+        thermal: 'none',
+      });
+      expect(pixel.healthReportedAt).to.be.instanceOf(Date);
+      // A sample is not a change of the device: cleanup ordering and history stay as they were.
+      expect(pixel.updatedAt.getTime()).to.equal(before.updatedAt.getTime());
+      expect(await db.deviceStateEvent.count()).to.equal(eventsBefore);
+      const other = await db.device.findFirst({ where: { udid: 'pixel', host: 'mac-2' } });
+      expect(other.health).to.equal(null);
+      expect(await db.device.count({ where: { udid: 'not-attached-here' } })).to.equal(0);
+
+      const listed = await as('/devices', makeV1DeviceRouter(db, gateway));
+      const row = listed.find((d: any) => d.udid === 'pixel' && d.nodeName === 'mac-1');
+      expect(row.health.battery).to.deep.equal({
+        level_percent: 12,
+        charging: false,
+        temperature_c: 31.5,
+      });
+      expect(row.batteryLevel).to.equal(12);
+      expect(row.healthWarnings).to.deep.equal(['battery_low']);
+      const iphone = listed.find((d: any) => d.udid === 'iphone');
+      expect(iphone.health.unsupported).to.deep.equal(['memory', 'temperature', 'thermal']);
+      expect(iphone.healthWarnings).to.deep.equal([]);
+    });
+
+    it('serves a Node as online, degraded with reasons, then offline', async () => {
+      const node = await enrolled('mac-1', ['pixel']);
+      const list = () => as('/nodes', makeV1NodeRouter(db, gateway));
+
+      // An older Node never sends a sample: online.
+      expect((await list())[0]).to.include({ status: 'online', hostHealth: null });
+
+      await sample(node, { sampled_at: '2026-11-25T12:00:00Z', host });
+      let [row] = await list();
+      expect(row).to.include({ status: 'online' });
+      expect(row.degradedReasons).to.deep.equal([]);
+      expect(row.hostHealth).to.deep.equal(host);
+
+      await sample(node, {
+        sampled_at: '2026-11-25T12:01:00Z',
+        host: { ...host, disk_free_bytes: 1 * GiB, memory_available_bytes: 200 * 1024 ** 2 },
+      });
+      [row] = await list();
+      expect(row.status).to.equal('degraded');
+      expect(row.degradedReasons).to.deep.equal(['host_disk_low', 'host_memory_low']);
+
+      // Degraded is information only: the Node's device is still granted.
+      const lease = await leases.acquire({
+        organizationId: ORG,
+        owner: { type: 'session', id: 's-1' },
+        ttlMs: 60_000,
+        udid: 'pixel',
+      });
+      expect(lease).to.not.equal(null);
+
+      const down = once(gateway, 'node:down');
+      await node.crash();
+      await down;
+      [row] = await list();
+      expect(row.status).to.equal('offline');
+    });
+
+    it('judges a reconnected Node only on what it reports on the new connection', async () => {
+      const node = await enrolled('mac-1', ['pixel']);
+      await sample(node, { sampled_at: '2026-11-25T12:00:00Z', host });
+      // The sample is long past, as after an outage or a restart with sampling turned off.
+      await db.$executeRawUnsafe(
+        `UPDATE nodes SET health_reported_at = health_reported_at - interval '1 hour' WHERE id = $1`,
+        node.nodeId,
+      );
+      expect((await as('/nodes', makeV1NodeRouter(db, gateway)))[0].status).to.equal('degraded');
+      await node.disconnect();
+      await node.reconnect('mac-1');
+      const [row] = await as('/nodes', makeV1NodeRouter(db, gateway));
+      expect(row).to.include({ status: 'online', hostHealth: null, healthReportedAt: null });
+    });
+
+    it('drops the connection of a Node that sends a malformed sample', async () => {
+      const node = await enrolled('mac-1', ['pixel']);
+      const down = once(gateway, 'node:down');
+      node.heartbeat({
+        sampled_at: 'x',
+        devices: [{ udid: 'pixel', battery: { level_percent: 300 } }],
+      } as any);
+      await down;
+      const pixel = await db.device.findFirst({ where: { udid: 'pixel' } });
+      expect(pixel.health).to.equal(null);
+    });
+  });
+
   describe('commands', () => {
     const command = (node: FakeNode, extra: object = {}) =>
       gateway.sendCommand(node.nodeId!, {

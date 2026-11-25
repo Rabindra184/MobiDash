@@ -88,6 +88,34 @@ async fn lockdown(udid: &str) -> Result<LockdownClient> {
     Ok(client)
 }
 
+/// The lockdown domains health sampling reads (docs/adr/0023); a domain the device refuses is
+/// `None`, so the other still counts.
+#[derive(Debug, Default)]
+pub struct HealthValues {
+    /// `com.apple.mobile.battery`.
+    pub battery: Option<plist::Dictionary>,
+    /// `com.apple.disk_usage`.
+    pub disk: Option<plist::Dictionary>,
+}
+
+/// Battery and data-partition values over one lockdown session.
+pub async fn health_values(udid: &str) -> Result<HealthValues> {
+    let mut client = lockdown(udid).await?;
+    let mut read = async |domain: &str| {
+        client
+            .get_value(None, Some(domain))
+            .await
+            .ok()
+            .and_then(|v| v.into_dictionary())
+    };
+    let battery = read("com.apple.mobile.battery").await;
+    let disk = read("com.apple.disk_usage").await;
+    if battery.is_none() && disk.is_none() {
+        bail!("lockdown answered neither the battery nor the disk-usage domain");
+    }
+    Ok(HealthValues { battery, disk })
+}
+
 impl IosDevice for Usb {
     fn settings<'a>(&'a self, udid: &'a str) -> BoxFuture<'a, Result<Settings>> {
         Box::pin(async move {

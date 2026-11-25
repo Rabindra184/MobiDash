@@ -8,6 +8,7 @@ use crate::automation::Automation;
 use crate::capabilities::{self, Features};
 use crate::cleanup::Cleaner;
 use crate::config::Config;
+use crate::health;
 use crate::leases::{LeaseBook, Verdict};
 use crate::recording::{self, Recorder};
 use crate::screenshot::Screenshots;
@@ -27,7 +28,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tracing::{error, info, warn};
 use xenon_proto::{
     encode, parse_hub_message, Body, Command, CommandAck, CommandResult, CommandStatus,
-    CommandType, HostPlatform, HubErrorCode, NodeHello, NodeInventory, Platform, ReportedDevice,
+    CommandType, HostPlatform, HubErrorCode, NodeHealth, NodeHeartbeat, NodeHello, NodeInventory,
+    Platform, ReportedDevice,
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
@@ -50,6 +52,21 @@ pub struct Agent {
     apps: Arc<Apps>,
     locks: Arc<DeviceLocks>,
     features: Features,
+    /// The newest health sample (docs/adr/0023), sent on the heartbeat after it is taken.
+    health: watch::Receiver<Option<Arc<NodeHealth>>>,
+}
+
+/// The newest health sample, if this connection has not sent it yet.
+fn fresh_sample(
+    health: &watch::Receiver<Option<Arc<NodeHealth>>>,
+    sent: &mut Option<String>,
+) -> Option<NodeHealth> {
+    let newest = health.borrow().clone()?;
+    if sent.as_deref() == Some(newest.sampled_at.as_str()) {
+        return None;
+    }
+    *sent = Some(newest.sampled_at.clone());
+    Some((*newest).clone())
 }
 
 /// Why a connection ended, and whether retrying can help.
@@ -87,6 +104,12 @@ impl Agent {
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
         let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
         let features = Features::from_config(&config);
+        let health = health::spawn(
+            config.adb.clone(),
+            config.state_path.clone(),
+            inventory.clone(),
+            health::interval_from_env(),
+        );
         let locks: Arc<DeviceLocks> = Arc::default();
         let apps = Arc::new(Apps::new(
             config.adb.clone(),
@@ -110,6 +133,7 @@ impl Agent {
             apps,
             locks,
             features,
+            health,
         })
     }
 
@@ -298,10 +322,15 @@ impl Agent {
         let mut heartbeat = interval(Duration::from_millis(heartbeat_ms.max(100)));
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         heartbeat.tick().await; // the first tick is immediate
+                                // The sample last sent on this connection: a new Hub connection gets the newest again.
+        let mut sent_sample: Option<String> = None;
 
         loop {
             tokio::select! {
-                _ = heartbeat.tick() => send(sink, seq, Body::NodeHeartbeat).await?,
+                _ = heartbeat.tick() => {
+                    let health = fresh_sample(&self.health, &mut sent_sample);
+                    send(sink, seq, Body::NodeHeartbeat(NodeHeartbeat { health })).await?
+                }
                 changed = self.inventory.changed() => {
                     changed.map_err(|_| anyhow!("device discovery stopped"))?;
                     let devices = capabilities::stamp(self.inventory.borrow_and_update().clone(), self.features);

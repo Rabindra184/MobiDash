@@ -226,6 +226,11 @@ model Device {
   cleanupNotBefore     DateTime?          @map("cleanup_not_before")
   /// Inconclusive answers (refused, unacknowledged) in a row in this round.
   cleanupAttempts      Int                @default(0) @map("cleanup_attempts")
+  /// The owning Node's newest health sample of the device (docs/adr/0023): battery, storage,
+  /// memory, thermal, as `DeviceHealth` of protocol v1 minus the udid. Latest only, no history.
+  health               Json?
+  /// When the Hub received `health` (its own clock, not the Node's).
+  healthReportedAt     DateTime?          @map("health_reported_at")
   organizationId       String             @default("org_default") @map("organization_id")
   organization         Organization       @relation(fields: [organizationId], references: [id])
   leases               DeviceLease[]
@@ -285,6 +290,11 @@ model Node {
   lastHeartbeatAt     DateTime?    @map("last_heartbeat_at")
   /// Command types the Node listed in node.hello; empty for Nodes that list none.
   supportedCommands   String[]     @default([]) @map("supported_commands")
+  /// The host's newest resources sample (docs/adr/0023), as `HostHealth` of protocol v1; whether
+  /// the Node is degraded is worked out from it when read, never stored.
+  hostHealth          Json?        @map("host_health")
+  /// When the Hub received `hostHealth`.
+  healthReportedAt    DateTime?    @map("health_reported_at")
   organizationId      String       @default("org_default") @map("organization_id")
   createdAt           DateTime     @default(now()) @map("created_at")
   updatedAt           DateTime     @updatedAt @map("updated_at")
