@@ -2,13 +2,13 @@
 //! session that holds the device (docs/adr/0012 says how a Node-made file reaches storage).
 //!
 //! Android uses `adb exec-out screencap -p`, which needs nothing on the device. iOS asks the
-//! device's input runner (ADR-0007), which a stream starts, for a full-resolution PNG: the only
-//! still-capture path without a mounted developer disk image (`idevicescreenshot` needs one).
-//! So an iPhone can be captured while a stream of it runs with input ready, which is when the
-//! dashboard offers the button.
+//! device's input runner (ADR-0007) for a full-resolution PNG when a stream has started one, and
+//! otherwise the instruments screenshot service (`ios_instruments.rs`, docs/adr/0019), which
+//! needs Developer Mode and a phone unlocked since it started.
 
 use crate::artifacts::{UploadError, UploadSpec, Uploads};
 use crate::ios::InputRunner;
+use crate::ios_instruments::{Instruments, InstrumentsError, IosInstruments};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -39,6 +39,7 @@ pub fn png_size(data: &[u8]) -> Option<(u32, u32)> {
 pub struct Screenshots {
     adb: String,
     uploads: Arc<Uploads>,
+    instruments: Arc<dyn Instruments>,
 }
 
 /// A temporary file removed when dropped, on every path.
@@ -52,7 +53,17 @@ impl Drop for TempFile {
 
 impl Screenshots {
     pub fn new(adb: String, uploads: Arc<Uploads>) -> Self {
-        Screenshots { adb, uploads }
+        Screenshots {
+            adb,
+            uploads,
+            instruments: Arc::new(IosInstruments),
+        }
+    }
+
+    /// Stand in for the iPhone's instruments services (tests).
+    pub fn with_instruments(mut self, instruments: Arc<dyn Instruments>) -> Self {
+        self.instruments = instruments;
+        self
     }
 
     /// `ios_runner` is the device's running input runner, if a stream started one.
@@ -80,15 +91,27 @@ impl Screenshots {
                     return CommandResult::error(id, "screenshot_failed", message);
                 }
             },
-            Some(Platform::Ios) => {
-                let Some(runner) = ios_runner else {
-                    return CommandResult::error(
-                        id,
-                        "device_unreachable",
-                        "the iPhone's input runner is not running: open its stream and wait until input works",
-                    );
-                };
-                match timeout(CAPTURE_TIMEOUT, runner.screenshot()).await {
+            // The stream's runner when one is up, as before; otherwise instruments.
+            Some(Platform::Ios) => match ios_runner {
+                None => match self.instruments.screenshot(udid).await {
+                    Ok(png) if png.len() <= MAX_BYTES => png,
+                    Ok(_) => {
+                        return CommandResult::error(
+                            id,
+                            "screenshot_failed",
+                            "the phone returned an implausibly large image",
+                        )
+                    }
+                    Err(e) => {
+                        warn!(device = udid, error = %e, "screenshot failed");
+                        let code = match e {
+                            InstrumentsError::Unavailable(_) => "device_unreachable",
+                            _ => "screenshot_failed",
+                        };
+                        return CommandResult::error(id, code, e.to_string());
+                    }
+                },
+                Some(runner) => match timeout(CAPTURE_TIMEOUT, runner.screenshot()).await {
                     Ok(Ok(png)) if png.len() <= MAX_BYTES => png,
                     Ok(Ok(_)) => {
                         return CommandResult::error(
@@ -108,8 +131,8 @@ impl Screenshots {
                             "the input runner did not answer",
                         )
                     }
-                }
-            }
+                },
+            },
             None => {
                 return CommandResult::error(id, "device_unreachable", "the device is not attached")
             }
@@ -237,29 +260,74 @@ mod tests {
         }
     }
 
+    /// The iPhone's instruments screenshot service, answering with `answer`.
+    struct FakeInstruments(fn() -> Result<Vec<u8>, InstrumentsError>);
+
+    impl Instruments for FakeInstruments {
+        fn launch<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<u64, InstrumentsError>> {
+            unreachable!()
+        }
+        fn terminate<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<bool, InstrumentsError>> {
+            unreachable!()
+        }
+        fn screenshot<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<Vec<u8>, InstrumentsError>> {
+            Box::pin(async move { (self.0)() })
+        }
+    }
+
     #[tokio::test]
-    async fn refuses_without_a_session_or_an_iphones_input_runner() {
+    async fn refuses_without_a_session_or_an_attached_device() {
         let shots = Screenshots::new("adb".into(), Arc::new(Uploads::new().unwrap()));
         let missing = shots
             .run(&command(json!({})), Some(Platform::Android), None)
             .await;
         assert_eq!(missing.error.unwrap().code, "invalid_params");
-        // No stream, so no input runner to take the still.
-        let ios = shots
-            .run(
-                &command(json!({ "session_id": "s" })),
-                Some(Platform::Ios),
-                None,
-            )
-            .await
-            .error
-            .unwrap();
-        assert_eq!(ios.code, "device_unreachable");
-        assert!(ios.message.contains("open its stream"), "{}", ios.message);
         let gone = shots
             .run(&command(json!({ "session_id": "s" })), None, None)
             .await;
         assert_eq!(gone.error.unwrap().code, "device_unreachable");
+    }
+
+    #[tokio::test]
+    async fn an_iphone_without_a_stream_is_captured_through_instruments() {
+        let ios = |answer| {
+            let shots = Screenshots::new("adb".into(), Arc::new(Uploads::new().unwrap()))
+                .with_instruments(Arc::new(FakeInstruments(answer)));
+            async move {
+                shots
+                    .run(
+                        &command(json!({ "session_id": "s" })),
+                        Some(Platform::Ios),
+                        None,
+                    )
+                    .await
+                    .error
+                    .unwrap()
+            }
+        };
+        // Developer Mode off, or not unlocked since a restart.
+        let unmounted = ios(|| Err(InstrumentsError::Unavailable("unlock the phone".into()))).await;
+        assert_eq!(unmounted.code, "device_unreachable");
+        assert!(
+            unmounted.message.contains("unlock"),
+            "{}",
+            unmounted.message
+        );
+        // What instruments returned reaches the PNG check.
+        let garbage = ios(|| Ok(b"not a png".to_vec())).await;
+        assert_eq!(garbage.code, "screenshot_failed");
+        assert!(garbage.message.contains("not a PNG"), "{}", garbage.message);
     }
 
     /// A fake adb whose screencap prints an error on stdout and exits 0, as adb can.

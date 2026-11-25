@@ -11,6 +11,7 @@
 //! never starts after cleanup.
 
 use crate::cleanup::is_kept;
+use crate::ios_instruments::{Instruments, InstrumentsError, IosInstruments};
 use crate::leases::LeaseBook;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -295,6 +296,16 @@ pub struct Apps {
     client: reqwest::Client,
     book: Arc<Mutex<LeaseBook>>,
     locks: Arc<DeviceLocks>,
+    instruments: Arc<dyn Instruments>,
+}
+
+/// An instruments failure as an app command's answer.
+fn instruments_failure(e: InstrumentsError, failed: &'static str) -> Failure {
+    match e {
+        InstrumentsError::Unavailable(m) => fail("device_unreachable", m),
+        InstrumentsError::NotLaunched(m) => fail("not_launchable", m),
+        InstrumentsError::Failed(m) => fail(failed, m),
+    }
 }
 
 impl Apps {
@@ -321,7 +332,14 @@ impl Apps {
             client,
             book,
             locks,
+            instruments: Arc::new(IosInstruments),
         })
+    }
+
+    /// Stand in for the iPhone's instruments services (tests).
+    pub fn with_instruments(mut self, instruments: Arc<dyn Instruments>) -> Self {
+        self.instruments = instruments;
+        self
     }
 
     /// Carry out an app command for a device on `platform` (None: not attached).
@@ -552,12 +570,15 @@ impl Apps {
                 }
                 Ok(object(json!({ "package_id": package })))
             }
-            // idevicedebug needs a developer disk image and does not work from iOS 17 on, and
-            // devicectl drops the capture device (ADR-0006); the iOS agent will do it instead.
-            Platform::Ios => Err(fail(
-                "unsupported",
-                "launching iOS apps is not supported by this Node yet",
-            )),
+            // Through the instruments services, not devicectl, which drops the capture device
+            // (ADR-0006), nor idevicedebug, which stopped working with iOS 17 (docs/adr/0019).
+            Platform::Ios => {
+                self.instruments
+                    .launch(udid, &package)
+                    .await
+                    .map_err(|e| instruments_failure(e, "launch_failed"))?;
+                Ok(object(json!({ "package_id": package })))
+            }
         }
     }
 
@@ -581,10 +602,14 @@ impl Apps {
                 }
                 Ok(object(json!({ "package_id": package })))
             }
-            Platform::Ios => Err(fail(
-                "unsupported",
-                "terminating iOS apps is not supported by this Node yet",
-            )),
+            // Like `am force-stop`, stopping an app that is not running succeeds.
+            Platform::Ios => {
+                self.instruments
+                    .terminate(udid, &package)
+                    .await
+                    .map_err(|e| instruments_failure(e, "terminate_failed"))?;
+                Ok(object(json!({ "package_id": package })))
+            }
         }
     }
 
@@ -938,7 +963,7 @@ esac
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn refuses_bad_ids_protected_apps_wrong_platforms_and_ios_launch() {
+    async fn refuses_bad_ids_protected_apps_and_wrong_platforms() {
         let s = setup(granted(), Arc::default());
         let run = |kind, params: Value, platform| {
             let c = command(kind, 7, params);
@@ -955,21 +980,115 @@ esac
             run(CommandType::AppUninstall, helper, Platform::Android).await,
             "protected_app"
         );
-        let ios = json!({"package_id": "com.example.Shop"});
-        assert_eq!(
-            run(CommandType::AppLaunch, ios.clone(), Platform::Ios).await,
-            "unsupported"
-        );
-        assert_eq!(
-            run(CommandType::AppTerminate, ios, Platform::Ios).await,
-            "unsupported"
-        );
         let android_app = install_params("http://127.0.0.1:9/x", b"x", &sha(b"x"));
         assert_eq!(
             run(CommandType::AppInstall, android_app, Platform::Ios).await,
             "platform_mismatch"
         );
         assert!(!s.calls.exists(), "no tool ran");
+    }
+
+    /// The iPhone as instruments sees it: what is running, and what launch and terminate did.
+    #[derive(Default)]
+    struct FakeInstruments {
+        running: Mutex<Vec<String>>,
+        installed: Vec<&'static str>,
+        /// Developer Mode off, or not unlocked since a restart.
+        unavailable: bool,
+    }
+
+    impl Instruments for FakeInstruments {
+        fn launch<'a>(
+            &'a self,
+            _udid: &'a str,
+            bundle: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<u64, InstrumentsError>> {
+            Box::pin(async move {
+                if self.unavailable {
+                    return Err(InstrumentsError::Unavailable("PasswordProtected".into()));
+                }
+                if !self.installed.contains(&bundle) {
+                    return Err(InstrumentsError::NotLaunched(format!(
+                        "{bundle} not installed"
+                    )));
+                }
+                let mut running = self.running.lock().unwrap();
+                if !running.iter().any(|b| b == bundle) {
+                    running.push(bundle.to_string());
+                }
+                Ok(42)
+            })
+        }
+
+        fn terminate<'a>(
+            &'a self,
+            _udid: &'a str,
+            bundle: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<bool, InstrumentsError>> {
+            Box::pin(async move {
+                let mut running = self.running.lock().unwrap();
+                let before = running.len();
+                running.retain(|b| b != bundle);
+                Ok(running.len() != before)
+            })
+        }
+
+        fn screenshot<'a>(
+            &'a self,
+            _udid: &'a str,
+        ) -> futures_util::future::BoxFuture<'a, Result<Vec<u8>, InstrumentsError>> {
+            Box::pin(async { Err(InstrumentsError::Failed("not used".into())) })
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launches_and_terminates_on_ios_through_instruments() {
+        let phone = Arc::new(FakeInstruments {
+            installed: vec!["com.example.Shop"],
+            ..Default::default()
+        });
+        let mut s = setup(granted(), Arc::default());
+        s.apps = s.apps.with_instruments(phone.clone());
+        let run = |kind, package: &str| {
+            let c = command(kind, 7, json!({ "package_id": package }));
+            let apps = &s.apps;
+            async move { apps.run(&c, Some(Platform::Ios)).await }
+        };
+        let launched = run(CommandType::AppLaunch, "com.example.Shop").await;
+        assert_eq!(launched.result.unwrap()["package_id"], "com.example.Shop");
+        assert_eq!(*phone.running.lock().unwrap(), ["com.example.Shop"]);
+        assert!(run(CommandType::AppTerminate, "com.example.Shop")
+            .await
+            .error
+            .is_none());
+        assert!(phone.running.lock().unwrap().is_empty());
+        // Stopping an app that is not running succeeds, as `am force-stop` does.
+        assert!(run(CommandType::AppTerminate, "com.example.Shop")
+            .await
+            .error
+            .is_none());
+        let missing = run(CommandType::AppLaunch, "com.example.Gone").await;
+        assert_eq!(missing.error.unwrap().code, "not_launchable");
+        assert!(!s.calls.exists(), "no tool ran");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn says_when_the_iphones_developer_services_are_unreachable() {
+        let mut s = setup(granted(), Arc::default());
+        s.apps = s.apps.with_instruments(Arc::new(FakeInstruments {
+            unavailable: true,
+            ..Default::default()
+        }));
+        let c = command(
+            CommandType::AppLaunch,
+            7,
+            json!({"package_id": "com.example.Shop"}),
+        );
+        let error = s.apps.run(&c, Some(Platform::Ios)).await.error.unwrap();
+        assert_eq!(error.code, "device_unreachable");
+        assert!(error.message.contains("PasswordProtected"));
     }
 
     /// On a real Android device: `XENON_TEST_ADB_SERIAL=<serial> XENON_TEST_APK=<apk>

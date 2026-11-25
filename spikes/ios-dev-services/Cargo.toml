@@ -1,0 +1,15 @@
+# Throwaway probe (spikes/README.md, S7): app launch, terminate and screenshots on an iPhone
+# through the iOS 17+ developer services, without WebDriverAgent or devicectl.
+[package]
+name = "ios-dev-services-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+plist = "1"
+tokio = { version = "1", features = ["full"] }
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "core_device_proxy", "tunnel_tcp_stack", "rsd", "dvt", "location_simulation", "device_info", "mobile_image_mounter", "installation_proxy"] }
