@@ -4,6 +4,10 @@
  * All timing uses the database clock, and a request is claimed with SKIP LOCKED before any
  * allocation work starts, so several Hub processes can drain one queue without handing a
  * request to two of them. Nothing here touches leases or Nodes.
+ *
+ * A multi-device request (ADR-0022) is one row per member sharing `group_id`. Its members always
+ * move together: only the lead (index 0) is ever claimed, and every transition below that names
+ * one member applies to its whole group, so no member is ever queued, allocated or settled alone.
  */
 
 const NOW = `(now() AT TIME ZONE 'utc')`;
@@ -36,7 +40,14 @@ export interface SessionRequest {
   /** Who asked (created_by_type / created_by_id), when recorded. */
   createdByType: string | null;
   createdById: string | null;
+  /** Set on every member of a multi-device request. */
+  groupId: string | null;
+  groupIndex: number | null;
+  groupRole: string | null;
 }
+
+/** A claimed request: the lead row, and for a group every member in order (lead first). */
+export type ClaimedRequest = SessionRequest & { members: SessionRequest[] };
 
 export interface EnqueueRequest {
   id: string;
@@ -51,6 +62,12 @@ export interface EnqueueRequest {
   createdBy?: { type: string; id: string };
 }
 
+export interface EnqueueGroupRequest extends Omit<EnqueueRequest, 'id' | 'capabilities'> {
+  groupId: string;
+  /** In order; each member's id is its session id and lease owner. */
+  members: { id: string; role: string; capabilities: Record<string, unknown> }[];
+}
+
 interface QueueDb {
   $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>;
 }
@@ -58,7 +75,12 @@ interface QueueDb {
 const COLUMNS = `id, organization_id AS "organizationId", state, capabilities, priority,
   lease_ttl_ms AS "leaseTtlMs", attempts, failure_reason AS "failureReason", lease_id AS "leaseId",
   recording, queued_at AS "queuedAt", deadline_at AS "deadlineAt",
-  created_by_type AS "createdByType", created_by_id AS "createdById"`;
+  created_by_type AS "createdByType", created_by_id AS "createdById", group_id AS "groupId",
+  group_index AS "groupIndex", group_role AS "groupRole"`;
+/** The rows of the request `$1` names: itself, or every member of its group. */
+const SAME_REQUEST = `(id = $1 OR group_id = (SELECT group_id FROM session_requests WHERE id = $1))`;
+/** Queue order; a group sorts by its id, so all its members sit at one place in line. */
+const ORDER_KEY = `coalesce(group_id, id)`;
 
 export class SessionQueue {
   constructor(private readonly db: QueueDb) {}
@@ -81,6 +103,75 @@ export class SessionQueue {
       request.createdBy?.id ?? null,
     );
     return row;
+  }
+
+  /** Store a multi-device request: every member at once, one position in line. */
+  async enqueueGroup(request: EnqueueGroupRequest): Promise<SessionRequest[]> {
+    const rows = await this.db.$queryRawUnsafe<SessionRequest[]>(
+      `INSERT INTO session_requests (id, state, capabilities, priority, lease_ttl_ms, queued_at,
+                                     deadline_at, organization_id, created_by_type,
+                                     created_by_id, group_id, group_index, group_role)
+       SELECT m.value->>'id', 'QUEUED', m.value->'capabilities', $2, $3, ${NOW},
+              ${NOW} + ($4::double precision * interval '1 millisecond'), $5, $6, $7, $8,
+              m.ord - 1, m.value->>'role'
+         FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS m(value, ord)
+       RETURNING ${COLUMNS}`,
+      // One JSON parameter: Prisma does not bind arrays of JSON (or with nulls) reliably.
+      JSON.stringify(request.members),
+      request.priority ?? 0,
+      Math.round(request.leaseTtlMs),
+      request.queueTimeoutMs,
+      request.organizationId,
+      request.createdBy?.type ?? null,
+      request.createdBy?.id ?? null,
+      request.groupId,
+    );
+    return rows.sort((a, b) => a.groupIndex! - b.groupIndex!);
+  }
+
+  /** Every member of a group in order, or [] when unknown or of another organisation. */
+  async groupMembers(groupId: string, orgId: string): Promise<SessionRequest[]> {
+    return this.db.$queryRawUnsafe<SessionRequest[]>(
+      `SELECT ${COLUMNS} FROM session_requests
+        WHERE group_id = $1 AND organization_id = $2 ORDER BY group_index`,
+      groupId,
+      orgId,
+    );
+  }
+
+  /**
+   * Record the free devices a waiting group would take, one per member (null where none was
+   * free). Requests behind the group are refused them until it is served or settles.
+   */
+  async hold(groupId: string, deviceIds: (string | null)[]): Promise<void> {
+    await this.db.$queryRawUnsafe(
+      `UPDATE session_requests s SET held_device_id = h.device_id
+         FROM jsonb_array_elements_text($2::jsonb) WITH ORDINALITY AS h(device_id, ord)
+        WHERE s.group_id = $1 AND s.group_index = h.ord - 1`,
+      groupId,
+      JSON.stringify(deviceIds),
+    );
+  }
+
+  /**
+   * Devices held by waiting groups ahead of this request in line (ADR-0022): it must not take
+   * them. A group's own holds never count against itself.
+   */
+  async heldAhead(id: string): Promise<string[]> {
+    const rows = await this.db.$queryRawUnsafe<{ deviceId: string }[]>(
+      `SELECT DISTINCT h.held_device_id AS "deviceId"
+         FROM session_requests h, session_requests me
+        WHERE me.id = $1 AND h.held_device_id IS NOT NULL
+          AND h.state IN ('QUEUED', 'DISPATCHING') AND h.deadline_at > ${NOW}
+          AND h.organization_id = me.organization_id
+          AND h.group_id IS DISTINCT FROM me.group_id
+          AND (h.priority > me.priority
+               OR (h.priority = me.priority
+                   AND (h.queued_at, coalesce(h.group_id, h.id))
+                       < (me.queued_at, coalesce(me.group_id, me.id))))`,
+      id,
+    );
+    return rows.map((r) => r.deviceId);
   }
 
   /** The request, or null when it is unknown or (with `orgId`) belongs to another organisation. */
@@ -125,32 +216,48 @@ export class SessionQueue {
    * Claim the next queued request: highest priority first, then oldest. `skip` lists requests
    * already tried in this pass. Returns null when the queue has nothing else to offer.
    */
-  async claimNext(skip: string[]): Promise<SessionRequest | null> {
+  async claimNext(skip: string[]): Promise<ClaimedRequest | null> {
+    // Only a lead is picked, so two processes never lock two members of one group crosswise.
     const rows = await this.db.$queryRawUnsafe<SessionRequest[]>(
-      `UPDATE session_requests
+      `WITH next AS (
+         SELECT id AS next_id, group_id AS next_group FROM session_requests
+          WHERE state = 'QUEUED' AND deadline_at > ${NOW}
+            AND (group_id IS NULL OR group_index = 0)
+            AND id <> ALL($1::text[])
+          ORDER BY priority DESC, queued_at ASC, ${ORDER_KEY} ASC
+          LIMIT 1
+            FOR UPDATE SKIP LOCKED)
+       UPDATE session_requests s
           SET state = 'DISPATCHING', claimed_at = ${NOW}
-        WHERE id = (SELECT id FROM session_requests
-                     WHERE state = 'QUEUED' AND deadline_at > ${NOW}
-                       AND id <> ALL($1::text[])
-                     ORDER BY priority DESC, queued_at ASC, id ASC
-                     LIMIT 1
-                       FOR UPDATE SKIP LOCKED)
+         FROM next
+        WHERE s.state = 'QUEUED'
+          AND (s.id = next.next_id OR s.group_id = next.next_group)
         RETURNING ${COLUMNS}`,
       skip,
     );
-    return rows[0] ?? null;
+    if (!rows.length) return null;
+    const members = rows.sort((a, b) => (a.groupIndex ?? 0) - (b.groupIndex ?? 0));
+    return { ...members[0], members };
   }
 
   /** The claimed request got its device. */
   async markAllocated(id: string, leaseId: string, recording: string | null = null): Promise<void> {
+    await this.markAllAllocated([{ id, leaseId, recording }]);
+  }
+
+  /** Every member of a claimed group got its device: all move to ALLOCATED in one statement. */
+  async markAllAllocated(
+    members: { id: string; leaseId: string; recording: string | null }[],
+  ): Promise<void> {
     await this.db.$queryRawUnsafe(
-      `UPDATE session_requests
-          SET state = 'ALLOCATED', lease_id = $2, recording = $3, claimed_at = NULL,
-              settled_at = ${NOW}
-        WHERE id = $1 AND state = 'DISPATCHING'`,
-      id,
-      leaseId,
-      recording,
+      `UPDATE session_requests s
+          SET state = 'ALLOCATED', lease_id = m.lease_id, recording = m.recording,
+              claimed_at = NULL, held_device_id = NULL, settled_at = ${NOW}
+         FROM jsonb_to_recordset($1::jsonb) AS m(id text, lease_id text, recording text)
+        WHERE s.id = m.id AND s.state = 'DISPATCHING'`,
+      JSON.stringify(
+        members.map((m) => ({ id: m.id, lease_id: m.leaseId, recording: m.recording })),
+      ),
     );
   }
 
@@ -158,7 +265,7 @@ export class SessionQueue {
   async unclaim(id: string): Promise<void> {
     await this.db.$queryRawUnsafe(
       `UPDATE session_requests SET state = 'QUEUED', claimed_at = NULL
-        WHERE id = $1 AND state = 'DISPATCHING'`,
+        WHERE ${SAME_REQUEST} AND state = 'DISPATCHING'`,
       id,
     );
   }
@@ -179,7 +286,7 @@ export class SessionQueue {
               claimed_at = NULL,
               state = CASE WHEN attempts + 1 >= $3 THEN 'FAILED' ELSE 'QUEUED' END,
               settled_at = CASE WHEN attempts + 1 >= $3 THEN ${NOW} ELSE NULL END
-        WHERE id = $1 AND state = 'DISPATCHING'
+        WHERE ${SAME_REQUEST} AND state = 'DISPATCHING'
         RETURNING state`,
       id,
       reason,
@@ -188,7 +295,10 @@ export class SessionQueue {
     return rows[0]?.state ?? 'FAILED';
   }
 
-  /** Move a request to a final state, only from one of `from`. Returns whether it moved. */
+  /**
+   * Move a request (every member, for a group) to a final state, only from one of `from`.
+   * Returns whether it moved.
+   */
   async finish(
     id: string,
     from: SessionRequestState[],
@@ -198,7 +308,7 @@ export class SessionQueue {
     const rows = await this.db.$queryRawUnsafe<{ id: string }[]>(
       `UPDATE session_requests
           SET state = $3, settled_at = ${NOW}, failure_reason = COALESCE($4, failure_reason)
-        WHERE id = $1 AND state = ANY($2::text[])
+        WHERE ${SAME_REQUEST} AND state = ANY($2::text[])
         RETURNING id`,
       id,
       from,
@@ -220,9 +330,13 @@ export class SessionQueue {
         WHERE me.id = $1 AND me.state IN ('QUEUED', 'DISPATCHING')
           AND other.state IN ('QUEUED', 'DISPATCHING') AND other.id <> me.id
           AND other.organization_id = me.organization_id
+          -- A group is one request in line: only its lead counts.
+          AND (other.group_id IS NULL OR other.group_index = 0)
+          AND (me.group_id IS NULL OR other.group_id IS DISTINCT FROM me.group_id)
           AND (other.priority > me.priority
                OR (other.priority = me.priority
-                   AND (other.queued_at, other.id) < (me.queued_at, me.id)))
+                   AND (other.queued_at, coalesce(other.group_id, other.id))
+                       < (me.queued_at, coalesce(me.group_id, me.id))))
         GROUP BY me.id`,
       id,
     );
