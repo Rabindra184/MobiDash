@@ -228,6 +228,38 @@ export interface V1Session {
 }
 
 /** One stored recording file of a session (a `video` artifact). */
+/** One entry of an Appium session's timeline (`GET /v1/sessions/:id/commands`). */
+export interface TimelineEntry {
+  id: string;
+  seq: number;
+  /** `command` (a WebDriver command), `step` (`xenon: step`) or `status` (a verdict, an end). */
+  kind: 'command' | 'step' | 'status';
+  at: string;
+  durationMs: number;
+  method: string | null;
+  path: string | null;
+  name: string;
+  detail: string | null;
+  status: number | null;
+  error: string | null;
+  message: string | null;
+  screenshotArtifactId: string | null;
+  correlation: {
+    appiumSessionId: string | null;
+    tunnelId: string | null;
+    tunnelRequestId: number | null;
+    clientRequestId: string | null;
+  };
+}
+
+/** A file stored for a session: a screenshot or a device log. */
+export interface SessionArtifact {
+  id: string;
+  name: string;
+  size: number;
+  createdAt: number;
+}
+
 export interface RecordingFile {
   id: string;
   name: string;

@@ -629,7 +629,15 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       });
       networkTunnels.attach(server, nodeServer);
       app.use('/xenon/api/v1/network-tunnels', makeV1NetworkTunnelRouter(networkTunnels));
-      const automation = new AutomationService({ db, gateway, sessions, networkTunnels });
+      const { CommandTimeline } = await import('./automation/CommandTimeline');
+      const timeline = new CommandTimeline(db);
+      const automation = new AutomationService({
+        db,
+        gateway,
+        sessions,
+        networkTunnels,
+        timeline,
+      });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
       app.use(
@@ -659,7 +667,10 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         capabilitiesOf: capabilitiesReader(db),
         audit,
       });
-      app.use('/xenon/api/v1/sessions', makeV1SessionRouter(sessions, screenshots, deviceConfig));
+      app.use(
+        '/xenon/api/v1/sessions',
+        makeV1SessionRouter(sessions, screenshots, deviceConfig, timeline),
+      );
       app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions));
       appLibrary?.attachDevices({
         leases,

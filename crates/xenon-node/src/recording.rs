@@ -302,7 +302,12 @@ impl Recorder {
         let base = self
             .spool
             .join(format!("{}-{}", safe(session_id), safe(lease_id)));
-        let (parts, reason) = record_stream(&mut video, size, &base, limits, &mut stop).await;
+        let layout = match device.platform {
+            Platform::Android => Layout::Scrcpy5,
+            Platform::Ios => Layout::CaptureHelper,
+        };
+        let (parts, reason) =
+            record_stream(&mut video, layout, size, &base, limits, &mut stop).await;
         // The source goes first: from here on the device is not being captured.
         drop(video);
         drop(source);
@@ -498,11 +503,37 @@ impl Recorder {
     }
 }
 
+/// How the capture source frames its packets. scrcpy 5.0.1 (Android) and the iOS capture helper
+/// put their flags in different bits of the header; reading one as the other loses every
+/// parameter-set packet, and with it the whole recording (found in XEN-123: Android recordings
+/// had been empty since the server moved to 5.0.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// `scrcpy::read_packet`: session bit 63, config 62, keyframe 61; session packets between.
+    Scrcpy5,
+    /// `scrcpy::read_frame`: scrcpy 2.x's, config bit 63, keyframe 62.
+    CaptureHelper,
+}
+
+async fn next_frame<R: AsyncRead + Unpin>(video: &mut R, layout: Layout) -> Result<scrcpy::Frame> {
+    match layout {
+        Layout::CaptureHelper => scrcpy::read_frame(video).await,
+        Layout::Scrcpy5 => loop {
+            // A session packet (the size changed) is followed by new parameter sets, which
+            // start a new part on their own.
+            if let scrcpy::Packet::Frame(frame) = scrcpy::read_packet(video).await? {
+                return Ok(frame);
+            }
+        },
+    }
+}
+
 /// Write the frames of `video` into MP4 parts named after `base` until told to stop, a limit is
 /// reached or the stream ends. Returns each part with how long its last frame stayed on screen,
 /// and why recording ended.
 async fn record_stream<R: AsyncRead + Unpin>(
     video: &mut R,
+    layout: Layout,
     size: (u32, u32),
     base: &Path,
     limits: Limits,
@@ -519,7 +550,7 @@ async fn record_stream<R: AsyncRead + Unpin>(
         let frame = tokio::select! {
             _ = stop.changed() => break "stopped",
             _ = &mut deadline => break "max_seconds reached",
-            frame = scrcpy::read_frame(video) => frame,
+            frame = next_frame(video, layout) => frame,
         };
         let Ok(frame) = frame else {
             break "the capture ended";
@@ -632,7 +663,7 @@ mod tests {
     const SPS_B: &[u8] = &[0x67, 0x42, 0xc0, 0x1f, 0xbb];
     const PPS: &[u8] = &[0x68, 0xce, 0x3c, 0x80];
 
-    /// One packet in the layout both capture sources write: flags and pts, length, Annex B.
+    /// One packet in the iOS capture helper's layout: flags and pts, length, Annex B.
     fn packet(config: bool, keyframe: bool, pts_us: u64, units: &[&[u8]]) -> Vec<u8> {
         let data: Vec<u8> = units
             .iter()
@@ -660,7 +691,15 @@ mod tests {
     ) -> (Vec<(Mp4Writer, u64)>, &'static str) {
         let (_keep, mut stop) = watch::channel(false);
         let mut video = std::io::Cursor::new(stream);
-        record_stream(&mut video, (576, 1280), &dir.join("s-l"), limits, &mut stop).await
+        record_stream(
+            &mut video,
+            Layout::CaptureHelper,
+            (576, 1280),
+            &dir.join("s-l"),
+            limits,
+            &mut stop,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -686,6 +725,68 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(summary.duration_ms, 1_000);
+    }
+
+    /// The same packet in scrcpy 5.0.1's layout (Android): config bit 62, keyframe bit 61.
+    fn packet5(config: bool, keyframe: bool, pts_us: u64, units: &[&[u8]]) -> Vec<u8> {
+        let mut bytes = packet(false, false, pts_us, units);
+        let head = pts_us | (config as u64) << 62 | (keyframe as u64) << 61;
+        bytes[..8].copy_from_slice(&head.to_be_bytes());
+        bytes
+    }
+
+    /// A scrcpy 5.0.1 session packet: the session bit, then width and height, no payload.
+    fn session5(width: u32, height: u32) -> Vec<u8> {
+        [
+            &(1u32 << 31).to_be_bytes()[..],
+            &width.to_be_bytes(),
+            &height.to_be_bytes(),
+        ]
+        .concat()
+    }
+
+    #[tokio::test]
+    async fn records_an_android_capture_in_scrcpy_5_framing() {
+        let dir = tempfile::tempdir().unwrap();
+        // What the Galaxy S9+ sent (XEN-123): parameter sets first, then pictures; a size change
+        // brings a session packet and new parameter sets.
+        let stream = [
+            packet5(true, false, 0, &[SPS_A, PPS]),
+            packet5(false, true, 0, &[&[0x65, 1]]),
+            packet5(false, false, 100_000, &[&[0x41, 2]]),
+            session5(1280, 622),
+            packet5(true, false, 0, &[SPS_B, PPS]),
+            packet5(false, true, 200_000, &[&[0x65, 3]]),
+        ]
+        .concat();
+        let (_keep, mut stop) = watch::channel(false);
+        let mut video = std::io::Cursor::new(stream.clone());
+        let (parts, reason) = record_stream(
+            &mut video,
+            Layout::Scrcpy5,
+            (622, 1280),
+            &dir.path().join("a"),
+            LIMITS,
+            &mut stop,
+        )
+        .await;
+        assert_eq!(reason, "the capture ended");
+        assert_eq!(
+            parts.iter().map(|(w, _)| w.samples()).collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+        // Read as the iOS helper's layout, the same bytes give nothing: the bug this guards.
+        let mut video = std::io::Cursor::new(stream);
+        let (parts, _) = record_stream(
+            &mut video,
+            Layout::CaptureHelper,
+            (622, 1280),
+            &dir.path().join("b"),
+            LIMITS,
+            &mut stop,
+        )
+        .await;
+        assert!(parts.is_empty());
     }
 
     #[tokio::test]
@@ -737,9 +838,16 @@ mod tests {
         let (stop_tx, mut stop) = watch::channel(false);
         let base = dir.path().join("s-l");
         let told = tokio::spawn(async move {
-            record_stream(&mut video, (576, 1280), &base, LIMITS, &mut stop)
-                .await
-                .1
+            record_stream(
+                &mut video,
+                Layout::CaptureHelper,
+                (576, 1280),
+                &base,
+                LIMITS,
+                &mut stop,
+            )
+            .await
+            .1
         });
         stop_tx.send(true).unwrap();
         assert_eq!(told.await.unwrap(), "stopped");
@@ -753,6 +861,7 @@ mod tests {
         let started = Instant::now();
         let (_, reason) = record_stream(
             &mut video,
+            Layout::CaptureHelper,
             (576, 1280),
             &dir.path().join("t"),
             limits,

@@ -223,10 +223,23 @@ the lease's fencing token, so nothing is captured for a lease that has moved on.
 
 `201` with the artifact (as `GET /artifacts/:id`) plus `width` and `height` in pixels. `404`
 unknown or another organisation's session, `403` someone else's, `409 lease_not_held` once the
-session holds no device, `409 device_unreachable` for an iPhone with no stream (and so no input
-runner) open, `501 unsupported` for an iPhone whose Node has no input runner configured or
+session holds no device, `409 device_unreachable` for an iPhone none of whose capture paths
+answers (the stream's input runner, an Appium session's WebDriverAgent (ADR-0026), then
+instruments (ADR-0019), which needs Developer Mode and a phone unlocked since it started), `501 unsupported` for an iPhone whose Node has no input runner configured or
 `501 not_supported_by_node` for an older Node, `503` without artifact storage or with the Node
 offline, `502` when the capture or its upload failed.
+
+### `GET /:sessionId/commands[?after=<seq>&limit=]` (DBG-014, ADR-0026)
+
+The timeline of a session run through `/wd/hub`, oldest first: `200 { sessionId, items, next }`,
+`next` being the `after` of the following page (`null` at the end); `limit` 1–1000 (500). Any member
+of the session's organisation may read it; `404` unknown or another organisation's. Each item:
+`{ id, seq, kind, at, durationMs, method, path, name, detail, status, error, message,
+screenshotArtifactId, correlation: { appiumSessionId, tunnelId, tunnelRequestId, clientRequestId } }`.
+`kind` is `command` (a WebDriver command: `path` below `/session/:id`, `name` such as
+`find element`, `detail` the locator), `step` (`xenon: step`) or `status` (a test verdict or why the
+session ended). No body, typed text, script, URL or stacktrace is ever stored. A failed command's
+`screenshotArtifactId` is the screenshot the Node took before answering, once it has been stored.
 
 ### `DELETE /:sessionId[?result=failed&reason=...]`
 
@@ -526,6 +539,16 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   bootstrap key included); a refused command does not renew the lease. `DELETE /session/:id` ends
   the session and frees the device.
 - Request bodies up to 64 MB.
+- Evidence (ADR-0026): every reply carries `X-Xenon-Session-Id` (the v1 session, for
+  `GET /xenon/api/v1/sessions/:id/commands` and its artifacts) and `X-Xenon-Command-Id` (the
+  timeline entry). A client's `X-Request-Id` or `traceparent` is kept with the entry. A failed
+  command gets a screenshot artifact and the session a `device_log` artifact unless the capabilities
+  say `xenon:failureScreenshots: false` / `xenon:deviceLogs: false`; video only with
+  `xenon:record: true`.
+- `POST /session/:id/execute/sync` with script `xenon: step` and args `[{ name, screenshot? }]`
+  marks a step (answered `{ value: { commandId, screenshotArtifactId, screenshotError } }`); with
+  `xenon: status` and `[{ status: "passed" | "failed", reason? }]` it records the test's verdict,
+  which a quit keeps as the session's result. Both are answered by the Hub, never by Appium.
 - Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
   HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
   phone's `localhost:3000` to the tester's (each must be an allowed `localhost:<port>`);

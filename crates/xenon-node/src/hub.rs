@@ -4,11 +4,12 @@
 use crate::adb;
 use crate::apps::{Apps, DeviceLocks};
 use crate::artifacts::Uploads;
-use crate::automation::Automation;
+use crate::automation::{Automation, EvidenceConfig};
 use crate::capabilities::{self, Features};
 use crate::cleanup::Cleaner;
 use crate::config::Config;
 use crate::device_config::DeviceConfig;
+use crate::evidence::DeviceLogs;
 use crate::health;
 use crate::ios_device::Usb;
 use crate::ios_location::{IosLocations, LocationSim};
@@ -93,6 +94,7 @@ impl Agent {
     ) -> Result<Self> {
         let book = Arc::new(Mutex::new(LeaseBook::new(state.newest_tokens.clone())));
         let streams = Arc::new(Streams::new(&config, book.clone(), inventory.clone()));
+        let uploads = Arc::new(Uploads::new()?);
         let network = Arc::new(Network::new(
             config.adb.clone(),
             Network::records_path(&config.state_path),
@@ -109,6 +111,12 @@ impl Agent {
                 &config.hub_url,
                 config.tls.clone(),
             )
+            // Failure screenshots and device logs of Appium sessions (docs/adr/0026).
+            .with_evidence(EvidenceConfig {
+                adb: config.adb.clone(),
+                uploads: uploads.clone(),
+                logs: DeviceLogs::from_env(&config.adb, &config.state_path),
+            })
             .with_network(network.clone()),
         );
         // One held connection per iPhone with a simulated location, shared so cleanup can end it.
@@ -126,7 +134,6 @@ impl Agent {
             .with_locations(locations.clone())
             .with_builds(builds.clone()),
         );
-        let uploads = Arc::new(Uploads::new()?);
         let recorder = Arc::new(Recorder::new(&config, uploads.clone(), inventory.clone()));
         let screenshots = Arc::new(Screenshots::new(config.adb.clone(), uploads.clone()));
         let features = Features::from_config(&config);
@@ -512,7 +519,8 @@ impl Agent {
                         // No device lock: a screenshot changes nothing on the device.
                         CommandType::DeviceScreenshot => {
                             let runner = streams.ios_runner(&command.device_udid);
-                            screenshots.run(&command, platform, runner).await
+                            let wda = automation.wda_port(&command.device_udid);
+                            screenshots.run(&command, platform, runner, wda).await
                         }
                         CommandType::DeviceCleanup => {
                             // After any app command of the ended lease, so what it installed is

@@ -816,3 +816,44 @@ model DeviceGroupDevice {
   @@index([organizationId, udid])
   @@map("device_group_devices")
 }
+
+/// One entry of an Appium session's timeline (XEN-123, docs/adr/0026): a WebDriver command the Hub
+/// forwarded, or a step or status a test marked with `xenon: step` / `xenon: status`. Never holds
+/// a request or response body. Keyed by the v1 session (session_requests.id); no FK, like
+/// `Artifact.sessionId`, so a timeline outlives nothing it should not.
+model SessionCommand {
+  /// Sent to the client as `X-Xenon-Command-Id`, the id to quote when reporting a failure.
+  id                   String   @id
+  organizationId       String   @map("organization_id")
+  sessionId            String   @map("session_id")
+  /// Order within the session, from 0 (the session's creation).
+  seq                  Int
+  /// `command`, `step` or `status`.
+  kind                 String
+  /// HTTP method and path below `/session/:id`; null for steps.
+  method               String?
+  path                 String?
+  /// What the command was, e.g. `find element`, `click`, `execute mobile: swipe`.
+  name                 String
+  /// A locator, a `mobile:` script name or a step name; never what was typed.
+  detail               String?
+  /// HTTP status Appium (or the Hub) answered with; null for steps.
+  status               Int?
+  /// W3C error code and its message (truncated), when the command failed.
+  error                String?
+  message              String?
+  startedAt            DateTime @map("started_at")
+  durationMs           Int      @map("duration_ms")
+  /// Correlation ids (DBG-018): Appium's session id, the tunnel and its request id (the Node logs
+  /// both, and names a failure screenshot after them), and the client's own request id if it sent one.
+  appiumSessionId      String?  @map("appium_session_id")
+  tunnelId             String?  @map("tunnel_id")
+  tunnelRequestId      Int?     @map("tunnel_request_id")
+  clientRequestId      String?  @map("client_request_id")
+  /// A step's screenshot, when the step asked for one.
+  screenshotArtifactId String?  @map("screenshot_artifact_id")
+
+  @@unique([sessionId, seq])
+  @@index([organizationId, sessionId, seq])
+  @@map("session_commands")
+}

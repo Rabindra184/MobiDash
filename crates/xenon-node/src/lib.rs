@@ -10,6 +10,7 @@ pub mod capabilities;
 pub mod cleanup;
 pub mod config;
 pub mod device_config;
+pub mod evidence;
 pub mod health;
 pub mod http;
 pub mod hub;

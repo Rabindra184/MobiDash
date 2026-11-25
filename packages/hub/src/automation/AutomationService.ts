@@ -25,6 +25,13 @@ import {
 } from '../auth/sessionOwnership';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { PoolAccessError, SelectorError } from '../device/selection';
+import {
+  CommandTimeline,
+  describeCommand,
+  errorOf,
+  type TimelineCursor,
+  type TimelineEntry,
+} from './CommandTimeline';
 
 const log = createLogger('AutomationService');
 
@@ -32,11 +39,21 @@ const log = createLogger('AutomationService');
 export interface WebDriverReply {
   status: number;
   body: string;
+  /** Extra response headers: the correlation ids of the command (docs/adr/0026). */
+  headers?: Record<string, string>;
+}
+
+/** What the WebDriver router knows about a request beyond its method, path and body. */
+export interface CommandContext {
+  /** The client's own request id (`X-Request-Id`, `traceparent`), kept with the timeline entry. */
+  clientRequestId?: string | null;
 }
 
 export interface AutomationOptions {
   db: any;
   gateway: Pick<NodeGateway, 'sendCommand'> & Partial<Pick<NodeGateway, 'supports'>>;
+  /** Where every command is recorded (XEN-123); without it nothing is. */
+  timeline?: CommandTimeline;
   /** Private-network tunnels (ADR-0025); without it, sessions asking for one are refused. */
   networkTunnels?: Pick<
     NetworkTunnelService,
@@ -78,6 +95,9 @@ interface AutomationSession {
   /** The private-network channel this session's Node opened (ADR-0025), if it asked for one. */
   networkChannelId: string | null;
   lastRenewedAt: number;
+  timeline: TimelineCursor;
+  /** What the test said about itself with `xenon: status`; decides a quit's result. */
+  declared: { result: 'success' | 'failed'; reason: string | null } | null;
 }
 
 /** What a new session asks of a private-network tunnel (ADR-0025). */
@@ -187,6 +207,43 @@ export function capabilitiesForDevice(
 }
 
 /**
+ * What the Node collects for the session (docs/adr/0026), sent with `automation.start`. On unless
+ * the client turns it off: `xenon:failureScreenshots: false`, `xenon:deviceLogs: false`.
+ */
+export function evidenceFor(requested: Record<string, unknown>): {
+  failure_screenshots: boolean;
+  device_logs: boolean;
+} {
+  return {
+    failure_screenshots: requested['xenon:failureScreenshots'] !== false,
+    device_logs: requested['xenon:deviceLogs'] !== false,
+  };
+}
+
+/** `xenon: step` and `xenon: status`, answered by the Hub and never forwarded to Appium. */
+export function xenonScript(
+  body: string | undefined,
+): { kind: 'step' | 'status'; arg: any } | null {
+  if (!body) return null;
+  let parsed: any;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const match =
+    typeof parsed?.script === 'string'
+      ? /^\s*xenon:\s*(step|status)\s*$/.exec(parsed.script)
+      : null;
+  if (!match) return null;
+  const args = Array.isArray(parsed.args) ? parsed.args : [];
+  return { kind: match[1] as 'step' | 'status', arg: args[0] ?? null };
+}
+
+const SCREENSHOT_COMMAND = 'device.screenshot';
+const STEP_SCREENSHOT_TIMEOUT_MS = 30_000;
+
+/**
  * Appium sessions through the Hub. A client opens a WebDriver session at the Hub; the Hub leases
  * a matching device, tells its Node to start Appium for it, and forwards every WebDriver command
  * over a tunnel the Node opens outbound, so the Hub never needs to reach the Node. The device's
@@ -202,6 +259,7 @@ export class AutomationService {
   private readonly startTimeoutMs: number;
   private readonly requestTimeoutMs: number;
   private readonly sweepIntervalMs: number;
+  private readonly timeline: CommandTimeline | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly tunnels = new Map<string, Tunnel>();
   private readonly active = new Map<string, AutomationSession>();
@@ -247,6 +305,15 @@ export class AutomationService {
     this.startTimeoutMs = options.startTimeoutMs ?? 120_000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10 * 60_000;
     this.sweepIntervalMs = options.sweepIntervalMs ?? 15_000;
+    this.timeline = options.timeline ?? null;
+  }
+
+  /** Record a timeline entry; returns the headers that name it to the client. */
+  private record(cursor: TimelineCursor, entry: TimelineEntry): Record<string, string> {
+    const headers: Record<string, string> = { 'X-Xenon-Session-Id': cursor.sessionId };
+    const id = this.timeline?.record(cursor, entry);
+    if (id) headers['X-Xenon-Command-Id'] = id;
+    return headers;
   }
 
   /**
@@ -285,8 +352,13 @@ export class AutomationService {
   }
 
   /** POST /session */
-  async newSession(principal: Principal, body: any): Promise<WebDriverReply> {
+  async newSession(
+    principal: Principal,
+    body: any,
+    context: CommandContext = {},
+  ): Promise<WebDriverReply> {
     const orgId = principal.orgId;
+    const startedAt = new Date();
     const requested = mergeCapabilities(body);
     // A tunnel is checked before any device is leased, so a refusal never holds one.
     const network = networkRequestOf(requested);
@@ -338,6 +410,26 @@ export class AutomationService {
       }
       throw err;
     }
+    // The session's creation is the first entry of its timeline, failed or not.
+    const cursor = this.timeline?.cursor(orgId, outcome.sessionId) ?? null;
+    const started = (reply: WebDriverReply, extra: Partial<TimelineEntry> = {}): WebDriverReply => {
+      if (!cursor) return reply;
+      const failure = errorOf(reply.status, reply.body);
+      const headers = this.record(cursor, {
+        kind: 'command',
+        method: 'POST',
+        path: '',
+        name: 'new session',
+        status: reply.status,
+        error: failure?.error,
+        message: failure?.message,
+        startedAt,
+        durationMs: Date.now() - startedAt.getTime(),
+        clientRequestId: context.clientRequestId,
+        ...extra,
+      });
+      return { ...reply, headers: { ...reply.headers, ...headers } };
+    };
     if (outcome.status !== 'ALLOCATED') {
       const why =
         outcome.status === 'QUEUED'
@@ -345,11 +437,11 @@ export class AutomationService {
           : `${outcome.status.toLowerCase()}: ${'reason' in outcome ? outcome.reason : ''}`;
       if (outcome.status === 'QUEUED')
         await this.sessions.end(outcome.sessionId, orgId, 'no_device');
-      return webdriverError(
-        500,
-        'session not created',
-        `Xenon could not allocate a device: ${why}`,
+      const reply = started(
+        webdriverError(500, 'session not created', `Xenon could not allocate a device: ${why}`),
       );
+      await this.timeline?.flush();
+      return reply;
     }
 
     // The device must be able to serve the tunnel; it never runs silently without it.
@@ -372,11 +464,11 @@ export class AutomationService {
           udid: outcome.device.udid,
         });
         await this.sessions.end(outcome.sessionId, orgId, 'network_tunnel_unsupported', 'failed');
-        return webdriverError(
-          500,
-          'session not created',
-          `Xenon could not route the tunnel: ${why}`,
+        const reply = started(
+          webdriverError(500, 'session not created', `Xenon could not route the tunnel: ${why}`),
         );
+        await this.timeline?.flush();
+        return reply;
       }
       channel = this.networkTunnels!.openChannel({
         tunnel,
@@ -387,6 +479,7 @@ export class AutomationService {
     }
 
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
+    const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
     try {
       await this.gateway.sendCommand(outcome.device.nodeId, {
         commandType: 'automation.start',
@@ -396,6 +489,9 @@ export class AutomationService {
         params: {
           tunnel_id: appiumTunnel.id,
           platform: outcome.device.platform,
+          // An older Node ignores both, and collects nothing (docs/adr/0026).
+          session_id: outcome.sessionId,
+          evidence: evidenceFor(requested),
           ...(channel && network && tunnel
             ? {
                 network: {
@@ -428,15 +524,20 @@ export class AutomationService {
         await this.stopOnNode(outcome, appiumTunnel);
       }
       await this.sessions.end(outcome.sessionId, orgId, 'appium_start_failed', 'failed');
-      return webdriverError(
-        500,
-        'session not created',
-        `Appium did not start on the device's Node: ${(err as Error).message}`,
+      const reply = started(
+        webdriverError(
+          500,
+          'session not created',
+          `Appium did not start on the device's Node: ${(err as Error).message}`,
+        ),
+        device,
       );
+      await this.timeline?.flush();
+      return reply;
     }
 
     const caps = capabilitiesForDevice(requested, outcome.device);
-    const reply = await this.forward(
+    const { reply, requestId } = await this.forward(
       appiumTunnel,
       'POST',
       '/session',
@@ -450,10 +551,20 @@ export class AutomationService {
       this.closeTunnel(appiumTunnel, 'appium refused the session');
       await this.stopOnNode(outcome, appiumTunnel);
       await this.sessions.end(outcome.sessionId, orgId, 'appium_session_failed', 'failed');
-      return reply.status >= 400
-        ? reply
-        : webdriverError(500, 'session not created', 'Appium returned no session id');
+      const refused = started(
+        reply.status >= 400
+          ? reply
+          : webdriverError(500, 'session not created', 'Appium returned no session id'),
+        { ...device, tunnelRequestId: requestId },
+      );
+      await this.timeline?.flush();
+      return refused;
     }
+    const answered = started(reply, {
+      ...device,
+      tunnelRequestId: requestId,
+      appiumSessionId: appiumId,
+    });
     this.active.set(appiumId, {
       appiumId,
       leaseSession: outcome,
@@ -462,6 +573,8 @@ export class AutomationService {
       tunnel: appiumTunnel,
       networkChannelId: channel?.channelId ?? null,
       lastRenewedAt: Date.now(),
+      timeline: cursor ?? { orgId, sessionId: outcome.sessionId, nextSeq: 1, truncated: false },
+      declared: null,
     });
     if (channel && network && tunnel) {
       await this.networkTunnels!.recordUse(principal, tunnel.id, {
@@ -480,7 +593,7 @@ export class AutomationService {
     log.info(
       `Automation session ${appiumId} on ${outcome.device.udid} (lease ${outcome.sessionId})`,
     );
-    return reply;
+    return answered;
   }
 
   /**
@@ -494,6 +607,7 @@ export class AutomationService {
     appiumId: string,
     rest: string,
     body?: string,
+    context: CommandContext = {},
   ): Promise<WebDriverReply> {
     const session = this.active.get(appiumId);
     // Another organisation's session answers exactly like an unknown one.
@@ -505,6 +619,12 @@ export class AutomationService {
     if (!mayActOnSession(principal, session.creator)) {
       return webdriverError(403, 'unknown error', SESSION_OWNED_BY_ANOTHER);
     }
+    const startedAt = new Date();
+    const correlation = {
+      appiumSessionId: appiumId,
+      tunnelId: session.tunnel.id,
+      clientRequestId: context.clientRequestId,
+    };
     // Every command keeps the device's lease alive; at most one renewal every 30 s.
     if (Date.now() - session.lastRenewedAt > 30_000) {
       session.lastRenewedAt = Date.now();
@@ -514,38 +634,193 @@ export class AutomationService {
         this.leaseTtlMs,
       );
       if (!renewed) {
-        await this.finish(session, 'lease lost', 'failed');
-        return webdriverError(
+        const reply = webdriverError(
           404,
           'invalid session id',
           'The device lease for this session has ended',
         );
+        const { name, detail } = describeCommand(method, rest, body);
+        this.record(session.timeline, {
+          kind: 'command',
+          method,
+          path: rest,
+          name,
+          detail,
+          status: reply.status,
+          error: 'invalid session id',
+          message: 'The device lease for this session has ended',
+          startedAt,
+          durationMs: Date.now() - startedAt.getTime(),
+          ...correlation,
+        });
+        await this.finish(session, 'lease lost', 'failed');
+        return reply;
       }
     }
+    if (method === 'POST' && rest === '/execute/sync') {
+      const script = xenonScript(body);
+      if (script) return this.mark(session, script, startedAt, correlation);
+    }
     const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
-    const reply = await this.forward(
+    const { reply, requestId } = await this.forward(
       session.tunnel,
       method,
       path,
       method === 'POST' ? (body ?? '{}') : undefined,
     );
-    if (method === 'DELETE' && rest === '')
-      await this.finish(session, 'ended_by_client', 'success');
-    return reply;
+    const { name, detail, typing } = describeCommand(method, rest, body);
+    const failure = errorOf(reply.status, reply.body);
+    const headers = this.record(session.timeline, {
+      kind: 'command',
+      method,
+      path: rest,
+      name,
+      detail,
+      status: reply.status,
+      error: failure?.error,
+      // What was typed could come back in the message; the error code is enough there.
+      message: typing ? null : failure?.message,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      tunnelRequestId: requestId,
+      ...correlation,
+    });
+    if (failure) {
+      log.info(
+        `Session ${session.leaseSession.sessionId} ${name} failed: ${reply.status} ` +
+          `${failure.error ?? ''} (command ${headers['X-Xenon-Command-Id'] ?? '-'}, ` +
+          `tunnel ${session.tunnel.id}#${requestId ?? '-'})`,
+      );
+    }
+    if (method === 'DELETE' && rest === '') {
+      const declared = session.declared;
+      await this.finish(
+        session,
+        declared?.result === 'failed' ? (declared.reason ?? 'failed_by_test') : 'ended_by_client',
+        declared?.result ?? 'success',
+        true,
+      );
+    }
+    return { ...reply, headers: { ...reply.headers, ...headers } };
   }
 
-  private async finish(session: AutomationSession, reason: string, result: 'success' | 'failed') {
+  /**
+   * `xenon: step` marks a step on the timeline, with a screenshot if asked
+   * (`{ name, screenshot: true }`); `xenon: status` records the test's own verdict
+   * (`{ status: 'passed' | 'failed', reason }`), which a quit then keeps as the session's result.
+   */
+  private async mark(
+    session: AutomationSession,
+    script: { kind: 'step' | 'status'; arg: any },
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    const arg = script.arg;
+    const text = (value: unknown, max: number) =>
+      typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+    if (script.kind === 'status') {
+      const status = typeof arg === 'string' ? arg : arg?.status;
+      if (status !== 'passed' && status !== 'failed') {
+        return webdriverError(
+          400,
+          'invalid argument',
+          "xenon: status takes { status: 'passed' | 'failed', reason? }",
+        );
+      }
+      const reason = text(arg?.reason, 200);
+      session.declared = { result: status === 'passed' ? 'success' : 'failed', reason };
+      const headers = this.record(session.timeline, {
+        kind: 'status',
+        name: status,
+        detail: reason,
+        startedAt,
+        durationMs: 0,
+        ...correlation,
+      });
+      return { status: 200, body: JSON.stringify({ value: null }), headers };
+    }
+    const name = text(typeof arg === 'string' ? arg : arg?.name, 200);
+    if (!name) {
+      return webdriverError(400, 'invalid argument', 'xenon: step takes { name, screenshot? }');
+    }
+    let screenshot: { artifactId: string | null; error: string | null } | null = null;
+    if (arg?.screenshot === true) screenshot = await this.stepScreenshot(session);
+    const headers = this.record(session.timeline, {
+      kind: 'step',
+      name,
+      message: screenshot?.error ?? null,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      screenshotArtifactId: screenshot?.artifactId ?? null,
+      ...correlation,
+    });
+    return {
+      status: 200,
+      body: JSON.stringify({
+        value: {
+          commandId: headers['X-Xenon-Command-Id'] ?? null,
+          screenshotArtifactId: screenshot?.artifactId ?? null,
+          screenshotError: screenshot?.error ?? null,
+        },
+      }),
+      headers,
+    };
+  }
+
+  /** A step's screenshot through the Node, under the session's lease; never fails the step. */
+  private async stepScreenshot(
+    session: AutomationSession,
+  ): Promise<{ artifactId: string | null; error: string | null }> {
+    const { device, fencingToken, sessionId } = session.leaseSession;
+    if (this.gateway.supports && !this.gateway.supports(device.nodeId, SCREENSHOT_COMMAND)) {
+      return { artifactId: null, error: `the Node does not run ${SCREENSHOT_COMMAND}` };
+    }
+    try {
+      const result = await this.gateway.sendCommand(device.nodeId, {
+        commandType: SCREENSHOT_COMMAND,
+        deviceUdid: device.udid,
+        fencingToken: BigInt(fencingToken),
+        timeoutMs: STEP_SCREENSHOT_TIMEOUT_MS,
+        params: { session_id: sessionId },
+      });
+      const artifactId = typeof result?.artifact_id === 'string' ? result.artifact_id : null;
+      return artifactId
+        ? { artifactId, error: null }
+        : { artifactId: null, error: 'the Node stored no screenshot' };
+    } catch (err) {
+      return { artifactId: null, error: (err as Error).message.slice(0, 300) };
+    }
+  }
+
+  private async finish(
+    session: AutomationSession,
+    reason: string,
+    result: 'success' | 'failed',
+    byClient = false,
+  ) {
     if (!this.active.delete(session.appiumId)) return;
     if (session.networkChannelId)
       this.networkTunnels?.closeChannel(session.networkChannelId, reason);
+    if (!byClient) {
+      // Why the session ended, when the client did not end it itself.
+      this.record(session.timeline, {
+        kind: 'status',
+        name: 'session ended',
+        detail: reason,
+        startedAt: new Date(),
+        durationMs: 0,
+        appiumSessionId: session.appiumId,
+        tunnelId: session.tunnel.id,
+      });
+    }
     this.closeTunnel(session.tunnel, reason);
     await this.stopOnNode(session.leaseSession, session.tunnel);
     await this.sessions
       .end(session.leaseSession.sessionId, session.orgId, reason, result)
       .catch(() => undefined);
+    await this.timeline?.flush();
     log.info(`Automation session ${session.appiumId} ended (${reason})`);
   }
-
   private async stopOnNode(lease: AllocatedSession, tunnel: Tunnel): Promise<void> {
     await this.gateway
       .sendCommand(lease.device.nodeId, {
@@ -604,20 +879,22 @@ export class AutomationService {
     tunnel.socket?.close(1000, 'session ended');
   }
 
+  /** Send one request down the tunnel; `requestId` is its id there (null if never sent). */
   private forward(
     tunnel: Tunnel,
     method: string,
     path: string,
     body?: string,
-  ): Promise<WebDriverReply> {
+  ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
     const socket = tunnel.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
-      return Promise.resolve(
-        webdriverError(502, 'unknown error', 'The device connection is not open'),
-      );
+      return Promise.resolve({
+        reply: webdriverError(502, 'unknown error', 'The device connection is not open'),
+        requestId: null,
+      });
     }
     const id = tunnel.nextId++;
-    return new Promise((resolve) => {
+    const answered = new Promise<WebDriverReply>((resolve) => {
       const timer = setTimeout(() => {
         tunnel.pending.delete(id);
         resolve(
@@ -638,6 +915,7 @@ export class AutomationService {
       if (body !== undefined) request.body = body;
       socket.send(JSON.stringify(request));
     });
+    return answered.then((reply) => ({ reply, requestId: id }));
   }
 
   private refuse(socket: any, status: number, message: string): void {

@@ -112,6 +112,15 @@ One row per allocated v1 session (`SessionHistory`): device fields inline, `stat
 `success` / `failed`, `failure_reason`, `desired_capabilities`, `session_capabilities` (Appium's
 reply for automation sessions), `build_id` from `xenon:build`, `name` from `xenon:name`.
 
+### `session_commands` (`SessionCommand`, ADR-0026)
+
+The timeline of a session run through `/wd/hub`: one row per WebDriver command, `xenon: step` or
+verdict, keyed by `session_id` (the v1 session, no FK) and `seq` (unique together), with
+`organization_id`. Holds `method`, `path`, `name`, `detail` (locator or script name), `status`,
+`error`, `message`, `started_at`, `duration_ms` and correlation ids (`appium_session_id`,
+`tunnel_id`, `tunnel_request_id`, `client_request_id`), plus `screenshot_artifact_id` for a step.
+Never a request or response body. Index: `(organization_id, session_id, seq)`.
+
 ## Identity and tenancy (Built)
 
 Migration `20261122000000_identity_and_tenancy`; design in
@@ -264,6 +273,7 @@ Every new table carries `organization_id` from the start.
 | `20261122600000_device_capabilities`     | Device `reported_capabilities`                                                  |
 | `20261122700000_device_pools_and_groups` | Device `model`, `manufacturer`, `metadata`; pool and group tables               |
 | `20261125100000_session_groups`          | `device_leases.group_id`; `session_requests` group and hold columns             |
+| `20261125300000_session_commands`        | `session_commands`                                                              |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

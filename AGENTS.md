@@ -101,7 +101,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **WebDriver**: `/wd/hub` (`AutomationService`, `routers/webdriver.router.ts`) leases a device, the
   Node starts Appium and tunnels traffic (ADR-0008). For iOS the Node also starts WebDriverAgent
   itself and the Hub drops a client's `webDriverAgentUrl` (XEN-051). `/wd/hub` parses its own
-  bodies (64 MB); the global JSON parser skips it.
+  bodies (64 MB); the global JSON parser skips it. Evidence (ADR-0026): every command is a
+  `session_commands` row (`automation/CommandTimeline.ts`, never a body), read at
+  `GET /xenon/api/v1/sessions/:id/commands`; `xenon: step` / `xenon: status` scripts are answered by
+  the Hub. The Node (`crates/xenon-node/src/evidence.rs`) screenshots a failed command before it
+  replies and uploads the session's logcat or iOS syslog as a `device_log` artifact at its end.
 - **Private-network tunnels** (ADR-0025, `packages/hub/src/network/`,
   `crates/xenon-node/src/net_tunnel.rs`, client `packages/tunnel`): a tester's `xenon-tunnel`
   attaches to `/xenon/api/v1/network-tunnels/:id/connect` with its key and dials only its own
@@ -267,7 +271,9 @@ above the artifact limit), `XENON_RECORDING_MAX_SECONDS` (3600), `XENON_RECORDIN
 Node-side extras: `XENON_IOS_WDA_XCTESTRUN` (WebDriverAgent for iOS `/wd/hub` sessions, built by
 `native/ios-wda/build.sh`; unset, iOS sessions are refused) and `XENON_IPROXY`;
 `XENON_ANDROID_SETTINGS_APK` (Appium Settings, for Android locale and mock location; default:
-the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on attach; `XENON_HEALTH_INTERVAL_S` (60; 0 off)
+the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on attach;
+`XENON_DEVICE_LOG_MAX_BYTES` (64 MiB) and `XENON_IDEVICESYSLOG` for Appium session device logs
+(ADR-0026); `XENON_HEALTH_INTERVAL_S` (60; 0 off)
 sets how often device and host health is sampled (ADR-0023); `XENON_NET_PROXY_DEVICE_PORT`
 (18765) is the phone port of a tunnel session's proxy; `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node

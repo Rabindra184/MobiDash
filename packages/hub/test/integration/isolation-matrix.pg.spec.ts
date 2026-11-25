@@ -608,6 +608,34 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/commands`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          // A timeline entry of A's session, as the WebDriver endpoint writes them.
+          await db.sessionCommand.create({
+            data: {
+              id: randomUUID(),
+              organizationId: ORG_A,
+              sessionId: id,
+              seq: 0,
+              kind: 'command',
+              method: 'POST',
+              path: '',
+              name: 'new session',
+              status: 200,
+              startedAt: new Date(),
+              durationMs: 1,
+            },
+          });
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/commands`, id);
+          const own = await call('get', `${V1}/sessions/${id}/commands`, asA).expect(200);
+          expect(own.body.items.map((c: any) => c.name)).to.deep.equal(['new session']);
+          await endSession(id);
+        },
+      },
+      {
         method: 'post',
         path: `${V1}/sessions/:sessionId/device-config`,
         kind: 'by-id',

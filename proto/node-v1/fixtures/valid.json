@@ -220,6 +220,8 @@
       "params": {
         "tunnel_id": "tn-2",
         "platform": "android",
+        "session_id": "4f1c2b8e-0a6d-4c55-9f3e-2d7b9a1e6c40",
+        "evidence": { "failure_screenshots": true, "device_logs": false },
         "network": {
           "channel_id": "6a0f3c1e-2b7d-4e59-9c1a-0d4b8e2f7a31",
           "hosts": ["staging.example.test:443", "localhost:3000"],

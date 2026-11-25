@@ -163,7 +163,7 @@ engine or WDA screenshots.
 | AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                                       |
 | AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                                           |
 | AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                                            |
-| AUT-027 | Step-level reporting             | P0  | 🟡     | step timeline JSON with timings and screenshots (local); dashboard ⬜                                                     |
+| AUT-027 | Step-level reporting             | P0  | 🟡     | native: step timeline JSON (local); Appium: `xenon: step` / `xenon: status` on the timeline, dashboard Runs (ADR-0026)    |
 | AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                                           |
 | AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                           |
 | AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                           |
@@ -276,14 +276,14 @@ and wired headset-jack loopback is untested.
 
 ## 10. Diagnostics, logs and debugging
 
-| Id      | Feature                             | Pri | Status |
-| ------- | ----------------------------------- | --- | ------ |
-| DBG-001 | Automatic screenshots               | P0  | ⬜     |
-| DBG-002 | Full test video                     | P0  | 🟡     |
-| DBG-003 | Step-level screenshots              | P0  | ⬜     |
-| DBG-004 | Device logs                         | P0  | ⬜     |
-| DBG-005 | logcat collection                   | P0  | ⬜     |
-| DBG-006 | iOS diagnostic logs                 | P1  | ⬜     |
+| Id      | Feature                             | Pri | Status | Notes                                                                                                                                                     |
+| ------- | ----------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DBG-001 | Automatic screenshots               | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                   |
+| DBG-002 | Full test video                     | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`; not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018)          |
+| DBG-003 | Step-level screenshots              | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                          |
+| DBG-004 | Device logs                         | P0  | 🟡     | Appium sessions: the device log for the session span as a `device_log` artifact (ADR-0026); live view ⬜                                                  |
+| DBG-005 | logcat collection                   | P0  | 🟡     | Appium sessions: `logcat.txt` per session, UTC timestamps (ADR-0026); live, filtered view ⬜                                                              |
+| DBG-006 | iOS diagnostic logs                 | P1  | 🟡     | Appium sessions: `idevicesyslog` as `ios-syslog.txt` (ADR-0026); crash reports, sysdiagnose ⬜                                                            |
 | DBG-007 | Crash detection                     | P1  | ⬜     |
 | DBG-008 | ANR detection                       | P1  | ⬜     |
 | DBG-009 | Network request/response inspection | P1  | ⬜     |
@@ -291,11 +291,11 @@ and wired headset-jack loopback is untested.
 | DBG-011 | Request timing                      | P1  | ⬜     |
 | DBG-012 | Console and app logs                | P1  | ⬜     |
 | DBG-013 | Distributed trace correlation       | P1  | ⬜     |
-| DBG-014 | Command timeline                    | P0  | ⬜     |
+| DBG-014 | Command timeline                    | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Runs (ADR-0026); native runtime ⬜                                   |
 | DBG-015 | Device state timeline               | P1  | ⬜     |
 | DBG-016 | Failure classification              | P1  | ⬜     |
-| DBG-017 | Automatic failure evidence          | P0  | ⬜     |
-| DBG-018 | Correlation ids across subsystems   | P0  | 🟡     |
+| DBG-017 | Automatic failure evidence          | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016) ⬜                                           |
+| DBG-018 | Correlation ids across subsystems   | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026) |
 | DBG-019 | Shareable debug report              | P1  | ⬜     |
 | DBG-020 | Failure comparison across devices   | P1  | ⬜     |
 | DBG-021 | Flaky-test identification           | P2  | ⬜     |

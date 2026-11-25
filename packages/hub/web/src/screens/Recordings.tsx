@@ -1,4 +1,5 @@
-// The organisation's sessions on the v1 API, and the recording of one of them (ADR-0018).
+// The organisation's sessions on the v1 API, and what one of them left behind: its command
+// timeline, screenshots, device log (docs/adr/0026) and recording (ADR-0018).
 
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -15,16 +16,10 @@ import {
   Skeleton,
 } from '../primitives';
 import { Page, sectionStyle } from './Account';
+import { SessionEvidence, formatSize } from './SessionEvidence';
 import { artifactDownloadUrl, fetchSessionRecordings, fetchV1Sessions, useResource } from '../api';
 import type { RecordingFile, V1Session } from '../types';
 import { formatDur, relTime } from '../format';
-
-function formatSize(bytes: number): string {
-  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + ' GB';
-  if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1) + ' MB';
-  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  return bytes + ' B';
-}
 
 const titleOf = (s: V1Session) => s.name ?? s.id.slice(0, 8);
 
@@ -35,8 +30,15 @@ export const RecordingsScreen = () => {
   const recorded = sessions.filter((s) => s.recording).length;
 
   return (
-    <Page title="Recordings">
-      {open && <Player key={open.id} session={open} onClose={() => setOpenId(null)} />}
+    <Page title="Runs">
+      {open && (
+        <SessionEvidence
+          key={open.id}
+          session={open}
+          onClose={() => setOpenId(null)}
+          recording={open.recording ? <Player session={open} /> : undefined}
+        />
+      )}
       <Panel
         title="Sessions"
         subtitle={
@@ -63,7 +65,7 @@ export const RecordingsScreen = () => {
           <EmptyState
             icon={IconVideo}
             title="No sessions yet"
-            note="A session is recorded when it is created with the capability xenon:record set to true."
+            note="Sessions appear here once they start, with their command timeline, screenshots and device log. A session is also recorded when it sets the capability xenon:record to true."
           />
         )}
         {sessions.length > 0 && (
@@ -78,8 +80,9 @@ export const RecordingsScreen = () => {
                   <th scope="col" className="num">
                     Length
                   </th>
-                  <th scope="col" style={{ width: 160 }}>
-                    Recording
+                  <th scope="col">Recording</th>
+                  <th scope="col" style={{ width: 120 }}>
+                    <span className="sr-only">Evidence</span>
                   </th>
                 </tr>
               </thead>
@@ -87,14 +90,25 @@ export const RecordingsScreen = () => {
                 {sessions.map((s) => (
                   <tr key={s.id}>
                     <td>
-                      <span
+                      <button
+                        type="button"
+                        onClick={() => setOpenId(s.id)}
                         // A session without a name is shown by its id, which is machine text.
                         className={s.name ? 'primary' : 'primary mono'}
-                        title={s.name ? undefined : s.id}
-                        style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}
+                        title={s.name ? `Open ${s.name}` : s.id}
+                        style={{
+                          color: 'var(--text-primary)',
+                          whiteSpace: 'nowrap',
+                          background: 'none',
+                          border: 0,
+                          padding: 0,
+                          font: 'inherit',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
                       >
                         {titleOf(s)}
-                      </span>
+                      </button>
                       {s.name && (
                         <span
                           className="mono"
@@ -120,19 +134,19 @@ export const RecordingsScreen = () => {
                     <td className="num" style={{ whiteSpace: 'nowrap' }}>
                       {s.endedAt ? formatDur(s.endedAt - s.startedAt) : '—'}
                     </td>
+                    <td style={{ color: s.recording ? undefined : 'var(--text-muted)' }}>
+                      {s.recording ? 'Recorded' : 'Not recorded'}
+                    </td>
                     <td className="actions">
-                      {s.recording ? (
-                        <Btn
-                          variant="outline"
-                          size="sm"
-                          icon={<IconPlay size={16} />}
-                          onClick={() => setOpenId(s.id)}
-                        >
-                          Watch
-                        </Btn>
-                      ) : (
-                        <span style={{ color: 'var(--text-muted)' }}>Not recorded</span>
-                      )}
+                      <Btn
+                        variant="outline"
+                        size="sm"
+                        icon={s.recording ? <IconPlay size={16} /> : undefined}
+                        active={openId === s.id}
+                        onClick={() => setOpenId(s.id)}
+                      >
+                        Open
+                      </Btn>
                     </td>
                   </tr>
                 ))}
@@ -146,7 +160,7 @@ export const RecordingsScreen = () => {
 };
 
 /** The recording of one session: its files (one per device orientation) and a player. */
-function Player({ session, onClose }: { session: V1Session; onClose: () => void }) {
+function Player({ session }: { session: V1Session }) {
   const [files, setFiles] = useState<RecordingFile[] | null>(null);
   const [part, setPart] = useState(0);
   const [src, setSrc] = useState<string | null>(null);
@@ -209,23 +223,7 @@ function Player({ session, onClose }: { session: V1Session; onClose: () => void 
   };
 
   return (
-    <Panel
-      title={session.name ?? `Session ${session.id.slice(0, 8)}`}
-      subtitle={`${session.deviceName ?? session.udid} · ${relTime(session.startedAt)}`}
-      style={sectionStyle}
-      right={
-        <>
-          {file && (
-            <Btn variant="outline" size="sm" icon={<IconDownload size={16} />} onClick={download}>
-              Download
-            </Btn>
-          )}
-          <Btn variant="ghost" size="sm" onClick={onClose}>
-            Close
-          </Btn>
-        </>
-      }
-    >
+    <div>
       {failure && <FieldError>{failure}</FieldError>}
       {!failure && files === null && <Skeleton height={20} />}
       {!failure && files !== null && files.length === 0 && (
@@ -281,13 +279,18 @@ function Player({ session, onClose }: { session: V1Session; onClose: () => void 
             <Skeleton height={240} />
           )}
           {file && (
-            <span className="tabnum" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-              <span className="mono">{file.name}</span> · {formatSize(file.size)}
-              {files.length > 1 && ' · a new part starts when the device rotates'}
-            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span className="tabnum" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                <span className="mono">{file.name}</span> · {formatSize(file.size)}
+                {files.length > 1 && ' · a new part starts when the device rotates'}
+              </span>
+              <Btn variant="outline" size="sm" icon={<IconDownload size={16} />} onClick={download}>
+                Download
+              </Btn>
+            </div>
           )}
         </div>
       )}
-    </Panel>
+    </div>
   );
 }

@@ -873,6 +873,45 @@ export const fetchSessionRecordings = (sessionId: string): Promise<RecordingFile
       .sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true })),
   );
 
+// ───────── Appium session timeline and evidence (docs/adr/0026) ─────────
+
+/** Every timeline entry of a session, oldest first (the route pages by sequence number). */
+export async function fetchSessionTimeline(
+  sessionId: string,
+): Promise<import('./types').TimelineEntry[]> {
+  const out: import('./types').TimelineEntry[] = [];
+  let after: number | null = null;
+  // A long session is read in pages; 10 pages cover the first 10 000 commands.
+  for (let page = 0; page < 10; page++) {
+    const query: string = after === null ? '?limit=1000' : `?limit=1000&after=${after}`;
+    const r: { items: import('./types').TimelineEntry[]; next: number | null } = await apiFetch(
+      `/v1/sessions/${encodeURIComponent(sessionId)}/commands${query}`,
+    );
+    out.push(...r.items);
+    if (r.next === null) break;
+    after = r.next;
+  }
+  return out;
+}
+
+/** A session's stored files of one kind (`screenshot`, `device_log`), oldest first. */
+export const fetchSessionArtifacts = (
+  sessionId: string,
+  kind: 'screenshot' | 'device_log',
+): Promise<import('./types').SessionArtifact[]> =>
+  apiFetch<{
+    items: { id: string; name: string | null; sizeBytes: number | string; createdAt: string }[];
+  }>(`/v1/artifacts?kind=${kind}&sessionId=${encodeURIComponent(sessionId)}`).then((r) =>
+    r.items
+      .map((a) => ({
+        id: a.id,
+        name: a.name ?? a.id,
+        size: Number(a.sizeBytes),
+        createdAt: Date.parse(a.createdAt),
+      }))
+      .sort((x, y) => x.createdAt - y.createdAt),
+  );
+
 /** A short-lived signed link to an artifact's bytes in storage. */
 export const artifactDownloadUrl = (id: string): Promise<string> =>
   apiFetch<{ url: string }>(`/v1/artifacts/${encodeURIComponent(id)}/download`).then((r) => r.url);
