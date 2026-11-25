@@ -39,12 +39,15 @@ const HOST_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 /// What iOS cannot report through lockdown.
 const IOS_UNSUPPORTED: &[&str] = &["memory", "temperature", "thermal"];
 
-/// The sampling interval from `XENON_HEALTH_INTERVAL_S`; `0` turns sampling off.
+/// Longest interval: the Hub calls a Node whose last sample is 5 min old degraded (ADR-0023).
+const MAX_INTERVAL: Duration = Duration::from_secs(240);
+
+/// The sampling interval from `XENON_HEALTH_INTERVAL_S` (5 to 240 s); `0` turns sampling off.
 pub fn interval_from_env() -> Option<Duration> {
     match std::env::var("XENON_HEALTH_INTERVAL_S") {
         Ok(v) if !v.trim().is_empty() => match v.trim().parse::<u64>() {
             Ok(0) => None,
-            Ok(s) => Some(Duration::from_secs(s.max(5))),
+            Ok(s) => Some(Duration::from_secs(s.max(5)).min(MAX_INTERVAL)),
             Err(_) => Some(DEFAULT_INTERVAL),
         },
         _ => Some(DEFAULT_INTERVAL),

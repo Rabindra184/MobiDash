@@ -685,6 +685,21 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       expect(row.status).to.equal('offline');
     });
 
+    it('judges a reconnected Node only on what it reports on the new connection', async () => {
+      const node = await enrolled('mac-1', ['pixel']);
+      await sample(node, { sampled_at: '2026-11-25T12:00:00Z', host });
+      // The sample is long past, as after an outage or a restart with sampling turned off.
+      await db.$executeRawUnsafe(
+        `UPDATE nodes SET health_reported_at = health_reported_at - interval '1 hour' WHERE id = $1`,
+        node.nodeId,
+      );
+      expect((await as('/nodes', makeV1NodeRouter(db, gateway)))[0].status).to.equal('degraded');
+      await node.disconnect();
+      await node.reconnect('mac-1');
+      const [row] = await as('/nodes', makeV1NodeRouter(db, gateway));
+      expect(row).to.include({ status: 'online', hostHealth: null, healthReportedAt: null });
+    });
+
     it('drops the connection of a Node that sends a malformed sample', async () => {
       const node = await enrolled('mac-1', ['pixel']);
       const down = once(gateway, 'node:down');

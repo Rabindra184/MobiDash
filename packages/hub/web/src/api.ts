@@ -592,7 +592,8 @@ function adaptV1Device(raw: RawV1Device): DashboardDevice {
     manufacturer: raw.manufacturer ?? null,
     health: raw.health ?? null,
     health_reported_at: raw.healthReportedAt ?? null,
-    health_warnings: raw.healthWarnings ?? [],
+    // A sample from before the device went away is history, not a current problem.
+    health_warnings: connection === 'CONNECTED' ? (raw.healthWarnings ?? []) : [],
   };
 }
 

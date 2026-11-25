@@ -47,7 +47,7 @@ holding the Node's state) and `devices[]` (per udid: `battery`, `storage`, `memo
   state; a battery dropping 1% must not rewrite the device list.
 - An older Hub ignores the field (unknown properties are ignored); an older Node never sends it.
 
-The Node samples in a background task every 60 s (`XENON_HEALTH_INTERVAL_S`, minimum 5, `0` off),
+The Node samples in a background task every 60 s (`XENON_HEALTH_INTERVAL_S`, 5 to 240, `0` off),
 each device with a 15 s limit, and puts the newest sample on the next heartbeat only, once per
 connection. A slow `adb` or lockdown call therefore never delays a heartbeat. A malformed sample is
 an invalid message like any other: the Hub closes the connection.
@@ -74,7 +74,8 @@ need retention and organisation scoping, a separate decision.
 | `health_stale`    | the last sample is older than 5 min (sampling has stopped) |
 
 otherwise `online`, including a Node that never sends samples (older agent, sampling off). The
-status is not stored: `nodes.status` is written at hello and close and would lag a crash, and a
+host sample is cleared when a Node says hello, so a Node restarted without sampling, or back after
+an outage, is judged only on what it reports on this connection. The status is not stored: `nodes.status` is written at hello and close and would lag a crash, and a
 stored verdict would go stale as soon as thresholds change. Free disk is absolute, not a share:
 5% of a 1 TB disk is 50 GB, more than enough, while a recording can take 1 GiB.
 
@@ -87,7 +88,8 @@ or deprioritising a degraded Node is NOD-010 / NOD-016.
 the Hub: `battery_low` (under 20% and not charging), `battery_hot` (45 °C or more),
 `battery_failing` (condition other than good), `storage_low` (under 1 GiB free), `memory_low`
 (under 5% available), `thermal_throttling` (moderate or worse), `health_unreadable`. Shown beside
-the values in the dashboard; never used to choose or refuse a device. `batteryLevel` and
+the values in the dashboard (not for a device that is not connected, whose sample is history);
+never used to choose or refuse a device. `batteryLevel` and
 `thermalStatus` now come from the sample, falling back to the legacy columns.
 
 ### Host metrics without a new dependency
@@ -104,6 +106,10 @@ CPU count and nothing else for now.
   degraded reasons on the Nodes screen. Its own heartbeat-age guess remains only for an older Hub.
 - A device row is written once a minute per device, without a transaction or history; at hundreds
   of devices per Hub this is a few writes a second.
-- Not verified: Linux and Windows hosts, Android below 10 (no thermal status), whether lockdown
-  sampling disturbs a live iPhone capture (capture failed on the test iPhone with sampling off too;
-  XEN-110 saw lockdown traffic leave a capture alone), the Pixel 9 Pro XL (not attached).
+- Not verified: Linux and Windows hosts, Android below 10 (no thermal status), the Pixel 9 Pro XL
+  (not attached), and whether lockdown sampling disturbs a live iPhone capture. On the test iPhone
+  the capture helper found and opened the device but never got a first frame, with sampling on and
+  then off; the off run came after sampling on the same plug-in, so it is not a clean control. The
+  devicectl failure of ADR-0006 looks different (the device drops about 10 s into a working
+  capture). To check: phone awake and unlocked, a stream open with `XENON_HEALTH_INTERVAL_S=0`,
+  then with `10`, across at least three samples, watching for the stream ending.

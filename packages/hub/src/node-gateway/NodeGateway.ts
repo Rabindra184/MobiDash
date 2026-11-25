@@ -586,6 +586,12 @@ export class NodeGateway extends EventEmitter {
     }
 
     if (connection.helloTimer) clearTimeout(connection.helloTimer);
+    // A new connection starts without a host sample: a Node now running without sampling (or an
+    // older agent) is not judged on what it said before, nor a returning one on an old reading.
+    await this.db.$executeRawUnsafe(
+      `UPDATE nodes SET host_health = NULL, health_reported_at = NULL WHERE id = $1`,
+      node.id,
+    );
     const previous = this.connections.get(node.id);
     connection.nodeId = node.id;
     connection.name = node.name;
