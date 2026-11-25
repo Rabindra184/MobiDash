@@ -77,9 +77,13 @@ false` or `xenon:deviceLogs: false`. An older Node ignores both fields; an older
   before it sends the reply back: `adb exec-out screencap -p` on Android, the session's own
   WebDriverAgent on iOS. Only the capture holds the reply, bounded at 5 s. The upload runs on its
   own task, with request id `failure:<tunnel>:<request>`, which is what the timeline joins on.
-- At most one screenshot per 5 s and 20 per session, so a polling wait costs one capture, not
-  hundreds. `DELETE`, `/screenshot`, session creation and `invalid session id` failures are never
-  captured.
+- A run of identical failures is one failure. An explicit wait polls the same request (same
+  method, path and body), and an identical failure less than 30 s after the last one shares its
+  screenshot, so a wait of any length costs one capture and one delay.
+- Every distinct failure gets a screenshot from a budget of 20 per session, refilled one every
+  30 s. A suite's many waits cannot spend the budget, and the failure that ends a long session is
+  still captured, while storage stays bounded.
+- `DELETE`, `/screenshot`, session creation and `invalid session id` failures are never captured.
 - `device.screenshot` on an iPhone falls back to that WebDriverAgent when no input runner runs. So
   an iPhone on a Node with `XENON_IOS_WDA_XCTESTRUN` lists `device.screenshot` (ADR-0019): it works
   while an Appium session runs, and is refused with `device_unreachable` otherwise.
@@ -101,13 +105,18 @@ false` or `xenon:deviceLogs: false`. An older Node ignores both fields; an older
 - The file is uploaded as a `device_log` artifact (`logcat.txt`, `ios-syslog.txt`) on its own
   task, outside the device stop and the cleanup. It is retried for 10 minutes while the Hub is
   unreachable, and dropped at once when the Hub refuses it.
-- The log child dies with the Node: `kill_on_drop`, and a dead Node closes its pipe. Logs a killed
-  Node left in the spool are deleted at the next start, because their session is over.
+- The log child dies with the Node: `kill_on_drop`, and a dead Node closes its pipe.
+- The log of a session open when the Node stops is lost. On SIGTERM the capture stops with the
+  session, but the upload task ends with the process. After `kill -9` nothing is uploaded at all.
+  The spool is deleted at the next start rather than uploaded, because the session is over and its
+  id is not kept. Keeping it would need the spool retry ADR-0018 has for recordings.
 
 ### Recording stays opt-in (DBG-002, STR-010)
 
-Video is not turned on by default for Appium sessions; `xenon:record: true` keeps working through
-`/wd/hub`.
+Video is not turned on by default for Appium sessions. A client asks for it with
+`xenon:record: true`, which `/wd/hub` passes through like any v1 session: the session answers
+`recording: on` and the Node starts the recorder. A video from a `/wd/hub` session has not been
+seen end to end yet (see "Not verified").
 
 | For recording by default                            | Against                                                                                                   |
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -130,8 +139,8 @@ to tell the Node to discard a recording.
   tokens an app logs. They are organisation-scoped artifacts behind `artifacts:read`, with no share
   links.
 - A failed command answers later by the capture's time, measured at about 2.1 s on a Galaxy S9+
-  (`screencap` of a 1080×2220 PNG) and 0.24 s on an iPhone 17 Pro Max (WebDriverAgent). This
-  happens at most once per 5 s per session.
+  (`screencap` of a 1080×2220 PNG) and 0.24 s on an iPhone 17 Pro Max (WebDriverAgent). This is
+  once per distinct failure, not once per poll of a wait.
 - logcat lines carry UTC with the year, which lines up with the timeline. iOS syslog lines carry
   the phone's local time without a year (`Nov 25 23:39:18`), as `idevicesyslog` prints them.
 - Logs and screenshots accumulate until retention exists (XEN-067), like recordings.
@@ -150,6 +159,9 @@ button that does not exist) twice in a row, a step with a screenshot, `xenon: st
   locator and the W3C error, and the client's `X-Request-Id` on entry 0.
   - The first failed find took 2229 ms with its screenshot; the second, 0.2 s later, took 166 ms
     and had none, so the rate limit worked.
+  - With the identical-failure rule, rerun with 16 identical failing finds in 1.6 s: one
+    screenshot. The 15 repeats answered in 75–178 ms, and a different failure right after got its
+    own screenshot.
   - `failure-3.png` (1080×2220) was stored before the quit and joined to the failed entry. It
     showed the home screen: Appium had not brought Settings to the front, which is the kind of
     thing the screenshot is for.
@@ -167,6 +179,8 @@ button that does not exist) twice in a row, a step with a screenshot, `xenon: st
   - A session opens to its timeline: the failed command's message, its screenshot inline, the
     step marked, the verdict as a dot and a word.
   - The device log is offered for download.
+  - A failed command shows its command id as text.
+  - A recorded session shows the Recording section; with no file, its empty-state message.
 - **After the runs:** stopping the Node left no Appium, `xcodebuild`, `iproxy`, `idevicesyslog`
   or `logcat`. The Samsung was back on its home screen with its proxy setting unchanged.
 
@@ -175,7 +189,16 @@ button that does not exist) twice in a row, a step with a screenshot, `xenon: st
 - A device log upload while the Hub is unreachable (the 10-minute retry), and a Node killed
   mid-session (its spool is deleted at the next start). Both were checked by reading the code
   only.
-- Failure screenshots once the per-session cap of 20 is reached, on a device; unit test only.
+- A video of a `/wd/hub` session, and the embedded player playing one.
+  - Sessions with `xenon:record: true` were answered `recording: on`, and the Node started the
+    recorder, but it stopped with `parts=0` (no frames) and uploaded nothing.
+  - The same happened for a plain v1 session with no Appium, with the notification shade opened
+    and closed over adb during it. So it is the Samsung's recorder today (ADR-0018), not this
+    change; it needs its own look.
+  - The iPhone was not tried: this Node had no `XENON_IOS_CAPTURE_APP`.
+- The screenshot budget running out on a device (unit test only).
+- The iPhone's end state after the runs: it was left showing Settings, which the sessions opened.
+  Its settings were not compared before and after.
 - A session longer than a few seconds on a real device. The rotation was proven at a 4 MB cap,
   not at the default 64 MiB.
 - Step screenshots and verdicts sent from a real client library (Java, Python); the run used raw

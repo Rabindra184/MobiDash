@@ -9,7 +9,9 @@
 //! for the session's span, uploaded once the session's tree has stopped.
 
 use crate::artifacts::Uploads;
-use crate::evidence::{wants_shot, Capture, DeviceLogs, EvidenceRequest, FailureShots, LogCapture};
+use crate::evidence::{
+    failure_signature, wants_shot, Capture, DeviceLogs, EvidenceRequest, FailureShots, LogCapture,
+};
 use crate::http;
 use crate::process_tree::ProcessTree;
 use crate::tls::HubSocket;
@@ -545,7 +547,9 @@ async fn answer(
             &response.body,
         ) {
             // Before the reply: a failing test usually quits next, and the screen goes with it.
-            shots.take(request.id).await;
+            let signature =
+                failure_signature(&request.method, &request.path, request.body.as_deref());
+            shots.take(request.id, signature).await;
         }
     }
     response

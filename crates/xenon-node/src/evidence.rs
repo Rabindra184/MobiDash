@@ -23,9 +23,14 @@ use xenon_proto::ArtifactKind;
 /// A failure screenshot is taken before the failing reply goes back, so the client cannot quit
 /// first; if the capture takes longer than this the reply goes without one.
 const SHOT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Explicit waits poll `find element` and fail many times a second: one screenshot in this window.
-const SHOT_INTERVAL: Duration = Duration::from_secs(5);
-const SHOTS_PER_SESSION: u32 = 20;
+/// Explicit waits poll `find element` and fail many times a second. A failure identical to one seen
+/// less than this long ago (same method, path and body) is the same wait still going: it shares
+/// that failure's screenshot.
+const SAME_FAILURE_WINDOW: Duration = Duration::from_secs(30);
+/// Distinct failures each get a screenshot from a budget of this many, refilled one at a time, so
+/// a long session's last failure is still captured while storage stays bounded.
+const SHOT_BUDGET: u32 = 20;
+const SHOT_REFILL: Duration = Duration::from_secs(30);
 /// The default limit of one session's device log (`XENON_DEVICE_LOG_MAX_BYTES`).
 const DEFAULT_LOG_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// How long a finished log may wait for the Hub before it is dropped.
@@ -100,7 +105,23 @@ pub struct FailureShots {
     tunnel_id: String,
     capture: Capture,
     uploads: Arc<Uploads>,
-    taken: Mutex<(Option<Instant>, u32)>,
+    budget: Mutex<Budget>,
+}
+
+/// The rate limit of one session's failure screenshots.
+struct Budget {
+    tokens: u32,
+    refilled_at: Option<Instant>,
+    /// The latest failure seen, and when: identical ones within the window share its screenshot.
+    last: Option<(u64, Instant)>,
+}
+
+/// Which failure this is: the same request failing again is the same failure.
+pub fn failure_signature(method: &str, path: &str, body: Option<&str>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (method, path, body).hash(&mut hasher);
+    hasher.finish()
 }
 
 impl FailureShots {
@@ -117,26 +138,43 @@ impl FailureShots {
             tunnel_id: tunnel_id.to_string(),
             capture,
             uploads,
-            taken: Mutex::new((None, 0)),
+            budget: Mutex::new(Budget {
+                tokens: SHOT_BUDGET,
+                refilled_at: None,
+                last: None,
+            }),
         }
     }
 
     /// Claim a slot under the rate limit; false when this failure goes without a screenshot.
-    fn claim(&self, now: Instant) -> bool {
-        let mut taken = self.taken.lock().unwrap();
-        let (last, count) = *taken;
-        if count >= SHOTS_PER_SESSION || last.is_some_and(|t| now.duration_since(t) < SHOT_INTERVAL)
-        {
+    fn claim(&self, now: Instant, signature: u64) -> bool {
+        let mut budget = self.budget.lock().unwrap();
+        let repeat = budget.last.is_some_and(|(sig, at)| {
+            sig == signature && now.saturating_duration_since(at) < SAME_FAILURE_WINDOW
+        });
+        // Every sighting extends the window: a wait of any length is one failure.
+        budget.last = Some((signature, now));
+        if repeat {
             return false;
         }
-        *taken = (Some(now), count + 1);
+        let since = *budget.refilled_at.get_or_insert(now);
+        let refills =
+            (now.saturating_duration_since(since).as_secs() / SHOT_REFILL.as_secs()) as u32;
+        if refills > 0 {
+            budget.tokens = (budget.tokens + refills).min(SHOT_BUDGET);
+            budget.refilled_at = Some(since + SHOT_REFILL * refills);
+        }
+        if budget.tokens == 0 {
+            return false;
+        }
+        budget.tokens -= 1;
         true
     }
 
     /// Capture now, upload later. The artifact's request id is the one the Hub's timeline looks
     /// for: `failure:<tunnel>:<request>`.
-    pub async fn take(self: &Arc<Self>, request_id: u64) {
-        if !self.claim(Instant::now()) {
+    pub async fn take(self: &Arc<Self>, request_id: u64, signature: u64) {
+        if !self.claim(Instant::now(), signature) {
             return;
         }
         let png = match timeout(SHOT_TIMEOUT, self.capture.png(&self.udid)).await {
@@ -161,7 +199,7 @@ impl FailureShots {
                 return;
             }
             let spec = UploadSpec {
-                request_id: format!("failure:{}:{request_id}", me.tunnel_id),
+                request_id: failure_request_id(&me.tunnel_id, request_id),
                 device_udid: me.udid.clone(),
                 session_id: Some(me.session_id.clone()),
                 kind: ArtifactKind::Screenshot,
@@ -183,6 +221,12 @@ impl FailureShots {
             let _ = tokio::fs::remove_file(&path).await;
         });
     }
+}
+
+/// The artifact request id of a failure screenshot. The Hub's timeline joins on exactly this
+/// (`failureScreenshotRequestId` in `CommandTimeline.ts`); change both or neither.
+pub fn failure_request_id(tunnel_id: &str, request_id: u64) -> String {
+    format!("failure:{tunnel_id}:{request_id}")
 }
 
 fn safe(id: &str) -> String {
@@ -460,6 +504,11 @@ mod tests {
     }
 
     #[test]
+    fn names_a_failure_screenshot_as_the_hubs_timeline_expects() {
+        assert_eq!(failure_request_id("tn", 2), "failure:tn:2");
+    }
+
+    #[test]
     fn screenshots_only_real_failures() {
         assert!(wants_shot(
             "POST",
@@ -480,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_limits_screenshots_of_a_polling_wait() {
+    fn a_polling_wait_costs_one_screenshot_and_later_failures_still_get_theirs() {
         let shots = FailureShots::new(
             "d",
             "s",
@@ -489,13 +538,35 @@ mod tests {
             Arc::new(Uploads::new().unwrap()),
         );
         let t0 = Instant::now();
-        assert!(shots.claim(t0));
-        assert!(!shots.claim(t0 + Duration::from_secs(1)));
-        assert!(shots.claim(t0 + Duration::from_secs(6)));
-        for i in 2..SHOTS_PER_SESSION {
-            assert!(shots.claim(t0 + Duration::from_secs(6 * (i as u64 + 1))));
-        }
-        assert!(!shots.claim(t0 + Duration::from_secs(10_000)));
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let find = failure_signature(
+            "POST",
+            "/session/a/element",
+            Some(r#"{"using":"id","value":"x"}"#),
+        );
+        let other = failure_signature(
+            "POST",
+            "/session/a/element",
+            Some(r#"{"using":"id","value":"y"}"#),
+        );
+        // A 10-minute explicit wait polling every 200 ms: one screenshot.
+        assert!(shots.claim(at(0), find));
+        assert!((1..3000).all(|i| !shots.claim(at(i * 200), find)));
+        // A different failure right after it is captured at once.
+        assert!(shots.claim(at(600_000), other));
+        // The same request failing again after a quiet spell is a new failure.
+        assert!(shots.claim(at(700_000), find));
+        // Many distinct failures in a burst spend the budget: full again by now (it refills to 20),
+        // less the one just taken...
+        let distinct =
+            |i: u64| failure_signature("GET", &format!("/session/a/element/{i}/text"), None);
+        let granted = (0..40)
+            .filter(|i| shots.claim(at(700_001 + i), distinct(*i)))
+            .count();
+        assert_eq!(granted, SHOT_BUDGET as usize - 1);
+        assert!(!shots.claim(at(700_100), distinct(99)));
+        // ...and it refills: the session's last failure, a minute later, still gets one.
+        assert!(shots.claim(at(760_100), distinct(100)));
     }
 
     #[test]

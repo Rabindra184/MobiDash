@@ -259,6 +259,14 @@ export function SessionEvidence({
                               {e.message}
                             </div>
                           )}
+                          {failed(e) && e.kind === 'command' && (
+                            <div style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 2 }}>
+                              Command id{' '}
+                              <span className="mono" style={{ userSelect: 'all' }}>
+                                {e.id}
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td style={{ whiteSpace: 'nowrap' }}>
                           <Result entry={e} />
@@ -296,7 +304,7 @@ export function SessionEvidence({
           {shown.length > 0 && (
             <p style={{ margin: '8px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
               Each reply carries its command id as <span className="mono">X-Xenon-Command-Id</span>;
-              hover a row to see it.
+              a failed command shows it, and any row shows it on hover.
             </p>
           )}
         </section>

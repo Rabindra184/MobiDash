@@ -266,8 +266,8 @@ and wired headset-jack loopback is untested.
 
 | Id      | Feature                             | Pri | Status | Notes                                                                                                                                                     |
 | ------- | ----------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DBG-001 | Automatic screenshots               | P0  | 🟡     | Appium sessions: screenshot on a failed command, rate-limited (ADR-0026); native runtime ⬜                                                               |
-| DBG-002 | Full test video                     | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`; not on by default (ADR-0026)                                                                               |
+| DBG-001 | Automatic screenshots               | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                   |
+| DBG-002 | Full test video                     | P0  | 🟡     | opt-in `xenon:record`; passed through `/wd/hub` but no `/wd/hub` video seen yet; not on by default (ADR-0026)                                             |
 | DBG-003 | Step-level screenshots              | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                          |
 | DBG-004 | Device logs                         | P0  | 🟡     | Appium sessions: the device log for the session span as a `device_log` artifact (ADR-0026); live view ⬜                                                  |
 | DBG-005 | logcat collection                   | P0  | 🟡     | Appium sessions: `logcat.txt` per session, UTC timestamps (ADR-0026); live, filtered view ⬜                                                              |

@@ -22,7 +22,10 @@ import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
-import { CommandTimeline } from '../../src/automation/CommandTimeline';
+import {
+  CommandTimeline,
+  failureScreenshotRequestId,
+} from '../../src/automation/CommandTimeline';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -102,6 +105,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     beforeEach(async () => {
       await db.session.deleteMany();
       await db.sessionCommand.deleteMany();
+      await db.artifact.deleteMany();
       await db.sessionRequest.deleteMany();
       await db.deviceLease.deleteMany();
       await db.device.deleteMany();
@@ -219,6 +223,31 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         `/session/${appiumId}/execute/sync`,
       );
 
+      // The Node files a failure screenshot under failure:<tunnel>:<request> (evidence.rs); the
+      // timeline joins on exactly that, and on nothing else.
+      const shot = async (requestId: number, status = 'AVAILABLE') => {
+        const id = `shot-${requestId}-${status}`;
+        await db.artifact.create({
+          data: {
+            id,
+            organizationId: 'org_default',
+            kind: 'screenshot',
+            status,
+            objectKey: `orgs/org_default/artifacts/${id}`,
+            contentType: 'image/png',
+            sizeBytes: 10n,
+            sha256: '0'.repeat(64),
+            sessionId,
+            nodeRequestId: failureScreenshotRequestId(String(startCmd.params.tunnel_id), requestId),
+            createdByType: 'node',
+            createdById: 'n',
+          },
+        });
+        return id;
+      };
+      const stored = await shot(2);
+      await shot(3, 'PENDING');
+
       const page = await timeline.list('org_default', sessionId);
       const items = page!.items;
       expect(items.map((c) => [c.seq, c.kind, c.name, c.status])).to.deep.equal([
@@ -244,6 +273,10 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       // Its tunnel request is the one the Node names a failure screenshot after.
       expect(items[2].correlation.tunnelId).to.equal(startCmd.params.tunnel_id);
       expect(items[2].correlation.tunnelRequestId).to.equal(2);
+      expect(items[2].screenshotArtifactId).to.equal(stored);
+      // An upload that never completed is not shown.
+      expect(items[3].screenshotArtifactId).to.equal(null);
+      expect(failureScreenshotRequestId('tn', 2)).to.equal('failure:tn:2');
       // What was typed is never kept, not even through an error message.
       expect(items[3]).to.include({ error: 'unknown command', message: null, detail: null });
       expect(JSON.stringify(items)).to.not.contain('hunter2');
