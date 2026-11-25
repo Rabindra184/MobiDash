@@ -536,6 +536,23 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/device-config`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/device-config`, id, {
+            fontScale: 1.2,
+          });
+          // The fake Node does not run device.configure: A reaches the Node check, B never does.
+          const own = await call('post', `${V1}/sessions/${id}/device-config`, asA, {
+            fontScale: 1.2,
+          });
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
         method: 'delete',
         path: `${V1}/sessions/:sessionId`,
         kind: 'by-id',
