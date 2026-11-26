@@ -195,6 +195,9 @@ importers:
       '@xenon/core':
         specifier: workspace:^
         version: link:../core
+      '@xmldom/xmldom':
+        specifier: ^0.8.10
+        version: 0.8.12
       async-lock:
         specifier: ^1.4.1
         version: 1.4.1

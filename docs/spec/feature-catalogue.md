@@ -167,10 +167,10 @@ engine or WDA screenshots.
 | AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                                           |
 | AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                           |
 | AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                           |
-| AUT-031 | Self-healing locators            | P1  | ⬜     | port: plugin `src/services/healing` (six escalating strategies)                                                           |
+| AUT-031 | Self-healing locators            | P1  | 🟡     | in the Hub on `/wd/hub` from learnt fingerprints (XEN-186, ADR-0031); OCR, Visual AI and LLM tiers ⬜                     |
 | AUT-032 | OCR and AI-description locators  | P1  | ⬜     | port: plugin `src/services/omni-vision`                                                                                   |
 | AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                                               |
-| AUT-034 | Selector health report           | P1  | ⬜     | port: plugin `src/services/selector-health`                                                                               |
+| AUT-034 | Selector health report           | P1  | 🟡     | heals, states, verification by builds, page, routes, MCP tools, webhook (ADR-0031); hotspots, CI gate, digest ⬜          |
 
 ## 7. App management
 
@@ -515,7 +515,7 @@ feature users have today without a port planned.
 | PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: CPU only                                  |
 | DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                |
 | DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                |
-| AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | Appium `findElement` only                      |
+| AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | built: XEN-186 (Fuzzy XML, learnt only)        |
 | AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           |                                                |
 | AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             |                                                |
 | AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              |                                                |
@@ -569,7 +569,7 @@ Counts are maintained by hand; recount when statuses change.
 | 3 Scheduling        | 18       | 13     | 1      | 4       |
 | 4 Streaming         | 19       | 9      | 4      | 6       |
 | 5 Control           | 15       | 8      | 4      | 3       |
-| 6 Automation engine | 34       | 1      | 17     | 16      |
+| 6 Automation engine | 34       | 1      | 19     | 14      |
 | 7 Apps              | 17       | 7      | 1      | 9       |
 | 8 Configuration     | 21       | 2      | 4      | 15      |
 | 9 Execution         | 20       | 4      | 6      | 10      |
@@ -582,4 +582,4 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 6      | 3      | 9       |
 | 17 Analytics        | 14       | 0      | 1      | 13      |
 | 18 Operations       | 16       | 0      | 5      | 11      |
-| **Total**           | **330**  | **81** | **79** | **170** |
+| **Total**           | **330**  | **81** | **81** | **168** |

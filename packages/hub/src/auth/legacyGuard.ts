@@ -12,6 +12,8 @@ const EXEMPT: RegExp[] = [
   /^\/reservation(\/|$)/,
   // The plugin's SDK lease routes (ADR-0030): the same organisation-scoped router as /v1/sdk.
   /^\/sdk\/(leases|version)(\/|$)/,
+  // The plugin's self-healing routes (ADR-0031): the same organisation-scoped router as /v1/healing.
+  /^\/healing(\/|$)/,
   // Device management (device-mgmt.router.ts); the legacy device list and detail stay restricted.
   /^\/devices\/[^/]+\/(block|unblock|quarantine|unquarantine|tags)\/?$/,
 ];

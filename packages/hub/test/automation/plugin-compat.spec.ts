@@ -127,10 +127,12 @@ describe('Capabilities written for the Xenon plugin', () => {
     const { ignored, refusals } = translate({
       'xe:screenshotOnEveryCommand': true,
       'xe:teamId': 't1',
-      'xe:options': { maskInput: true, healingTiers: [1, 2] },
+      'xe:options': { maskInput: true, healingTiers: [1, 2, 4] },
     });
     expect(refusals).to.deep.equal([]);
+    // Tiers 1 and 2 are the Hub's own healing (translated); 4 is not built (ignored).
     expect(ignored).to.have.length(4);
+    expect(ignored.join()).to.contain('healingTiers 4');
   });
 
   it('does not change the capabilities it was given', () => {

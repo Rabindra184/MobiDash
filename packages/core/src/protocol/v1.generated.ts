@@ -561,6 +561,10 @@ export interface TunnelRequest {
    */
   path: string;
   body?: string;
+  /**
+   * False for a request the Hub makes on its own (self-healing, docs/adr/0031): the Node takes no failure screenshot for it and spends none of the session's screenshot budget. Absent means true; an older Node ignores it.
+   */
+  evidence?: boolean;
   [k: string]: unknown;
 }
 
@@ -1493,6 +1497,10 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
         },
         "body": {
           "type": "string"
+        },
+        "evidence": {
+          "type": "boolean",
+          "description": "False for a request the Hub makes on its own (self-healing, docs/adr/0031): the Node takes no failure screenshot for it and spends none of the session's screenshot budget. Absent means true; an older Node ignores it."
         }
       }
     },

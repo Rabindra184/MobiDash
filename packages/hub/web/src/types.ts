@@ -236,7 +236,7 @@ export interface TimelineEntry {
    * `command` (a WebDriver command), `step` (`xenon: step`), `status` (a verdict, an end) or
    * `note` (a line the test wrote with `xenon: debug`).
    */
-  kind: 'command' | 'step' | 'status' | 'note';
+  kind: 'command' | 'step' | 'status' | 'note' | 'heal';
   at: string;
   durationMs: number;
   method: string | null;

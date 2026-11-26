@@ -84,6 +84,14 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`xwd1.`, `/wd/hub` only, re-resolved from the minting key) in `remoteServerUrl`, the one
   credential the Hub writes into a URL (signed with `XENON_STREAM_TOKEN_SECRET`: unset, it ends at
   a restart). Only an MCP call takes a heartbeat-free lease; session intake drops `leaseToken`.
+- **Self-healing and Selector Health** (ADR-0031, `packages/hub/src/healing/`): the Hub, not the
+  Node, heals a root `find element` that answers `no such element` on `/wd/hub`, only from a
+  fingerprint the same locator learnt earlier (per organisation and app), and answers with
+  Appium's real element id (`X-Xenon-Healed`). Its own tunnel requests carry `evidence: false`,
+  so the Node takes no failure screenshot for them. Fingerprints never hold `value` or an
+  editable field's text. Heals, selector states (`active`, `pending`, `resolved`, `muted`) and
+  clean finds per build are in Postgres; routes at `/xenon/api/v1/healing` and the plugin's
+  `/xenon/api/healing`, plus two MCP tools. Only the plugin's Fuzzy XML tier is built.
 - **Pools** (ADR-0020): a device in a pool is granted, by session or reservation, only to a user or
   service account listed on it; the rule is a condition in `LeaseService.acquire` and `reserve`, so
   every caller must pass the request's creator (`creator`, `reservedByType`), or no pooled device is
@@ -301,6 +309,9 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
 `XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).
+`XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
+`xenon:selfHealing` true or false wins) and
+`XENON_HEALING_RETENTION_DAYS` keeps heals that long (90; 0 forever).
 `XENON_CLEANUP_REINSTALL=0` stops the Hub offering app-library builds to reinstall iPhone apps
 during cleanup (on by default when artifact storage is configured).
 Session recording (ADR-0018), limits sent to the Node: `XENON_RECORDING_MAX_BYTES` (1 GiB, never

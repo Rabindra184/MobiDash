@@ -3,6 +3,7 @@ import { ALL_PERMISSIONS, can, type Permission, type Principal } from '../auth/p
 import type { MintedVia, StreamTokens } from '../auth/StreamTokens';
 import { WEBDRIVER_TOKEN_TTL_MS } from '../auth/StreamTokens';
 import { AGENT_DURATION_MS, SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
+import type { SelectorHealthService } from '../healing/SelectorHealthService';
 
 /**
  * The tools `/xenon/mcp` serves (docs/adr/0030), ported from the Xenon plugin with its names,
@@ -10,8 +11,7 @@ import { AGENT_DURATION_MS, SdkLeaseError, type SdkLeaseService } from '../lease
  * calls the Hub's services as the caller (never this Hub over HTTP): the organisation, the
  * permissions and the audit trail are the caller's, exactly as on REST.
  *
- * Not here yet: the plugin's self-healing and selector tools (XEN-186), recordings and
- * `xenon_execute_script`.
+ * Not here yet: recordings and `xenon_execute_script`.
  */
 
 /** Who calls, and where they reached this Hub. */
@@ -24,6 +24,8 @@ export interface McpCaller {
 export interface McpToolDeps {
   db: any;
   sdkLeases: SdkLeaseService;
+  /** Heals and Selector Health (ADR-0031); without it their two tools are not served. */
+  healing?: Pick<SelectorHealthService, 'events' | 'selectorHealth' | 'hasSession'> | null;
   /** Signs the WebDriver token `xenon_session_capabilities` hands out. */
   tokens: StreamTokens;
   /** True when `XENON_API_KEY` is set: a bootstrap caller is then the key, else open dev mode. */
@@ -439,7 +441,79 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     },
   };
 
-  return [labInfo, listDevices, acquireDevice, releaseDevice, extendDevice, sessionCapabilities];
+  const tools = [
+    labInfo,
+    listDevices,
+    acquireDevice,
+    releaseDevice,
+    extendDevice,
+    sessionCapabilities,
+  ];
+  const healing = deps.healing;
+  if (!healing) return tools;
+
+  const healingEvents: McpTool = {
+    name: 'xenon_healing_events',
+    permission: 'devices:read',
+    description:
+      'What self-healing answered in one session: each find whose locator no longer matched and ' +
+      'the element the lab used instead. Returns [{selector,tier,healedSelector,confidence,' +
+      'isSuccess,createdAt}]. Fix the locators it lists: a healed find is a test that will break.',
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      sessionId: z.string().describe("The lab's session id (X-Xenon-Session-Id)."),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    async run(args, { principal }) {
+      if (!(await healing.hasSession(principal.orgId, args.sessionId))) {
+        throw new ToolRefusal('not_found', `Session with id ${args.sessionId} not found`);
+      }
+      const { events } = await healing.events(principal.orgId, {
+        sessionId: args.sessionId,
+        limit: 200,
+      });
+      return events.map((e: any) => ({
+        selector: e.originalSelector,
+        strategy: e.originalStrategy,
+        tier: e.tier,
+        healedSelector: e.healedSelector,
+        confidence: e.confidence,
+        isSuccess: e.isSuccess,
+        createdAt: e.createdAt,
+      }));
+    },
+  };
+
+  const selectorHealth: McpTool = {
+    name: 'xenon_selector_health',
+    permission: 'devices:read',
+    description:
+      'Locators that self-healed in the last year, most healed first: how often, the locator they ' +
+      'healed to most (suggestedRewrite) and what the team decided (state). Filter by selector ' +
+      'text or appId (an Android package or iOS bundle id).',
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      appId: z.string().optional().describe('Only this app: an Android package or iOS bundle id.'),
+      selector: z.string().optional().describe('Only selectors containing this text.'),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe('At most this many; 50 when left out.'),
+    }),
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    async run(args, { principal }) {
+      return healing.selectorHealth(principal.orgId, {
+        appId: args.appId,
+        selector: args.selector,
+        limit: args.limit,
+      });
+    },
+  };
+
+  return [...tools, healingEvents, selectorHealth];
 }
 
 /** The `capabilities` argument as an object; a JSON string of one is read as that object. */
@@ -562,6 +636,11 @@ export function instructionsFor(tools: readonly McpTool[]): string {
   ].filter((s): s is string => s !== null);
   if (finish.length) steps.push(`When done, also after a failure: ${finish.join(', then ')}.`);
   if (steps.length) lines.push('Order:', ...steps.map((s, i) => `${i + 1}. ${s}`));
+  if (has('xenon_healing_events')) {
+    lines.push(
+      'A find answered by self-healing used another locator than yours: the reply carries X-Xenon-Healed. xenon_healing_events lists what healed in a session; it answers not found for a session the lab does not have.',
+    );
+  }
   if (has('xenon_session_capabilities') || has('xenon_acquire_device')) {
     lines.push(
       'remoteServerUrl, capabilities and leaseToken carry secrets: pass them between tools, never repeat them to the user.',

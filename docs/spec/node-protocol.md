@@ -234,7 +234,10 @@ control connection drops; the Hub closes it to end the view.
 Hub → Node: `{"type":"http.request","id":N,"method":"GET"|"POST"|"DELETE","path":"/session/…","body":"…"}`.
 Node → Hub: `{"type":"http.response","id":N,"status":200,"body":"…"}`. Requests may be concurrent and
 answered out of order. The Node forwards only `/session…` and `/status` to its local Appium and
-answers anything else with `403`; `502` when Appium does not answer.
+answers anything else with `403`; `502` when Appium does not answer. A request with
+`"evidence": false` is one the Hub makes for itself (self-healing, ADR-0031): the Node takes no
+failure screenshot for it and counts it against no budget. Absent means true; an older Node
+ignores it.
 
 ## Versioning
 

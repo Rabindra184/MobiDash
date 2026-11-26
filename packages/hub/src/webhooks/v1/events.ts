@@ -12,10 +12,11 @@ export type WebhookEvent =
   | 'device_quarantined'
   | 'session_started'
   | 'session_stopped'
-  | 'session_failed';
+  | 'session_failed'
+  | 'healing_event';
 
-/** The plugin's events that need what this Hub does not have yet (self-healing, ADR-0027). */
-export const NOT_YET_EVENTS = new Set(['healing_event', 'selector_health_digest']);
+/** The plugin's events that need what this Hub does not have yet (ADR-0027). */
+export const NOT_YET_EVENTS = new Set(['selector_health_digest']);
 
 interface EventDef {
   when: string;
@@ -49,6 +50,21 @@ const SESSION_FIELDS = [
   'tags',
 ];
 const ENDED_FIELDS = ['status', 'failureReason', 'endTime', 'durationMs'];
+const HEAL_FIELDS = [
+  'sessionId',
+  'udid',
+  'deviceName',
+  'platform',
+  'command',
+  'originalStrategy',
+  'originalSelector',
+  'healedStrategy',
+  'healedSelector',
+  'tier',
+  'confidence',
+  'time',
+  'appId',
+];
 
 const sampleDevice = () => ({
   udid: 'test-device-udid',
@@ -116,6 +132,25 @@ export const WEBHOOK_EVENTS: Record<WebhookEvent, EventDef> = {
     when: 'A session ends as failed, once per session, together with session_stopped.',
     fields: [...SESSION_FIELDS, ...ENDED_FIELDS],
     sample: () => sampleSession(true, true),
+  },
+  healing_event: {
+    when: 'A find on /wd/hub was answered by self-healing (docs/adr/0031), once per heal.',
+    fields: HEAL_FIELDS,
+    sample: () => ({
+      sessionId: 'test-session-id',
+      udid: 'test-device-udid',
+      deviceName: 'Test Device',
+      platform: 'android',
+      command: 'findElement',
+      originalStrategy: 'id',
+      originalSelector: 'com.example:id/login',
+      healedStrategy: 'xpath',
+      healedSelector: '//android.widget.Button[@resource-id="com.example:id/sign_in"]',
+      tier: 'Fuzzy XML',
+      confidence: 0.86,
+      time: new Date().toISOString(),
+      appId: 'com.example',
+    }),
   },
 };
 
@@ -225,6 +260,11 @@ export function slackMessage(event: string, payload: Record<string, unknown>): u
       color = failed ? RED : GREEN;
       break;
     }
+    case 'healing_event':
+      text =
+        `*Locator healed*: ${str(payload.originalStrategy)} ${str(payload.originalSelector)}` +
+        `\nUsed: ${str(payload.healedSelector)}\nDevice: ${device} (${str(payload.udid)})`;
+      break;
     default:
       text = `*${event}*`;
   }

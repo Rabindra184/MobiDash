@@ -488,6 +488,9 @@ model Organization {
   networkTunnels       NetworkTunnel[]
   webhookEndpoints     WebhookEndpoint[]
   sdkLeases            SdkLease[]
+  locatorFingerprints  LocatorFingerprint[]
+  healingEvents        HealingEvent[]
+  selectorStates       SelectorState[]
 
   @@map("organizations")
 }
@@ -969,4 +972,120 @@ model WebhookEndpointDelivery {
   @@index([endpointId, status])
   @@index([endpointId, createdAt])
   @@map("webhook_deliveries")
+}
+
+/// What a locator found the last time it worked (docs/adr/0031): the element's identity
+/// attributes, type and position, learnt in the background after a successful find. Keyed per
+/// organisation, app (package or bundle id, '' when unknown), platform family, strategy and
+/// selector. Never holds `value` or the text of an editable field.
+model LocatorFingerprint {
+  id             String   @id @default(uuid())
+  organizationId String   @map("organization_id")
+  appId          String   @default("") @map("app_id")
+  /// `android` or `ios`.
+  platform       String
+  strategy       String
+  selector       String
+  /// The element's type: an Android class or an XCUIElementType.
+  nodeName       String   @map("node_name")
+  /// Identity attributes (`resource-id`, `content-desc`, `text`, `hint`, `name`, `label`) and
+  /// rounded `x`, `y`, `width`, `height`.
+  attributes     Json
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, appId, platform, strategy, selector])
+  @@map("locator_fingerprints")
+}
+
+/// One heal (docs/adr/0031): a find that failed and was answered with another element.
+model HealingEvent {
+  id             String   @id @default(uuid())
+  organizationId String   @map("organization_id")
+  sessionId      String   @map("session_id")
+  /// The timeline entry of the healed find (`X-Xenon-Command-Id`).
+  commandId      String?  @map("command_id")
+  appId          String   @default("") @map("app_id")
+  platform       String
+  deviceUdid     String   @map("device_udid")
+  command        String
+  strategy       String
+  selector       String
+  healedStrategy String   @map("healed_strategy")
+  healedSelector String   @map("healed_selector")
+  confidence     Float
+  /// The plugin's tier label: `Fuzzy XML`.
+  tier           String
+  /// How long healing added to the find.
+  durationMs     Int      @map("duration_ms")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, sessionId])
+  @@index([organizationId, strategy, selector, createdAt])
+  @@map("healing_events")
+}
+
+/// What a team decided about a selector that heals (docs/adr/0031): `active` (to fix),
+/// `pending` (marked fixed, verifying), `resolved` (three builds found it with no heal) or
+/// `muted`. No row means `active`.
+model SelectorState {
+  id              String    @id @default(uuid())
+  organizationId  String    @map("organization_id")
+  appId           String    @default("") @map("app_id")
+  strategy        String
+  selector        String
+  status          String    @default("active")
+  fixedAt         DateTime? @map("fixed_at")
+  fixedByType     String?   @map("fixed_by_type")
+  fixedById       String?   @map("fixed_by_id")
+  resolvedAt      DateTime? @map("resolved_at")
+  mutedAt         DateTime? @map("muted_at")
+  mutedByType     String?   @map("muted_by_type")
+  mutedById       String?   @map("muted_by_id")
+  muteReason      String?   @map("mute_reason")
+  regressionCount Int       @default(0) @map("regression_count")
+  lastEventAt     DateTime  @default(now()) @map("last_event_at")
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  events       SelectorEvent[]
+  finds        SelectorFind[]
+
+  @@unique([organizationId, appId, strategy, selector])
+  @@index([organizationId, status])
+  @@map("selector_states")
+}
+
+/// A change of a selector's state: `marked_fixed`, `verification_cancelled`, `verified`,
+/// `broke_again`, `muted` or `unmuted`.
+model SelectorEvent {
+  id        String   @id @default(uuid())
+  stateId   String   @map("state_id")
+  action    String
+  actorType String?  @map("actor_type")
+  actorId   String?  @map("actor_id")
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  state SelectorState @relation(fields: [stateId], references: [id], onDelete: Cascade)
+
+  @@index([stateId, createdAt])
+  @@map("selector_events")
+}
+
+/// A build in which a selector being verified (`pending`) was found with no heal. Three distinct
+/// builds since the fix resolve it.
+model SelectorFind {
+  stateId String   @map("state_id")
+  buildId String   @map("build_id")
+  foundAt DateTime @default(now()) @map("found_at")
+
+  state SelectorState @relation(fields: [stateId], references: [id], onDelete: Cascade)
+
+  @@id([stateId, buildId])
+  @@map("selector_finds")
 }

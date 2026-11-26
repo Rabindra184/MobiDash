@@ -57,6 +57,14 @@ export interface HubConfig {
   webhookAllowPrivate?: boolean;
   /** XENON_WEBHOOK_RETENTION_DAYS: how long delivered and failed webhook deliveries are kept. 7. */
   webhookRetentionDays?: number;
+  /**
+   * XENON_SELF_HEALING: whether /wd/hub sessions heal root finds from learnt fingerprints by default
+   * (docs/adr/0031). On unless `0`, `false`, `no` or `off`. A session's own `xenon:selfHealing`
+   * (true or false) wins either way.
+   */
+  selfHealing?: boolean;
+  /** XENON_HEALING_RETENTION_DAYS: how long heals are kept; 0 keeps them forever. 90. */
+  healingRetentionDays?: number;
 }
 
 /** A whole number of days, or the default when unset; a bad value refuses to start. */
@@ -65,6 +73,18 @@ function retentionDays(raw: string | undefined): number {
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 0) {
     throw new Error('XENON_AUDIT_RETENTION_DAYS must be a whole number of days (0 keeps forever)');
+  }
+  return n;
+}
+
+/** A whole number of days, 90 when unset; a bad value refuses to start. */
+function healingRetention(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 90;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(
+      'XENON_HEALING_RETENTION_DAYS must be a whole number of days (0 keeps forever)',
+    );
   }
   return n;
 }
@@ -113,5 +133,9 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
       (env.XENON_WEBHOOK_ALLOW_PRIVATE ?? '').trim().toLowerCase(),
     ),
     webhookRetentionDays: webhookRetention(env.XENON_WEBHOOK_RETENTION_DAYS),
+    selfHealing: !['0', 'false', 'no', 'off'].includes(
+      (env.XENON_SELF_HEALING ?? '').trim().toLowerCase(),
+    ),
+    healingRetentionDays: healingRetention(env.XENON_HEALING_RETENTION_DAYS),
   };
 }

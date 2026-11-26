@@ -155,7 +155,7 @@ interface Received {
         }
         throw new Error('expected a refusal');
       };
-      expect(await refused(endpoint(['healing_event']))).to.equal('unsupported_event');
+      expect(await refused(endpoint(['selector_health_digest']))).to.equal('unsupported_event');
       expect(await refused(endpoint(['session_exploded']))).to.equal('unknown_event');
       expect(await refused(endpoint([]))).to.equal('invalid_events');
       expect(await refused(endpoint(['session_failed'], { format: 'teams' }))).to.equal(

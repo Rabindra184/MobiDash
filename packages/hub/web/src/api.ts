@@ -1506,3 +1506,131 @@ export async function openScreen(udid: string, session: string | null): Promise<
   }
   return ws;
 }
+
+// ───────── Self-healing and Selector Health (ADR-0031) ─────────
+export type SelectorTab = 'fix' | 'verifying' | 'fixed' | 'muted';
+export type SelectorAction = 'mark_fixed' | 'cancel_verification' | 'mute' | 'unmute';
+
+export interface SelectorStateView {
+  status: 'active' | 'pending' | 'resolved' | 'muted';
+  cleanBuilds: number;
+  fixedAt: string | null;
+  resolvedAt: string | null;
+  mutedAt: string | null;
+  muteReason: string | null;
+  brokeAgain: number;
+}
+
+export interface SelectorItem {
+  appId: string;
+  strategy: string;
+  selector: string;
+  heals: number;
+  sessions: number;
+  lastHealedAt: string | null;
+  timeSpentMs: number;
+  topMethod: string | null;
+  suggestion: { selector: string; strategy: string } | null;
+  state: SelectorStateView | null;
+}
+
+export interface SelectorList {
+  tab: SelectorTab;
+  days: number;
+  page: number;
+  pageSize: number;
+  total: number;
+  counts: Record<SelectorTab, number>;
+  items: SelectorItem[];
+  canAct: boolean;
+}
+
+export interface HealingPeriod {
+  totalHeals: number;
+  distinctSelectors: number;
+  sessionsTouched: number;
+  timeSpentMs: number;
+}
+
+export interface HealingSummary {
+  windowDays: number;
+  current: HealingPeriod;
+  prior: HealingPeriod;
+  resolvedCount: number;
+  pendingCount: number;
+}
+
+export interface SelectorDetail {
+  appId: string;
+  strategy: string;
+  selector: string;
+  heals: number;
+  sessions: number;
+  firstHealedAt: string | null;
+  lastHealedAt: string | null;
+  suggestions: {
+    selector: string;
+    strategy: string;
+    count: number;
+    share: number;
+    averageConfidence: number;
+  }[];
+  recent: {
+    id: string;
+    sessionId: string;
+    deviceUdid: string;
+    healedSelector: string;
+    confidence: number;
+    createdAt: string;
+  }[];
+  state: SelectorStateView | null;
+  activity: {
+    action: string;
+    actor: { type: string; id: string } | null;
+    reason: string | null;
+    at: string;
+  }[];
+  canAct: boolean;
+}
+
+const selectorQuery = (k: { appId: string; strategy: string; selector: string }) =>
+  new URLSearchParams({ appId: k.appId, strategy: k.strategy, selector: k.selector }).toString();
+
+export const fetchSelectors = (query: {
+  tab: SelectorTab;
+  days: number;
+  q: string;
+  page: number;
+}) =>
+  apiFetch<SelectorList>(
+    `/v1/healing/selectors?${new URLSearchParams({
+      tab: query.tab,
+      days: String(query.days),
+      q: query.q,
+      page: String(query.page),
+    })}`,
+  );
+
+export const fetchHealingSummary = (windowDays: number) =>
+  apiFetch<HealingSummary>(`/v1/healing/summary?windowDays=${windowDays}`);
+
+export const fetchSelectorDetail = (
+  k: { appId: string; strategy: string; selector: string },
+  days: number,
+) => apiFetch<SelectorDetail>(`/v1/healing/selectors/detail?${selectorQuery(k)}&days=${days}`);
+
+export const actOnSelector = (
+  k: { appId: string; strategy: string; selector: string },
+  action: SelectorAction,
+  reason?: string,
+) =>
+  apiFetch<{ state: SelectorStateView }>(
+    '/v1/healing/selector/state',
+    jsonBody('POST', {
+      original_strategy: k.strategy,
+      original_selector: k.selector,
+      appId: k.appId,
+      action,
+      ...(reason ? { reason } : {}),
+    }),
+  );

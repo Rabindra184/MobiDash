@@ -16,8 +16,11 @@ const FLUSH_BATCH = 200;
 export const failureScreenshotRequestId = (tunnelId: string, requestId: number) =>
   `failure:${tunnelId}:${requestId}`;
 
-/** `note` is a line the test wrote for its own log (`xenon: debug`). */
-export type TimelineKind = 'command' | 'step' | 'status' | 'note';
+/**
+ * `note` is a line the test wrote for its own log (`xenon: debug`); `heal` is a find the Hub
+ * answered with another element (docs/adr/0031), right after that find's own entry.
+ */
+export type TimelineKind = 'command' | 'step' | 'status' | 'note' | 'heal';
 
 export interface TimelineEntry {
   kind: TimelineKind;

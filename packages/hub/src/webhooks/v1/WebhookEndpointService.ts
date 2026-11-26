@@ -482,7 +482,7 @@ export class WebhookEndpointService {
       throw new WebhookError(
         400,
         'unsupported_event',
-        `${later.join(', ')} needs self-healing, which this Hub does not have yet`,
+        `${later.join(', ')} is not sent by this Hub yet (no selector health digest)`,
       );
     }
     const unknown = value.filter((v) => !isWebhookEvent(v));
