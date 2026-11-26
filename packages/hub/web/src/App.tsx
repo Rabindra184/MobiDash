@@ -1,15 +1,9 @@
 import { useState, useEffect } from 'react';
 import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
-import { SessionsScreen } from './screens/Sessions';
+import { SessionsPage, BuildsPage } from './screens/History';
 import { SessionDetailScreen } from './screens/SessionDetail';
-import {
-  BuildsScreen,
-  DevicesScreen,
-  NodesScreen,
-  WebhooksScreen,
-  SettingsScreen,
-} from './screens/Other';
+import { DevicesScreen, NodesScreen, WebhooksScreen, SettingsScreen } from './screens/Other';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
 import { RecordingsScreen } from './screens/Recordings';
@@ -73,8 +67,6 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
 /** Screens that read instance-wide (legacy) Hub routes: only a platform administrator sees them. */
 const LEGACY_ROUTES: ReadonlySet<RouteKey> = new Set([
   'overview',
-  'sessions',
-  'builds',
   'devices',
   'nodes',
   'apps',
@@ -94,6 +86,9 @@ export function App() {
   const [sessionsFilter, setSessionsFilter] = useState<{ q?: string; build?: string } | null>(null);
   // Remounts the Sessions screen when a new seed arrives while it is already showing.
   const [sessionsKey, setSessionsKey] = useState(0);
+  // The build the Builds screen opens on, when another screen sends the user there.
+  const [buildOpen, setBuildOpen] = useState<string | null>(null);
+  const [buildsKey, setBuildsKey] = useState(0);
   const [tweaks, setTweaks] = useState<Tweaks>(() => {
     try {
       const saved = localStorage.getItem('xenon.tweaks');
@@ -141,6 +136,7 @@ export function App() {
   const goTo = (r: RouteKey) => {
     setSelectedSession(null);
     setSessionsFilter(null);
+    setBuildOpen(null);
     setRoute(r);
   };
 
@@ -150,7 +146,14 @@ export function App() {
     setSessionsKey((k) => k + 1);
     setRoute('sessions');
   };
-  const openBuild = (b: DashboardBuild) => openSessions({ build: b.id });
+  const openBuildByName = (name: string) => {
+    setSelectedSession(null);
+    setBuildOpen(name);
+    setBuildsKey((k) => k + 1);
+    setRoute('builds');
+  };
+  // The legacy Overview's builds carry a name as well as their legacy id.
+  const openBuild = (b: DashboardBuild) => openBuildByName(b.name || b.id);
 
   const screen =
     !selectedSession && !legacy && LEGACY_ROUTES.has(route) ? (
@@ -176,13 +179,13 @@ export function App() {
             />
           ),
           sessions: (
-            <SessionsScreen
+            <SessionsPage
               key={sessionsKey}
-              onOpenSession={setSelectedSession}
               initialFilter={sessionsFilter ?? undefined}
+              onOpenBuild={openBuildByName}
             />
           ),
-          builds: <BuildsScreen onOpenBuild={openBuild} />,
+          builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
           recordings: <RecordingsScreen />,
           devices: <DevicesScreen />,
           remote: <RemoteControlScreen />,

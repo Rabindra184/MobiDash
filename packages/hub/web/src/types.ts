@@ -232,8 +232,11 @@ export interface V1Session {
 export interface TimelineEntry {
   id: string;
   seq: number;
-  /** `command` (a WebDriver command), `step` (`xenon: step`) or `status` (a verdict, an end). */
-  kind: 'command' | 'step' | 'status';
+  /**
+   * `command` (a WebDriver command), `step` (`xenon: step`), `status` (a verdict, an end) or
+   * `note` (a line the test wrote with `xenon: debug`).
+   */
+  kind: 'command' | 'step' | 'status' | 'note';
   at: string;
   durationMs: number;
   method: string | null;

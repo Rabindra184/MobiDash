@@ -23,6 +23,9 @@ const READERS = [
   'apps/CleanupReinstall.ts',
   // The duplicate-identity rule of the grant queries (XEN-104).
   'device/identity.ts',
+  // A lease of several devices ends when one is lost (ADR-0030); the MCP tools list devices.
+  'lease/SdkLeaseService.ts',
+  'mcp/tools.ts',
   'reservation/ReservationManager.ts',
   'routers/v1-device.router.ts',
   'routers/v1-node.router.ts',

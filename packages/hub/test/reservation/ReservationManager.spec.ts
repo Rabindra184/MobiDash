@@ -124,7 +124,13 @@ describe('ReservationManager', () => {
   it('should list all active reservations', async () => {
     leases.listActive.resolves([held('alice', 'why'), held('bob')]);
     const list = await manager.listReservations(ORG);
-    expect(leases.listActive.firstCall.args).to.deep.equal([ORG, 'RESERVATION']);
+    // Plain reservations only: an SDK lease's (owner type sdk_lease) is no reservation here.
+    expect(leases.listActive.firstCall.args).to.deep.equal([
+      ORG,
+      'RESERVATION',
+      undefined,
+      'reservation',
+    ]);
     expect(list.map((r) => [r.reservedBy, r.reservationReason])).to.deep.equal([
       ['alice', 'why'],
       ['bob', null],

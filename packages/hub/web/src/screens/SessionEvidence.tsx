@@ -48,6 +48,7 @@ const failed = (e: TimelineEntry) =>
 /** Result of one entry: a dot and a word, never color alone. */
 function Result({ entry }: { entry: TimelineEntry }) {
   if (entry.kind === 'step') return <span style={{ color: 'var(--text-muted)' }}>Step</span>;
+  if (entry.kind === 'note') return <span style={{ color: 'var(--text-muted)' }}>Note</span>;
   if (entry.kind === 'status') {
     if (entry.name === 'passed')
       return (
@@ -128,7 +129,12 @@ export function SessionEvidence({
     let live = true;
     const load = () =>
       Promise.all([
-        fetchSessionTimeline(session.id),
+        // A session the legacy path ran has no request row, so no timeline: that is empty, not
+        // an error.
+        fetchSessionTimeline(session.id).catch((err) => {
+          if ((err as { status?: number })?.status === 404) return [];
+          throw err;
+        }),
         fetchSessionArtifacts(session.id, 'device_log'),
       ])
         .then(([timeline, deviceLogs]) => {

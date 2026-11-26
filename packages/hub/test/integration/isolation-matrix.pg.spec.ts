@@ -1,6 +1,7 @@
 /**
- * Note: the /dashboard and webhook rows exercise the delivery path (broadcaster rooms, EventBus →
- * WebhookDispatcher), not v1 emit sites: no v1 code emits dashboard or webhook events yet.
+ * Note: the /dashboard row and the legacy webhook row exercise their delivery paths (broadcaster
+ * rooms, EventBus → WebhookDispatcher). v1 webhooks (ADR-0028) have their own delivery row: an
+ * event queued by a real device change of A reaches A's endpoint only.
  *
  * The cross-organisation isolation matrix, on the real Hub (multi-node, real Postgres, two fake
  * Nodes). Two organisations, A and B, neither of them the default one, each with an org-admin key
@@ -198,6 +199,22 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       expect(res.status, JSON.stringify(res.body)).to.equal(201);
       return res.body.groupId;
     }
+    /** A granted SDK lease of org A on pixel-a (ADR-0030). */
+    async function sdkLeaseOfA(): Promise<{ leaseId: string; leaseToken: string }> {
+      const res = await call('post', `${V1}/sdk/leases`, asA, {
+        filters: { platform: 'android', udid: 'pixel-a' },
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body;
+    }
+    /** Gives pixel-a back; a lease the row already released is fine. */
+    async function releaseLeaseOfA(lease: { leaseId: string; leaseToken: string }) {
+      const res = await call('delete', `${V1}/sdk/leases/${lease.leaseId}`, {
+        ...asA,
+        'x-xenon-lease-token': lease.leaseToken,
+      });
+      expect(res.status).to.be.oneOf([204, 404]);
+    }
     /** An available artifact of `orgId`, written straight to the table (the matrix runs no store). */
     async function artifactOf(orgId: string) {
       const id = randomUUID();
@@ -258,6 +275,154 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       });
       expect(res.status, JSON.stringify(res.body)).to.equal(201);
       return res.body.id;
+    }
+
+    /** A v1 webhook of A (ADR-0028), aimed at a closed port: nothing listens there. */
+    async function webhookOfA(): Promise<string> {
+      const res = await call('post', `${V1}/webhooks`, asA, {
+        url: 'http://127.0.0.1:9/hook',
+        events: ['device_offline'],
+        name: `a-${++n}`,
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body.webhook.id;
+    }
+    /** A finished delivery of A's webhook, straight to the table. */
+    async function deliveryOf(endpointId: string, orgId = ORG_A): Promise<string> {
+      const row = await db.webhookEndpointDelivery.create({
+        data: {
+          organizationId: orgId,
+          endpointId,
+          eventId: randomUUID(),
+          event: 'device_offline',
+          payload: { udid: 'pixel-a' },
+          status: 'failed',
+          error: 'http_404',
+        },
+      });
+      return row.id;
+    }
+    function webhookRows(): Row[] {
+      const W = `${V1}/webhooks`;
+      const byId = (
+        method: Method,
+        suffix: string,
+        body: object | undefined,
+        thenA: (id: string) => Promise<void>,
+      ): Row => ({
+        method,
+        path: `${W}/:id${suffix}`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await webhookOfA();
+          await expectHiddenFromB(method, (x) => `${W}/${x}${suffix}`, id, body);
+          await thenA(id);
+          await call('delete', `${W}/${id}`, asA);
+        },
+      });
+      return [
+        {
+          method: 'get',
+          path: `${W}/events`,
+          kind: 'not-tenant-scoped',
+          why: 'the list of event names is the same for every organisation',
+          check: async () => {
+            const res = await call('get', `${W}/events`, asB).expect(200);
+            expect(res.body.events.map((e: any) => e.name)).to.include('session_failed');
+          },
+        },
+        {
+          method: 'get',
+          path: W,
+          kind: 'collection',
+          check: async () => {
+            const id = await webhookOfA();
+            const ids = async (h: Headers) =>
+              (await call('get', W, h).expect(200)).body.webhooks.map((w: any) => w.id);
+            expect(await ids(asA)).to.include(id);
+            expect(await ids(asB)).to.not.include(id);
+            await call('delete', `${W}/${id}`, asA).expect(204);
+          },
+        },
+        {
+          method: 'post',
+          path: W,
+          kind: 'create',
+          check: async () => {
+            const res = await call('post', W, asB, {
+              url: 'http://127.0.0.1:9/b',
+              events: ['session_failed'],
+            }).expect(201);
+            const row = await db.webhookEndpoint.findUnique({ where: { id: res.body.webhook.id } });
+            expect(row.organizationId).to.equal(ORG_B);
+            await call('delete', `${W}/${res.body.webhook.id}`, asB).expect(204);
+          },
+        },
+        byId('get', '', undefined, async (id) => {
+          expect((await call('get', `${W}/${id}`, asA).expect(200)).body.id).to.equal(id);
+        }),
+        byId('patch', '', { name: 'taken' }, async (id) => {
+          const res = await call('patch', `${W}/${id}`, asA, { name: 'checked' }).expect(200);
+          expect(res.body.name).to.equal('checked');
+        }),
+        {
+          method: 'delete',
+          path: `${W}/:id`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await webhookOfA();
+            await expectHiddenFromB('delete', (x) => `${W}/${x}`, id);
+            await call('delete', `${W}/${id}`, asA).expect(204);
+          },
+        },
+        byId('post', '/rotate-secret', undefined, async (id) => {
+          const res = await call('post', `${W}/${id}/rotate-secret`, asA).expect(200);
+          expect(res.body.secret).to.match(/^whsec_/);
+        }),
+        byId('post', '/test', {}, async (id) => {
+          // Nothing listens on port 9: the send fails, and says so.
+          const res = await call('post', `${W}/${id}/test`, asA, {}).expect(200);
+          expect(res.body).to.include({ delivered: false, error: 'connect' });
+        }),
+        byId('get', '/deliveries', undefined, async (id) => {
+          const deliveryId = await deliveryOf(id);
+          const res = await call('get', `${W}/${id}/deliveries`, asA).expect(200);
+          expect(res.body.deliveries.map((d: any) => d.id)).to.deep.equal([deliveryId]);
+        }),
+        {
+          method: 'post',
+          path: `${W}/:id/deliveries/:deliveryId/redeliver`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await webhookOfA();
+            const deliveryId = await deliveryOf(id);
+            await expectHiddenFromB(
+              'post',
+              (x) => `${W}/${x}/deliveries/${deliveryId}/redeliver`,
+              id,
+            );
+            // Through B's own webhook, A's delivery is as unknown as a made-up one.
+            const own = await call('post', W, asB, {
+              url: 'http://127.0.0.1:9/b',
+              events: ['device_new'],
+            }).expect(201);
+            const ownId = own.body.webhook.id;
+            await expectHiddenFromB(
+              'post',
+              (x) => `${W}/${ownId}/deliveries/${x}/redeliver`,
+              deliveryId,
+            );
+            await call('delete', `${W}/${ownId}`, asB).expect(204);
+            const res = await call(
+              'post',
+              `${W}/${id}/deliveries/${deliveryId}/redeliver`,
+              asA,
+            ).expect(200);
+            expect(res.body.status).to.equal('pending');
+            await call('delete', `${W}/${id}`, asA).expect(204);
+          },
+        },
+      ];
     }
 
     /** A pool or group of A holding A's pixel-a, made over the API by A's admin. */
@@ -435,6 +600,8 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       // ── pools and groups (ADR-0020) ───
       ...deviceSetRows('pools'),
+      // ── v1 webhooks (ADR-0028) ───
+      ...webhookRows(),
       ...deviceSetRows('groups'),
       // Private-network tunnels (ADR-0025); the client upgrade has its own row below.
       {
@@ -572,6 +739,78 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/sessions/summary`,
+        kind: 'collection',
+        check: async () => {
+          const total = async (h: Headers) =>
+            (await call('get', `${V1}/sessions/summary`, h).expect(200)).body.current.total;
+          const [a0, b0] = [await total(asA), await total(asB)];
+          const id = await sessionOfA();
+          // A's session counts for A only.
+          expect(await total(asA)).to.equal(a0 + 1);
+          expect(await total(asB)).to.equal(b0);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/export`,
+        kind: 'collection',
+        check: async () => {
+          const id = await sessionOfA();
+          const ids = async (h: Headers) =>
+            (
+              await call('get', `${V1}/sessions/export?format=json`, h).expect(200)
+            ).body.sessions.map((s: any) => s.id);
+          expect(await ids(asA)).to.include(id);
+          expect(await ids(asB)).to.not.include(id);
+          const csv = await call('get', `${V1}/sessions/export?format=csv`, asB).expect(200);
+          expect(csv.text).to.not.contain(id);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/builds`,
+        kind: 'collection',
+        check: async () => {
+          const res = await call('post', `${V1}/sessions`, asA, {
+            capabilities: {
+              platformName: 'Android',
+              'appium:udid': 'pixel-a',
+              'xenon:build': 'matrix-build',
+            },
+            waitMs: 10_000,
+          });
+          expect(res.status, JSON.stringify(res.body)).to.equal(201);
+          const names = async (h: Headers) =>
+            (await call('get', `${V1}/builds`, h).expect(200)).body.builds.map((b: any) => b.name);
+          expect(await names(asA)).to.include('matrix-build');
+          expect(await names(asB)).to.not.include('matrix-build');
+          await endSession(res.body.sessionId);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/builds/by-name`,
+        kind: 'by-id',
+        check: async () => {
+          const res = await call('post', `${V1}/sessions`, asA, {
+            capabilities: {
+              platformName: 'Android',
+              'appium:udid': 'pixel-a',
+              'xenon:build': 'matrix-build-2',
+            },
+            waitMs: 10_000,
+          });
+          expect(res.status, JSON.stringify(res.body)).to.equal(201);
+          await call('get', `${V1}/builds/by-name?name=matrix-build-2`, asA).expect(200);
+          await call('get', `${V1}/builds/by-name?name=matrix-build-2`, asB).expect(404);
+          await endSession(res.body.sessionId);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/sessions/:sessionId`,
         kind: 'by-id',
         check: async () => {
@@ -653,6 +892,32 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/clipboard`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/clipboard`, id);
+          // The fake Node does not run device.clipboard: A reaches the Node check, B never does.
+          const own = await call('get', `${V1}/sessions/${id}/clipboard`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/device-log/live`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/device-log/live`, id);
+          // The fake Node does not stream logs: A reaches the Node check, B never does.
+          const own = await call('get', `${V1}/sessions/${id}/device-log/live`, asA);
+          expect(own.status, JSON.stringify(own.body)).to.not.equal(404);
+          await endSession(id);
+        },
+      },
+      {
         method: 'delete',
         path: `${V1}/sessions/:sessionId`,
         kind: 'by-id',
@@ -665,6 +930,115 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await call('delete', `${V1}/sessions/${id}`, asA).expect(204);
         },
       },
+
+      // ── SDK leases (ADR-0030) ───
+      // The plugin's contract: an unknown lease, another organisation's and a wrong token all
+      // answer the same 403 token_mismatch, so B holding A's lease id and token learns nothing.
+      {
+        method: 'get',
+        path: `${V1}/sdk/version`,
+        kind: 'not-tenant-scoped',
+        why: "the Hub's version and the lease features it offers, the same for everyone",
+        check: async () => {
+          const res = await call('get', `${V1}/sdk/version`, asB).expect(200);
+          expect(res.body.supports).to.include('lease-groups');
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sdk/leases`,
+        kind: 'collection',
+        check: async () => {
+          const lease = await sdkLeaseOfA();
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/sdk/leases`, h).expect(200)).body.leases.map(
+              (l: any) => l.leaseId,
+            );
+          expect(await ids(asA)).to.include(lease.leaseId);
+          expect(await ids(asB)).to.not.include(lease.leaseId);
+          expect(JSON.stringify((await call('get', `${V1}/sdk/leases`, asA)).body)).to.not.contain(
+            lease.leaseToken,
+          );
+          await releaseLeaseOfA(lease);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sdk/leases`,
+        kind: 'create',
+        check: async () => {
+          // Naming A's device never reaches it: B sees no such device.
+          const aimed = await call('post', `${V1}/sdk/leases`, asB, {
+            filters: { platform: 'android', udid: 'pixel-a' },
+          });
+          expect(aimed.status, JSON.stringify(aimed.body)).to.equal(404);
+          expect(aimed.body.error).to.equal('no_matching_device');
+          const own = await call('post', `${V1}/sdk/leases`, asB, {
+            filters: { platform: 'android', udid: 'shared' },
+          });
+          expect(own.status, JSON.stringify(own.body)).to.equal(201);
+          expect(own.body.device.host).to.equal('mac-b');
+          const row = await db.sdkLease.findUnique({ where: { id: own.body.leaseId } });
+          expect(row.organizationId).to.equal(ORG_B);
+          // A session of B cannot run on A's lease, with or without A's token.
+          const lease = await sdkLeaseOfA();
+          const onA = await call('post', `${V1}/sessions`, asB, {
+            capabilities: { platformName: 'Android', 'xenon:lease': lease.leaseId },
+          });
+          const onNothing = await call('post', `${V1}/sessions`, asB, {
+            capabilities: { platformName: 'Android', 'xenon:lease': `missing-${randomUUID()}` },
+          });
+          expect(onA.status).to.equal(403);
+          expect(onA.body.error).to.equal(onNothing.body.error);
+          await releaseLeaseOfA(lease);
+          await call('delete', `${V1}/sdk/leases/${own.body.leaseId}`, {
+            ...asB,
+            'x-xenon-lease-token': own.body.leaseToken,
+          }).expect(204);
+        },
+      },
+      ...(
+        [
+          ['get', `${V1}/sdk/leases/:id`, ''],
+          ['post', `${V1}/sdk/leases/:id/heartbeat`, '/heartbeat'],
+          ['post', `${V1}/sdk/leases/:id/extend`, '/extend'],
+          ['delete', `${V1}/sdk/leases/:id`, ''],
+        ] as [Method, string, string][]
+      ).map(
+        ([method, path, suffix]): Row => ({
+          method,
+          path,
+          kind: 'by-id',
+          check: async () => {
+            const lease = await sdkLeaseOfA();
+            const withToken = (h: Headers) => ({ ...h, 'x-xenon-lease-token': lease.leaseToken });
+            const body = suffix === '/extend' ? { durationMs: 120_000 } : undefined;
+            const onA = await call(
+              method,
+              `${V1}/sdk/leases/${lease.leaseId}${suffix}`,
+              withToken(asB),
+              body,
+            );
+            const onNothing = await call(
+              method,
+              `${V1}/sdk/leases/missing-${randomUUID()}${suffix}`,
+              withToken(asB),
+              body,
+            );
+            expect(onA.status, `${method} ${path} as B`).to.equal(403);
+            expect(onA.body).to.deep.equal(onNothing.body);
+            // B's attempt changed nothing: the lease is A's, live, and A may act on it.
+            const own = await call(
+              method,
+              `${V1}/sdk/leases/${lease.leaseId}${suffix}`,
+              withToken(asA),
+              body,
+            );
+            expect(own.status, JSON.stringify(own.body)).to.be.oneOf([200, 204]);
+            await releaseLeaseOfA(lease);
+          },
+        }),
+      ),
 
       // ── session groups (ADR-0022) ───
       {
@@ -1501,6 +1875,8 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           allowedOrigins: [],
           isMultiNode: true,
           devMode: false,
+          // The v1 webhook delivery row posts to a receiver on this machine.
+          webhookAllowPrivate: true,
           // Presigning is offline, so a store nobody listens on is enough for the download row.
           artifacts: {
             bucket: 'matrix',
@@ -1795,6 +2171,52 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         expect(JSON.stringify(hits.a)).to.not.contain('run-of-b');
         expect(JSON.stringify(hits.b)).to.contain('run-of-b');
         expect(JSON.stringify(hits.b)).to.not.contain('run-of-a');
+      });
+    });
+
+    describe('v1 webhook delivery (ADR-0028)', () => {
+      let receiver: http.Server;
+      const heard: Record<string, any[]> = { a: [], b: [] };
+
+      before(async () => {
+        receiver = http.createServer((req, res) => {
+          let body = '';
+          req.on('data', (c) => (body += c));
+          req.on('end', () => {
+            heard[(req.url ?? '').slice(1)]?.push(JSON.parse(body));
+            res.end();
+          });
+        });
+        await new Promise<void>((resolve) => receiver.listen(0, '127.0.0.1', resolve));
+      });
+
+      after(async () => {
+        receiver?.closeAllConnections?.();
+        if (receiver) await new Promise((resolve) => receiver.close(resolve));
+      });
+
+      it("sends an organisation's device events to its own webhooks only", async () => {
+        const base = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}`;
+        const make = (h: Headers, who: string) =>
+          call('post', `${V1}/webhooks`, h, { url: `${base}/${who}`, events: ['device_offline'] })
+            .expect(201)
+            .then((r: any) => r.body.webhook.id);
+        const ofA = await make(asA, 'a');
+        const ofB = await make(asB, 'b');
+        const phone = await db.device.findFirst({ where: { organizationId: ORG_A } });
+        const was = phone.connectionState;
+        await db.device.update({
+          where: { id: phone.id },
+          data: { connectionState: 'DISCONNECTED' },
+        });
+        await db.device.update({ where: { id: phone.id }, data: { connectionState: was } });
+        await until('A webhook called', async () => heard.a.length > 0);
+        await sleep(1500);
+        expect(heard.b, "B's webhook heard A's event").to.deep.equal([]);
+        expect(heard.a[0]).to.deep.include({ event: 'device_offline' });
+        expect(heard.a[0].payload.udid).to.equal(phone.udid);
+        await call('delete', `${V1}/webhooks/${ofA}`, asA).expect(204);
+        await call('delete', `${V1}/webhooks/${ofB}`, asB).expect(204);
       });
     });
 

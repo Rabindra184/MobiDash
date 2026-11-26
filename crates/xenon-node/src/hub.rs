@@ -7,6 +7,7 @@ use crate::artifacts::Uploads;
 use crate::automation::{Automation, EvidenceConfig};
 use crate::capabilities::{self, Features};
 use crate::cleanup::Cleaner;
+use crate::clipboard::Clipboard;
 use crate::config::Config;
 use crate::device_config::DeviceConfig;
 use crate::evidence::DeviceLogs;
@@ -14,6 +15,7 @@ use crate::health;
 use crate::ios_device::Usb;
 use crate::ios_location::{IosLocations, LocationSim};
 use crate::leases::{LeaseBook, Verdict};
+use crate::live_logs::LiveLogs;
 use crate::net_tunnel::{self, Network};
 use crate::recording::{self, Recorder};
 use crate::reinstall::HubBuilds;
@@ -64,6 +66,9 @@ pub struct Agent {
     /// The newest health sample (docs/adr/0023), sent on the heartbeat after it is taken.
     health: watch::Receiver<Option<Arc<NodeHealth>>>,
     network: Arc<Network>,
+    /// Live device logs (docs/adr/0029).
+    live_logs: Arc<LiveLogs>,
+    clipboard: Arc<Clipboard>,
 }
 
 /// The newest health sample, if this connection has not sent it yet.
@@ -161,6 +166,16 @@ impl Agent {
             Box::new(Usb),
             locations,
         ));
+        let live_logs = Arc::new(LiveLogs::new(
+            &config.adb,
+            &config.hub_url,
+            config.tls.clone(),
+        ));
+        let clipboard = Arc::new(Clipboard::new(
+            config.adb.clone(),
+            config.android_settings_apk.clone(),
+            locks.clone(),
+        ));
         Ok(Agent {
             config,
             state,
@@ -179,6 +194,8 @@ impl Agent {
             features,
             health,
             network,
+            live_logs,
+            clipboard,
         })
     }
 
@@ -213,6 +230,7 @@ impl Agent {
             let ended = self.session().await;
             // The Hub forgets streams with the connection; do not leave scrcpy running.
             self.streams.close_all();
+            self.live_logs.close_all();
             self.automation.close_all().await;
             // Uploads waiting on the Hub fail over to the next connection.
             self.uploads.detach();
@@ -328,6 +346,7 @@ impl Agent {
             .or(self.state.credential.as_ref())
         {
             self.streams.set_identity(&welcome.node_id, credential);
+            self.live_logs.set_identity(&welcome.node_id, credential);
             self.automation.set_identity(&welcome.node_id, credential);
         }
         if let Some(credential) = welcome.credential.clone() {
@@ -483,6 +502,18 @@ impl Agent {
                 let recorder = self.recorder.clone();
                 let screenshots = self.screenshots.clone();
                 let features = self.features;
+                let live_logs = self.live_logs.clone();
+                let clipboard = self.clipboard.clone();
+                // A lease's live logs end with it: the next lease's lines must never reach the
+                // viewer of the one before.
+                let (udid, token) = (command.device_udid.clone(), command.fencing_token());
+                match command.command_type {
+                    CommandType::LeaseGrant => live_logs.close_leases(&udid, token, false),
+                    CommandType::LeaseEnd | CommandType::DeviceCleanup => {
+                        live_logs.close_leases(&udid, token, true)
+                    }
+                    _ => {}
+                }
                 tokio::spawn(async move {
                     // What the device cannot do is refused here, from the same table the Hub was
                     // given (docs/adr/0019), before any handler touches the device.
@@ -522,6 +553,12 @@ impl Agent {
                             let wda = automation.wda_port(&command.device_udid);
                             screenshots.run(&command, platform, runner, wda).await
                         }
+                        CommandType::DeviceLogsOpen => live_logs.open(&command, platform).await,
+                        CommandType::DeviceLogsClose => live_logs.close(&command),
+                        CommandType::DeviceClipboard => {
+                            let busy = automation.runs_on(&command.device_udid);
+                            clipboard.run(&command, platform, busy).await
+                        }
                         CommandType::DeviceCleanup => {
                             // After any app command of the ended lease, so what it installed is
                             // listed and removed (see apps.rs).
@@ -547,7 +584,11 @@ impl Agent {
                                 // Off the reply path: listing apps can be slow (an iPhone with a
                                 // live capture), and the Hub is waiting for this grant.
                                 let udid = command.device_udid.clone();
+                                let token = command.fencing_token();
+                                let live_logs = live_logs.clone();
                                 tokio::spawn(async move {
+                                    // First: a live view opened meanwhile starts from now.
+                                    live_logs.clear_for_grant(platform, &udid, token).await;
                                     cleaner.remember_baseline(platform, &udid).await;
                                     cleaner.remember_settings(platform, &udid).await;
                                     drop(device);
@@ -563,7 +604,9 @@ impl Agent {
                             execute(&adb_path, platform, &command).await
                         }
                     };
-                    book.lock().unwrap().remember(result.clone());
+                    book.lock()
+                        .unwrap()
+                        .remember(kept_for_replay(command.command_type, &result));
                     let _ = results.send(result).await;
                 });
             }
@@ -617,12 +660,28 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         | CommandType::AppLaunch
         | CommandType::AppTerminate
         | CommandType::DeviceScreenshot
-        | CommandType::DeviceConfigure => CommandResult::error(
+        | CommandType::DeviceConfigure
+        | CommandType::DeviceLogsOpen
+        | CommandType::DeviceLogsClose
+        | CommandType::DeviceClipboard => CommandResult::error(
             id,
             "internal_error",
-            "stream, automation, cleanup, app, screenshot and configure commands have their own handlers",
+            "only lease commands are carried out here; the others have their own handlers",
         ),
     }
+}
+
+/// What is remembered to answer a re-sent command. A clipboard read is not answered from memory:
+/// its text is not kept (docs/adr/0029).
+fn kept_for_replay(command_type: CommandType, result: &CommandResult) -> CommandResult {
+    if command_type == CommandType::DeviceClipboard && result.status == CommandStatus::Ok {
+        return CommandResult::error(
+            &result.command_id,
+            "not_kept",
+            "the clipboard is not kept for re-sent commands; read it again",
+        );
+    }
+    result.clone()
 }
 
 fn object(value: Value) -> Map<String, Value> {
@@ -652,6 +711,16 @@ fn jitter(base: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn never_keeps_clipboard_text_for_a_re_sent_command() {
+        let read = CommandResult::ok("c1", object(json!({ "text": "otp 123456" })));
+        let kept = kept_for_replay(CommandType::DeviceClipboard, &read);
+        assert_eq!(kept.status, CommandStatus::Error);
+        assert!(!format!("{kept:?}").contains("123456"));
+        let shot = CommandResult::ok("c2", object(json!({ "artifact_id": "a" })));
+        assert_eq!(kept_for_replay(CommandType::DeviceScreenshot, &shot), shot);
+    }
 
     #[test]
     fn jitter_stays_within_half_and_full() {

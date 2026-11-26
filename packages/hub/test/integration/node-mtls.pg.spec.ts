@@ -162,14 +162,24 @@ async function refusal(promise: Promise<unknown>): Promise<HubRefused> {
     });
 
     describe('the Node listener', () => {
-      it('refuses /ws/nodes, media and tunnel channels without a client certificate', async () => {
-        for (const path of ['/ws/nodes', '/ws/nodes/media/s1', '/ws/nodes/tunnel/t1']) {
+      it('refuses /ws/nodes, media, tunnel and log channels without a client certificate', async () => {
+        for (const path of [
+          '/ws/nodes',
+          '/ws/nodes/media/s1',
+          '/ws/nodes/tunnel/t1',
+          '/ws/nodes/logs/l1',
+        ]) {
           expect(await upgradeStatus(`${tlsBase}${path}`, tlsWith()), path).to.equal(401);
         }
       });
 
       it('refuses Node channels on the main listener once mutual TLS is on', async () => {
-        for (const path of ['/ws/nodes', '/ws/nodes/media/s1', '/ws/nodes/tunnel/t1']) {
+        for (const path of [
+          '/ws/nodes',
+          '/ws/nodes/media/s1',
+          '/ws/nodes/tunnel/t1',
+          '/ws/nodes/logs/l1',
+        ]) {
           expect(await upgradeStatus(`${plainBase}${path}`), path).to.equal(403);
         }
       });
@@ -336,7 +346,7 @@ async function refusal(promise: Promise<unknown>): Promise<HubRefused> {
         expect(back.nodeId).to.equal(node.nodeId);
       });
 
-      it("guards the media and tunnel channels with the claimed Node's own pin", async () => {
+      it("guards the media, tunnel and log channels with the claimed Node's own pin", async () => {
         const issued = await issue(asA);
         const node = fakeNode(certOne);
         await node.connect({ name: 'mac-media', enrollmentToken: issued.token });
@@ -344,7 +354,11 @@ async function refusal(promise: Promise<unknown>): Promise<HubRefused> {
           'x-xenon-node-id': node.nodeId!,
           'x-xenon-node-credential': node.credential!,
         };
-        for (const path of ['/ws/nodes/media/unknown', '/ws/nodes/tunnel/unknown']) {
+        for (const path of [
+          '/ws/nodes/media/unknown',
+          '/ws/nodes/tunnel/unknown',
+          '/ws/nodes/logs/unknown',
+        ]) {
           // Its own certificate and credential get past authentication to "no such channel".
           expect(
             await upgradeStatus(`${tlsBase}${path}`, { ...tlsWith(certOne), headers }),

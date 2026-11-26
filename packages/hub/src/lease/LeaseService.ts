@@ -110,6 +110,16 @@ export interface LeaseOwner {
   id: string;
 }
 
+/**
+ * A device's OS version as an int array, null unless it is dotted numbers: arrays compare
+ * component by component, so 17.10 is newer than 17.9, which text would get wrong.
+ */
+const SDK_PARTS = `(CASE WHEN d.sdk ~ '^[0-9]{1,6}(\\.[0-9]{1,6}){0,5}$'
+                        THEN string_to_array(d.sdk, '.')::int[] END)`;
+
+/** The Apple model names of a device class; no other maker's model says what the device is. */
+const MODEL_OF_CLASS = { phone: 'iPhone%', tablet: 'iPad%' } as const;
+
 /** Which devices may serve one request: the selectors and access rules of `acquire`. */
 export interface DeviceCriteria {
   platform?: string;
@@ -127,6 +137,30 @@ export interface DeviceCriteria {
   pool?: string;
   /** The device's reported capabilities must contain every name; an unknown list never does. */
   capabilities?: string[];
+  /** Any one of these devices. */
+  udids?: string[];
+  /**
+   * OS version bounds as dotted numbers. `maxVersion` bounds only the components it names:
+   * "17" admits 17.4, "17.3" does not. A device whose version is not dotted numbers never matches.
+   */
+  minVersion?: string;
+  maxVersion?: string;
+  /** Only devices of the Node with this name (any case) or id. */
+  node?: string;
+  /** Only devices of a Node whose name or address contains this text, in any case. */
+  nodeHost?: string;
+  /** `phone` or `tablet`, told from an Apple model; a device that does not say matches neither. */
+  deviceClass?: 'phone' | 'tablet';
+  /** Only these devices, by `Device.id`: a session on an SDK lease takes its member's (ADR-0030). */
+  deviceIds?: string[];
+  /** No device carrying any of these tags. */
+  excludeTags?: string[];
+  /** The device's name, compared case-insensitively. */
+  deviceName?: string;
+  /** `real`, `emulator` or `simulator`, as the Node reported it. */
+  deviceType?: string;
+  /** The device row's `host`, exactly: two Nodes can report one udid. */
+  host?: string;
   /**
    * Who asked (docs/adr/0020). A pooled device goes only to a member of its pool, so without a
    * creator no pooled device is granted.
@@ -139,6 +173,12 @@ export interface DeviceCriteria {
    * preferred; without it, reserved devices are never granted.
    */
   reservedBy?: string;
+  /**
+   * Whose kind of reservation `reservedBy` names: `reservation` (a person's or a service
+   * account's, the default) or `sdk_lease` (ADR-0030). A name alone never reaches an SDK lease's
+   * devices, whoever writes it.
+   */
+  reservedByType?: 'reservation' | 'sdk_lease';
   /**
    * Never these devices: the ones earlier waiting groups are holding (ADR-0022), which only a
    * request ahead of them in the queue may take.
@@ -161,7 +201,16 @@ export interface AcquireGroupRequest {
   ttlMs: number;
   members: GroupMember[];
   excludeDeviceIds?: string[];
+  /**
+   * Reserve the devices for this SDK lease instead of leasing them (ADR-0030): RESERVATION rows
+   * owned by `sdk_lease:<id>`, with this id as their group, so only a session naming the lease
+   * takes one. Members' `owner` and `reservedBy` are then ignored: only free devices are taken.
+   */
+  sdkLease?: string;
 }
+
+/** The lease owner type of an SDK lease's reservations (ADR-0030). */
+export const SDK_LEASE_OWNER = 'sdk_lease';
 
 /**
  * Every member's device, in member order; or none, with the free device each member would have
@@ -315,13 +364,16 @@ export class LeaseService {
             request.organizationId,
           );
           await this.expireDueTx(tx);
+          // An SDK lease takes free devices only, never one reserved for anyone.
+          const criteria = (member: GroupMember): GroupMember =>
+            request.sdkLease ? { ...member, reservedBy: undefined } : member;
           const candidates: Candidate[][] = [];
           for (const member of request.members) {
             candidates.push(
               await this.candidatesTx(
                 tx,
                 {
-                  ...member,
+                  ...criteria(member),
                   organizationId: request.organizationId,
                   excludeDeviceIds: request.excludeDeviceIds,
                 },
@@ -337,7 +389,7 @@ export class LeaseService {
             for (const member of request.members) {
               const any = await this.candidatesTx(
                 tx,
-                { ...member, organizationId: request.organizationId },
+                { ...criteria(member), organizationId: request.organizationId },
                 GROUP_CANDIDATES,
                 true,
               );
@@ -351,19 +403,28 @@ export class LeaseService {
             };
           }
           // Fresh for every grant: an earlier, failed grant of the same request is a different group.
-          const groupId = randomUUID();
+          // An SDK lease is granted once, so its id is the group's.
+          const groupId = request.sdkLease ?? randomUUID();
           const granted: AcquireResult[] = [];
           for (const [i, member] of request.members.entries()) {
             const device = candidates[i].find((d) => d.id === assigned[i])!;
             granted.push(
-              await this.grantTx(
-                tx,
-                device,
-                member.owner,
-                request.organizationId,
-                request.ttlMs,
-                groupId,
-              ),
+              request.sdkLease
+                ? await this.reserveForSdkLeaseTx(
+                    tx,
+                    device,
+                    request.sdkLease,
+                    request.organizationId,
+                    request.ttlMs,
+                  )
+                : await this.grantTx(
+                    tx,
+                    device,
+                    member.owner,
+                    request.organizationId,
+                    request.ttlMs,
+                    groupId,
+                  ),
             );
           }
           return { granted };
@@ -400,11 +461,13 @@ export class LeaseService {
                 AND NOT EXISTS (SELECT 1 FROM device_leases r
                                  WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
                                    AND r.state = 'ACTIVE'
-                                   AND ($8::text IS NULL OR r.owner_id <> $8)))
+                                   AND ($8::text IS NULL OR r.owner_id <> $8
+                                        OR r.owner_type <> $30)))
             OR ($8::text IS NOT NULL AND d.lifecycle_state = '${DeviceState.RESERVED}'
                 AND EXISTS (SELECT 1 FROM device_leases r
                              WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
-                               AND r.state = 'ACTIVE' AND r.owner_id = $8)))
+                               AND r.state = 'ACTIVE' AND r.owner_id = $8
+                               AND r.owner_type = $30)))
           -- Unplugged, not ready, or its Node is gone: never handed out, whatever its lifecycle.
           AND d.connection_state = '${ConnectionState.CONNECTED}'
           -- Still holds an earlier session's data (ADR-0013): never handed out.
@@ -437,6 +500,26 @@ export class LeaseService {
           AND ($15::text IS NULL OR CASE WHEN pg_input_is_valid(d.reported_capabilities, 'jsonb')
                                          THEN d.reported_capabilities::jsonb @> $15::jsonb
                                          ELSE false END)
+          AND ($19::text[] IS NULL OR d.udid = ANY($19::text[]))
+          AND ($20::text IS NULL OR ${SDK_PARTS} >= string_to_array($20, '.')::int[])
+          AND ($21::text IS NULL OR (${SDK_PARTS})[1:cardinality(string_to_array($21, '.'))]
+                                      <= string_to_array($21, '.')::int[])
+          AND ($22::text IS NULL OR EXISTS (
+                SELECT 1 FROM nodes n
+                 WHERE n.id = d.node_id AND (n.id = $22 OR lower(n.name) = lower($22))))
+          AND ($23::text IS NULL OR EXISTS (
+                SELECT 1 FROM nodes n
+                 WHERE n.id = d.node_id
+                   AND position(lower($23) in lower(concat_ws(' ', n.name, n.host, d.host))) > 0))
+          AND ($24::text IS NULL OR COALESCE(d.model ILIKE $24, false))
+          AND ($25::text[] IS NULL OR d.id = ANY($25::text[]))
+          -- Malformed tags carry no tag, so they exclude nothing.
+          AND ($26::text[] IS NULL OR NOT CASE WHEN pg_input_is_valid(d.tags, 'jsonb')
+                                                 AND jsonb_typeof(d.tags::jsonb) = 'array'
+                                               THEN d.tags::jsonb ?| $26::text[] ELSE false END)
+          AND ($27::text IS NULL OR lower(d.name) = lower($27))
+          AND ($28::text IS NULL OR lower(d."deviceType") = lower($28))
+          AND ($29::text IS NULL OR d.host = $29)
         ORDER BY (d.lifecycle_state = '${DeviceState.RESERVED}') DESC,
                  -- Members get their pool's devices only once the shared ones are taken.
                  (pd.pool_id IS NULL) DESC,
@@ -461,7 +544,60 @@ export class LeaseService {
       request.excludeDeviceIds ?? [],
       limit,
       anyState,
+      request.udids?.length ? request.udids : null,
+      request.minVersion ?? null,
+      request.maxVersion ?? null,
+      request.node ?? null,
+      request.nodeHost ?? null,
+      request.deviceClass ? MODEL_OF_CLASS[request.deviceClass] : null,
+      request.deviceIds ?? null,
+      request.excludeTags?.length ? request.excludeTags : null,
+      request.deviceName ?? null,
+      request.deviceType ?? null,
+      request.host ?? null,
+      request.reservedByType ?? 'reservation',
     );
+  }
+
+  /**
+   * Reserve a locked, free candidate for an SDK lease (ADR-0030) and move it to RESERVED. The
+   * owner and group are the lease's id, so the members renew and end together, and a session
+   * takes the device only when it names the lease (`reservedBy` = the lease id).
+   */
+  private async reserveForSdkLeaseTx(
+    tx: LeaseTx,
+    candidate: Candidate,
+    sdkLeaseId: string,
+    organizationId: string,
+    ttlMs: number,
+  ): Promise<AcquireResult> {
+    const { lifecycleState, ...device } = candidate;
+    const [lease] = await tx.$queryRawUnsafe<Lease[]>(
+      `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id,
+                                  organization_id, expires_at, group_id)
+       VALUES (gen_random_uuid()::text, $1, $2, 'ACTIVE', $3, $4, $5,
+               ${NOW} + ($6::double precision * interval '1 millisecond'), $4)
+       RETURNING ${LEASE_COLUMNS}`,
+      device.id,
+      RESERVATION,
+      SDK_LEASE_OWNER,
+      sdkLeaseId,
+      organizationId,
+      ttlMs,
+    );
+    await deviceCauseTx(tx, {
+      cause: 'reservation.created',
+      event: DeviceEvent.RESERVE,
+      ref: lease.id,
+      reason: `${SDK_LEASE_OWNER}:${sdkLeaseId}`,
+    });
+    await tx.$queryRawUnsafe(
+      `UPDATE "Device" SET lifecycle_state = $2, "updatedAt" = ${NOW} WHERE id = $1`,
+      device.id,
+      transition(lifecycleState as DeviceState, DeviceEvent.RESERVE),
+    );
+    log.info(`Reserved device ${device.udid} for SDK lease ${sdkLeaseId}`);
+    return { lease, device };
   }
 
   /** Insert the ownership lease for a locked candidate and move the device to its leased state. */
@@ -716,16 +852,40 @@ export class LeaseService {
   }
 
   /** Every live lease of a kind in an organisation, with its device, soonest to expire first. */
-  async listActive(orgId: string, kind: LeaseKind, udid?: string): Promise<AcquireResult[]> {
+  async listActive(
+    orgId: string,
+    kind: LeaseKind,
+    udid?: string,
+    /** Only leases of this owner type: reservations are `reservation`, SDK leases `sdk_lease`. */
+    ownerType?: string,
+  ): Promise<AcquireResult[]> {
     const rows = await this.db.$queryRawUnsafe<(Lease & { device: LeasedDevice })[]>(
       `SELECT ${leaseColumns('l.')}, ${DEVICE_JSON} AS device
          FROM device_leases l JOIN "Device" d ON d.id = l.device_id
         WHERE l.kind = $1 AND l.state = 'ACTIVE' AND l.expires_at > ${NOW}
           AND ${groupIntact('l')}
           AND ($2::text IS NULL OR d.udid = $2) AND l.organization_id = $3
+          AND ($4::text IS NULL OR l.owner_type = $4)
         ORDER BY l.expires_at ASC`,
       kind,
       udid ?? null,
+      orgId,
+      ownerType ?? null,
+    );
+    return rows.map(({ device, ...lease }) => ({ lease, device }));
+  }
+
+  /**
+   * The live leases of one group in an organisation, with their devices; none once any member
+   * has ended (ADR-0022), since the group ends whole.
+   */
+  async listGroup(orgId: string, groupId: string): Promise<AcquireResult[]> {
+    const rows = await this.db.$queryRawUnsafe<(Lease & { device: LeasedDevice })[]>(
+      `SELECT ${leaseColumns('l.')}, ${DEVICE_JSON} AS device
+         FROM device_leases l JOIN "Device" d ON d.id = l.device_id
+        WHERE l.group_id = $1 AND l.organization_id = $2
+          AND l.state = 'ACTIVE' AND l.expires_at > ${NOW} AND ${groupIntact('l')}`,
+      groupId,
       orgId,
     );
     return rows.map(({ device, ...lease }) => ({ lease, device }));

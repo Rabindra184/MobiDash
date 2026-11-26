@@ -60,6 +60,16 @@ export interface FakeStream {
   frame(flags: number, pts: number, payload: number[]): void;
 }
 
+/** A log channel the fake Node opened for device.logs.open (ADR-0029). */
+export interface FakeLogChannel {
+  streamId: string;
+  udid: string;
+  params: Record<string, any>;
+  socket: WebSocket;
+  /** Send one logs.batch frame. */
+  batch(records: Partial<nodeProtocol.LogRecord>[], dropped?: number): void;
+}
+
 export class FakeNode {
   nodeId: string | null = null;
   credential: string | null = null;
@@ -103,6 +113,12 @@ export class FakeNode {
   appErrorCode = 'install_failed';
   /** Each app.* command the fake ran, in order. */
   readonly appCommands: nodeProtocol.CommandPayload[] = [];
+  /** Live log channels by stream id, and what device.logs.open does. */
+  readonly logChannels = new Map<string, FakeLogChannel>();
+  logsBehaviour: 'connect' | 'fail' | 'never-connect' = 'connect';
+  /** What device.clipboard answers: this text, or a refusal as busy. */
+  clipboardText = 'ORDER-1234';
+  clipboardBehaviour: 'ok' | 'busy' = 'ok';
 
   private ws: WebSocket | null = null;
   private seq = 0;
@@ -297,6 +313,13 @@ export class FakeNode {
       this.onAppCommand(command);
       return;
     }
+    if (
+      command.command_type.startsWith('device.logs.') ||
+      command.command_type === 'device.clipboard'
+    ) {
+      void this.onLiveCommand(command);
+      return;
+    }
 
     const token = BigInt(command.fencing_token);
     const newest = this.newestToken.get(command.device_udid) ?? -1n;
@@ -423,6 +446,86 @@ export class FakeNode {
       status: 'ok',
       result: { stream_id: streamId, width: 576, height: 1280 },
     });
+  }
+
+  private async onLiveCommand(command: nodeProtocol.CommandPayload): Promise<void> {
+    const streamId = String(command.params.stream_id ?? '');
+    const result = (body: Record<string, unknown> | { code: string; message: string }, ok = true) =>
+      this.send('command.result', {
+        command_id: command.command_id,
+        status: ok ? 'ok' : 'error',
+        ...(ok ? { result: body } : { error: body }),
+      });
+    if (command.command_type === 'device.logs.close') {
+      this.send('command.ack', { command_id: command.command_id, accepted: true });
+      const channel = this.logChannels.get(streamId);
+      if (channel?.udid === command.device_udid) {
+        channel.socket.close();
+        this.logChannels.delete(streamId);
+      }
+      result({});
+      return;
+    }
+    // Like the app commands: only under the device's current lease.
+    const current = this.newestToken.get(command.device_udid);
+    if (current === undefined || BigInt(command.fencing_token) !== current) {
+      this.send('command.ack', {
+        command_id: command.command_id,
+        accepted: false,
+        reason: 'lease_not_current',
+      });
+      return;
+    }
+    this.send('command.ack', { command_id: command.command_id, accepted: true });
+    this.executed.push(command);
+    if (command.command_type === 'device.clipboard') {
+      if (this.clipboardBehaviour === 'busy') {
+        result({ code: 'busy', message: 'an Appium session is running on this device' }, false);
+      } else {
+        result({ text: this.clipboardText, truncated: false });
+      }
+      return;
+    }
+    if (this.logsBehaviour === 'fail') {
+      result({ code: 'logs_failed', message: 'simulated: adb logcat did not start' }, false);
+      return;
+    }
+    if (this.logsBehaviour === 'connect') {
+      const socket = new WebSocket(this.url.replace(/\/ws\/nodes$/, `/ws/nodes/logs/${streamId}`), {
+        ...this.tls,
+        headers: { 'x-xenon-node-id': this.nodeId!, 'x-xenon-node-credential': this.credential! },
+      });
+      await new Promise<void>((resolve, reject) => {
+        socket.once('open', resolve);
+        socket.once('error', reject);
+      });
+      this.logChannels.set(streamId, {
+        streamId,
+        udid: command.device_udid,
+        params: command.params,
+        socket,
+        batch(records, dropped = 0) {
+          socket.send(
+            JSON.stringify({
+              type: 'logs.batch',
+              records: records.map((r) => ({
+                ts: Date.now(),
+                level: 'I',
+                tag: 'Test',
+                pid: 42,
+                message: '',
+                ...r,
+              })),
+              ...(dropped ? { dropped } : {}),
+            }),
+          );
+        },
+      });
+      socket.on('close', () => {
+        if (this.logChannels.get(streamId)?.socket === socket) this.logChannels.delete(streamId);
+      });
+    }
+    result({ stream_id: streamId, source: 'logcat' });
   }
 
   private onAppCommand(command: nodeProtocol.CommandPayload): void {

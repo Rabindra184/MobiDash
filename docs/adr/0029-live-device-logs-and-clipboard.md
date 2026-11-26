@@ -1,0 +1,109 @@
+# ADR-0029: Live device logs and clipboard reads, bound to the session's lease
+
+Status: accepted, 2026-11-26
+
+## Context
+
+The Xenon plugin (2.39) shows a device's log live while someone works on it (Android logcat; iOS
+through `go-ios ostrace`, filtered at the source because the unfiltered stream runs at thousands
+of lines a second) and reads the device's clipboard from the control page (Android through Appium
+Settings, iOS through WebDriverAgent). The Hub already keeps each Appium session's device log as a
+`device_log` artifact at the session's end (ADR-0026), but nobody can see it while the session
+runs, and nothing reads the clipboard.
+
+What shapes the design:
+
+- Device logs and clipboards carry what the app under test handles: tokens, deep links, personal
+  data, one-time codes, passwords. The plugin re-checks device ownership when a log viewer
+  connects for that reason.
+- The device's log buffer outlives leases: lines written before a lease began may be another
+  tenant's.
+- An iPhone's syslog runs at about 1 MB/s unfiltered (measured, iOS 27). The control channel
+  carries commands and heartbeats and must never queue behind a log.
+- Android 10 and later give the clipboard only to the default input method (or the app in front).
+  iOS gives it only to the app in front; WebDriverAgent can read it only by coming to the front,
+  which takes the screen from the app under test.
+- The Rust Node reads the iPhone's syslog over lockdown (`idevicesyslog`, ADR-0026), never
+  `devicectl` (ADR-0006). Two readers of one phone's syslog run side by side (checked on an
+  iPhone, iOS 27), so a live view does not need the session's `device_log` capture.
+
+## Decision
+
+**Commands and a channel.** `device.logs.open` (`stream_id`, optional `min_level`, `process`,
+`contains`) makes the Node start a reader (`adb logcat -v threadtime -v year -v UTC`,
+or `idevicesyslog`), parse and filter each line, and send what passes over a log channel it opens,
+`/ws/nodes/logs/:streamId`, authenticated like the media channel and admitted by
+`admitNodeChannel` (mutual TLS when on, ADR-0016). Frames are `logs.batch` text frames of records
+`{ts, level, tag, pid, process?, message}`; levels use Android's letters (iOS Notice and Info are
+`I`, Fault and worse `F`). `device.logs.close` stops one. `device.clipboard` answers
+`{text, truncated}`. Each is a device capability (`device.logs.open`, `device.clipboard`,
+ADR-0019); the clipboard is offered only on Android with the Appium Settings APK.
+
+**Bound to the lease.** `device.logs.open` and `device.clipboard` carry the session's lease token
+and the Node refuses any other (`needs_current_lease`). The Node ends a device's live logs when a
+newer lease is granted, when their lease ends or the device is cleaned, and when the Hub
+connection drops. Earlier leases' lines are kept out without comparing clocks (the phone's, the
+Node's and the Hub's may all differ, and a session may set the phone's): when the Node grants a
+lease on an Android phone it clears the phone's log buffer (`logcat -c`), and only views under
+that lease read the buffer back (up to 1000 lines). If the clear fails, or the view is under
+another token, the view starts at the newest line. iOS reads from now (the syslog relay has no
+history). The session's `device_log` artifact starts at `automation.start`, after the clear.
+
+**Filters on the Node, limits everywhere.** Level, process (an Android package with its `:name`
+processes, looked up by pid; an iOS process name, also passed to `idevicesyslog -p`) and text are
+applied on the Node, so a quiet filter costs nothing upstream. The Node sends at most 2000 records
+a second (400 every 200 ms), queues at most 4000, and counts what it drops in `dropped`, which the
+viewer is shown. Messages are cut at 8 KiB. A device has at most four live logs, a session three.
+
+**One route per action, through the ordinary auth.** `GET /xenon/api/v1/sessions/:id/clipboard`
+and `GET /xenon/api/v1/sessions/:id/device-log/live` (`?level=&process=&contains=`). The live log
+is a streamed response (`application/x-ndjson`: `status`, `records`, `ping`, `ended` events), not a
+WebSocket: it goes through the same credential resolution, `requirePermission('devices:control')`,
+isolation matrix and route inventory as every v1 route, the dashboard reads it with `fetch`
+carrying its key header or cookie, and no stream token or share link can reach it. Both need the
+session's creator (or a role that acts on others' sessions) and the session's lease. The Hub
+re-checks a view every 2 s (lease still the session's on that device with that token, credential
+still resolves with `devices:control`) and ends it otherwise, telling the viewer why; it ends a
+viewer more than 4 MB behind.
+
+**Nothing kept.** Log lines and clipboard text are never stored, logged, audited or written to the
+session timeline. The Node remembers command results to answer a re-sent command; for a clipboard
+read it remembers a `not_kept` error instead of the text, so a re-sent read must be read again. The audit trail records `session.device_log_view` (level and process filter,
+never the text filter) and `session.clipboard_read` (length and whether it was cut), success or
+failure.
+
+**Android clipboard.** Appium Settings' input method is made the default for one broadcast
+(`io.appium.settings.clipboard.get`), under the device lock, and the one before is put back on
+every path (and disabled again if it was not enabled). Cleanup also restores
+`default_input_method` from the grant. While an Appium session runs on the device the read is
+refused as `busy`: its own keyboard handling would fight the switch, and it can read the clipboard
+itself (`mobile: getClipboard`).
+
+## Consequences
+
+- A session's creator can watch its device's log and read its clipboard from the remote-control
+  page or the API, for as long as the session holds the device, and no longer.
+- iOS clipboard reads are not offered: unsupported, not faked. An Appium session reads it through
+  WebDriverAgent itself.
+- iOS records carry the time the Node read the line: the syslog relay gives the phone's local time
+  to the second with no year. Debug-level iOS messages are not in the syslog relay (the plugin's
+  os_trace source has them); nor are crash reports or sysdiagnose (DBG-006 stays partial).
+- Viewers get no history beyond the lease's Android buffer; the whole session's log is still the
+  `device_log` artifact (ADR-0026). Clearing the buffer at every grant also drops what an Android
+  phone logged between leases, which no lease owns.
+- The dashboard shows the live log and the clipboard on Remote control only; an Appium session's
+  live log is reachable through the API by its Xenon session id, not yet from the session page.
+- Clipboard writes are out of scope (CTRL-014 is a read). Appium Settings has no write action;
+  the plugin refuses Android writes for the same reason.
+- Live views are per Hub process, like stream viewers: a second Hub does not see the first's.
+
+## Verified
+
+On a Galaxy S9+ (Android 10) and an iPhone (iOS 27) through a local Hub and the Rust Node: both
+phones streamed (130 and 732 lines in about 7 s, none dropped), level and process filters held on
+each, ending the session ended the view and stopped both readers, the Android clipboard read
+returned text copied on the phone (8 characters; an empty clipboard answered empty) and the keyboard
+was the Samsung one again afterwards, the iPhone's read answered 501. Not verified: the iPhone's
+panel in the dashboard (its log was followed through the API only). The dashboard panel was viewed
+in light and dark themes. The clear at grant was run on the Galaxy: its buffer went from 1374 lines
+to 8, and the view read back only lines written after the grant.

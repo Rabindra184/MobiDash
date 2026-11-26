@@ -25,6 +25,15 @@ import {
 } from '../auth/sessionOwnership';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { PoolAccessError, SelectorError } from '../device/selection';
+import { SdkLeaseError } from '../lease/SdkLeaseService';
+import type { SessionHistory } from '../session/SessionHistory';
+import {
+  pluginText,
+  pluginVerdict,
+  translatePluginCapabilities,
+  xenonScript,
+  type XenonScriptKind,
+} from './pluginCompat';
 import {
   CommandTimeline,
   describeCommand,
@@ -60,6 +69,8 @@ export interface AutomationOptions {
     'authorizeUse' | 'openChannel' | 'closeChannel' | 'recordUse' | 'refuseAfterAllocation'
   >;
   sessions: Pick<LeasedSessionService, 'create' | 'renew' | 'end' | 'get'>;
+  /** The sessions' records; without it a test cannot name or tag its session. */
+  history?: Pick<SessionHistory, 'rename' | 'addTag'>;
   /** Lease length for an automation session; renewed by every command. */
   leaseTtlMs?: number;
   /** How long a new session may wait for a device. */
@@ -220,25 +231,7 @@ export function evidenceFor(requested: Record<string, unknown>): {
   };
 }
 
-/** `xenon: step` and `xenon: status`, answered by the Hub and never forwarded to Appium. */
-export function xenonScript(
-  body: string | undefined,
-): { kind: 'step' | 'status'; arg: any } | null {
-  if (!body) return null;
-  let parsed: any;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return null;
-  }
-  const match =
-    typeof parsed?.script === 'string'
-      ? /^\s*xenon:\s*(step|status)\s*$/.exec(parsed.script)
-      : null;
-  if (!match) return null;
-  const args = Array.isArray(parsed.args) ? parsed.args : [];
-  return { kind: match[1] as 'step' | 'status', arg: args[0] ?? null };
-}
+export { xenonScript };
 
 const SCREENSHOT_COMMAND = 'device.screenshot';
 const STEP_SCREENSHOT_TIMEOUT_MS = 30_000;
@@ -260,6 +253,7 @@ export class AutomationService {
   private readonly requestTimeoutMs: number;
   private readonly sweepIntervalMs: number;
   private readonly timeline: CommandTimeline | null;
+  private readonly history: AutomationOptions['history'] | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly tunnels = new Map<string, Tunnel>();
   private readonly active = new Map<string, AutomationSession>();
@@ -306,6 +300,7 @@ export class AutomationService {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10 * 60_000;
     this.sweepIntervalMs = options.sweepIntervalMs ?? 15_000;
     this.timeline = options.timeline ?? null;
+    this.history = options.history ?? null;
   }
 
   /** Record a timeline entry; returns the headers that name it to the client. */
@@ -359,7 +354,15 @@ export class AutomationService {
   ): Promise<WebDriverReply> {
     const orgId = principal.orgId;
     const startedAt = new Date();
-    const requested = mergeCapabilities(body);
+    // The plugin's spellings become the Hub's own before anything reads or stores them.
+    const translated = translatePluginCapabilities(mergeCapabilities(body));
+    if (translated.refusals.length > 0) {
+      return webdriverError(400, 'invalid argument', translated.refusals.join('; '));
+    }
+    if (translated.ignored.length > 0) {
+      log.info(`New session: plugin capabilities with no effect: ${translated.ignored.join('; ')}`);
+    }
+    const requested = translated.capabilities;
     // A tunnel is checked before any device is leased, so a refusal never holds one.
     const network = networkRequestOf(requested);
     if (typeof network === 'string') return webdriverError(400, 'invalid argument', network);
@@ -407,6 +410,13 @@ export class AutomationService {
       }
       if (err instanceof SelectorError) {
         return webdriverError(400, 'invalid argument', err.message);
+      }
+      if (err instanceof SdkLeaseError) {
+        return webdriverError(
+          err.status === 400 ? 400 : err.status === 409 ? 500 : err.status,
+          err.status === 400 ? 'invalid argument' : 'session not created',
+          err.message,
+        );
       }
       throw err;
     }
@@ -708,14 +718,18 @@ export class AutomationService {
    * `xenon: step` marks a step on the timeline, with a screenshot if asked
    * (`{ name, screenshot: true }`); `xenon: status` records the test's own verdict
    * (`{ status: 'passed' | 'failed', reason }`), which a quit then keeps as the session's result.
+   * The plugin's session-detail commands are answered by `pluginCommand`.
    */
   private async mark(
     session: AutomationSession,
-    script: { kind: 'step' | 'status'; arg: any },
+    script: { kind: XenonScriptKind; args: unknown[] },
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
   ): Promise<WebDriverReply> {
-    const arg = script.arg;
+    if (script.kind !== 'step' && script.kind !== 'status') {
+      return this.pluginCommand(session, script.kind, script.args, startedAt, correlation);
+    }
+    const arg: any = script.args[0] ?? null;
     const text = (value: unknown, max: number) =>
       typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
     if (script.kind === 'status') {
@@ -765,6 +779,80 @@ export class AutomationService {
       }),
       headers,
     };
+  }
+
+  /**
+   * The plugin's session-detail commands (docs/adr/0027). As in the plugin, none of them ever
+   * fails a test: each answers `{ recorded: true }`, or `{ recorded: false, message }` saying why
+   * nothing was saved.
+   */
+  private async pluginCommand(
+    session: AutomationSession,
+    kind: Exclude<XenonScriptKind, 'step' | 'status'>,
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    const { sessionId } = session.leaseSession;
+    let headers: Record<string, string> = {};
+    const answer = (message?: string): WebDriverReply => {
+      if (message) log.warn(`Session ${sessionId}: xenon: ${kind} saved nothing (${message})`);
+      const value = message ? { recorded: false, message } : { recorded: true };
+      return { status: 200, body: JSON.stringify({ value }), headers };
+    };
+    const entry = (fields: Pick<TimelineEntry, 'kind' | 'name'> & Partial<TimelineEntry>) => {
+      headers = this.record(session.timeline, {
+        startedAt,
+        durationMs: Date.now() - startedAt.getTime(),
+        ...correlation,
+        ...fields,
+      });
+    };
+    const clip = (value: string | null, max: number) => (value ? value.slice(0, max) : null);
+
+    if (kind === 'setSessionStatus') {
+      const verdict = pluginVerdict(args);
+      if (!verdict) return answer("status must be 'passed', 'success' or 'failed'");
+      const reason = clip(verdict.reason, 200);
+      session.declared = { result: verdict.result, reason };
+      entry({
+        kind: 'status',
+        name: verdict.result === 'failed' ? 'failed' : 'passed',
+        detail: reason,
+        durationMs: 0,
+      });
+      return answer();
+    }
+    if (kind === 'debug') {
+      const message = clip(pluginText(args, 'message'), 1_000);
+      if (!message) return answer('debug takes a message');
+      if (!this.timeline) return answer('this Hub keeps no timeline');
+      entry({ kind: 'note', name: 'debug', message, durationMs: 0 });
+      return answer();
+    }
+    if (kind === 'captureEvidence') {
+      const first: any = args[0];
+      const reason = clip(pluginText(args, 'reason'), 200) ?? 'Manual capture';
+      const label = typeof first?.label === 'string' ? clip(first.label.trim(), 200) : null;
+      const shot = await this.stepScreenshot(session);
+      entry({
+        kind: 'step',
+        name: reason,
+        detail: label,
+        message: shot.error,
+        screenshotArtifactId: shot.artifactId,
+      });
+      return answer(shot.artifactId ? undefined : (shot.error ?? 'no screenshot was stored'));
+    }
+    const field = kind === 'setSessionName' ? 'name' : 'tag';
+    const value = pluginText(args, field);
+    if (!value) return answer(`${kind} takes a ${field}`);
+    if (!this.history) return answer('this Hub keeps no record of the session');
+    const saved =
+      kind === 'setSessionName'
+        ? await this.history.rename(session.orgId, sessionId, value)
+        : await this.history.addTag(session.orgId, sessionId, value);
+    return answer(saved === true ? undefined : saved);
   }
 
   /** A step's screenshot through the Node, under the session's lease; never fails the step. */

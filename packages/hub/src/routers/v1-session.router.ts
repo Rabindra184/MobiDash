@@ -4,12 +4,30 @@ import { requirePermission } from '../auth/middleware';
 import { SESSION_OWNED_BY_ANOTHER, mayActOnSession } from '../auth/sessionOwnership';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { PoolAccessError, SelectorError } from '../device/selection';
+import { SdkLeaseError } from '../lease/SdkLeaseService';
 import type { LeasedSessionService, SessionOutcome } from '../session/LeasedSessionService';
 import { ScreenshotError, type ScreenshotService } from '../session/ScreenshotService';
 import { DeviceConfigError, type DeviceConfigService } from '../session/DeviceConfigService';
 import type { CommandTimeline } from '../automation/CommandTimeline';
+import { extractCredential } from '../auth/credentials';
+import {
+  DeviceLogError,
+  filterFromQuery,
+  type DeviceLogService,
+  type LiveLogEvent,
+} from '../session/DeviceLogService';
+import { ClipboardError, type ClipboardService } from '../session/ClipboardService';
+import {
+  RunFilterError,
+  exportFileName,
+  runFilterFromQuery,
+  sessionsCsv,
+  type RunHistory,
+} from '../session/RunHistory';
 
 const MAX_WAIT_MS = 120_000;
+/** A live-log viewer this far behind is ended rather than buffered without bound. */
+const MAX_VIEWER_BUFFER_BYTES = 4 * 1024 * 1024;
 
 const HTTP_STATUS: Record<SessionOutcome['status'], number> = {
   ALLOCATED: 201,
@@ -27,7 +45,11 @@ const optionalNumber = (value: unknown): number | undefined =>
 /**
  * Lease-backed sessions on the Node protocol v1 path. Mounted at /xenon/api/v1/sessions.
  *
- *   GET    /                 the organisation's sessions, newest first (?limit=&before=)
+ *   GET    /                 the organisation's sessions, newest first (?limit=&before=&beforeId=
+ *                            and the filters below)
+ *   GET    /summary          totals for the filters: pass rate, failed, running now, median length
+ *   GET    /export           the filtered sessions as CSV or JSON (?format=csv|json), at most 5000
+ *                            Filters: ?status=passed|failed|running|other&build=&tag=&q=&since=&until=
  *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
@@ -36,6 +58,9 @@ const optionalNumber = (value: unknown): number | undefined =>
  *                            displayDensity?, time?, location? }: set them on the session's
  *                            device until the lease ends (ADR-0024)
  *   GET    /:sessionId/commands     the timeline of an Appium session (?after=<seq>&limit=)
+ *   GET    /:sessionId/clipboard    the device's clipboard as text (ADR-0029)
+ *   GET    /:sessionId/device-log/live  the device's log as it is written, one JSON event a
+ *                            line (?level=&process=&contains=), until the lease ends (ADR-0029)
  *   DELETE /:sessionId       cancel a queued request or end an allocated session
  *                            (?result=failed&reason=... records a failed run)
  *
@@ -49,6 +74,7 @@ export function makeV1SessionRouter(
   screenshots?: ScreenshotService,
   deviceConfig?: DeviceConfigService,
   timeline?: CommandTimeline,
+  live?: { deviceLogs?: DeviceLogService; clipboard?: ClipboardService; runs?: RunHistory },
 ): Router {
   const router = Router();
   const canCreate = requirePermission('sessions:create');
@@ -83,9 +109,54 @@ export function makeV1SessionRouter(
           return res.status(400).json({ error: 'before must be a timestamp' });
         }
       }
-      res.json(await sessions.list(req.principal!.orgId, { limit, before }));
+      const runs = live?.runs;
+      if (!runs) return res.json(await sessions.list(req.principal!.orgId, { limit, before }));
+      const beforeId = typeof req.query.beforeId === 'string' ? req.query.beforeId : undefined;
+      const filter = runFilterFromQuery(req.query as Record<string, unknown>);
+      res.json(await runs.list(req.principal!.orgId, { ...filter, limit, before, beforeId }));
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // Counted over everything the filters match, not over a page.
+  router.get('/summary', async (req, res) => {
+    const runs = live?.runs;
+    if (!runs) return res.status(503).json({ error: 'not configured' });
+    try {
+      const filter = runFilterFromQuery(req.query as Record<string, unknown>);
+      res.json(await runs.summary(req.principal!.orgId, filter));
+    } catch (err: any) {
+      if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // What a listing shows, as a file: never the capabilities a session was started with.
+  router.get('/export', async (req, res) => {
+    const runs = live?.runs;
+    if (!runs) return res.status(503).json({ error: 'not configured' });
+    const format = req.query.format ?? 'csv';
+    if (format !== 'csv' && format !== 'json') {
+      return res.status(400).json({ error: 'format must be csv or json' });
+    }
+    try {
+      const filter = runFilterFromQuery(req.query as Record<string, unknown>);
+      const { sessions: rows, truncated } = await runs.export(req.principal!.orgId, filter);
+      res.set({
+        'Cache-Control': 'no-store',
+        'Content-Disposition': `attachment; filename="${exportFileName(filter.build, format, new Date())}"`,
+        'X-Xenon-Truncated': String(truncated),
+      });
+      if (format === 'csv') {
+        res.type('text/csv; charset=utf-8').send(sessionsCsv(rows));
+      } else {
+        res.json({ sessions: rows, truncated });
+      }
+    } catch (err: any) {
+      if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
+      res.status(500).json({ error: 'internal error' });
     }
   });
 
@@ -106,6 +177,9 @@ export function makeV1SessionRouter(
       }
       if (err instanceof SelectorError) {
         return res.status(400).json({ error: 'invalid_selector', message: err.message });
+      }
+      if (err instanceof SdkLeaseError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
       }
       res.status(500).json({ error: err.message });
     }
@@ -195,6 +269,66 @@ export function makeV1SessionRouter(
       }
       res.status(500).json({ error: 'internal error' });
     }
+  });
+
+  // Bound to the session's lease and creator like input: clipboards hold passwords and codes.
+  router.get('/:sessionId/clipboard', canControl, async (req, res) => {
+    const clipboard = live?.clipboard;
+    if (!clipboard) {
+      return res.status(503).json({ error: 'clipboard_unavailable', message: 'not configured' });
+    }
+    try {
+      const read = await clipboard.read(req.principal!, req.params.sessionId);
+      res.set('Cache-Control', 'no-store').json(read);
+    } catch (err: any) {
+      if (err instanceof ClipboardError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // A streamed response rather than a WebSocket, so it goes through the same sign-in, CSRF-free
+  // GET and permission checks as every route; a share link's token never reaches it.
+  router.get('/:sessionId/device-log/live', canControl, async (req, res) => {
+    const deviceLogs = live?.deviceLogs;
+    if (!deviceLogs) {
+      return res.status(503).json({ error: 'device_logs_unavailable', message: 'not configured' });
+    }
+    let view;
+    try {
+      const filter = filterFromQuery(req.query as Record<string, unknown>);
+      view = await deviceLogs.open(
+        req.principal!,
+        req.params.sessionId,
+        filter,
+        extractCredential(req),
+      );
+    } catch (err: any) {
+      if (err instanceof DeviceLogError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
+      return res.status(500).json({ error: 'internal error' });
+    }
+    if (req.destroyed || res.writableEnded) return view.close('viewer left');
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-store',
+      // Proxies that buffer would hold lines back until the view ends.
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders();
+    res.on('close', () => view.close('viewer left'));
+    view.start({
+      send: (event: LiveLogEvent) => {
+        if (res.writableEnded || res.destroyed) return false;
+        res.write(JSON.stringify(event) + '\n');
+        return res.writableLength <= MAX_VIEWER_BUFFER_BYTES;
+      },
+      close: () => {
+        if (!res.writableEnded) res.end();
+      },
+    });
   });
 
   router.delete('/:sessionId', canCreate, async (req, res) => {

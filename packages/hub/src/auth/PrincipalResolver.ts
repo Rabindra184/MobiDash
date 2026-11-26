@@ -134,11 +134,63 @@ export class PrincipalResolver {
       return sessions ? sessions.verify(c.token, opts) : null;
     }
     if (c.kind === 'stream_token') return this.resolveStreamToken(c.token, c.target, opts);
+    if (c.kind === 'webdriver_token') return this.resolveWebDriverToken(c.token);
     if (bootstrapKey && safeEqual(c.key, bootstrapKey)) return BOOTSTRAP_PRINCIPAL;
     if (c.key.startsWith('xk_')) return keys ? keys.verify(c.key) : null;
     const found = keys ? await keys.verify(c.key) : null;
     if (found) return found;
     return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
+  }
+
+  /**
+   * A WebDriver token's principal (ADR-0030): its minter's actor, limited to starting and driving
+   * sessions, while what it stands on still resolves to the same organisation and actor and still
+   * holds `sessions:create`. Only `/wd/hub` reads one (`extractCredential`).
+   */
+  private async resolveWebDriverToken(token: string): Promise<Principal | null> {
+    const { streamTokens } = this.opts;
+    const claims = streamTokens?.verifyWebDriver(token);
+    if (!claims) return null;
+    const minter = await this.minterOf(decodeVia(claims.via)!, claims);
+    if (!minter || minter.orgId !== claims.org) return null;
+    if (minter.actor.type !== claims.act.t || minter.actor.id !== claims.act.id) return null;
+    if (!can(minter, 'sessions:create')) return null;
+    const scopes = (['sessions:create', 'devices:control'] as Permission[]).filter((perm) =>
+      can(minter, perm),
+    );
+    return {
+      orgId: minter.orgId,
+      actor: minter.actor,
+      role: minter.role,
+      platformAdmin: minter.platformAdmin,
+      scopes,
+      ...(minter.keyId ? { keyId: minter.keyId } : {}),
+      ...(minter.sessionId ? { sessionId: minter.sessionId } : {}),
+      credentialExpiresAt: claims.exp,
+      via: 'webdriver_token',
+    };
+  }
+
+  /** What a signed token stands on, resolved again now. */
+  private async minterOf(
+    via: NonNullable<ReturnType<typeof decodeVia>>,
+    claims: { act: { t: string; id: string }; org: string; iat: number },
+  ): Promise<Principal | null> {
+    const { minters, bootstrapKey } = this.opts;
+    switch (via.kind) {
+      case 'key':
+        return minters ? minters.keyById(via.keyId) : null;
+      case 'session':
+        return minters ? minters.sessionById(via.sessionId) : null;
+      case 'user':
+        return minters && claims.act.t === 'user'
+          ? minters.user(claims.act.id, claims.org, new Date(claims.iat))
+          : null;
+      case 'bootstrap':
+        return bootstrapKey ? BOOTSTRAP_PRINCIPAL : null;
+      case 'open':
+        return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
+    }
   }
 
   /**

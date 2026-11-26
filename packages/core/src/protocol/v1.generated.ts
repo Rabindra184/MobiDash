@@ -307,7 +307,10 @@ export interface CommandPayload {
     | 'app.launch'
     | 'app.terminate'
     | 'device.screenshot'
-    | 'device.configure';
+    | 'device.configure'
+    | 'device.logs.open'
+    | 'device.logs.close'
+    | 'device.clipboard';
   device_udid: string;
   fencing_token: FencingToken;
   /**
@@ -315,7 +318,7 @@ export interface CommandPayload {
    */
   deadline: string;
   /**
-   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start), and optionally session_id and evidence {failure_screenshots, device_logs} (both default true); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. With session_id the Node keeps the session's evidence (docs/adr/0026): before answering a failed tunnel request it captures the screen and uploads it as a screenshot artifact of that session with request_id failure:{tunnel_id}:{request id}, rate-limited; and it captures the device log (logcat, iOS syslog) from start to stop and uploads it as a device_log artifact. An older Node ignores both. automation.stop: tunnel_id. device.cleanup: lease_id, reason, and optionally reinstall (true when this Hub answers app.reinstall_request for the round); wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG (an iPhone through its stream's input runner, else through the WebDriverAgent of an Appium session running on it), uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0024): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed.
+   * lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start), and optionally session_id and evidence {failure_screenshots, device_logs} (both default true); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. With session_id the Node keeps the session's evidence (docs/adr/0026): before answering a failed tunnel request it captures the screen and uploads it as a screenshot artifact of that session with request_id failure:{tunnel_id}:{request id}, rate-limited; and it captures the device log (logcat, iOS syslog) from start to stop and uploads it as a device_log artifact. An older Node ignores both. automation.stop: tunnel_id. device.cleanup: lease_id, reason, and optionally reinstall (true when this Hub answers app.reinstall_request for the round); wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG (an iPhone through its stream's input runner, else through the WebDriverAgent of an Appium session running on it), uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0024): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed. device.logs.open (docs/adr/0029): stream_id, and optionally min_level (V, D, I, W, E, F), process (an Android package or iOS process name; its processes only) and contains (text a line must contain, case-insensitive, at most 200 characters). An Android Node clears the device's log buffer when it grants a lease and reads it back (at most 1000 lines) only for views under that lease; otherwise, and on iOS, a view starts from now. The Node opens /ws/nodes/logs/{stream_id} and sends LogBatch frames until device.logs.close, the end of the device's lease, a newer lease, a cleanup or the loss of the Hub connection. It must carry the token of the lease the device is currently under. Answers {stream_id, source (logcat, syslog)}. device.logs.close: stream_id; always allowed, carries fencing_token "0". device.clipboard: no params; answers {text, truncated} with the device's clipboard as plain text, at most 65536 bytes. It must carry the token of the lease the device is currently under and is refused as busy while an Appium session runs on the device. Both are sent only to Nodes that list them in supported_commands.
    */
   params: {
     [k: string]: unknown;
@@ -572,6 +575,37 @@ export interface TunnelResponse {
    */
   status: number;
   body: string;
+  [k: string]: unknown;
+}
+
+/**
+ * Log channel, Node to Hub (docs/adr/0029). A Node serving device.logs.open connects to /ws/nodes/logs/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential and sends these as text frames, oldest record first. dropped counts the records left out since the previous frame because the stream ran faster than the Node sends (at most 2000 records a second). Not part of the /ws/nodes message union.
+ */
+export interface LogBatch {
+  type: 'logs.batch';
+  /**
+   * @maxItems 1000
+   */
+  records: LogRecord[];
+  dropped?: number;
+  [k: string]: unknown;
+}
+export interface LogRecord {
+  /**
+   * Unix ms. Android: the line's own time (logcat in UTC with the year). iOS: when the Node read the line, since the syslog relay gives seconds in the phone's local time and no year.
+   */
+  ts: number;
+  level: 'V' | 'D' | 'I' | 'W' | 'E' | 'F';
+  /**
+   * Android: the logcat tag. iOS: the image that logged, else the process.
+   */
+  tag: string;
+  pid: number;
+  /**
+   * The process name, when known (Android: looked up by pid).
+   */
+  process?: string;
+  message: string;
   [k: string]: unknown;
 }
 
@@ -1282,7 +1316,10 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
                 "app.launch",
                 "app.terminate",
                 "device.screenshot",
-                "device.configure"
+                "device.configure",
+                "device.logs.open",
+                "device.logs.close",
+                "device.clipboard"
               ]
             },
             "device_udid": {
@@ -1298,7 +1335,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
             },
             "params": {
               "type": "object",
-              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start), and optionally session_id and evidence {failure_screenshots, device_logs} (both default true); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. With session_id the Node keeps the session's evidence (docs/adr/0026): before answering a failed tunnel request it captures the screen and uploads it as a screenshot artifact of that session with request_id failure:{tunnel_id}:{request id}, rate-limited; and it captures the device log (logcat, iOS syslog) from start to stop and uploads it as a device_log artifact. An older Node ignores both. automation.stop: tunnel_id. device.cleanup: lease_id, reason, and optionally reinstall (true when this Hub answers app.reinstall_request for the round); wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG (an iPhone through its stream's input runner, else through the WebDriverAgent of an Appium session running on it), uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0024): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed."
+              "description": "lease.grant: lease_id, owner_type, owner_id, expires_at, capabilities. lease.end: lease_id, reason. stream.open: stream_id, max_size (longest edge in pixels). stream.close: stream_id. automation.start: tunnel_id, platform, and optionally network {channel_id, hosts, ports, proxy} for a private-network tunnel (docs/adr/0025): the Node opens /ws/nodes/net/{channel_id} and points the Android phone at it (sent only to Nodes that list network.tunnel in supported_commands; a Node that cannot serve it fails the start), and optionally session_id and evidence {failure_screenshots, device_logs} (both default true); the Node starts Appium for the device and opens the tunnel channel (see TunnelRequest). Its fencing_token must be the device's current lease. With session_id the Node keeps the session's evidence (docs/adr/0026): before answering a failed tunnel request it captures the screen and uploads it as a screenshot artifact of that session with request_id failure:{tunnel_id}:{request id}, rate-limited; and it captures the device log (logcat, iOS syslog) from start to stop and uploads it as a device_log artifact. An older Node ignores both. automation.stop: tunnel_id. device.cleanup: lease_id, reason, and optionally reinstall (true when this Hub answers app.reinstall_request for the round); wipes what the ended lease left on the device (docs/adr/0013). Its fencing_token is the newest token of any lease of the device; the Node refuses an older one, records it as newest and clears the device's current lease. Sent only to Nodes that list it in supported_commands. app.install: app_id, platform (android, ios), package_id, size_bytes, sha256 (hex), download {url, expires_at}; the Node fetches the binary from the short-lived signed URL (a bearer secret, never logged), checks its size and SHA-256, installs it and deletes the file. app.uninstall, app.launch, app.terminate: package_id (an Android package or iOS bundle id). The four app commands must carry the token of the lease the device is currently under, never move it, and are sent only to Nodes that list them in supported_commands. device.screenshot: session_id; the Node captures the screen as PNG (an iPhone through its stream's input runner, else through the WebDriverAgent of an Appium session running on it), uploads it as a screenshot artifact of that session (artifact.upload_request) and answers {artifact_id, width, height, size_bytes}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands. device.configure (docs/adr/0024): any of locale (BCP 47, e.g. de-DE), time_zone (IANA id), appearance (light, dark), font_scale (number), display_density (dpi), time (RFC 3339), location ({latitude, longitude, altitude?}, or null to stop simulating); each needs the device capability device.<name> (device.time_zone, device.location, ...), and the Node refuses the whole command as unsupported, changing nothing, when one is missing. Answers {applied: [names]}. It must carry the token of the lease the device is currently under, never moves it, and is sent only to Nodes that list it in supported_commands; cleanup puts back what it changed. device.logs.open (docs/adr/0029): stream_id, and optionally min_level (V, D, I, W, E, F), process (an Android package or iOS process name; its processes only) and contains (text a line must contain, case-insensitive, at most 200 characters). An Android Node clears the device's log buffer when it grants a lease and reads it back (at most 1000 lines) only for views under that lease; otherwise, and on iOS, a view starts from now. The Node opens /ws/nodes/logs/{stream_id} and sends LogBatch frames until device.logs.close, the end of the device's lease, a newer lease, a cleanup or the loss of the Hub connection. It must carry the token of the lease the device is currently under. Answers {stream_id, source (logcat, syslog)}. device.logs.close: stream_id; always allowed, carries fencing_token \"0\". device.clipboard: no params; answers {text, truncated} with the device's clipboard as plain text, at most 65536 bytes. It must carry the token of the lease the device is currently under and is refused as busy while an Appium session runs on the device. Both are sent only to Nodes that list them in supported_commands."
             }
           }
         }
@@ -1895,6 +1932,76 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
               }
             }
           }
+        }
+      }
+    },
+    "LogRecord": {
+      "title": "LogRecord",
+      "type": "object",
+      "required": [
+        "ts",
+        "level",
+        "tag",
+        "pid",
+        "message"
+      ],
+      "properties": {
+        "ts": {
+          "description": "Unix ms. Android: the line's own time (logcat in UTC with the year). iOS: when the Node read the line, since the syslog relay gives seconds in the phone's local time and no year.",
+          "type": "integer"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "V",
+            "D",
+            "I",
+            "W",
+            "E",
+            "F"
+          ]
+        },
+        "tag": {
+          "type": "string",
+          "description": "Android: the logcat tag. iOS: the image that logged, else the process."
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "process": {
+          "type": "string",
+          "description": "The process name, when known (Android: looked up by pid)."
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 8192
+        }
+      }
+    },
+    "LogBatch": {
+      "title": "LogBatch",
+      "description": "Log channel, Node to Hub (docs/adr/0029). A Node serving device.logs.open connects to /ws/nodes/logs/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential and sends these as text frames, oldest record first. dropped counts the records left out since the previous frame because the stream ran faster than the Node sends (at most 2000 records a second). Not part of the /ws/nodes message union.",
+      "type": "object",
+      "required": [
+        "type",
+        "records"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "logs.batch"
+        },
+        "records": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/definitions/LogRecord"
+          }
+        },
+        "dropped": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }

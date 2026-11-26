@@ -57,6 +57,22 @@ yet. An inventory never writes it.
 | `xenon:capabilities` | devices whose reported list contains every name              |
 | `xenon:tags`         | devices carrying every tag (unchanged)                       |
 
+Added 2026-11-26 (XEN-181), so the plugin's device filters have something to become (ADR-0027):
+
+| Capability                             | Matches                                                                 |
+| -------------------------------------- | ----------------------------------------------------------------------- |
+| `xenon:udids`                          | any one of the listed devices                                           |
+| `xenon:minVersion`, `xenon:maxVersion` | OS version bounds, compared number by number (17.10 is newer than 17.9) |
+| `xenon:node`                           | devices of the Node with that name (any case) or id                     |
+| `xenon:nodeHost`                       | devices of a Node whose name or address contains the text               |
+| `xenon:deviceClass`                    | `phone` or `tablet`, told from an Apple model (`iPhone…`, `iPad…`)      |
+
+- `xenon:maxVersion` bounds only the components it names: `17` admits 17.4, `17.3` does not. A
+  device whose version is not dotted numbers matches no bound.
+- `xenon:deviceClass` matches no Android device: nothing a Node reports says whether one is a
+  phone or a tablet. It is refused for neither platform, so a mixed request still gets an iPhone.
+- Not run against a real Node; `device-pools.pg.spec.ts` covers each on Postgres.
+
 - A malformed selector (not a string, or not an array of strings) is refused with 400 before the
   request is queued. Before this, a non-array `xenon:tags` was ignored and matched any device.
 - A group or pool name that does not exist is refused with 400. Naming a pool the creator is not

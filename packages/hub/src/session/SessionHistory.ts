@@ -1,8 +1,24 @@
 import { createLogger } from '@xenon/core';
 import { DEFAULT_ORG_ID } from '../auth/principal';
 import type { AcquireResult } from '../lease/LeaseService';
+import { enqueueWebhook, sessionEventPayload } from '../webhooks/v1/enqueue';
 
 const log = createLogger('SessionHistory');
+
+const MAX_NAME = 200;
+const MAX_TAG = 64;
+const MAX_TAGS = 32;
+
+/** `Session.tags` as a list; anything else stored there reads as no tags. */
+export function parseTags(stored: string | null | undefined): string[] {
+  if (!stored) return [];
+  try {
+    const parsed = JSON.parse(stored);
+    return Array.isArray(parsed) ? parsed.filter((t): t is string => typeof t === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 
 /** Session statuses the dashboard understands. */
 export type SessionResult = 'success' | 'failed';
@@ -25,6 +41,8 @@ export interface SessionSummary {
   device: { udid: string; name: string | null; platform: string; version: string };
   /** The session asked to be recorded and its Node was told to (ADR-0018). */
   recording: boolean;
+  /** Tags the test gave its session (`xenon: addTag`). */
+  tags: string[];
 }
 
 export class SessionHistory {
@@ -50,16 +68,16 @@ export class SessionHistory {
         organizationId === DEFAULT_ORG_ID
           ? `build:${buildName}`
           : `build@${organizationId}:${buildName}`;
-      const build = buildName
-        ? await this.db.build.upsert({
-            where: { id: buildId },
-            create: { id: buildId, name: buildName, organizationId },
-            update: {},
-          })
-        : null;
-      await this.db.session.upsert({
-        where: { id: sessionId },
-        create: {
+      const startTime = new Date();
+      await this.db.$transaction(async (tx: any) => {
+        const build = buildName
+          ? await tx.build.upsert({
+              where: { id: buildId },
+              create: { id: buildId, name: buildName, organizationId },
+              update: {},
+            })
+          : null;
+        const row = {
           id: sessionId,
           organizationId,
           buildId: build?.id ?? null,
@@ -75,8 +93,21 @@ export class SessionHistory {
           deviceVersion: device.sdk ?? '',
           deviceName: device.name,
           deviceInfo: JSON.stringify({ deviceId: device.id, host: device.host }),
-        },
-        update: {},
+          startTime,
+        };
+        // Written once: a repeated start neither rewrites the row nor announces it again.
+        const { count } = await tx.session.createMany({ data: [row], skipDuplicates: true });
+        if (count === 1) {
+          await enqueueWebhook(
+            tx,
+            organizationId,
+            'session_started',
+            sessionEventPayload(
+              { ...row, failureReason: null, endTime: null, buildName, tags: [] },
+              false,
+            ),
+          );
+        }
       });
     });
   }
@@ -87,16 +118,77 @@ export class SessionHistory {
     reason: string | null = null,
   ): Promise<void> {
     await this.record(sessionId, 'end', async () => {
-      // Only a running row is closed: a late or repeated end never rewrites a result.
-      await this.db.session.updateMany({
-        where: { id: sessionId, status: 'running' },
-        data: {
-          status: result,
-          endTime: new Date(),
-          failureReason: result === 'failed' ? reason : null,
-        },
+      await this.db.$transaction(async (tx: any) => {
+        // Only a running row is closed: a late or repeated end never rewrites a result, and the
+        // session's end is announced once.
+        const { count } = await tx.session.updateMany({
+          where: { id: sessionId, status: 'running' },
+          data: {
+            status: result,
+            endTime: new Date(),
+            failureReason: result === 'failed' ? reason : null,
+          },
+        });
+        if (count === 0) return;
+        const row = await tx.session.findUnique({
+          where: { id: sessionId },
+          include: { build: { select: { name: true } } },
+        });
+        const payload = sessionEventPayload(
+          { ...row, buildName: row.build?.name ?? null, tags: parseTags(row.tags) },
+          true,
+        );
+        if (result === 'failed') {
+          await enqueueWebhook(tx, row.organizationId, 'session_failed', payload);
+        }
+        await enqueueWebhook(tx, row.organizationId, 'session_stopped', payload);
       });
     });
+  }
+
+  /**
+   * Name a session from its own test. True when saved, otherwise why not. Scoped to the
+   * organisation: another organisation's session is not found.
+   */
+  async rename(organizationId: string, sessionId: string, name: string): Promise<true | string> {
+    try {
+      const { count } = await this.db.session.updateMany({
+        where: { id: sessionId, organizationId },
+        data: { name: name.slice(0, MAX_NAME) },
+      });
+      return count > 0 ? true : 'the session has no record';
+    } catch (err) {
+      log.warn(`Session ${sessionId}: could not record name (${(err as Error).message})`);
+      return 'the record could not be written';
+    }
+  }
+
+  /**
+   * Add a tag to a session; a tag it already has is not added twice. Tags are the JSON list the
+   * dashboard's `Session.tags` has always held. True when the session has the tag afterwards.
+   */
+  async addTag(organizationId: string, sessionId: string, tag: string): Promise<true | string> {
+    const wanted = tag.slice(0, MAX_TAG);
+    try {
+      return await this.db.$transaction(async (tx: any) => {
+        // The row is locked so two tags added at once both stay.
+        const rows: { tags: string | null }[] = await tx.$queryRaw`
+          SELECT tags FROM "Session"
+          WHERE id = ${sessionId} AND organization_id = ${organizationId} FOR UPDATE`;
+        if (rows.length === 0) return 'the session has no record';
+        const tags = parseTags(rows[0].tags);
+        if (tags.includes(wanted)) return true;
+        if (tags.length >= MAX_TAGS) return `a session holds at most ${MAX_TAGS} tags`;
+        await tx.session.update({
+          where: { id: sessionId },
+          data: { tags: JSON.stringify([...tags, wanted]) },
+        });
+        return true;
+      });
+    } catch (err) {
+      log.warn(`Session ${sessionId}: could not record tag (${(err as Error).message})`);
+      return 'the record could not be written';
+    }
   }
 
   /**
@@ -134,6 +226,7 @@ export class SessionHistory {
           version: row.deviceVersion,
         },
         recording: row.videoRecordingEnabled,
+        tags: parseTags(row.tags),
       })),
       nextBefore: rows.length > limit ? page[page.length - 1].startTime.toISOString() : null,
     };

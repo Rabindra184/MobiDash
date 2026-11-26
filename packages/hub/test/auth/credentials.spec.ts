@@ -54,6 +54,13 @@ describe('extractCredential', () => {
 
   it('reads ?token= only on a media path, with the target its path names', () => {
     expect(extractCredential(req({}, '/x?token=t3'))).to.equal(null);
+    // Device logs and clipboards carry secrets: no stream token or share link reaches them.
+    expect(
+      extractCredential(req({}, '/xenon/api/v1/sessions/s1/device-log/live?token=t')),
+    ).to.equal(null);
+    expect(extractCredential(req({}, '/xenon/api/v1/sessions/s1/clipboard?token=t'))).to.equal(
+      null,
+    );
     expect(extractCredential(req({}, '/xenon/api/control/u1/stream?token=t3'))).to.deep.equal({
       kind: 'stream_token',
       token: 't3',
@@ -87,9 +94,7 @@ describe('extractCredential', () => {
       source: 'bearer',
     });
     expect(
-      extractCredential(
-        req({ cookie: 'xenon_session=c' }, '/xenon/api/control/u1/stream?token=q'),
-      ),
+      extractCredential(req({ cookie: 'xenon_session=c' }, '/xenon/api/control/u1/stream?token=q')),
     ).to.include({ kind: 'stream_token' });
     expect(extractCredential(req({ cookie: 'xenon_session=c' }, '/x?token=q'))).to.deep.equal({
       kind: 'cookie',

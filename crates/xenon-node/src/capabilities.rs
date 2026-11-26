@@ -16,6 +16,10 @@ pub const APP_LAUNCH: &str = "app.launch";
 pub const APP_TERMINATE: &str = "app.terminate";
 pub const CLEANUP: &str = "device.cleanup";
 pub const AUTOMATION: &str = "automation.start";
+/// A live view of the device's log (docs/adr/0029).
+pub const LOGS: &str = "device.logs.open";
+/// Reading the device's clipboard as text (docs/adr/0029).
+pub const CLIPBOARD: &str = "device.clipboard";
 /// Settings `device.configure` can change (docs/adr/0024), one capability each: support differs
 /// per setting, so the command name alone says too little.
 pub const LOCALE: &str = "device.locale";
@@ -92,6 +96,12 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
             }
         }
     }
+    // Android's logcat and the iPhone's syslog relay need nothing configured.
+    all.push(LOGS);
+    // Through Appium Settings' input method; iOS gives the clipboard only to the app in front.
+    if platform == Platform::Android && features.android_settings {
+        all.push(CLIPBOARD);
+    }
     all.push(CLEANUP);
     // The Node runs iOS sessions only on a WebDriverAgent it starts itself (XEN-051).
     if platform == Platform::Android || features.ios_wda {
@@ -153,6 +163,8 @@ pub fn is_capability(name: &str) -> bool {
         APP_TERMINATE,
         CLEANUP,
         AUTOMATION,
+        LOGS,
+        CLIPBOARD,
     ]
     .contains(&name)
         || SETTINGS.contains(&name)
@@ -200,7 +212,7 @@ mod tests {
         let without_settings = |f| {
             of(Platform::Android, f)
                 .into_iter()
-                .filter(|c| ![LOCALE, LOCATION].contains(c))
+                .filter(|c| ![LOCALE, LOCATION, CLIPBOARD].contains(c))
                 .collect::<Vec<_>>()
         };
         assert_eq!(without_settings(NONE), without_settings(ALL));
@@ -308,10 +320,23 @@ mod tests {
             [
                 "app.install",
                 "app.uninstall",
+                "device.logs.open",
                 "device.cleanup",
                 "device.locale"
             ]
         );
+    }
+
+    #[test]
+    fn logs_everywhere_and_the_clipboard_only_on_android_with_appium_settings() {
+        for p in [Platform::Android, Platform::Ios] {
+            assert!(supports(p, NONE, LOGS));
+            assert!(!supports(p, NONE, CLIPBOARD));
+        }
+        assert!(supports(Platform::Android, ALL, CLIPBOARD));
+        assert!(!supports(Platform::Ios, ALL, CLIPBOARD));
+        assert!(is_capability(CLIPBOARD) && is_capability(LOGS));
+        assert!(!is_capability("device.logs.close"));
     }
 
     #[test]

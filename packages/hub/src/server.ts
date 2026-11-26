@@ -589,12 +589,18 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       } catch (err) {
         log.error(`Session recording is off: ${(err as Error).message}`);
       }
+      const sessionHistory = new SessionHistory(db);
+      const sessionQueue = new SessionQueue(db as any);
+      // SDK leases (ADR-0030): devices held for a pipeline or an agent, waiting in the same line.
+      const { SdkLeaseService } = await import('./lease/SdkLeaseService');
+      const sdkLeases = new SdkLeaseService({ db, leases, queue: sessionQueue, audit });
       const sessions = new LeasedSessionService({
         leases,
         selection: deviceSets,
-        queue: new SessionQueue(db as any),
+        queue: sessionQueue,
+        sdkLeases,
         deviceAdmin: new DeviceAdminService(db as any, { audit }),
-        history: new SessionHistory(db),
+        history: sessionHistory,
         audit,
         gateway,
         cleanup,
@@ -603,6 +609,41 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         capabilitiesOf: capabilitiesReader(db),
       });
       sessions.start(gateway);
+      sdkLeases.setDispatch(() => sessions.dispatch());
+      sdkLeases.start();
+      {
+        const { makeSdkLeaseRouter } = await import('./routers/v1-sdk-lease.router');
+        const { HUB_VERSION } = await import('./version');
+        const sdkRouter = makeSdkLeaseRouter(sdkLeases, HUB_VERSION);
+        app.use('/xenon/api/v1/sdk', sdkRouter);
+        // The plugin's own path, for its SDKs and Xenon Studio.
+        app.use('/xenon/api/sdk', sdkRouter);
+        // The lab's tools for AI agents (ADR-0030); outside /xenon/api, with its own sign-in. Its own
+        // try: a failure to load it must not leave /wd/hub and the v1 routes below unmounted.
+        try {
+          const { makeMcpRouter } = await import('./mcp/McpEndpoint');
+          const { makeMcpTools } = await import('./mcp/tools');
+          app.use(
+            '/xenon/mcp',
+            makeMcpRouter({
+              resolver,
+              audit,
+              hubVersion: HUB_VERSION,
+              publicUrl: config.publicUrl,
+              allowedOrigins: config.allowedOrigins,
+              tools: makeMcpTools({
+                db,
+                sdkLeases,
+                tokens: streamTokens,
+                bootstrapKeySet: !!config.apiKey,
+                hubVersion: HUB_VERSION,
+              }),
+            }),
+          );
+        } catch (err: any) {
+          log.warn('MCP endpoint not mounted: ' + err.message);
+        }
+      }
       // A cleaned device is free again: serve whoever is waiting for one.
       cleanup.on('cleaned', () => {
         void sessions.dispatch().catch((err) => log.error(`Dispatch after cleanup failed: ${err}`));
@@ -637,6 +678,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         sessions,
         networkTunnels,
         timeline,
+        history: sessionHistory,
       });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
@@ -667,11 +709,59 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         capabilitiesOf: capabilitiesReader(db),
         audit,
       });
+      // The Sessions and Builds pages: history, totals and export (EXE-012, EXE-019).
+      const { RunHistory } = await import('./session/RunHistory');
+      const { makeV1BuildRouter } = await import('./routers/v1-build.router');
+      const runs = new RunHistory(db);
+      // Live device logs and clipboard reads of a session's device (ADR-0029).
+      const { DeviceLogService } = await import('./session/DeviceLogService');
+      const { ClipboardService } = await import('./session/ClipboardService');
+      const deviceLogs = new DeviceLogService({
+        db,
+        sessions,
+        leases,
+        gateway,
+        resolver,
+        capabilitiesOf: capabilitiesReader(db),
+        audit,
+      });
+      deviceLogs.attach(server, nodeServer);
+      closers.push(() => void deviceLogs.close());
+      const clipboard = new ClipboardService({
+        sessions,
+        leases,
+        gateway,
+        capabilitiesOf: capabilitiesReader(db),
+        audit,
+      });
       app.use(
         '/xenon/api/v1/sessions',
-        makeV1SessionRouter(sessions, screenshots, deviceConfig, timeline),
+        makeV1SessionRouter(sessions, screenshots, deviceConfig, timeline, {
+          deviceLogs,
+          clipboard,
+          runs,
+        }),
       );
+      app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs));
       app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions));
+      // v1 webhooks (ADR-0028): events are queued by the changes they report (the device-event
+      // trigger, SessionHistory); this worker sends them.
+      const { WebhookEndpointService } = await import('./webhooks/v1/WebhookEndpointService');
+      const { WebhookWorker } = await import('./webhooks/v1/WebhookWorker');
+      const { makeV1WebhookRouter } = await import('./routers/v1-webhook.router');
+      const allowPrivate = config.webhookAllowPrivate === true;
+      app.use(
+        '/xenon/api/v1/webhooks',
+        makeV1WebhookRouter(new WebhookEndpointService(db, { audit, allowPrivate })),
+      );
+      const webhookWorker = new WebhookWorker({
+        db,
+        audit,
+        allowPrivate,
+        retentionDays: config.webhookRetentionDays,
+      });
+      webhookWorker.start();
+      closers.push(() => void webhookWorker.stop());
       appLibrary?.attachDevices({
         leases,
         gateway,
@@ -681,6 +771,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         leases.stopSweep();
         cleanup.stop();
         sessions.stop();
+        sdkLeases.stop();
         void relay.close();
         void automation.close();
         void networkTunnels.close();

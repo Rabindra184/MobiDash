@@ -1,0 +1,455 @@
+import { parseTags, type SessionSummary } from './SessionHistory';
+
+/**
+ * Reads of an organisation's session history (EXE-012, EXE-019): the Sessions and Builds pages,
+ * their totals and their export. Everything is counted in SQL over the whole range asked for,
+ * never from a loaded page, and every query is bound to one organisation.
+ *
+ * The `Session` table is also written by the legacy path, whose statuses differ, so every
+ * filter, count and export goes through one mapping: `STATUS_BUCKETS`.
+ */
+
+/** How a stored status reads: the legacy path writes more than `running`, `success`, `failed`. */
+export const STATUS_BUCKETS = {
+  passed: ['success', 'passed', 'ended'],
+  failed: ['failed', 'error', 'timeout'],
+  running: ['running'],
+} as const;
+export type StatusBucket = keyof typeof STATUS_BUCKETS | 'other';
+const BUCKETED: string[] = Object.values(STATUS_BUCKETS).flat();
+
+export function bucketOf(status: string): StatusBucket {
+  for (const [bucket, statuses] of Object.entries(STATUS_BUCKETS)) {
+    if ((statuses as readonly string[]).includes(status)) return bucket as StatusBucket;
+  }
+  return 'other';
+}
+
+/** What a listing, a summary or an export is narrowed to. */
+export interface RunFilter {
+  status?: StatusBucket;
+  /** A build name, exactly. */
+  build?: string;
+  /** One tag, exactly. */
+  tag?: string;
+  /** Text in the name, id, failure reason, device or build name. Never the capabilities. */
+  q?: string;
+  /** Sessions that started at or after `since` and before `until`. */
+  since?: Date;
+  until?: Date;
+}
+
+export class RunFilterError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RunFilterError';
+  }
+}
+
+const MAX_TEXT = 200;
+const STATUSES: StatusBucket[] = ['passed', 'failed', 'running', 'other'];
+
+/** Reads a filter from a query string; throws RunFilterError for a value that is not one. */
+export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
+  const text = (name: string): string | undefined => {
+    const v = query[name];
+    if (v === undefined) return undefined;
+    if (typeof v !== 'string') throw new RunFilterError(`${name} must be given once`);
+    const t = v.trim();
+    if (t.length > MAX_TEXT) throw new RunFilterError(`${name} is longer than ${MAX_TEXT}`);
+    return t === '' ? undefined : t;
+  };
+  const time = (name: string): Date | undefined => {
+    const v = text(name);
+    if (v === undefined) return undefined;
+    const d = new Date(v);
+    if (Number.isNaN(d.getTime())) throw new RunFilterError(`${name} must be a timestamp`);
+    return d;
+  };
+  const status = text('status');
+  if (status !== undefined && !STATUSES.includes(status as StatusBucket)) {
+    throw new RunFilterError(`status must be one of ${STATUSES.join(', ')}`);
+  }
+  const filter: RunFilter = {
+    ...(status ? { status: status as StatusBucket } : {}),
+    ...(text('build') ? { build: text('build') } : {}),
+    ...(text('tag') ? { tag: text('tag') } : {}),
+    ...(text('q') ? { q: text('q') } : {}),
+    ...(time('since') ? { since: time('since') } : {}),
+    ...(time('until') ? { until: time('until') } : {}),
+  };
+  if (filter.since && filter.until && filter.since >= filter.until) {
+    throw new RunFilterError('since must be before until');
+  }
+  return filter;
+}
+
+/** `%`, `_` and `\` taken literally in an ILIKE pattern. */
+const likeLiteral = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/** SQL conditions on `s` (Session) and `b` (Build, left-joined), with their parameters. */
+class Where {
+  readonly params: unknown[] = [];
+  private readonly parts: string[] = [];
+
+  constructor(orgId: string) {
+    this.add('s.organization_id = ?', orgId);
+  }
+
+  add(sql: string, ...values: unknown[]): this {
+    let out = sql;
+    for (const v of values) {
+      this.params.push(v);
+      out = out.replace('?', `$${this.params.length}`);
+    }
+    this.parts.push(out);
+    return this;
+  }
+
+  filter(f: RunFilter): this {
+    if (f.status === 'other') this.add('NOT (s.status = ANY(?::text[]))', BUCKETED);
+    else if (f.status) this.add('s.status = ANY(?::text[])', [...STATUS_BUCKETS[f.status]]);
+    if (f.build !== undefined) this.add('b.name = ?', f.build);
+    // The JSON-encoded tag as a substring of the stored array: exact, and no cast that one
+    // malformed row could make fail for every row.
+    if (f.tag !== undefined) this.add('strpos(s.tags, ?) > 0', JSON.stringify(f.tag));
+    if (f.q !== undefined) {
+      const pattern = `%${likeLiteral(f.q)}%`;
+      this.add(
+        `(s.id ILIKE ? OR s.name ILIKE ? OR s.failure_reason ILIKE ? OR s.device_name ILIKE ?
+          OR s.device_udid ILIKE ? OR b.name ILIKE ?)`,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+        pattern,
+      );
+    }
+    if (f.since) this.add('s."startTime" >= ?', f.since);
+    if (f.until) this.add('s."startTime" < ?', f.until);
+    return this;
+  }
+
+  get sql(): string {
+    return this.parts.join(' AND ');
+  }
+}
+
+const COUNTS = `
+  count(*)::int AS total,
+  count(*) FILTER (WHERE s.status = ANY('{${STATUS_BUCKETS.passed.join(',')}}'))::int AS passed,
+  count(*) FILTER (WHERE s.status = ANY('{${STATUS_BUCKETS.failed.join(',')}}'))::int AS failed,
+  count(*) FILTER (WHERE s.status = ANY('{${STATUS_BUCKETS.running.join(',')}}'))::int AS running`;
+
+export interface RunCounts {
+  total: number;
+  passed: number;
+  failed: number;
+  running: number;
+  /** Sessions with no verdict (the legacy path's `unmarked`, say). */
+  other: number;
+}
+
+export interface RunSummary {
+  current: RunCounts & { medianDurationMs: number | null };
+  /** The same length of time just before `since`; null without a range or for one build. */
+  previous: RunCounts | null;
+  /** Running now, whatever the range (within the build, for one build). */
+  runningNow: number;
+}
+
+export interface BuildSummary extends RunCounts {
+  name: string;
+  /** `running` while a session runs, else `failed` if any failed, else `passed` (or `other`). */
+  status: 'running' | 'failed' | 'passed' | 'other';
+  startedAt: string;
+  lastActivityAt: string;
+}
+
+const counts = (row: any): RunCounts => ({
+  total: row.total,
+  passed: row.passed,
+  failed: row.failed,
+  running: row.running,
+  other: row.total - row.passed - row.failed - row.running,
+});
+
+const SELECT_SESSION = `
+  SELECT s.id, s.name, s.status, b.name AS build, s."startTime", s."endTime", s.failure_reason,
+         s.device_udid, s.device_name, s.device_platform, s.device_version,
+         s.video_recording_enabled, s.tags
+    FROM "Session" s
+    LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id`;
+
+/** A `Session` row as the API shows it: no capabilities, no device info blob. */
+function summaryOf(row: any): SessionSummary {
+  return {
+    id: row.id,
+    name: row.name,
+    status: row.status,
+    build: row.build ?? null,
+    startedAt: row.startTime.toISOString(),
+    endedAt: row.endTime ? row.endTime.toISOString() : null,
+    failureReason: row.failure_reason,
+    device: {
+      udid: row.device_udid,
+      name: row.device_name,
+      platform: row.device_platform,
+      version: row.device_version,
+    },
+    recording: row.video_recording_enabled,
+    tags: parseTags(row.tags),
+  };
+}
+
+export const EXPORT_LIMIT = 5000;
+
+export class RunHistory {
+  constructor(private readonly db: any) {}
+
+  /**
+   * Newest first. The cursor is the last row's `(startedAt, id)`: rows that started at the same
+   * moment are neither skipped nor repeated across pages. `before` alone (older clients) pages by
+   * time only.
+   */
+  async list(
+    orgId: string,
+    options: RunFilter & { limit?: number; before?: Date; beforeId?: string } = {},
+  ): Promise<{
+    sessions: SessionSummary[];
+    nextBefore: string | null;
+    nextBeforeId: string | null;
+  }> {
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 200);
+    const where = new Where(orgId).filter(options);
+    if (options.before && options.beforeId !== undefined) {
+      where.add('(s."startTime", s.id) < (?, ?)', options.before, options.beforeId);
+    } else if (options.before) {
+      where.add('s."startTime" < ?', options.before);
+    }
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `${SELECT_SESSION} WHERE ${where.sql} ORDER BY s."startTime" DESC, s.id DESC LIMIT ${limit + 1}`,
+      ...where.params,
+    );
+    const page = rows.slice(0, limit).map(summaryOf);
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    return {
+      sessions: page,
+      nextBefore: last ? last.startedAt : null,
+      nextBeforeId: last ? last.id : null,
+    };
+  }
+
+  /** At most `EXPORT_LIMIT` rows, newest first; `truncated` when there were more. */
+  async export(
+    orgId: string,
+    filter: RunFilter,
+  ): Promise<{ sessions: SessionSummary[]; truncated: boolean }> {
+    const where = new Where(orgId).filter(filter);
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `${SELECT_SESSION} WHERE ${where.sql} ORDER BY s."startTime" DESC, s.id DESC
+        LIMIT ${EXPORT_LIMIT + 1}`,
+      ...where.params,
+    );
+    return {
+      sessions: rows.slice(0, EXPORT_LIMIT).map(summaryOf),
+      truncated: rows.length > EXPORT_LIMIT,
+    };
+  }
+
+  /** Every failed session matching the filter (up to the export limit): for "copy failed tests". */
+  async failed(orgId: string, filter: RunFilter) {
+    return this.export(orgId, { ...filter, status: 'failed' });
+  }
+
+  async summary(orgId: string, filter: RunFilter): Promise<RunSummary> {
+    const where = new Where(orgId).filter(filter);
+    const [row]: any[] = await this.db.$queryRawUnsafe(
+      `SELECT ${COUNTS},
+              percentile_cont(0.5) WITHIN GROUP (
+                ORDER BY extract(epoch FROM (s."endTime" - s."startTime")) * 1000
+              ) FILTER (WHERE s."endTime" IS NOT NULL) AS median
+         FROM "Session" s
+         LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+        WHERE ${where.sql}`,
+      ...where.params,
+    );
+    let previous: RunCounts | null = null;
+    if (filter.since && filter.build === undefined) {
+      const until = filter.until ?? new Date();
+      const span = until.getTime() - filter.since.getTime();
+      const before = new Where(orgId).filter({
+        ...filter,
+        since: new Date(filter.since.getTime() - span),
+        until: filter.since,
+      });
+      const [prev]: any[] = await this.db.$queryRawUnsafe(
+        `SELECT ${COUNTS} FROM "Session" s
+           LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+          WHERE ${before.sql}`,
+        ...before.params,
+      );
+      previous = counts(prev);
+    }
+    const running = new Where(orgId).filter({
+      ...(filter.build !== undefined ? { build: filter.build } : {}),
+      status: 'running',
+    });
+    const [now]: any[] = await this.db.$queryRawUnsafe(
+      `SELECT count(*)::int AS n FROM "Session" s
+         LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+        WHERE ${running.sql}`,
+      ...running.params,
+    );
+    return {
+      current: {
+        ...counts(row),
+        medianDurationMs: row.median === null ? null : Math.round(Number(row.median)),
+      },
+      previous,
+      runningNow: now.n,
+    };
+  }
+
+  /**
+   * Builds with at least one session, most recently active first. `before` and `beforeName`
+   * continue from the previous page's last build.
+   */
+  async builds(
+    orgId: string,
+    options: { q?: string; since?: Date; limit?: number; before?: Date; beforeName?: string } = {},
+  ): Promise<{
+    builds: BuildSummary[];
+    nextBefore: string | null;
+    nextBeforeName: string | null;
+  }> {
+    const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 200);
+    const where = new Where(orgId);
+    if (options.q) where.add('b.name ILIKE ?', `%${likeLiteral(options.q)}%`);
+    const having: string[] = [];
+    if (options.since) {
+      where.params.push(options.since);
+      having.push(`max(s."startTime") >= $${where.params.length}`);
+    }
+    if (options.before && options.beforeName !== undefined) {
+      where.params.push(options.before, options.beforeName);
+      const n = where.params.length;
+      having.push(`(max(s."startTime"), b.name) < ($${n - 1}, $${n})`);
+    } else if (options.before) {
+      where.params.push(options.before);
+      having.push(`max(s."startTime") < $${where.params.length}`);
+    }
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `SELECT b.name, min(s."startTime") AS started, max(s."startTime") AS last_start,
+              max(coalesce(s."endTime", s."startTime")) AS last_activity, ${COUNTS}
+         FROM "Session" s
+         JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+        WHERE ${where.sql}
+        GROUP BY b.id, b.name
+        ${having.length ? `HAVING ${having.join(' AND ')}` : ''}
+        ORDER BY max(s."startTime") DESC, b.name DESC
+        LIMIT ${limit + 1}`,
+      ...where.params,
+    );
+    const page = rows.slice(0, limit);
+    const last = rows.length > limit ? page[page.length - 1] : null;
+    return {
+      builds: page.map(buildOf),
+      nextBefore: last ? last.last_start.toISOString() : null,
+      nextBeforeName: last ? last.name : null,
+    };
+  }
+
+  /** One build by name, or null when this organisation has no session in it. */
+  async build(orgId: string, name: string): Promise<BuildSummary | null> {
+    const where = new Where(orgId).add('b.name = ?', name);
+    const [row]: any[] = await this.db.$queryRawUnsafe(
+      `SELECT b.name, min(s."startTime") AS started,
+              max(coalesce(s."endTime", s."startTime")) AS last_activity, ${COUNTS}
+         FROM "Session" s
+         JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+        WHERE ${where.sql}
+        GROUP BY b.id, b.name`,
+      ...where.params,
+    );
+    return row ? buildOf(row) : null;
+  }
+}
+
+function buildOf(row: any): BuildSummary {
+  const c = counts(row);
+  return {
+    name: row.name,
+    ...c,
+    status: c.running > 0 ? 'running' : c.failed > 0 ? 'failed' : c.passed > 0 ? 'passed' : 'other',
+    startedAt: row.started.toISOString(),
+    lastActivityAt: row.last_activity.toISOString(),
+  };
+}
+
+const CSV_COLUMNS = [
+  'id',
+  'build',
+  'name',
+  'status',
+  'result',
+  'failure_reason',
+  'device_platform',
+  'device_version',
+  'device_name',
+  'device_udid',
+  'started_at',
+  'ended_at',
+  'duration_ms',
+  'tags',
+] as const;
+
+/**
+ * One CSV cell. Text a spreadsheet would run as a formula (`=`, `+`, `-`, `@`, tab, CR) gets a
+ * leading `'`: names and failure reasons come from tests, which anyone with a key can run.
+ */
+export function csvCell(value: string | number | null): string {
+  if (value === null) return '';
+  let s = String(value);
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export function sessionsCsv(sessions: SessionSummary[]): string {
+  const rows = sessions.map((s) => {
+    const duration = s.endedAt ? Date.parse(s.endedAt) - Date.parse(s.startedAt) : null;
+    const cells: Record<(typeof CSV_COLUMNS)[number], string | number | null> = {
+      id: s.id,
+      build: s.build,
+      name: s.name,
+      status: s.status,
+      result: bucketOf(s.status),
+      failure_reason: s.failureReason,
+      device_platform: s.device.platform,
+      device_version: s.device.version,
+      device_name: s.device.name,
+      device_udid: s.device.udid,
+      started_at: s.startedAt,
+      ended_at: s.endedAt,
+      duration_ms: duration,
+      tags: s.tags.join(' '),
+    };
+    return CSV_COLUMNS.map((c) => csvCell(cells[c])).join(',');
+  });
+  return [CSV_COLUMNS.join(','), ...rows].join('\r\n') + '\r\n';
+}
+
+/** A file name from a build name: only safe characters, never the raw name in a header. */
+export function exportFileName(
+  build: string | undefined,
+  format: 'csv' | 'json',
+  at: Date,
+): string {
+  const day = at.toISOString().slice(0, 10);
+  const slug = (build ?? '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 60);
+  return `${slug ? `build-${slug}` : 'sessions'}-${day}.${format}`;
+}

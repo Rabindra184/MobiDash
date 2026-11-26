@@ -39,6 +39,9 @@ export const NODE_TUNNEL_WS_PREFIX = '/ws/nodes/tunnel/';
  */
 export const NODE_NET_WS_PREFIX = '/ws/nodes/net/';
 
+/** Log channel a Node opens per live device log (ADR-0029); text frames, see LogBatch. */
+export const NODE_LOGS_WS_PREFIX = '/ws/nodes/logs/';
+
 /** Flags byte at the start of every binary media frame. */
 export const MEDIA_FLAG_CONFIG = 0x01;
 export const MEDIA_FLAG_KEYFRAME = 0x02;

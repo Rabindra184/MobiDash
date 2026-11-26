@@ -443,6 +443,9 @@ model SessionRequest {
   groupRole      String?      @map("group_role")
   /// The free device a waiting group would take for this member: refused to requests behind it.
   heldDeviceId   String?      @map("held_device_id")
+  /// `session`, or `sdk_lease`: a waiting SDK lease (ADR-0030), served by reserving its devices.
+  /// Both wait in one line, so neither is passed over by the other.
+  kind           String       @default("session")
   organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@unique([groupId, groupIndex])
@@ -483,6 +486,8 @@ model Organization {
   devicePools          DevicePool[]
   deviceGroups         DeviceGroup[]
   networkTunnels       NetworkTunnel[]
+  webhookEndpoints     WebhookEndpoint[]
+  sdkLeases            SdkLease[]
 
   @@map("organizations")
 }
@@ -856,4 +861,112 @@ model SessionCommand {
   @@unique([sessionId, seq])
   @@index([organizationId, sessionId, seq])
   @@map("session_commands")
+}
+
+/// An SDK lease (ADR-0030): one to eight devices held for a pipeline or an AI agent, all or
+/// none. Its devices are RESERVATION rows of `device_leases` with `owner_type` `sdk_lease`,
+/// `owner_id` and `group_id` this id, so they start, renew and end together; only a session of
+/// this lease's creator that names it may take one. While it waits, its place in line is a
+/// `session_requests` group of kind `sdk_lease` with the same id.
+model SdkLease {
+  id               String    @id
+  organizationId   String    @map("organization_id")
+  /// SHA-256 hex of the lease token, which is shown once.
+  tokenHash        String    @map("token_hash")
+  createdByType    String    @map("created_by_type")
+  createdById      String    @map("created_by_id")
+  /// `[{ filters, deviceId? }]` in member order; `deviceId` once granted.
+  members          Json
+  heartbeatSeconds Int       @map("heartbeat_seconds")
+  /// An agent's lease (taken through `/xenon/mcp`): no heartbeats, it ends at `ends_at`.
+  heartbeatFree    Boolean   @default(false) @map("heartbeat_free")
+  /// How long the lease lasts once granted.
+  durationMs       Int       @map("duration_ms")
+  reason           String?
+  buildId          String?   @map("build_id")
+  /// WAITING, GRANTED or ENDED.
+  state            String    @default("WAITING")
+  endReason        String?   @map("end_reason")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  heartbeatAt      DateTime  @default(now()) @map("heartbeat_at")
+  /// While WAITING: when the wait gives up.
+  waitUntil        DateTime? @map("wait_until")
+  grantedAt        DateTime? @map("granted_at")
+  /// Once GRANTED: when it ends whatever the heartbeats say; never more than 24 h after the grant.
+  endsAt           DateTime? @map("ends_at")
+  endedAt          DateTime? @map("ended_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([state])
+  @@map("sdk_leases")
+}
+
+/// A v1 webhook (docs/adr/0028): where one organisation's events are POSTed. `url` and `secret`
+/// are bearer secrets: the URL is shown redacted after creation, the secret only at creation and
+/// rotation. Health fields are written by the delivery worker only, never by an event's producer,
+/// so enqueueing an event never locks this row.
+model WebhookEndpoint {
+  id                  String    @id @default(uuid())
+  organizationId      String    @map("organization_id")
+  name                String
+  url                 String
+  /// Signs each delivery (HMAC-SHA256). Stored as is: the Hub needs it to sign.
+  secret              String
+  /// `json` (the plugin's `{ event, payload }`) or `slack`.
+  format              String    @default("json")
+  /// A custom body with `{{name}}` placeholders; replaces the format's body when set.
+  template            String?
+  events              String[]
+  active              Boolean   @default(true)
+  /// Why the worker turned it off (`failing`); cleared when someone turns it on again.
+  disabledReason      String?   @map("disabled_reason")
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  failingSince        DateTime? @map("failing_since")
+  /// No delivery is attempted before this: one dead endpoint does not take every send slot.
+  pausedUntil         DateTime? @map("paused_until")
+  lastSuccessAt       DateTime? @map("last_success_at")
+  lastFailureAt       DateTime? @map("last_failure_at")
+  createdByType       String    @map("created_by_type")
+  createdById         String    @map("created_by_id")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  organization Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  deliveries   WebhookEndpointDelivery[]
+
+  @@index([organizationId])
+  @@map("webhook_endpoints")
+}
+
+/// One event for one endpoint (docs/adr/0028), written by `xenon_webhook_enqueue` in the
+/// transaction of the change it reports. Delivered at least once: `event_id` is the same for
+/// every endpoint and every retry of one event, so a receiver can drop a repeat.
+model WebhookEndpointDelivery {
+  id             String    @id @default(uuid())
+  organizationId String    @map("organization_id")
+  endpointId     String    @map("endpoint_id")
+  eventId        String    @map("event_id")
+  event          String
+  payload        Json
+  /// `pending`, `sending` (claimed by a worker until `claimed_until`), `delivered` or `failed`.
+  status         String    @default("pending")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now()) @map("next_attempt_at")
+  claimedUntil   DateTime? @map("claimed_until")
+  claimToken     String?   @map("claim_token")
+  lastAttemptAt  DateTime? @map("last_attempt_at")
+  responseStatus Int?      @map("response_status")
+  /// A code (`timeout`, `http_500`, `refused_address`, …), never a message: it could hold the URL.
+  error          String?
+  deliveredAt    DateTime? @map("delivered_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  endpoint WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([endpointId, status])
+  @@index([endpointId, createdAt])
+  @@map("webhook_deliveries")
 }

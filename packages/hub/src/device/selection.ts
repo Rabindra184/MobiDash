@@ -29,6 +29,12 @@ export interface DeviceSelectors {
   group?: string;
   pool?: string;
   capabilities?: string[];
+  udids?: string[];
+  minVersion?: string;
+  maxVersion?: string;
+  node?: string;
+  nodeHost?: string;
+  deviceClass?: 'phone' | 'tablet';
 }
 
 /** Checks the named group and pool exist and that the creator may use the pool. */
@@ -68,6 +74,31 @@ function optionalList(caps: Record<string, unknown>, name: string): string[] | u
   return value.length ? [...new Set(value as string[])] : undefined;
 }
 
+const VERSION = /^\d{1,6}(\.\d{1,6}){0,5}$/;
+
+/** An OS version bound: dotted numbers, as a string or a bare number (`14`). */
+function optionalVersion(caps: Record<string, unknown>, name: string): string | undefined {
+  const value = caps[name];
+  if (value === undefined || value === null) return undefined;
+  const text = typeof value === 'number' ? String(value) : value;
+  if (typeof text !== 'string' || !VERSION.test(text.trim())) {
+    throw new SelectorError(`${name} must be a version such as "17" or "17.4"`);
+  }
+  return text.trim();
+}
+
+function optionalClass(
+  caps: Record<string, unknown>,
+  name: string,
+): 'phone' | 'tablet' | undefined {
+  const value = caps[name];
+  if (value === undefined || value === null) return undefined;
+  if (value !== 'phone' && value !== 'tablet') {
+    throw new SelectorError(`${name} must be "phone" or "tablet"`);
+  }
+  return value;
+}
+
 /** Appium's own capabilities keep their old, lenient reading: anything but a string is ignored. */
 function appiumString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
@@ -88,5 +119,12 @@ export function parseSelectors(capabilities: Record<string, unknown>): DeviceSel
     group: optionalString(capabilities, 'xenon:group'),
     pool: optionalString(capabilities, 'xenon:pool'),
     capabilities: optionalList(capabilities, 'xenon:capabilities'),
+    udids: optionalList(capabilities, 'xenon:udids'),
+    // A lower bound of 17.0 is 17: trailing zeros would put a device reporting "17" below it.
+    minVersion: optionalVersion(capabilities, 'xenon:minVersion')?.replace(/(\.0+)+$/, ''),
+    maxVersion: optionalVersion(capabilities, 'xenon:maxVersion'),
+    node: optionalString(capabilities, 'xenon:node'),
+    nodeHost: optionalString(capabilities, 'xenon:nodeHost'),
+    deviceClass: optionalClass(capabilities, 'xenon:deviceClass'),
   };
 }
