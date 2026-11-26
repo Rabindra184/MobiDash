@@ -86,6 +86,11 @@ export class FakeNode {
   /** Open fake Appium tunnels, by tunnel id; and every request they received. */
   readonly tunnels = new Map<string, WebSocket>();
   readonly tunnelRequests: nodeProtocol.TunnelRequest[] = [];
+  /**
+   * A fake Appium of the test's own: answers a tunnel request first, or returns undefined to
+   * leave it to the default answers below.
+   */
+  appium?: (request: nodeProtocol.TunnelRequest) => { status: number; value: unknown } | undefined;
   private appiumSessions = 0;
   /**
    * Private-network channels (ADR-0025) opened for automation.start's `network` param, by channel
@@ -636,6 +641,8 @@ export class FakeNode {
             body: JSON.stringify({ value }),
           }),
         );
+      const own = this.appium?.(request);
+      if (own) return reply(own.status, own.value);
       if (request.method === 'POST' && request.path === '/session') {
         if (this.appiumBehaviour === 'refuse-session') {
           return reply(500, { error: 'session not created', message: 'simulated: no such driver' });

@@ -111,6 +111,12 @@ fn tunnel_messages_match_the_schema_shape() {
         (request.id, request.method.as_str(), request.body.as_deref()),
         (3, "POST", Some("{}"))
     );
+    assert_eq!(request.evidence, None);
+    let own: TunnelRequest = serde_json::from_str(
+        r#"{"type":"http.request","id":4,"method":"GET","path":"/session/a/source","evidence":false}"#,
+    )
+    .unwrap();
+    assert_eq!(own.evidence, Some(false));
     let response = serde_json::to_value(TunnelResponse {
         id: 3,
         status: 200,

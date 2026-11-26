@@ -47,7 +47,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | 4   | XEN-183 ✅ | Live device-log view; clipboard read (done 2026-11-26, ADR-0029)                                       | DBG-004–006, CTRL-014   | protocol, Node, device run          |
 | 5   | XEN-184 ✅ | Sessions and builds pages: totals, build page, CSV export, tags (done 2026-11-26)                      | EXE-012/019             | Hub and dashboard                   |
 | 6   | XEN-185 🟡 | MCP server and SDK leases (2026-11-26, ADR-0030; left: OAuth, recording tools, `xenon_execute_script`) | INT-018, SCH-008        | Hub only                            |
-| 7   | XEN-186    | Self-healing, Selector health, OCR and AI locators, inspector, smart tap                               | AUT-005/013/031/032/034 | page source and screenshot per find |
+| 7   | XEN-186 🟡 | Self-healing, Selector health (2026-11-27, ADR-0031); left: OCR and AI locators, inspector, smart tap  | AUT-005/013/031/032/034 | page source and screenshot per find |
 | 8   | XEN-133    | Network conditioning (`xe:networkProfile`)                                                             | CFG-005–009             | Node, device run                    |
 | 9   | XEN-136    | Network interceptor, mocks and HAR (`xe:interceptor`)                                                  | DBG-009/010/025         | XEN-142 proxy path, device run      |
 | 10  | XEN-138    | CPU and memory per session                                                                             | PERF-004/005            | Node, device run                    |

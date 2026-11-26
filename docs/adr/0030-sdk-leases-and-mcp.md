@@ -169,6 +169,6 @@ never goes in the URL.
   processes can serve the line.
 - Not built:
   - OAuth sign-in for agents (INT-018 stays partial): no `resource_metadata` challenge is sent;
-  - the plugin's self-healing and selector tools (XEN-186);
+  - the plugin's self-healing and selector tools (XEN-186): since built, ADR-0031;
   - recording tools;
   - `xenon_execute_script`.

@@ -484,6 +484,37 @@ A refusal is a tool error whose text is `{ error, message }` with the lease rout
 `/wd/hub` only, as the caller, for a day at most and never past the caller's key, which it stands
 on (revoking the key refuses it). The lease token is not in the answer's capabilities.
 
+Self-healing adds `xenon_healing_events` (`{ sessionId }` → `[{ selector, strategy, tier,
+healedSelector, confidence, isSuccess, createdAt }]`, `not_found` for a session the organisation
+does not have) and `xenon_selector_health` (`{ appId?, selector?, limit? }` → the list of
+`/healing/selector-health`), both `devices:read`.
+
+## Self-healing — `/xenon/api/v1/healing` and `/xenon/api/healing` (Built, XEN-186)
+
+Self-healing on `/wd/hub` (ADR-0031): a root `find element` that answers `no such element` may be
+answered with the element that fits the locator's learnt fingerprint. The reply is Appium's own
+for the healed XPath, with `X-Xenon-Healed: Fuzzy XML`; the timeline gets a `heal` entry. On by default
+(`XENON_SELF_HEALING=0` makes it off by default); a session's `xenon:selfHealing` `true` or
+`false` wins over the default (the plugin's `xe:options.healingTiers`: a list with 1 or 2 is on,
+`[]` or a list without either is off).
+
+The plugin's routes, also at its own path; reading needs `devices:read`, deciding `sessions:create`.
+A selector is `(appId, strategy, selector)`; `appId` is `''` when the session named no app.
+
+| Route                                                                                                    | Answers                                                                                                                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /events?sessionId&limit`                                                                            | `{ events: [{ id, sessionId, commandId, deviceUdid, deviceName, devicePlatform, appId, commandName, originalStrategy, originalSelector, healedStrategy, healedSelector, confidence, tier, isSuccess, durationMs, createdAt }], todayCount }` |
+| `GET /selector-health?selector&appId&limit`                                                              | `[{ selector, strategy, appId, healCount, topTier, suggestedRewrite, state, lastHealedAt, etalonAge? }]` (365 days)                                                                                                                          |
+| `GET /summary?windowDays`                                                                                | `{ windowDays, current, prior: { totalHeals, distinctSelectors, sessionsTouched, byTier, timeSpentMs }, resolvedCount, pendingCount, trend: [{ t, heals, aiHeals }] }`                                                                       |
+| `GET /selectors?tab=fix\|verifying\|fixed\|muted&days&q&platform&sort=heals\|recent\|time&page&pageSize` | `{ tab, days, page, pageSize, total, counts, items: [{ appId, strategy, selector, heals, sessions, lastHealedAt, timeSpentMs, topMethod, suggestion, state }], canAct }`                                                                     |
+| `GET /selectors/detail?strategy&selector&appId&days`                                                     | `{ ..., heals, sessions, daily, suggestions, platforms, recent, state, activity, canAct }`; `404 not_found`                                                                                                                                  |
+| `GET /fingerprint?strategy&selector&appId&platform`                                                      | `{ platform, appId, strategy, selector, learntAt, updatedAt, type, hasIdentity, identityAttributes, platforms }`: names, never values; `404`                                                                                                 |
+| `POST /selector/state { original_strategy, original_selector, appId?, action, reason? }`                 | `{ state }`; `action` is `mark_fixed`, `cancel_verification`, `mute` or `unmute`; `409 { error: "invalid_transition", currentStatus }` from the wrong state; `404` for a selector the organisation never healed                              |
+
+`state` is null (to fix) or `{ status: active|pending|resolved|muted, cleanBuilds, fixedAt,
+fixedBy, resolvedAt, mutedAt, mutedBy, muteReason, brokeAgain }`. Each heal queues the
+`healing_event` webhook (ADR-0028).
+
 ## v1 devices — `/xenon/api/v1/devices` (Built)
 
 `GET /` (`devices:read`) → the caller's organisation's devices known through Nodes:
@@ -808,7 +839,7 @@ backlog: { waiting, full } }`; `url` is only `scheme://host/…`.
 | `POST /:id/deliveries/:deliveryId/redeliver`                     | the delivery, `pending` with a full set of attempts; `409 already_queued` while it is still queued                                                                           |
 
 `events` are `device_new`, `device_offline`, `device_quarantined`, `session_started`,
-`session_stopped`, `session_failed` (`healing_event` and `selector_health_digest` are
+`session_stopped`, `session_failed`, `healing_event` (ADR-0031; `selector_health_digest` is
 `400 unsupported_event`); `format` is `json` (default) or `slack`; `template` is up to 8 KB with
 `{{name}}` placeholders and wins over the format. `url` must be http(s); an address literal that
 is private or local is `400 invalid_url` unless the Hub sets `XENON_WEBHOOK_ALLOW_PRIVATE`.

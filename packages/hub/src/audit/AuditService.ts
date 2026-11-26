@@ -31,6 +31,10 @@ export type AuditAction =
   | 'sdk_lease.extend'
   | 'sdk_lease.release'
   | 'sdk_lease.end'
+  | 'selector.mark_fixed'
+  | 'selector.cancel_verification'
+  | 'selector.mute'
+  | 'selector.unmute'
   | 'control.take'
   | 'control.release'
   | 'stream.share'
@@ -99,6 +103,10 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'sdk_lease.extend',
   'sdk_lease.release',
   'sdk_lease.end',
+  'selector.mark_fixed',
+  'selector.cancel_verification',
+  'selector.mute',
+  'selector.unmute',
   'control.take',
   'control.release',
   'stream.share',

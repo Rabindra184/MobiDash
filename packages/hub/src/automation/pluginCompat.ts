@@ -114,7 +114,17 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   ) {
     ignored.push('xe:maskInput (typing is never kept)');
   }
-  if (options.healingTiers !== undefined) ignored.push('xe:options.healingTiers (no self-healing)');
+  // Self-healing (docs/adr/0031). The Hub heals with learnt fingerprints, which is the plugin's
+  // tiers 1 and 2; OCR, Visual AI and LLM (3 to 5) are not built. `[]`, or a list without 1 or 2,
+  // turns healing and learning off. Anything else that is not a list is the plugin's [1,2,3].
+  const tiers = options.healingTiers;
+  if (tiers !== undefined && tiers !== null) {
+    const list = Array.isArray(tiers) ? tiers.filter((t) => Number.isInteger(t)) : [1, 2, 3];
+    add('xenon:selfHealing', list.includes(1) || list.includes(2));
+    const later = list.filter((t) => t >= 3 && t <= 5);
+    if (later.length)
+      ignored.push(`xe:options.healingTiers ${later.join(',')} (OCR, Visual AI, LLM)`);
+  }
   if (
     options.team !== undefined ||
     options.teamId !== undefined ||

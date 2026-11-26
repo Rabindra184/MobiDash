@@ -11,6 +11,7 @@ import { RemoteControlScreen } from './screens/RemoteControl';
 import { AccountScreen } from './screens/Account';
 import { OrganizationScreen } from './screens/Organization';
 import { AuditScreen } from './screens/Audit';
+import { SelectorHealthScreen } from './screens/SelectorHealth';
 import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
@@ -21,6 +22,7 @@ type RouteKey =
   | 'overview'
   | 'sessions'
   | 'builds'
+  | 'healing'
   | 'recordings'
   | 'devices'
   | 'remote'
@@ -51,6 +53,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   overview: ['Xenon', 'Overview'],
   sessions: ['Xenon', 'Sessions'],
   builds: ['Xenon', 'Builds'],
+  healing: ['Xenon', 'Selector health'],
   recordings: ['Xenon', 'Runs'],
   devices: ['Xenon', 'Devices'],
   remote: ['Xenon', 'Remote control'],
@@ -186,6 +189,7 @@ export function App() {
             />
           ),
           builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
+          healing: <SelectorHealthScreen />,
           recordings: <RecordingsScreen />,
           devices: <DevicesScreen />,
           remote: <RemoteControlScreen />,

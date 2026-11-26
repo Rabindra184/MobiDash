@@ -50,8 +50,8 @@ it returns, as the plugin did on a restart.
 value not known is empty text. Three bodies: `json`, the plugin's `{ event, payload }` plus `id`
 (the event id) and `occurredAt`; `slack`, an incoming-webhook message with the outcome in words
 beside its color; or a template, the plugin's `{{name}}` filling (ported from its
-`renderTemplate`), which wins over the format. The plugin's `healing_event` and
-`selector_health_digest` are refused until self-healing exists (XEN-186).
+`renderTemplate`), which wins over the format. The plugin's `selector_health_digest` is refused;
+`healing_event` is sent since self-healing exists (ADR-0031).
 
 **Sending.** `WebhookWorker` (one per Hub) claims due rows with `FOR UPDATE SKIP LOCKED`, a claim
 token and a 60 s claim, commits, then POSTs outside any transaction, at most 20 a look and 5 per

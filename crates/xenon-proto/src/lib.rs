@@ -614,6 +614,10 @@ pub struct TunnelRequest {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// False for the Hub's own requests (self-healing, ADR-0031): no failure screenshot is taken
+    /// for them. Absent means true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<bool>,
 }
 
 /// Appium's answer to the TunnelRequest with the same id.

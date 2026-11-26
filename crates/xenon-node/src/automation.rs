@@ -648,6 +648,8 @@ async fn answer(
     shots: Option<Arc<FailureShots>>,
 ) -> TunnelResponse {
     let response = forward(port, &request).await;
+    // The Hub's own requests (a self-healing probe) fail as part of their job: no evidence.
+    let shots = shots.filter(|_| request.evidence != Some(false));
     if let Some(shots) = shots {
         if wants_shot(
             &request.method,

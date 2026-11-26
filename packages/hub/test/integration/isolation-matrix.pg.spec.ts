@@ -200,6 +200,51 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       return res.body.groupId;
     }
     /** A granted SDK lease of org A on pixel-a (ADR-0030). */
+    const HEALED_SELECTOR = 'com.app:id/login';
+    /** A heal and a fingerprint in A, as self-healing on /wd/hub would leave them. */
+    async function healOfA(): Promise<{ id: string; sessionId: string }> {
+      const sessionId = `heal-session-${randomUUID()}`;
+      const row = await db.healingEvent.create({
+        data: {
+          organizationId: ORG_A,
+          sessionId,
+          appId: 'com.app',
+          platform: 'android',
+          deviceUdid: 'pixel-a',
+          command: 'findElement',
+          strategy: 'id',
+          selector: HEALED_SELECTOR,
+          healedStrategy: 'xpath',
+          healedSelector: '//android.widget.Button[@text="Sign in"]',
+          confidence: 0.9,
+          tier: 'Fuzzy XML',
+          durationMs: 100,
+        },
+      });
+      await db.locatorFingerprint.upsert({
+        where: {
+          organizationId_appId_platform_strategy_selector: {
+            organizationId: ORG_A,
+            appId: 'com.app',
+            platform: 'android',
+            strategy: 'id',
+            selector: HEALED_SELECTOR,
+          },
+        },
+        create: {
+          organizationId: ORG_A,
+          appId: 'com.app',
+          platform: 'android',
+          strategy: 'id',
+          selector: HEALED_SELECTOR,
+          nodeName: 'android.widget.Button',
+          attributes: { text: 'Sign in' },
+        },
+        update: {},
+      });
+      return { id: row.id, sessionId };
+    }
+
     async function sdkLeaseOfA(): Promise<{ leaseId: string; leaseToken: string }> {
       const res = await call('post', `${V1}/sdk/leases`, asA, {
         filters: { platform: 'android', udid: 'pixel-a' },
@@ -1039,6 +1084,124 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           },
         }),
       ),
+
+      // ── self-healing and Selector Health (ADR-0031) ───
+      // A's heal and fingerprint are seeded in A; B sees none of them, and acting on A's selector
+      // answers B exactly as a selector that never healed anywhere.
+      {
+        method: 'get',
+        path: `${V1}/healing/events`,
+        kind: 'collection',
+        check: async () => {
+          const heal = await healOfA();
+          const ids = async (h: Headers, q = '') =>
+            (await call('get', `${V1}/healing/events${q}`, h).expect(200)).body.events.map(
+              (e: any) => e.id,
+            );
+          expect(await ids(asA)).to.include(heal.id);
+          expect(await ids(asB)).to.deep.equal([]);
+          expect(await ids(asB, `?sessionId=${heal.sessionId}`)).to.deep.equal([]);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/healing/selector-health`,
+        kind: 'collection',
+        check: async () => {
+          await healOfA();
+          const selectors = async (h: Headers) =>
+            (await call('get', `${V1}/healing/selector-health`, h).expect(200)).body.map(
+              (r: any) => r.selector,
+            );
+          expect(await selectors(asA)).to.include(HEALED_SELECTOR);
+          expect(await selectors(asB)).to.deep.equal([]);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/healing/summary`,
+        kind: 'collection',
+        check: async () => {
+          await healOfA();
+          const total = async (h: Headers) =>
+            (await call('get', `${V1}/healing/summary`, h).expect(200)).body.current.totalHeals;
+          expect(await total(asA)).to.be.at.least(1);
+          expect(await total(asB)).to.equal(0);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/healing/selectors`,
+        kind: 'collection',
+        check: async () => {
+          await healOfA();
+          const list = async (h: Headers) =>
+            (await call('get', `${V1}/healing/selectors`, h).expect(200)).body;
+          expect((await list(asA)).items.map((i: any) => i.selector)).to.include(HEALED_SELECTOR);
+          expect((await list(asB)).total).to.equal(0);
+        },
+      },
+      ...(
+        [
+          ['get', `${V1}/healing/selectors/detail`],
+          ['get', `${V1}/healing/fingerprint`],
+        ] as [Method, string][]
+      ).map(
+        ([method, path]): Row => ({
+          method,
+          path,
+          kind: 'by-id',
+          check: async () => {
+            await healOfA();
+            const q = (selector: string) =>
+              `${path}?strategy=id&appId=com.app&selector=${encodeURIComponent(selector)}`;
+            const onA = await call(method, q(HEALED_SELECTOR), asB);
+            const onNothing = await call(method, q(`missing-${randomUUID()}`), asB);
+            expect(onA.status, `${path} as B`).to.equal(404);
+            expect(onA.body).to.deep.equal(onNothing.body);
+            await call(method, q(HEALED_SELECTOR), asA).expect(200);
+          },
+        }),
+      ),
+      {
+        method: 'post',
+        path: `${V1}/healing/selector/state`,
+        kind: 'by-id',
+        check: async () => {
+          await healOfA();
+          const body = (selector: string) => ({
+            original_strategy: 'id',
+            original_selector: selector,
+            appId: 'com.app',
+            action: 'mute',
+          });
+          const onA = await call(
+            'post',
+            `${V1}/healing/selector/state`,
+            asB,
+            body(HEALED_SELECTOR),
+          );
+          const onNothing = await call(
+            'post',
+            `${V1}/healing/selector/state`,
+            asB,
+            body(`missing-${randomUUID()}`),
+          );
+          expect(onA.status).to.equal(404);
+          expect(onA.body).to.deep.equal(onNothing.body);
+          expect(await db.selectorState.count({ where: { selector: HEALED_SELECTOR } })).to.equal(
+            0,
+          );
+          const own = await call(
+            'post',
+            `${V1}/healing/selector/state`,
+            asA,
+            body(HEALED_SELECTOR),
+          );
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          await db.selectorState.deleteMany({ where: { selector: HEALED_SELECTOR } });
+        },
+      },
 
       // ── session groups (ADR-0022) ───
       {

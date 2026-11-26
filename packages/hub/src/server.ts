@@ -590,6 +590,22 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         log.error(`Session recording is off: ${(err as Error).message}`);
       }
       const sessionHistory = new SessionHistory(db);
+      // Heals, fingerprints and selector states (ADR-0031), read by its routes and MCP tools.
+      let selectorHealth: import('./healing/SelectorHealthService').SelectorHealthService | null =
+        null;
+      try {
+        const { SelectorHealthService } = await import('./healing/SelectorHealthService');
+        const service = new SelectorHealthService({
+          db,
+          audit,
+          retentionDays: config.healingRetentionDays,
+        });
+        service.start();
+        closers.push(() => service.stop());
+        selectorHealth = service;
+      } catch (err: any) {
+        log.warn('Selector Health not started: ' + err.message);
+      }
       const sessionQueue = new SessionQueue(db as any);
       // SDK leases (ADR-0030): devices held for a pipeline or an agent, waiting in the same line.
       const { SdkLeaseService } = await import('./lease/SdkLeaseService');
@@ -634,6 +650,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
               tools: makeMcpTools({
                 db,
                 sdkLeases,
+                healing: selectorHealth,
                 tokens: streamTokens,
                 bootstrapKeySet: !!config.apiKey,
                 hubVersion: HUB_VERSION,
@@ -672,6 +689,23 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/xenon/api/v1/network-tunnels', makeV1NetworkTunnelRouter(networkTunnels));
       const { CommandTimeline } = await import('./automation/CommandTimeline');
       const timeline = new CommandTimeline(db);
+      // Self-healing and Selector Health (ADR-0031). Its own try: without it, /wd/hub still runs.
+      let healing: { engine: any; store: any } | undefined;
+      try {
+        if (!selectorHealth) throw new Error('Selector Health did not load');
+        const { SelfHealing } = await import('./healing/SelfHealing');
+        const { makeHealingRouter } = await import('./routers/v1-healing.router');
+        healing = {
+          engine: new SelfHealing(selectorHealth, db, config.selfHealing !== false),
+          store: selectorHealth,
+        };
+        const healingRouter = makeHealingRouter(selectorHealth);
+        app.use('/xenon/api/v1/healing', healingRouter);
+        // The plugin's own path, for its clients and Xenon Studio.
+        app.use('/xenon/api/healing', healingRouter);
+      } catch (err: any) {
+        log.warn('Self-healing not started: ' + err.message);
+      }
       const automation = new AutomationService({
         db,
         gateway,
@@ -679,6 +713,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         networkTunnels,
         timeline,
         history: sessionHistory,
+        healing,
       });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));

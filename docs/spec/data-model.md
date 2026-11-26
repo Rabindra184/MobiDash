@@ -118,6 +118,21 @@ once granted), `heartbeat_seconds`, `heartbeat_free` (an agent's lease, set only
 24 h after the grant), `ended_at`. Indexes: `organization_id`, `state`. Its devices' reservations
 expire at the nearer of `ends_at` and the last heartbeat plus three intervals.
 
+### Self-healing (ADR-0031)
+
+- `locator_fingerprints` (`LocatorFingerprint`): unique `(organization_id, app_id, platform,
+strategy, selector)`; `node_name`, `attributes` (JSONB: identity attributes and the rounded
+  rect; never `value` or an editable field's text).
+- `healing_events` (`HealingEvent`): one heal: `session_id`, `command_id`, `app_id`, `platform`,
+  `device_udid`, `command`, `strategy`, `selector`, `healed_strategy`, `healed_selector`,
+  `confidence`, `tier`, `duration_ms`, `created_at`. Kept `XENON_HEALING_RETENTION_DAYS` (90).
+- `selector_states` (`SelectorState`): unique `(organization_id, app_id, strategy, selector)`;
+  `status` (`active`, `pending`, `resolved`, `muted`), who fixed or muted it and when,
+  `mute_reason`, `regression_count`.
+- `selector_events` (`SelectorEvent`): a state's changes, cascade.
+- `selector_finds` (`SelectorFind`): `(state_id, build_id)`, a build that found a `pending`
+  selector with no heal.
+
 ### `Session` (legacy dashboard table, written by v1)
 
 One row per allocated v1 session (`SessionHistory`): device fields inline, `status` `running` →
@@ -304,6 +319,7 @@ Every new table carries `organization_id` from the start.
 | `20261125100000_session_groups`          | `device_leases.group_id`; `session_requests` group and hold columns             |
 | `20261125300000_session_commands`        | `session_commands`                                                              |
 | `20261126200000_sdk_leases`              | `sdk_leases`; `session_requests.kind`                                           |
+| `20261127100000_self_healing`            | fingerprints, heals, selector states, events and finds                          |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

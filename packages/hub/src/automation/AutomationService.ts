@@ -41,6 +41,18 @@ import {
   type TimelineCursor,
   type TimelineEntry,
 } from './CommandTimeline';
+import {
+  appIdOf,
+  isNoSuchElement,
+  locatorOf,
+  selfHealingWanted,
+  startsInWeb,
+  type HealingSession,
+  type HubRequest,
+  type SelfHealing,
+} from '../healing/SelfHealing';
+import { platformOf } from '../healing/locatorMatch';
+import type { SelectorHealthService } from '../healing/SelectorHealthService';
 
 const log = createLogger('AutomationService');
 
@@ -69,6 +81,8 @@ export interface AutomationOptions {
     'authorizeUse' | 'openChannel' | 'closeChannel' | 'recordUse' | 'refuseAfterAllocation'
   >;
   sessions: Pick<LeasedSessionService, 'create' | 'renew' | 'end' | 'get'>;
+  /** Self-healing of root finds (docs/adr/0031); without it nothing heals or is learnt. */
+  healing?: { engine: SelfHealing; store: Pick<SelectorHealthService, 'recordHeal'> };
   /** The sessions' records; without it a test cannot name or tag its session. */
   history?: Pick<SessionHistory, 'rename' | 'addTag'>;
   /** Lease length for an automation session; renewed by every command. */
@@ -109,6 +123,8 @@ interface AutomationSession {
   timeline: TimelineCursor;
   /** What the test said about itself with `xenon: status`; decides a quit's result. */
   declared: { result: 'success' | 'failed'; reason: string | null } | null;
+  /** Its self-healing state; null when healing is off for it or the platform is unknown. */
+  healing: HealingSession | null;
 }
 
 /** What a new session asks of a private-network tunnel (ADR-0025). */
@@ -254,6 +270,7 @@ export class AutomationService {
   private readonly sweepIntervalMs: number;
   private readonly timeline: CommandTimeline | null;
   private readonly history: AutomationOptions['history'] | null;
+  private readonly healing: AutomationOptions['healing'] | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly tunnels = new Map<string, Tunnel>();
   private readonly active = new Map<string, AutomationSession>();
@@ -301,6 +318,7 @@ export class AutomationService {
     this.sweepIntervalMs = options.sweepIntervalMs ?? 15_000;
     this.timeline = options.timeline ?? null;
     this.history = options.history ?? null;
+    this.healing = options.healing ?? null;
   }
 
   /** Record a timeline entry; returns the headers that name it to the client. */
@@ -585,6 +603,7 @@ export class AutomationService {
       lastRenewedAt: Date.now(),
       timeline: cursor ?? { orgId, sessionId: outcome.sessionId, nextSeq: 1, truncated: false },
       declared: null,
+      healing: this.healingFor(orgId, appiumId, outcome, requested, reply.body),
     });
     if (channel && network && tunnel) {
       await this.networkTunnels!.recordUse(principal, tunnel.id, {
@@ -672,12 +691,26 @@ export class AutomationService {
       if (script) return this.mark(session, script, startedAt, correlation);
     }
     const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
-    const { reply, requestId } = await this.forward(
+    let { reply, requestId } = await this.forward(
       session.tunnel,
       method,
       path,
       method === 'POST' ? (body ?? '{}') : undefined,
     );
+    // Self-healing of a root find (docs/adr/0031): a "no such element" may be answered with the
+    // element that best fits what the same locator found before.
+    const healing = session.healing;
+    const locator = healing && method === 'POST' && rest === '/element' ? locatorOf(body) : null;
+    let healed: Awaited<ReturnType<SelfHealing['heal']>> = null;
+    if (healing && locator && isNoSuchElement(reply.status, reply.body)) {
+      healed = await this.healing!.engine.heal(healing, this.hubRequest(session), locator);
+      if (healed)
+        ({ reply, requestId } = {
+          reply: { ...reply, ...healed.reply },
+          requestId: healed.requestId,
+        });
+    }
+    if (healing) this.healing!.engine.noteContext(healing, rest, body, reply.status);
     const { name, detail, typing } = describeCommand(method, rest, body);
     const failure = errorOf(reply.status, reply.body);
     const headers = this.record(session.timeline, {
@@ -695,6 +728,12 @@ export class AutomationService {
       tunnelRequestId: requestId,
       ...correlation,
     });
+    if (healing && locator && healed) {
+      this.recordHeal(session, healing, locator, healed, headers['X-Xenon-Command-Id'] ?? null);
+      headers['X-Xenon-Healed'] = 'Fuzzy XML';
+    } else if (healing && locator && reply.status === 200) {
+      this.healing!.engine.afterFind(healing, this.hubRequest(session), locator, reply.body);
+    }
     if (failure) {
       log.info(
         `Session ${session.leaseSession.sessionId} ${name} failed: ${reply.status} ` +
@@ -855,6 +894,86 @@ export class AutomationService {
     return answer(saved === true ? undefined : saved);
   }
 
+  /** A session's self-healing state, when this Hub heals and the session did not turn it off. */
+  private healingFor(
+    orgId: string,
+    appiumId: string,
+    outcome: AllocatedSession,
+    requested: Record<string, unknown>,
+    appiumAnswer: string,
+  ): HealingSession | null {
+    const platform = platformOf(outcome.device.platform);
+    // The session's own choice wins over the Hub's default.
+    const wanted = selfHealingWanted(requested) ?? this.healing?.engine.enabled ?? false;
+    if (!this.healing || !platform || !wanted) return null;
+    let answered: Record<string, unknown> | null = null;
+    try {
+      answered = JSON.parse(appiumAnswer)?.value?.capabilities ?? null;
+    } catch {
+      answered = null;
+    }
+    return this.healing.engine.session(
+      {
+        orgId,
+        sessionId: outcome.sessionId,
+        appiumId,
+        platform,
+        appId: appIdOf(answered, requested),
+        deviceUdid: outcome.device.udid,
+        enabled: true,
+      },
+      startsInWeb(requested),
+    );
+  }
+
+  /** Requests the Hub makes on a session's tunnel for itself: never a failure screenshot. */
+  private hubRequest(session: AutomationSession): HubRequest {
+    return (method, path, body) =>
+      this.forward(
+        session.tunnel,
+        method,
+        path,
+        method === 'POST' ? (body ?? '{}') : undefined,
+        false,
+      );
+  }
+
+  /** A heal on the timeline, then stored with its webhook, off the reply path. */
+  private recordHeal(
+    session: AutomationSession,
+    healing: HealingSession,
+    locator: { strategy: string; selector: string },
+    healed: NonNullable<Awaited<ReturnType<SelfHealing['heal']>>>,
+    commandId: string | null,
+  ): void {
+    this.record(session.timeline, {
+      kind: 'heal',
+      name: 'healed',
+      detail: `xpath ${healed.healedSelector}`,
+      message: `Fuzzy XML, confidence ${healed.confidence}, for ${locator.strategy} ${locator.selector}`,
+      startedAt: new Date(),
+      durationMs: healed.durationMs,
+      appiumSessionId: session.appiumId,
+      tunnelId: session.tunnel.id,
+      tunnelRequestId: healed.requestId,
+    });
+    void this.healing!.store.recordHeal({
+      orgId: session.orgId,
+      sessionId: session.leaseSession.sessionId,
+      commandId,
+      appId: healing.appId,
+      platform: healing.platform,
+      deviceUdid: healing.deviceUdid,
+      command: 'findElement',
+      strategy: locator.strategy,
+      selector: locator.selector,
+      healedStrategy: 'xpath',
+      healedSelector: healed.healedSelector,
+      confidence: healed.confidence,
+      durationMs: healed.durationMs,
+    }).catch((err) => log.warn(`Heal not stored: ${(err as Error).message}`));
+  }
+
   /** A step's screenshot through the Node, under the session's lease; never fails the step. */
   private async stepScreenshot(
     session: AutomationSession,
@@ -973,6 +1092,8 @@ export class AutomationService {
     method: string,
     path: string,
     body?: string,
+    /** False for the Hub's own requests: the Node takes no failure screenshot for them. */
+    evidence = true,
   ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
     const socket = tunnel.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -1001,6 +1122,7 @@ export class AutomationService {
         path,
       };
       if (body !== undefined) request.body = body;
+      if (!evidence) request.evidence = false;
       socket.send(JSON.stringify(request));
     });
     return answered.then((reply) => ({ reply, requestId: id }));
