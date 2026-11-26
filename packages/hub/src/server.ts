@@ -714,6 +714,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         timeline,
         history: sessionHistory,
         healing,
+        audit,
       });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
@@ -724,6 +725,10 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/xenon/api/v1/pools', makeV1DeviceSetRouter(deviceSets, 'pool'));
       app.use('/xenon/api/v1/groups', makeV1DeviceSetRouter(deviceSets, 'group'));
       app.use('/xenon/api/v1/nodes', makeV1NodeRouter(db, gateway));
+      {
+        const { makeNetworkCaptureRouter } = await import('./routers/v1-network-capture.router');
+        app.use('/xenon/api/v1/network-capture', makeNetworkCaptureRouter(db));
+      }
       // Lab health, utilisation, metrics and alerts (ADR-0033). Its own try: the rest runs
       // without it.
       try {

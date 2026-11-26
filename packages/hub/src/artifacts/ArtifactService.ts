@@ -18,7 +18,14 @@ export const ARTIFACT_KINDS: readonly ArtifactKind[] = [
   'device_log',
   'other',
   'app',
+  'network_capture',
 ];
+
+/**
+ * Kinds only some callers may read (docs/adr/0034): a session's network capture shows the app's
+ * traffic and the hosts other apps on the phone reached, so it needs `devices:control`.
+ */
+export const RESTRICTED_KINDS: readonly string[] = ['network_capture'];
 
 /** A media type without line breaks or other header-breaking characters (RFC 6838 tokens). */
 const TOKEN = '[A-Za-z0-9!#$&^_.+-]+';
@@ -60,6 +67,8 @@ export interface ListFilter {
   limit?: number;
   /** Id of the last artifact of the previous page. */
   after?: string;
+  /** Kinds the caller may not read: left out (`RESTRICTED_KINDS`). */
+  hidden?: readonly string[];
 }
 
 export class ArtifactStorageUnavailable extends Error {
@@ -298,6 +307,13 @@ export class ArtifactService {
     if (filter.sessionId) where.sessionId = filter.sessionId;
     if (filter.deviceId) where.deviceId = filter.deviceId;
     if (filter.kind) where.kind = filter.kind;
+    if (filter.hidden?.length) {
+      where.kind =
+        filter.kind && !filter.hidden.includes(filter.kind)
+          ? filter.kind
+          : { notIn: filter.hidden };
+      if (filter.kind && filter.hidden.includes(filter.kind)) return [];
+    }
     let cursor: { createdAt: Date; id: string } | null = null;
     if (filter.after) {
       cursor = await this.db.artifact.findFirst({
@@ -323,18 +339,24 @@ export class ArtifactService {
     return rows.map(view);
   }
 
-  async get(organizationId: string, id: string): Promise<ArtifactView | null> {
+  async get(
+    organizationId: string,
+    id: string,
+    hidden: readonly string[] = [],
+  ): Promise<ArtifactView | null> {
     const row = await this.find(organizationId, id);
-    return row ? view(row) : null;
+    return row && !hidden.includes(row.kind) ? view(row) : null;
   }
 
   /** A short-lived signed GET for an artifact of this organisation; null when there is none. */
   async downloadUrl(
     organizationId: string,
     id: string,
+    hidden: readonly string[] = [],
   ): Promise<{ url: string; expiresAt: Date } | null> {
     const row = await this.find(organizationId, id);
-    if (!row) return null;
+    // A kind the caller may not read answers exactly as an unknown id.
+    if (!row || hidden.includes(row.kind)) return null;
     if (!this.store) throw new ArtifactStorageUnavailable();
     return this.store.presignDownload({
       key: row.objectKey,

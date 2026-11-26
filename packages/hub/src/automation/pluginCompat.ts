@@ -64,8 +64,6 @@ function listOf(value: unknown): string[] | null {
   return out.length ? [...new Set(out)] : null;
 }
 
-const NOT_YET = 'is not supported by this Hub yet';
-
 /**
  * Translate a session request's merged capabilities. Pure: the same input always reads the same.
  * A capability the Hub already has under its own name wins over the plugin's spelling of it.
@@ -141,11 +139,36 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   // which refuses any other value, as the plugin's code does.
   const profile = setting(caps, options, ['network_profile']);
   if (profile !== undefined && profile !== null) add('xenon:networkProfile', profile);
+  // Network capture (docs/adr/0034): the object form, or the flat `interceptor_*` keys, which
+  // carry no mocks. On unless `enabled` is false; the Hub's own reader checks every field.
   const interceptor = setting(caps, options, ['interceptor']);
-  const interceptorOn = isObject(interceptor)
-    ? interceptor.enabled !== false && interceptor.enabled !== 'false'
-    : switchOf(interceptor);
-  if (interceptorOn) refusals.push(`xe:interceptor ${NOT_YET} (network capture)`);
+  if (isObject(interceptor)) {
+    if (interceptor.enabled !== false && interceptor.enabled !== 'false') {
+      const capture: Record<string, unknown> = {};
+      for (const [theirs, ours] of [
+        ['captureBodies', 'captureBodies'],
+        ['bufferSize', 'bufferSize'],
+        ['mocks', 'mocks'],
+        ['includeHosts', 'includeHosts'],
+        ['excludeHosts', 'excludeHosts'],
+      ]) {
+        if (interceptor[theirs] !== undefined) capture[ours] = interceptor[theirs];
+      }
+      if (capture.captureBodies === 'true' || capture.captureBodies === 'false') {
+        capture.captureBodies = capture.captureBodies === 'true';
+      }
+      add('xenon:networkCapture', capture);
+    }
+  } else if (switchOf(interceptor) || switchOf(setting(caps, options, ['interceptor_enabled']))) {
+    const capture: Record<string, unknown> = {};
+    const buffer = setting(caps, options, ['interceptor_buffer_size']);
+    if (buffer !== undefined) capture.bufferSize = Number(buffer);
+    const include = listOf(setting(caps, options, ['interceptor_include_hosts']));
+    if (include) capture.includeHosts = include;
+    const exclude = listOf(setting(caps, options, ['interceptor_exclude_hosts']));
+    if (exclude) capture.excludeHosts = exclude;
+    add('xenon:networkCapture', capture);
+  }
   // A session on an SDK lease (ADR-0030). The token was dropped above with the other secrets: the
   // lease's creator is who may run sessions on it, so the Hub checks the caller, not the token.
   const leaseId = text(options.leaseId);
@@ -179,6 +202,12 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
 }
 
 export type XenonScriptKind =
+  | 'addMock'
+  | 'removeMock'
+  | 'clearMocks'
+  | 'getMocks'
+  | 'getRequests'
+  | 'exportHar'
   | 'step'
   | 'status'
   | 'setSessionStatus'
@@ -190,7 +219,7 @@ export type XenonScriptKind =
   | 'getNetworkProfile';
 
 const SCRIPT =
-  /^\s*(?:xenon|xe):\s*(step|status|setSessionStatus|setSessionName|addTag|debug|captureEvidence|setNetworkProfile|getNetworkProfile)\s*$/;
+  /^\s*(?:xenon|xe):\s*(step|status|setSessionStatus|setSessionName|addTag|debug|captureEvidence|setNetworkProfile|getNetworkProfile|addMock|removeMock|clearMocks|getMocks|getRequests|exportHar)\s*$/;
 
 /**
  * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, and the

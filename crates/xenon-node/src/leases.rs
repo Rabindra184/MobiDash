@@ -136,7 +136,8 @@ impl LeaseBook {
             | CommandType::AppTerminate
             | CommandType::DeviceScreenshot
             | CommandType::DeviceConfigure
-            | CommandType::DeviceNetwork => {}
+            | CommandType::DeviceNetwork
+            | CommandType::NetworkCapture => {}
         }
         changed
     }

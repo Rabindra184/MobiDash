@@ -1085,6 +1085,25 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         }),
       ),
 
+      // ── network capture (ADR-0034) ───
+      {
+        method: 'get',
+        path: `${V1}/network-capture/ca`,
+        kind: 'collection',
+        check: async () => {
+          const pem = (name: string) =>
+            `-----BEGIN CERTIFICATE-----\nQ0E${name}=\n-----END CERTIFICATE-----\n`;
+          const nodeOfA = await db.node.findFirst({ where: { organizationId: ORG_A } });
+          const nodeOfB = await db.node.findFirst({ where: { organizationId: ORG_B } });
+          await db.node.update({ where: { id: nodeOfA.id }, data: { captureCaPem: pem('A') } });
+          await db.node.update({ where: { id: nodeOfB.id }, data: { captureCaPem: pem('B') } });
+          const ofB = (await call('get', `${V1}/network-capture/ca`, asB).expect(200)).text;
+          expect(ofB).to.contain('Q0EB').and.not.contain('Q0EA');
+          const ofA = (await call('get', `${V1}/network-capture/ca`, asA).expect(200)).text;
+          expect(ofA).to.contain('Q0EA').and.not.contain('Q0EB');
+        },
+      },
+
       // ── lab operations (ADR-0033) ───
       // Each organisation sees its own Nodes, devices, alerts and thresholds, and nothing else.
       {

@@ -6,6 +6,9 @@
 //! makes to them becomes a stream on one outbound WebSocket channel to the Hub, which relays it to
 //! the tester's client; the client dials. **The Node never dials anything here**: no target is
 //! ever connected from this host, so a phone cannot reach the Node's network through a tunnel.
+//! A session that also captures its traffic (docs/adr/0034) puts the capture proxy behind the
+//! phone's proxy port instead; through a tunnel, it opens its upstreams on the relay
+//! ([`TunnelDialer`]), still to the tunnel's hosts only.
 //!
 //! What the Node changes on a phone is written to `<state>.net.json` before it is changed and put
 //! back when the session ends, at the next Android `automation.start` and at Node start, so a
@@ -21,8 +24,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command as Process;
 use tokio::sync::{mpsc, oneshot, Semaphore};
@@ -439,7 +441,7 @@ const DOWN_DONE: u8 = 2;
 async fn pump_up(
     relay: Arc<Relay>,
     id: u32,
-    mut read: OwnedReadHalf,
+    mut read: impl AsyncRead + Unpin,
     credit: Arc<Semaphore>,
     ends: Arc<AtomicU8>,
 ) {
@@ -467,7 +469,7 @@ async fn pump_up(
 async fn pump_down(
     relay: Arc<Relay>,
     id: u32,
-    mut write: OwnedWriteHalf,
+    mut write: impl AsyncWrite + Unpin,
     mut data: mpsc::UnboundedReceiver<Vec<u8>>,
     queued: Arc<AtomicUsize>,
     ends: Arc<AtomicU8>,
@@ -503,8 +505,11 @@ async fn send_initial(relay: &Relay, opened: &Opened, bytes: &[u8]) -> bool {
     true
 }
 
-fn run_pumps(relay: Arc<Relay>, phone: TcpStream, opened: Opened) {
-    let (read, write) = phone.into_split();
+fn run_pumps<S>(relay: Arc<Relay>, phone: S, opened: Opened)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (read, write) = tokio::io::split(phone);
     let ends = Arc::new(AtomicU8::new(0));
     tokio::spawn(pump_up(
         relay.clone(),
@@ -522,6 +527,36 @@ fn run_pumps(relay: Arc<Relay>, phone: TcpStream, opened: Opened) {
         ends,
     ));
 }
+
+/// Opens streams to the tunnel's hosts for the capture proxy (docs/adr/0034): each is a byte
+/// stream on the relay, so the tester's client still does the dialling.
+#[derive(Clone)]
+pub struct TunnelDialer(Arc<Relay>);
+
+impl TunnelDialer {
+    pub fn allows(&self, host: &str, port: u16) -> bool {
+        allowed(&self.0.hosts, host, port)
+    }
+
+    /// A stream to `host:port` through the tunnel, or why not.
+    pub async fn dial(&self, host: &str, port: u16) -> std::result::Result<DuplexStream, String> {
+        if !self.allows(host, port) {
+            return Err(format!(
+                "{} is not in this Xenon network tunnel",
+                target_text(host, port)
+            ));
+        }
+        let opened = self.0.open(host, port).await?;
+        let (ours, theirs) = tokio::io::duplex(WINDOW);
+        run_pumps(self.0.clone(), theirs, opened);
+        Ok(ours)
+    }
+}
+
+/// What serves the phone's proxy port when a session captures its traffic: given the bound
+/// listener, and the tunnel's dialer when the session has a tunnel.
+pub type ProxyServer =
+    Box<dyn FnOnce(TcpListener, Option<TunnelDialer>) -> tokio::task::JoinHandle<()> + Send>;
 
 async fn serve_port(relay: Arc<Relay>, listener: TcpListener, port: u16) {
     while let Ok((phone, _)) = listener.accept().await {
@@ -835,6 +870,7 @@ impl Network {
         serial: &str,
         request: NetworkRequest,
         socket: HubSocket,
+        capture: Option<ProxyServer>,
     ) -> Result<NetSession> {
         let (out, out_rx) = mpsc::unbounded_channel();
         let relay = Arc::new(Relay {
@@ -854,7 +890,7 @@ impl Network {
             .tasks
             .spawn(run_channel(relay.clone(), socket, out_rx));
         match self
-            .point_phone(serial, &request, &relay, &mut session.tasks)
+            .point_phone(serial, &request, &relay, &mut session.tasks, capture)
             .await
         {
             Ok(()) => {
@@ -873,12 +909,52 @@ impl Network {
         }
     }
 
+    /// Point the phone's proxy at a capture proxy with no tunnel (docs/adr/0034); the session's
+    /// stop puts the phone back as for a tunnel.
+    pub async fn start_capture(
+        self: &Arc<Self>,
+        serial: &str,
+        capture: ProxyServer,
+    ) -> Result<NetSession> {
+        let (out, _unused) = mpsc::unbounded_channel();
+        let relay = Arc::new(Relay {
+            out,
+            slots: Mutex::new(HashMap::new()),
+            next: AtomicU32::new(1),
+            alive: AtomicBool::new(false),
+            hosts: Vec::new(),
+        });
+        let mut session = NetSession {
+            tasks: JoinSet::new(),
+            relay,
+            network: self.clone(),
+            serial: serial.to_string(),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let local = listener.local_addr()?.port();
+        let handle = capture(listener, None);
+        session.tasks.spawn(async move {
+            let _ = handle.await;
+        });
+        match self.point_proxy(serial, local).await {
+            Ok(()) => {
+                info!(device = serial, "network capture ready");
+                Ok(session)
+            }
+            Err(e) => {
+                session.stop().await;
+                Err(e)
+            }
+        }
+    }
+
     async fn point_phone(
         &self,
         serial: &str,
         request: &NetworkRequest,
         relay: &Arc<Relay>,
         tasks: &mut JoinSet<()>,
+        capture: Option<ProxyServer>,
     ) -> Result<()> {
         for &port in &request.ports {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -896,10 +972,30 @@ impl Network {
             )
             .await?;
         }
-        if request.proxy {
+        if request.proxy || capture.is_some() {
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let local = listener.local_addr()?.port();
-            tasks.spawn(serve_proxy(relay.clone(), listener));
+            match capture {
+                // The capture proxy reaches the tunnel's hosts through the relay.
+                Some(serve) => {
+                    let handle = serve(listener, Some(TunnelDialer(relay.clone())));
+                    tasks.spawn(async move {
+                        let _ = handle.await;
+                    });
+                }
+                None => {
+                    tasks.spawn(serve_proxy(relay.clone(), listener));
+                }
+            }
+            self.point_proxy(serial, local).await?;
+        }
+        Ok(())
+    }
+
+    /// The phone's global proxy at `127.0.0.1:<device port>`, reversed to `local` on this host,
+    /// recorded before each change.
+    async fn point_proxy(&self, serial: &str, local: u16) -> Result<()> {
+        {
             let device_port = self.device_port;
             self.record(serial, |r| {
                 if !r.reverses.contains(&device_port) {

@@ -61,6 +61,7 @@ const ACTION_GROUPS: [string, [string, string][]][] = [
       ['selector.mute', 'Selector muted'],
       ['selector.unmute', 'Selector unmuted'],
       ['lab.alert_settings', 'Lab alert settings changed'],
+      ['session.network_capture', 'Session traffic captured'],
       ['device.maintenance_enter', 'Maintenance started'],
       ['device.maintenance_exit', 'Maintenance ended'],
       ['device.quarantine', 'Quarantined'],

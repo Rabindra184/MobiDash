@@ -286,8 +286,8 @@ and wired headset-jack loopback is untested.
 | DBG-006 | iOS diagnostic logs                 | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                            |
 | DBG-007 | Crash detection                     | P1  | ⬜     |
 | DBG-008 | ANR detection                       | P1  | ⬜     |
-| DBG-009 | Network request/response inspection | P1  | ⬜     |
-| DBG-010 | HAR export                          | P1  | ⬜     |
+| DBG-009 | Network request/response inspection | P1  | 🟡     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); live dashboard view ⬜                                                    |
+| DBG-010 | HAR export                          | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                |
 | DBG-011 | Request timing                      | P1  | ⬜     |
 | DBG-012 | Console and app logs                | P1  | ⬜     |
 | DBG-013 | Distributed trace correlation       | P1  | ⬜     |
@@ -302,7 +302,7 @@ and wired headset-jack loopback is untested.
 | DBG-022 | AI failure diagnosis                | P2  | ⬜     |
 | DBG-023 | Visual regression testing           | P1  | ⬜     |
 | DBG-024 | Automated accessibility audit       | P1  | ⬜     |
-| DBG-025 | Network mocking                     | P1  | ⬜     |
+| DBG-025 | Network mocking                     | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                       |
 
 The single execution timeline (allocation → install → steps → network → assertion → evidence →
 cleanup), every event carrying execution, device, session and trace ids, is a core feature.
@@ -573,7 +573,7 @@ Counts are maintained by hand; recount when statuses change.
 | 7 Apps              | 17       | 7      | 1      | 9       |
 | 8 Configuration     | 21       | 2      | 8      | 11      |
 | 9 Execution         | 20       | 4      | 6      | 10      |
-| 10 Diagnostics      | 25       | 2      | 7      | 16      |
+| 10 Diagnostics      | 25       | 4      | 8      | 13      |
 | 11 Multi-device     | 15       | 1      | 8      | 6       |
 | 12 Performance      | 14       | 0      | 0      | 14      |
 | 13 Artifacts        | 13       | 1      | 5      | 7       |
@@ -582,4 +582,4 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 6      | 3      | 9       |
 | 17 Analytics        | 14       | 4      | 2      | 8       |
 | 18 Operations       | 16       | 0      | 7      | 9       |
-| **Total**           | **330**  | **85** | **88** | **157** |
+| **Total**           | **330**  | **87** | **89** | **154** |

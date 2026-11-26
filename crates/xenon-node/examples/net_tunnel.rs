@@ -53,6 +53,7 @@ async fn main() -> anyhow::Result<()> {
                 proxy: !args.iter().any(|a| a == "--no-proxy"),
             },
             socket,
+            None,
         )
         .await?;
     println!("{{\"ready\":true}}");

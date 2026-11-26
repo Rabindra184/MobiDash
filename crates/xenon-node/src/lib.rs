@@ -7,6 +7,7 @@ pub mod artifacts;
 pub mod audio;
 pub mod automation;
 pub mod capabilities;
+pub mod capture;
 pub mod cleanup;
 pub mod clipboard;
 pub mod config;

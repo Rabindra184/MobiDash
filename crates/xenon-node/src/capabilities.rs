@@ -183,6 +183,11 @@ pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDe
                 of(d.platform, features)
                     .iter()
                     .chain(crate::network_profile::capabilities_of(d.platform, &d.udid).iter())
+                    // Capture points the phone's proxy over adb: Android only (docs/adr/0034).
+                    .chain(
+                        (d.platform == xenon_proto::Platform::Android)
+                            .then_some(&crate::capture::CAPABILITY),
+                    )
                     .map(|c| c.to_string())
                     .collect(),
             );

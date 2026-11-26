@@ -561,8 +561,17 @@ export class NodeGateway extends EventEmitter {
     hello: nodeProtocol.NodeHelloPayload,
   ): Promise<void> {
     const supportedCommands = hello.supported_commands ?? [];
+    // Only a certificate is kept: a team adds it to a debug build (docs/adr/0034).
+    const ca = hello.capture_ca_pem;
+    const captureCaPem =
+      typeof ca === 'string' &&
+      ca.length <= 8192 &&
+      /^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*$/.test(ca)
+        ? ca
+        : null;
     const facts = {
       supportedCommands,
+      captureCaPem,
       agentVersion: hello.agent_version,
       hostPlatform: hello.host_platform,
       protocolVersion: nodeProtocol.NODE_PROTOCOL_VERSION,
