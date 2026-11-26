@@ -347,8 +347,8 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | PERF-001 | App launch time                       | P1  | ⬜     |
 | PERF-002 | Screen transition time                | P1  | ⬜     |
 | PERF-003 | UI responsiveness                     | P1  | ⬜     |
-| PERF-004 | CPU usage                             | P1  | ⬜     |
-| PERF-005 | Memory usage                          | P1  | ⬜     |
+| PERF-004 | CPU usage                             | P1  | 🟡     |
+| PERF-005 | Memory usage                          | P1  | 🟡     |
 | PERF-006 | Battery consumption                   | P2  | ⬜     |
 | PERF-007 | Network usage                         | P1  | ⬜     |
 | PERF-008 | Crash and ANR metrics                 | P1  | ⬜     |

@@ -304,3 +304,24 @@ export interface KpiSeries {
   free_devices: number[];
   healing_rate: number[];
 }
+
+/** One CPU and memory sample of a session (`GET /v1/sessions/:id/metrics`, docs/adr/0035). */
+export interface MetricPoint {
+  t: number;
+  deviceCpu: number | null;
+  deviceMemMb: number | null;
+  deviceMemTotalMb: number | null;
+  appCpu: number | null;
+  appMemMb: number | null;
+  app: string | null;
+}
+
+export interface SessionMetrics {
+  sessionId: string;
+  platform: string | null;
+  intervalMs: number;
+  appId: string | null;
+  series: { deviceCpu: boolean; deviceMem: boolean; appCpu: boolean; appMem: boolean };
+  recording: 'sampling' | 'stopped' | 'off';
+  samples: MetricPoint[];
+}

@@ -41,7 +41,19 @@ export interface NodeGatewayOptions {
   artifacts?: ArtifactUploads;
   /** Answers app.reinstall_request during cleanup (docs/adr/0013); without it Nodes get `none`. */
   reinstalls?: CleanupReinstalls;
+  /** Keeps session.metrics batches (docs/adr/0035); without it they are dropped. */
+  metrics?: SessionMetricsIngest;
 }
+
+/** What the gateway needs from SessionMetricsService. */
+export interface SessionMetricsIngest {
+  ingest(nodeId: string, batch: nodeProtocol.SessionMetricsPayload): Promise<string>;
+}
+
+/** Listed in `supported_commands` by a Node that samples sessions' CPU and memory (ADR-0035). */
+export const SESSION_METRICS_CAPABILITY = 'session.metrics';
+/** Batches one Node connection may have being stored; more are dropped, never queued. */
+const MAX_METRIC_BATCHES_IN_FLIGHT = 8;
 
 /** What the gateway needs from CleanupReinstallService. */
 export interface CleanupReinstalls {
@@ -133,6 +145,7 @@ interface Connection {
   /** Command types the Node said it runs; a Node that does not know one would ignore it. */
   supported: Set<string>;
   artifactRequests: number;
+  metricBatches: number;
   /** SHA-256 of the client certificate presented on this connection; null without mutual TLS. */
   certificateSha256: string | null;
   ip: string | null;
@@ -163,6 +176,7 @@ export class NodeGateway extends EventEmitter {
   private readonly helloTimeoutMs: number;
   private readonly artifacts: ArtifactUploads | null;
   private readonly reinstalls: CleanupReinstalls | null;
+  private readonly metrics: SessionMetricsIngest | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   private readonly connections = new Map<string, Connection>();
   /** Every open socket, registered or not, so shutdown can wait for each to finish. */
@@ -199,6 +213,7 @@ export class NodeGateway extends EventEmitter {
     this.helloTimeoutMs = options.helloTimeoutMs ?? 5_000;
     this.artifacts = options.artifacts ?? null;
     this.reinstalls = options.reinstalls ?? null;
+    this.metrics = options.metrics ?? null;
     this.registry = new DeviceRegistry(options.db);
   }
 
@@ -261,7 +276,8 @@ export class NodeGateway extends EventEmitter {
     commandType:
       | nodeProtocol.CommandPayload['command_type']
       | 'session.recording'
-      | typeof NETWORK_TUNNEL_CAPABILITY,
+      | typeof NETWORK_TUNNEL_CAPABILITY
+      | typeof SESSION_METRICS_CAPABILITY,
   ): boolean {
     return this.connections.get(nodeId)?.supported.has(commandType) ?? false;
   }
@@ -341,6 +357,7 @@ export class NodeGateway extends EventEmitter {
       helloTimer: null,
       supported: new Set(ORIGINAL_COMMANDS),
       artifactRequests: 0,
+      metricBatches: 0,
     };
     this.sockets.add(connection);
     connection.helloTimer = setTimeout(
@@ -462,6 +479,9 @@ export class NodeGateway extends EventEmitter {
       case 'app.reinstall_request':
         this.onReinstallRequest(connection, connection.nodeId, message.payload);
         break;
+      case 'session.metrics':
+        this.onMetrics(connection, connection.nodeId, message.payload);
+        break;
     }
   }
 
@@ -497,6 +517,25 @@ export class NodeGateway extends EventEmitter {
         refuse('internal', 'the Hub could not handle the request');
       })
       .finally(() => connection.artifactRequests--);
+  }
+
+  /** Stored off the message queue; nothing is answered, and a busy connection's batch is dropped. */
+  private onMetrics(
+    connection: Connection,
+    nodeId: string,
+    batch: nodeProtocol.SessionMetricsPayload,
+  ): void {
+    if (!this.metrics || connection.metricBatches >= MAX_METRIC_BATCHES_IN_FLIGHT) return;
+    connection.metricBatches++;
+    this.metrics
+      .ingest(nodeId, batch)
+      .then((outcome) => {
+        if (outcome !== 'stored' && outcome !== 'empty') {
+          log.debug(`session.metrics from ${nodeId} not kept: ${outcome}`);
+        }
+      })
+      .catch((err) => log.error(`session.metrics from ${nodeId} failed: ${err?.message ?? err}`))
+      .finally(() => connection.metricBatches--);
   }
 
   /** Off the message queue and bounded, like artifact requests: it signs a download. */

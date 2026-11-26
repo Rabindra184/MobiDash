@@ -65,6 +65,8 @@ export interface HubConfig {
   selfHealing?: boolean;
   /** XENON_HEALING_RETENTION_DAYS: how long heals are kept; 0 keeps them forever. 90. */
   healingRetentionDays?: number;
+  /** XENON_METRICS_RETENTION_DAYS: how long session CPU and memory are kept; 0 forever. 30. */
+  metricsRetentionDays?: number;
 }
 
 /** A whole number of days, or the default when unset; a bad value refuses to start. */
@@ -84,6 +86,18 @@ function healingRetention(raw: string | undefined): number {
   if (!Number.isInteger(n) || n < 0) {
     throw new Error(
       'XENON_HEALING_RETENTION_DAYS must be a whole number of days (0 keeps forever)',
+    );
+  }
+  return n;
+}
+
+/** A whole number of days, 30 when unset; a bad value refuses to start. */
+function metricsRetention(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 30;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(
+      'XENON_METRICS_RETENTION_DAYS must be a whole number of days (0 keeps forever)',
     );
   }
   return n;
@@ -137,5 +151,6 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
       (env.XENON_SELF_HEALING ?? '').trim().toLowerCase(),
     ),
     healingRetentionDays: healingRetention(env.XENON_HEALING_RETENTION_DAYS),
+    metricsRetentionDays: metricsRetention(env.XENON_METRICS_RETENTION_DAYS),
   };
 }

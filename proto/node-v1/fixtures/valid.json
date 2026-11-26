@@ -813,5 +813,30 @@
         "app_traffic": "radios"
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 47,
+    "type": "session.metrics",
+    "payload": {
+      "session_id": "s-1",
+      "device_udid": "48241FDAS000BM",
+      "sent_at": 1795700000000,
+      "samples": [
+        {
+          "at": 1795699998000,
+          "device_cpu_pct": 23.5,
+          "device_mem_mb": 2860.1,
+          "device_mem_total_mb": 5643.2,
+          "app_cpu_pct": 4.2,
+          "app_mem_mb": 181.3,
+          "app_id": "com.example.app"
+        },
+        {
+          "at": 1795700000000
+        }
+      ],
+      "final": false
+    }
   }
 ]

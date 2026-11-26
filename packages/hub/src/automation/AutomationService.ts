@@ -76,6 +76,10 @@ import {
   type CaptureParams,
   type CaptureScript,
 } from './networkCapture';
+import { metricsFor } from '../session/SessionMetricsService';
+
+/** Listed by a Node that samples sessions' CPU and memory (docs/adr/0035). */
+const SESSION_METRICS_CAPABILITY = 'session.metrics';
 import type { AuditSink } from '../audit/AuditService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
 
@@ -598,6 +602,11 @@ export class AutomationService {
       await this.timeline?.flush();
       return reply;
     }
+    // Only a Node that lists it may be sent it: its batches are a message an older Hub refuses.
+    const metrics =
+      this.gateway.supports?.(outcome.device.nodeId, SESSION_METRICS_CAPABILITY) === true
+        ? metricsFor(requested)
+        : null;
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
     try {
@@ -612,6 +621,8 @@ export class AutomationService {
           // An older Node ignores both, and collects nothing (docs/adr/0026).
           session_id: outcome.sessionId,
           evidence: evidenceFor(requested),
+          // Only to a Node that sends session.metrics back (ADR-0035): an older one ignores it.
+          ...(metrics ? { metrics } : {}),
           ...(capture ? { capture } : {}),
           ...(channel && network && tunnel
             ? {

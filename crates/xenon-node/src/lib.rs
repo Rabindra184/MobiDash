@@ -22,6 +22,7 @@ pub mod ios_instruments;
 pub mod ios_location;
 pub mod leases;
 pub mod live_logs;
+pub mod metrics;
 pub mod mp4;
 pub mod native;
 pub mod net_tunnel;

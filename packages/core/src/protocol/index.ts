@@ -21,6 +21,7 @@ import type {
   NodeHello,
   NodeInventory,
   NodeProtocolV1Message,
+  SessionMetrics,
 } from './v1.generated';
 
 export * from './v1.generated';
@@ -56,7 +57,8 @@ export type NodeToHubMessage =
   | CommandResult
   | ArtifactUploadRequest
   | ArtifactUploadComplete
-  | AppReinstallRequest;
+  | AppReinstallRequest
+  | SessionMetrics;
 export type HubToNodeMessage = HubWelcome | HubError | Command | HubArtifact | HubAppReinstall;
 
 export class ProtocolError extends Error {
@@ -83,6 +85,7 @@ const DEFINITION_BY_TYPE: Record<NodeProtocolV1Message['type'], string> = {
   'hub.artifact': 'HubArtifact',
   'app.reinstall_request': 'AppReinstallRequest',
   'hub.app_reinstall': 'HubAppReinstall',
+  'session.metrics': 'SessionMetrics',
 };
 
 const NODE_TYPES = new Set([
@@ -94,6 +97,7 @@ const NODE_TYPES = new Set([
   'artifact.upload_request',
   'artifact.upload_complete',
   'app.reinstall_request',
+  'session.metrics',
 ]);
 
 const ajv = new Ajv({ strict: false, allErrors: false });
