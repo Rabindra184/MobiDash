@@ -13,7 +13,8 @@ export type WebhookEvent =
   | 'session_started'
   | 'session_stopped'
   | 'session_failed'
-  | 'healing_event';
+  | 'healing_event'
+  | 'lab_alert';
 
 /** The plugin's events that need what this Hub does not have yet (ADR-0027). */
 export const NOT_YET_EVENTS = new Set(['selector_health_digest']);
@@ -50,6 +51,17 @@ const SESSION_FIELDS = [
   'tags',
 ];
 const ENDED_FIELDS = ['status', 'failureReason', 'endTime', 'durationMs'];
+const ALERT_FIELDS = [
+  'alertId',
+  'kind',
+  'state',
+  'subjectType',
+  'subjectId',
+  'subjectName',
+  'detail',
+  'openedAt',
+  'resolvedAt',
+];
 const HEAL_FIELDS = [
   'sessionId',
   'udid',
@@ -132,6 +144,21 @@ export const WEBHOOK_EVENTS: Record<WebhookEvent, EventDef> = {
     when: 'A session ends as failed, once per session, together with session_stopped.',
     fields: [...SESSION_FIELDS, ...ENDED_FIELDS],
     sample: () => sampleSession(true, true),
+  },
+  lab_alert: {
+    when: 'A lab alert opens or resolves (docs/adr/0033): a Node offline, a device offline or the queue stalled. `state` is open or resolved.',
+    fields: ALERT_FIELDS,
+    sample: () => ({
+      alertId: 'test-alert-id',
+      kind: 'node_offline',
+      state: 'open',
+      subjectType: 'node',
+      subjectId: 'test-node-id',
+      subjectName: 'mac-lab-1',
+      detail: 'no heartbeat since 2026-11-27T09:00:00.000Z',
+      openedAt: new Date().toISOString(),
+      resolvedAt: '',
+    }),
   },
   healing_event: {
     when: 'A find on /wd/hub was answered by self-healing (docs/adr/0031), once per heal.',
@@ -258,6 +285,16 @@ export function slackMessage(event: string, payload: Record<string, unknown>): u
         (payload.failureReason ? `\nReason: ${str(payload.failureReason)}` : '') +
         `\nDevice: ${device} (${str(payload.udid)})`;
       color = failed ? RED : GREEN;
+      break;
+    }
+    case 'lab_alert': {
+      const what = str(payload.kind).replace(/_/g, ' ');
+      const open = payload.state === 'open';
+      text =
+        `*Lab alert ${open ? 'opened' : 'resolved'}*: ${what}` +
+        (payload.subjectName ? ` (${str(payload.subjectName)})` : '') +
+        (payload.detail ? `\n${str(payload.detail)}` : '');
+      color = open ? RED : GREEN;
       break;
     }
     case 'healing_event':

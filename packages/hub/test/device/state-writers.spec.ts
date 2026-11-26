@@ -25,6 +25,9 @@ const READERS = [
   'device/identity.ts',
   // A lease of several devices ends when one is lost (ADR-0030); the MCP tools list devices.
   'lease/SdkLeaseService.ts',
+  // Lab health, utilisation, metrics and alerts count and filter devices by state (ADR-0033).
+  'lab/AlertService.ts',
+  'lab/LabService.ts',
   'mcp/tools.ts',
   'reservation/ReservationManager.ts',
   'routers/v1-device.router.ts',

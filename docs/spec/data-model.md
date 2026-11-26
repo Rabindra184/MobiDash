@@ -133,6 +133,15 @@ strategy, selector)`; `node_name`, `attributes` (JSONB: identity attributes and 
 - `selector_finds` (`SelectorFind`): `(state_id, build_id)`, a build that found a `pending`
   selector with no heal.
 
+### Lab alerts (ADR-0033)
+
+- `lab_alert_settings` (`LabAlertSettings`): one row per organisation, `node_offline_minutes`
+  (5), `device_offline_minutes` (30), `queue_wait_minutes` (15); 0 turns a rule off.
+- `lab_alerts` (`LabAlert`): unique `(organization_id, kind, subject_id)`; `kind`
+  (`node_offline`, `device_offline`, `queue_stalled`), `subject_type`, `subject_name`, `state`
+  (`open`, `resolved`), `detail`, `opened_at`, `resolved_at`, `occurrences`. Opened by a
+  conditional upsert and resolved in place, so concurrent sweeps change a row once.
+
 ### `Session` (legacy dashboard table, written by v1)
 
 One row per allocated v1 session (`SessionHistory`): device fields inline, `status` `running` →
@@ -320,6 +329,7 @@ Every new table carries `organization_id` from the start.
 | `20261125300000_session_commands`        | `session_commands`                                                              |
 | `20261126200000_sdk_leases`              | `sdk_leases`; `session_requests.kind`                                           |
 | `20261127100000_self_healing`            | fingerprints, heals, selector states, events and finds                          |
+| `20261127200000_lab_operations`          | `lab_alert_settings`, `lab_alerts`                                              |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

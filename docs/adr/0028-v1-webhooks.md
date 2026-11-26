@@ -50,7 +50,8 @@ it returns, as the plugin did on a restart.
 value not known is empty text. Three bodies: `json`, the plugin's `{ event, payload }` plus `id`
 (the event id) and `occurredAt`; `slack`, an incoming-webhook message with the outcome in words
 beside its color; or a template, the plugin's `{{name}}` filling (ported from its
-`renderTemplate`), which wins over the format. The plugin's `selector_health_digest` is refused;
+`renderTemplate`), which wins over the format. `lab_alert` (ADR-0033) is the Hub's own event, added
+beside the plugin's. The plugin's `selector_health_digest` is refused;
 `healing_event` is sent since self-healing exists (ADR-0031).
 
 **Sending.** `WebhookWorker` (one per Hub) claims due rows with `FOR UPDATE SKIP LOCKED`, a claim

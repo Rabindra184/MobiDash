@@ -35,6 +35,7 @@ export type AuditAction =
   | 'selector.cancel_verification'
   | 'selector.mute'
   | 'selector.unmute'
+  | 'lab.alert_settings'
   | 'control.take'
   | 'control.release'
   | 'stream.share'
@@ -107,6 +108,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'selector.cancel_verification',
   'selector.mute',
   'selector.unmute',
+  'lab.alert_settings',
   'control.take',
   'control.release',
   'stream.share',
