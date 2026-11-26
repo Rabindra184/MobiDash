@@ -775,11 +775,20 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   translated to the Hub's own (build, name, `recordVideo`, `screenshotOnFailure`,
   `saveDeviceLogs`, `appium:tags`, `udids`, `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`,
   `iPadOnly`); credentials inside `xe:options` are dropped, never used. A
-  plugin capability the Hub cannot honour yet (`xe:networkProfile`, `xe:interceptor`,
-  `xe:options.leaseId`) is `400 invalid argument` and leases
-  nothing. The scripts `xenon: setSessionStatus`, `setSessionName`, `addTag`, `debug` and
+  plugin capability the Hub cannot honour yet (`xe:interceptor`) is `400 invalid argument` and
+  leases nothing. The scripts `xenon: setSessionStatus`, `setSessionName`, `addTag`, `debug` and
   `captureEvidence` (also as `xe:`) answer `{ value: { recorded: true } }` or
   `{ recorded: false, message }` and never fail.
+- Network profiles (ADR-0032): `xenon:networkProfile`, or the plugin's `xe:networkProfile` in any
+  of its spellings, is `Normal`, `4G`, `3G`, `Edge` or `Offline`; anything else is
+  `400 invalid argument`. Every forwarded command waits the profile's latency (0, 20, 100, 400,
+  0 ms). `Offline` takes Wi-Fi and data off on an Android device over USB (only such a device is
+  chosen) and is `400` on iOS or with `xenon:networkTunnel`; an emulator is throttled for `4G`,
+  `3G` and `Edge`; a real phone and an iPhone are not (`appTraffic: "none"`). A profile the
+  device refuses is `500 session not created`. `xenon: setNetworkProfile` (`{ profile }` or the
+  bare name) changes it mid-session and `xenon: getNetworkProfile` reads it; both answer
+  `{ profile, appTraffic: shaped|radios|none, commandDelayMs, notApplied? }`. Cleanup puts the
+  network back at the end of the lease.
 - Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
   HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
   phone's `localhost:3000` to the tester's (each must be an allowed `localhost:<port>`);

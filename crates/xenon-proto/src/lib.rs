@@ -378,11 +378,15 @@ pub enum CommandType {
     /// Read the device's clipboard as plain text.
     #[serde(rename = "device.clipboard")]
     DeviceClipboard,
+    /// Apply a network profile: radios off for `Offline`, an emulator's throttling for the others
+    /// (docs/adr/0032); cleanup puts both back.
+    #[serde(rename = "device.network")]
+    DeviceNetwork,
 }
 
 impl CommandType {
     /// Every command type, in protocol order.
-    pub const ALL: [CommandType; 16] = [
+    pub const ALL: [CommandType; 17] = [
         CommandType::LeaseGrant,
         CommandType::LeaseEnd,
         CommandType::StreamOpen,
@@ -399,6 +403,7 @@ impl CommandType {
         CommandType::DeviceLogsOpen,
         CommandType::DeviceLogsClose,
         CommandType::DeviceClipboard,
+        CommandType::DeviceNetwork,
     ];
 
     /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
@@ -426,6 +431,7 @@ impl CommandType {
                 | CommandType::DeviceConfigure
                 | CommandType::DeviceLogsOpen
                 | CommandType::DeviceClipboard
+                | CommandType::DeviceNetwork
         )
     }
 
@@ -447,6 +453,7 @@ impl CommandType {
             CommandType::DeviceLogsOpen => "device.logs.open",
             CommandType::DeviceLogsClose => "device.logs.close",
             CommandType::DeviceClipboard => "device.clipboard",
+            CommandType::DeviceNetwork => "device.network",
         }
     }
 }

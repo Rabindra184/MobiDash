@@ -52,9 +52,24 @@ import {
   type SelfHealing,
 } from '../healing/SelfHealing';
 import { platformOf } from '../healing/locatorMatch';
+import {
+  NETWORK_COMMAND,
+  NORMAL,
+  OFFLINE_CAPABILITY,
+  PROFILE_LIST,
+  delayOnly,
+  isNetworkProfile,
+  offlineRefusal,
+  requestedProfile,
+  stateOf,
+  type NetworkProfile,
+  type NetworkState,
+} from './networkProfiles';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
 
 const log = createLogger('AutomationService');
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What the WebDriver endpoint answers with: an HTTP status and a JSON-ish body. */
 export interface WebDriverReply {
@@ -125,7 +140,12 @@ interface AutomationSession {
   declared: { result: 'success' | 'failed'; reason: string | null } | null;
   /** Its self-healing state; null when healing is off for it or the platform is unknown. */
   healing: HealingSession | null;
+  /** Its network profile (docs/adr/0032); every forwarded command waits its delay. */
+  network: NetworkState;
 }
+
+/** A network profile the device could not take. */
+class NetworkProfileError extends Error {}
 
 /** What a new session asks of a private-network tunnel (ADR-0025). */
 export interface NetworkRequest {
@@ -381,6 +401,26 @@ export class AutomationService {
       log.info(`New session: plugin capabilities with no effect: ${translated.ignored.join('; ')}`);
     }
     const requested = translated.capabilities;
+    // A network profile is checked before any device is leased (docs/adr/0032).
+    const profile = requestedProfile(requested);
+    if (profile && typeof profile === 'object') {
+      return webdriverError(400, 'invalid argument', profile.refusal);
+    }
+    if (profile === 'Offline') {
+      const why = offlineRefusal(
+        requested.platformName ?? requested['appium:platformName'],
+        requested['xenon:networkTunnel'],
+      );
+      if (why) return webdriverError(400, 'invalid argument', why);
+      // Only a device that can be taken offline, and put back, is chosen.
+      const listed = requested['xenon:capabilities'];
+      const list = Array.isArray(listed)
+        ? listed
+        : typeof listed === 'string'
+          ? listed.split(',').map((c) => c.trim())
+          : [];
+      requested['xenon:capabilities'] = [...new Set([...list, OFFLINE_CAPABILITY])];
+    }
     // A tunnel is checked before any device is leased, so a refusal never holds one.
     const network = networkRequestOf(requested);
     if (typeof network === 'string') return webdriverError(400, 'invalid argument', network);
@@ -604,7 +644,23 @@ export class AutomationService {
       timeline: cursor ?? { orgId, sessionId: outcome.sessionId, nextSeq: 1, truncated: false },
       declared: null,
       healing: this.healingFor(orgId, appiumId, outcome, requested, reply.body),
+      network: NORMAL,
     });
+    if (profile && profile !== 'Normal') {
+      const session = this.active.get(appiumId)!;
+      try {
+        session.network = await this.applyNetwork(session, profile);
+        this.noteNetwork(session, new Date());
+      } catch (err) {
+        // The test asked for a network it would not get: no session rather than the wrong one.
+        await this.finish(session, 'network profile not applied', 'failed');
+        return webdriverError(
+          500,
+          'session not created',
+          `Xenon could not apply the network profile ${profile}: ${(err as Error).message}`,
+        );
+      }
+    }
     if (channel && network && tunnel) {
       await this.networkTunnels!.recordUse(principal, tunnel.id, {
         sessionId: outcome.sessionId,
@@ -691,6 +747,8 @@ export class AutomationService {
       if (script) return this.mark(session, script, startedAt, correlation);
     }
     const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
+    // The profile's latency, before the command reaches the device, as in the plugin.
+    if (session.network.commandDelayMs > 0) await sleep(session.network.commandDelayMs);
     let { reply, requestId } = await this.forward(
       session.tunnel,
       method,
@@ -765,6 +823,9 @@ export class AutomationService {
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
   ): Promise<WebDriverReply> {
+    if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
+      return this.networkScript(session, script.kind, script.args, startedAt, correlation);
+    }
     if (script.kind !== 'step' && script.kind !== 'status') {
       return this.pluginCommand(session, script.kind, script.args, startedAt, correlation);
     }
@@ -827,7 +888,7 @@ export class AutomationService {
    */
   private async pluginCommand(
     session: AutomationSession,
-    kind: Exclude<XenonScriptKind, 'step' | 'status'>,
+    kind: Exclude<XenonScriptKind, 'step' | 'status' | 'setNetworkProfile' | 'getNetworkProfile'>,
     args: unknown[],
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
@@ -972,6 +1033,103 @@ export class AutomationService {
       confidence: healed.confidence,
       durationMs: healed.durationMs,
     }).catch((err) => log.warn(`Heal not stored: ${(err as Error).message}`));
+  }
+
+  /**
+   * The plugin's `setNetworkProfile` (`{ profile }` or the bare name) and `getNetworkProfile`
+   * (docs/adr/0032). A change the device cannot take is a WebDriver error and changes nothing.
+   */
+  private async networkScript(
+    session: AutomationSession,
+    kind: 'setNetworkProfile' | 'getNetworkProfile',
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    if (kind === 'getNetworkProfile') {
+      return { status: 200, body: JSON.stringify({ value: session.network }) };
+    }
+    const first: any = args[0];
+    const asked = typeof first === 'string' ? first : first?.profile;
+    if (!isNetworkProfile(asked)) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        `xenon: setNetworkProfile needs { profile }, one of ${PROFILE_LIST}.`,
+      );
+    }
+    if (asked === 'Offline') {
+      const why = offlineRefusal(
+        session.leaseSession.device.platform,
+        session.networkChannelId ?? undefined,
+      );
+      if (why) return webdriverError(400, 'invalid argument', why);
+    }
+    try {
+      session.network = await this.applyNetwork(session, asked);
+    } catch (err) {
+      return webdriverError(
+        500,
+        'unknown error',
+        `xenon: setNetworkProfile ${asked} was not applied: ${(err as Error).message}`,
+      );
+    }
+    const headers = this.noteNetwork(session, startedAt, correlation);
+    return { status: 200, body: JSON.stringify({ value: session.network }), headers };
+  }
+
+  /** The profile on the device, through its Node (`device.network`), under the session's lease. */
+  private async applyNetwork(
+    session: AutomationSession,
+    profile: NetworkProfile,
+  ): Promise<NetworkState> {
+    const { device, fencingToken } = session.leaseSession;
+    if (this.gateway.supports && !this.gateway.supports(device.nodeId, NETWORK_COMMAND)) {
+      if (profile === 'Offline') {
+        throw new NetworkProfileError("the device's Node cannot take a device offline");
+      }
+      return delayOnly(profile, 'node', "the device's Node applies no network profiles");
+    }
+    let result: any;
+    try {
+      result = await this.gateway.sendCommand(device.nodeId, {
+        commandType: NETWORK_COMMAND,
+        deviceUdid: device.udid,
+        fencingToken: BigInt(fencingToken),
+        timeoutMs: 60_000,
+        params: { profile },
+      });
+    } catch (err) {
+      throw new NetworkProfileError((err as Error).message.slice(0, 300));
+    }
+    const state = stateOf(profile, result);
+    if (state.notApplied) {
+      log.info(
+        `Session ${session.leaseSession.sessionId}: network profile ${profile} delays commands only ` +
+          `(${state.notApplied.reason})`,
+      );
+    }
+    return state;
+  }
+
+  /** The profile in force, on the timeline. */
+  private noteNetwork(
+    session: AutomationSession,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry> = {},
+  ): Record<string, string> {
+    const n = session.network;
+    return this.record(session.timeline, {
+      kind: 'note',
+      name: 'network profile',
+      detail: `${n.profile}: app traffic ${n.appTraffic}, commands delayed ${n.commandDelayMs} ms`,
+      message: n.notApplied?.message ?? null,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      appiumSessionId: session.appiumId,
+      tunnelId: session.tunnel.id,
+      ...correlation,
+    });
   }
 
   /** A step's screenshot through the Node, under the session's lease; never fails the step. */

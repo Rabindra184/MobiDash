@@ -1,0 +1,886 @@
+//! `device.network` (docs/adr/0032): a session's network profile on the device.
+//!
+//! `Offline` turns Wi-Fi and mobile data off with `svc`, on an Android device over USB only (a
+//! wireless-adb device would lose the Node's own link). Every other profile turns them back to
+//! their state at the grant, which cleanup records (`cleanup::RADIO_WIFI`, `RADIO_DATA`) and puts
+//! back at the end of the lease too. Nothing is switched off that was not recorded first.
+//!
+//! On an emulator, `4G`, `3G` and `Edge` throttle it through its console and `Normal` unthrottles
+//! it; its shape before the first change is saved durably and restored at cleanup. A real phone's
+//! app traffic is never throttled here: the answer says `app_traffic: none`.
+
+use crate::apps::DeviceLocks;
+use crate::cleanup::{Cleaner, RADIO_DATA, RADIO_WIFI};
+use crate::device_config;
+use crate::leases::LeaseBook;
+use anyhow::{anyhow, bail, Context, Result};
+use futures_util::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tracing::{info, warn};
+use xenon_proto::{Command, CommandResult, Platform};
+
+/// Android over USB: Wi-Fi and data can be turned off without losing the device.
+pub const OFFLINE: &str = "network.offline";
+/// An Android emulator: its console throttles its traffic.
+pub const SHAPING: &str = "network.shaping";
+
+const CONSOLE_TIMEOUT: Duration = Duration::from_secs(5);
+const RADIO_SETTLE: Duration = Duration::from_secs(10);
+const SHELL_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Normal,
+    G4,
+    G3,
+    Edge,
+    Offline,
+}
+
+/// Up and down in kbps, and latency in ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shape {
+    pub up_kbps: u64,
+    pub down_kbps: u64,
+    pub min_ms: u64,
+    pub max_ms: u64,
+}
+
+impl Profile {
+    pub fn parse(name: &str) -> Option<Profile> {
+        Some(match name {
+            "Normal" => Profile::Normal,
+            "4G" => Profile::G4,
+            "3G" => Profile::G3,
+            "Edge" => Profile::Edge,
+            "Offline" => Profile::Offline,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Profile::Normal => "Normal",
+            Profile::G4 => "4G",
+            Profile::G3 => "3G",
+            Profile::Edge => "Edge",
+            Profile::Offline => "Offline",
+        }
+    }
+
+    /// The plugin's figures for the profiles that throttle.
+    pub fn shape(self) -> Option<Shape> {
+        let (up, down, ms) = match self {
+            Profile::G4 => (7_500, 15_000, 20),
+            Profile::G3 => (1_000, 2_000, 100),
+            Profile::Edge => (150, 250, 400),
+            Profile::Normal | Profile::Offline => return None,
+        };
+        Some(Shape {
+            up_kbps: up,
+            down_kbps: down,
+            min_ms: ms,
+            max_ms: ms,
+        })
+    }
+}
+
+/// `emulator-5554` → the console port 5554.
+pub fn emulator_port(udid: &str) -> Option<u16> {
+    udid.strip_prefix("emulator-")?.parse().ok()
+}
+
+/// A device adb reaches over the network rather than USB: `host:port`, or an mDNS name.
+pub fn is_wireless(udid: &str) -> bool {
+    udid.contains(':') || udid.contains("._adb-tls-connect.") || udid.contains("._adb._tcp")
+}
+
+/// The network capabilities of an Android device, by its serial.
+pub fn capabilities_of(platform: Platform, udid: &str) -> Vec<&'static str> {
+    if platform != Platform::Android || is_wireless(udid) {
+        return Vec::new();
+    }
+    let mut all = vec![OFFLINE];
+    if emulator_port(udid).is_some() {
+        all.push(SHAPING);
+    }
+    all
+}
+
+/// `network status` from an emulator console, in kbps and ms.
+pub fn parse_status(lines: &[String]) -> Option<Shape> {
+    let number = |label: &str| -> Option<u64> {
+        let line = lines.iter().find(|l| l.trim_start().starts_with(label))?;
+        let value = line.split(':').nth(1)?.split_whitespace().next()?;
+        value.parse().ok()
+    };
+    let down = number("download speed")?;
+    let up = number("upload speed")?;
+    Some(Shape {
+        up_kbps: up / 1000,
+        down_kbps: down / 1000,
+        min_ms: number("minimum latency")?,
+        max_ms: number("maximum latency")?,
+    })
+}
+
+/// The commands that set a shape on an emulator console.
+pub fn shape_commands(shape: Option<Shape>) -> Vec<String> {
+    match shape {
+        Some(s) => vec![
+            format!("network speed {}:{}", s.up_kbps, s.down_kbps),
+            format!("network delay {}:{}", s.min_ms, s.max_ms),
+        ],
+        None => vec!["network speed full".into(), "network delay none".into()],
+    }
+}
+
+/// An emulator's console: each command's lines, up to its `OK`.
+pub trait Console: Send + Sync {
+    fn run<'a>(
+        &'a self,
+        port: u16,
+        commands: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<Vec<String>>>>;
+}
+
+/// One answer from the console: its lines up to `OK`; `KO` is an error.
+async fn console_answer<R: tokio::io::AsyncBufRead + Unpin>(
+    lines: &mut tokio::io::Lines<R>,
+) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    while let Some(line) = lines.next_line().await? {
+        let line = line.trim_end().to_string();
+        if line == "OK" {
+            return Ok(out);
+        }
+        if let Some(why) = line.strip_prefix("KO") {
+            bail!(
+                "emulator console refused: {}",
+                why.trim_start_matches(':').trim()
+            );
+        }
+        out.push(line);
+    }
+    bail!("emulator console closed")
+}
+
+/// The real console on `127.0.0.1:<port>`, authenticated with `~/.emulator_console_auth_token`.
+pub struct EmulatorConsole;
+
+impl Console for EmulatorConsole {
+    fn run<'a>(
+        &'a self,
+        port: u16,
+        commands: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<Vec<String>>>> {
+        Box::pin(async move {
+            timeout(CONSOLE_TIMEOUT, async {
+                let stream = TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .with_context(|| format!("emulator console on port {port}"))?;
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                console_answer(&mut lines).await?; // the banner
+                let token = std::env::var_os("HOME")
+                    .map(|h| Path::new(&h).join(".emulator_console_auth_token"))
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty());
+                if let Some(token) = token {
+                    write
+                        .write_all(format!("auth {token}\r\n").as_bytes())
+                        .await?;
+                    console_answer(&mut lines).await?;
+                }
+                let mut all = Vec::new();
+                for command in commands {
+                    write.write_all(format!("{command}\r\n").as_bytes()).await?;
+                    all.push(console_answer(&mut lines).await?);
+                }
+                Ok(all)
+            })
+            .await
+            .map_err(|_| anyhow!("emulator console on port {port} timed out"))?
+        })
+    }
+}
+
+/// Runs `device.network` and restores emulator shapes at cleanup.
+pub struct NetworkProfiles {
+    adb: String,
+    book: Arc<Mutex<LeaseBook>>,
+    locks: Arc<DeviceLocks>,
+    cleaner: Arc<Cleaner>,
+    console: Box<dyn Console>,
+    /// Each throttled emulator's shape before its first change, until cleanup puts it back.
+    path: PathBuf,
+    saved: Mutex<BTreeMap<String, Shape>>,
+}
+
+impl NetworkProfiles {
+    pub fn new(
+        adb: String,
+        book: Arc<Mutex<LeaseBook>>,
+        locks: Arc<DeviceLocks>,
+        cleaner: Arc<Cleaner>,
+        state_path: &Path,
+    ) -> Self {
+        let path = state_path.with_extension("network-shapes.json");
+        let saved = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        NetworkProfiles {
+            adb,
+            book,
+            locks,
+            cleaner,
+            console: Box::new(EmulatorConsole),
+            path,
+            saved: Mutex::new(saved),
+        }
+    }
+
+    pub fn with_console(mut self, console: Box<dyn Console>) -> Self {
+        self.console = console;
+        self
+    }
+
+    fn save(&self) -> Result<()> {
+        let text = serde_json::to_vec_pretty(&*self.saved.lock().unwrap())?;
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, &self.path)
+            .with_context(|| format!("writing {}", self.path.display()))
+    }
+
+    async fn shell(&self, udid: &str, script: &str) -> Result<String> {
+        timeout(SHELL_TIMEOUT, device_config::shell(&self.adb, udid, script))
+            .await
+            .map_err(|_| anyhow!("adb shell timed out"))?
+    }
+
+    /// Wi-Fi and data now: `on`, `off`, or `None` when the device does not say.
+    async fn radios(&self, udid: &str) -> Result<(Option<String>, Option<String>)> {
+        let script = crate::cleanup::ANDROID_STATE
+            .iter()
+            .filter(|(name, _)| [RADIO_WIFI, RADIO_DATA].contains(name))
+            .map(|(name, read)| format!("echo \"@@{name}=$({read})\""))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let read = crate::cleanup::parse_settings(&self.shell(udid, &script).await?);
+        let get = |n: &str| read.get(n).cloned().flatten().filter(|v| !v.is_empty());
+        Ok((get(RADIO_WIFI), get(RADIO_DATA)))
+    }
+
+    /// Until the radios report `want` (each `None` is not checked), or `RADIO_SETTLE` passes.
+    async fn settle(&self, udid: &str, want: (Option<&str>, Option<&str>)) -> Result<bool> {
+        let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
+        loop {
+            let (wifi, data) = self.radios(udid).await?;
+            let ok = |want: Option<&str>, now: &Option<String>| {
+                want.is_none_or(|w| now.as_deref() == Some(w))
+            };
+            if ok(want.0, &wifi) && ok(want.1, &data) {
+                return Ok(true);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    pub async fn run(&self, command: &Command, platform: Option<Platform>) -> CommandResult {
+        let id = &command.command_id;
+        let udid = &command.device_udid;
+        let Some(platform) = platform else {
+            return CommandResult::error(id, "device_unreachable", "the device is not attached");
+        };
+        let Some(profile) = command
+            .params
+            .get("profile")
+            .and_then(Value::as_str)
+            .and_then(Profile::parse)
+        else {
+            return CommandResult::error(
+                id,
+                "invalid_params",
+                "profile must be one of Normal, 4G, 3G, Edge, Offline",
+            );
+        };
+        if platform != Platform::Android {
+            // Nothing to apply on iOS: the Hub delays commands, and refuses Offline itself.
+            return if profile == Profile::Offline {
+                CommandResult::error(id, "unsupported", "an iPhone cannot be taken offline")
+            } else {
+                answer(
+                    id,
+                    profile,
+                    "none",
+                    Some(("ios", "iOS shapes no app traffic")),
+                )
+            };
+        }
+        let _device = self.locks.lock(udid).await;
+        if !self
+            .book
+            .lock()
+            .unwrap()
+            .allows_input(udid, command.fencing_token())
+        {
+            return CommandResult::error(id, "lease_not_current", "the lease has ended");
+        }
+        match self.apply(udid, profile).await {
+            Ok(result) => result.into_result(id),
+            Err(Refusal { code, message }) => CommandResult::error(id, code, message),
+        }
+    }
+
+    async fn apply(&self, udid: &str, profile: Profile) -> Result<Applied, Refusal> {
+        let port = emulator_port(udid);
+        let recorded = self.cleaner.recorded_settings(udid).unwrap_or_default();
+        let at_grant = |name: &str| {
+            recorded
+                .get(name)
+                .cloned()
+                .flatten()
+                .filter(|v| v == "on" || v == "off")
+        };
+        let (wifi_then, data_then) = (at_grant(RADIO_WIFI), at_grant(RADIO_DATA));
+        if profile == Profile::Offline {
+            if is_wireless(udid) {
+                return Err(refuse(
+                    "unsupported",
+                    "a device on wireless adb cannot be taken offline: the Node would lose it",
+                ));
+            }
+            if wifi_then.is_none() {
+                return Err(refuse(
+                    "no_record",
+                    "the device's Wi-Fi state was not recorded at the grant, so it could not be put back",
+                ));
+            }
+            // Only what can be put back is turned off.
+            let mut script = vec!["svc wifi disable"];
+            if data_then.is_some() {
+                script.insert(0, "svc data disable");
+            }
+            self.shell(udid, &script.join("; ")).await.map_err(io)?;
+            let data_want = data_then.as_ref().map(|_| "off");
+            if !self
+                .settle(udid, (Some("off"), data_want))
+                .await
+                .map_err(io)?
+            {
+                // Never leave it half offline: put back what was there, then fail.
+                let _ = self.restore_radios(udid, &wifi_then, &data_then).await;
+                return Err(refuse("radios_not_off", "the radios did not turn off"));
+            }
+            info!(device = udid, "network profile Offline: radios off");
+            return Ok(Applied::new(profile, "radios"));
+        }
+        self.restore_radios(udid, &wifi_then, &data_then)
+            .await
+            .map_err(io)?;
+        let Some(port) = port else {
+            return Ok(match profile {
+                Profile::Normal => Applied::new(profile, "none"),
+                _ => Applied::new(profile, "none").not_applied(
+                    "real-device",
+                    "a real phone's app traffic is not throttled: only commands are delayed",
+                ),
+            });
+        };
+        let shape = profile.shape();
+        let shaped_before = self.saved.lock().unwrap().contains_key(udid);
+        if shape.is_none() && !shaped_before {
+            return Ok(Applied::new(profile, "none"));
+        }
+        if !shaped_before {
+            let status = self
+                .console
+                .run(port, &["network status".into()])
+                .await
+                .map_err(console)?;
+            let prior = status
+                .first()
+                .and_then(|l| parse_status(l))
+                .ok_or_else(|| {
+                    refuse(
+                        "console_failed",
+                        "the emulator's network status was unreadable",
+                    )
+                })?;
+            self.saved.lock().unwrap().insert(udid.to_string(), prior);
+            // Durable before the change: a Node that dies now still restores it at cleanup.
+            self.save().map_err(io)?;
+        }
+        self.console
+            .run(port, &shape_commands(shape))
+            .await
+            .map_err(console)?;
+        Ok(Applied::new(
+            profile,
+            if shape.is_some() { "shaped" } else { "none" },
+        ))
+    }
+
+    /// Each radio back to its state at the grant, if it is not already.
+    async fn restore_radios(
+        &self,
+        udid: &str,
+        wifi: &Option<String>,
+        data: &Option<String>,
+    ) -> Result<()> {
+        let (wifi_now, data_now) = self.radios(udid).await?;
+        let mut script = Vec::new();
+        for (radio, then, now) in [("wifi", wifi, &wifi_now), ("data", data, &data_now)] {
+            if let Some(then) = then {
+                if Some(then) != now.as_ref() {
+                    let verb = if then == "on" { "enable" } else { "disable" };
+                    script.push(format!("svc {radio} {verb}"));
+                }
+            }
+        }
+        if script.is_empty() {
+            return Ok(());
+        }
+        self.shell(udid, &script.join("; ")).await?;
+        if !self
+            .settle(udid, (wifi.as_deref(), data.as_deref()))
+            .await?
+        {
+            bail!("the radios did not return to their state at the grant");
+        }
+        Ok(())
+    }
+
+    /// At cleanup, before the settings: an emulator's shape back to what it was before the first
+    /// change. The record goes only once that worked.
+    pub async fn restore(&self, udid: &str) -> Result<Option<String>> {
+        let Some(prior) = self.saved.lock().unwrap().get(udid).copied() else {
+            return Ok(None);
+        };
+        let port = emulator_port(udid).ok_or_else(|| anyhow!("not an emulator: {udid}"))?;
+        self.console.run(port, &shape_commands(Some(prior))).await?;
+        self.saved.lock().unwrap().remove(udid);
+        if let Err(e) = self.save() {
+            warn!(error = %e, "could not persist the emulator shapes");
+        }
+        Ok(Some(format!(
+            "network {}:{} kbps, {}:{} ms",
+            prior.up_kbps, prior.down_kbps, prior.min_ms, prior.max_ms
+        )))
+    }
+}
+
+struct Refusal {
+    code: &'static str,
+    message: String,
+}
+
+fn refuse(code: &'static str, message: impl Into<String>) -> Refusal {
+    Refusal {
+        code,
+        message: message.into(),
+    }
+}
+
+fn io(e: anyhow::Error) -> Refusal {
+    refuse("device_error", format!("{e:#}"))
+}
+
+fn console(e: anyhow::Error) -> Refusal {
+    refuse("console_failed", format!("{e:#}"))
+}
+
+struct Applied {
+    profile: Profile,
+    app_traffic: &'static str,
+    not_applied: Option<(&'static str, &'static str)>,
+}
+
+impl Applied {
+    fn new(profile: Profile, app_traffic: &'static str) -> Self {
+        Applied {
+            profile,
+            app_traffic,
+            not_applied: None,
+        }
+    }
+
+    fn not_applied(mut self, reason: &'static str, message: &'static str) -> Self {
+        self.not_applied = Some((reason, message));
+        self
+    }
+
+    fn into_result(self, id: &str) -> CommandResult {
+        answer(id, self.profile, self.app_traffic, self.not_applied)
+    }
+}
+
+fn answer(
+    id: &str,
+    profile: Profile,
+    app_traffic: &str,
+    not_applied: Option<(&str, &str)>,
+) -> CommandResult {
+    let mut result = Map::new();
+    result.insert("profile".into(), json!(profile.name()));
+    result.insert("app_traffic".into(), json!(app_traffic));
+    if let Some((reason, message)) = not_applied {
+        result.insert(
+            "not_applied".into(),
+            json!({ "reason": reason, "message": message }),
+        );
+    }
+    CommandResult::ok(id, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::leases::LeaseBook;
+    use std::path::Path;
+
+    /// A fake `adb` whose `settings` live in files and whose `svc` flips them, as a phone's do.
+    #[cfg(unix)]
+    fn fake_adb(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let store = dir.join("settings");
+        std::fs::create_dir_all(&store).unwrap();
+        let script = format!(
+            r#"#!/bin/sh
+case "$3" in
+  shell) ;;
+  *) case "$*" in *get-state*) echo device ;; esac; exit 0 ;;
+esac
+settings() {{
+  f="{store}/$2.$3"
+  case "$1" in
+    get) if [ -f "$f" ]; then cat "$f"; else echo null; fi ;;
+    put) printf '%s' "$4" > "$f" ;;
+    delete) rm -f "$f" ;;
+  esac
+}}
+pm() {{ :; }}
+getprop() {{ cat "{store}/sim" 2>/dev/null; }}
+svc() {{
+  echo "svc $1 $2" >> "{store}/svc.log"
+  case "$1 $2" in
+    "wifi enable") settings put global wifi_on 1 ;;
+    "wifi disable") settings put global wifi_on 0 ;;
+    "data enable") settings put global mobile_data 1 ;;
+    "data disable") settings put global mobile_data 0 ;;
+  esac
+}}
+shift 3
+eval "$*"
+"#,
+            store = store.display()
+        );
+        let path = dir.join("adb");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn command(udid: &str, profile: &str, token: u64) -> Command {
+        Command {
+            command_id: format!("network:{profile}:{token}"),
+            command_type: xenon_proto::CommandType::DeviceNetwork,
+            device_udid: udid.into(),
+            fencing_token: token.to_string(),
+            deadline: "2999-01-01T00:00:00Z".into(),
+            params: json!({ "profile": profile }).as_object().unwrap().clone(),
+        }
+    }
+
+    fn granted(udid: &str) -> Arc<Mutex<LeaseBook>> {
+        let mut book = LeaseBook::default();
+        let mut grant = command(udid, "Normal", 7);
+        grant.command_type = xenon_proto::CommandType::LeaseGrant;
+        grant.params = json!({"lease_id": "l7"}).as_object().unwrap().clone();
+        book.apply(&grant);
+        Arc::new(Mutex::new(book))
+    }
+
+    /// A console that records what it is sent and reports a fixed status.
+    #[derive(Default, Clone)]
+    struct FakeConsole(Arc<Mutex<Vec<String>>>);
+
+    impl Console for FakeConsole {
+        fn run<'a>(
+            &'a self,
+            _port: u16,
+            commands: &'a [String],
+        ) -> BoxFuture<'a, Result<Vec<Vec<String>>>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().extend(commands.iter().cloned());
+                Ok(commands
+                    .iter()
+                    .map(|c| {
+                        if c == "network status" {
+                            vec![
+                                "  download speed:   0 bits/s".to_string(),
+                                "  upload speed:     0 bits/s".to_string(),
+                                "  minimum latency:  0 ms".to_string(),
+                                "  maximum latency:  0 ms".to_string(),
+                            ]
+                        } else {
+                            Vec::new()
+                        }
+                    })
+                    .collect())
+            })
+        }
+    }
+
+    #[cfg(unix)]
+    struct Rig {
+        dir: tempfile::TempDir,
+        cleaner: Arc<Cleaner>,
+        profiles: NetworkProfiles,
+        console: FakeConsole,
+    }
+
+    #[cfg(unix)]
+    async fn rig(udid: &str, wifi: Option<&str>, data: Option<&str>) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let adb = fake_adb(dir.path()).display().to_string();
+        let store = dir.path().join("settings");
+        if let Some(w) = wifi {
+            std::fs::write(store.join("global.wifi_on"), w).unwrap();
+        }
+        if let Some(d) = data {
+            std::fs::write(store.join("global.mobile_data"), d).unwrap();
+            std::fs::write(store.join("sim"), "READY").unwrap();
+        }
+        let state = dir.path().join("node.json");
+        let cleaner = Arc::new(Cleaner::new(
+            adb.clone(),
+            "x".into(),
+            Vec::new(),
+            Cleaner::baseline_path(&state),
+        ));
+        cleaner
+            .remember_settings(Some(Platform::Android), udid)
+            .await;
+        let console = FakeConsole::default();
+        let profiles =
+            NetworkProfiles::new(adb, granted(udid), Arc::default(), cleaner.clone(), &state)
+                .with_console(Box::new(console.clone()));
+        Rig {
+            dir,
+            cleaner,
+            profiles,
+            console,
+        }
+    }
+
+    #[cfg(unix)]
+    fn radio(rig: &Rig, name: &str) -> Option<String> {
+        std::fs::read_to_string(rig.dir.path().join("settings").join(name)).ok()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn offline_turns_the_radios_off_and_normal_and_cleanup_put_them_back() {
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        let off = rig
+            .profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(off.status, xenon_proto::CommandStatus::Ok, "{off:?}");
+        assert_eq!(off.result.as_ref().unwrap()["app_traffic"], "radios");
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("0"));
+        assert_eq!(radio(&rig, "global.mobile_data").as_deref(), Some("0"));
+
+        let back = rig
+            .profiles
+            .run(&command("SER", "Normal", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(back.result.as_ref().unwrap()["app_traffic"], "none");
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("1"));
+        assert_eq!(radio(&rig, "global.mobile_data").as_deref(), Some("1"));
+
+        // Offline again, and the session ends without saying Normal: cleanup puts them back.
+        rig.profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Android))
+            .await;
+        let steps = rig
+            .cleaner
+            .restore_configuration(Platform::Android, "SER")
+            .await
+            .unwrap();
+        let restored = steps.iter().find(|s| s.step == "restore_settings").unwrap();
+        assert!(
+            restored.detail.as_deref().unwrap().contains("radio/wifi"),
+            "{restored:?}"
+        );
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("1"));
+        assert_eq!(radio(&rig, "global.mobile_data").as_deref(), Some("1"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn turns_off_only_what_it_can_put_back() {
+        // No SIM: `mobile_data` says 1 but means nothing, so only Wi-Fi goes off and comes back.
+        let rig = rig("SER", Some("1"), None).await;
+        std::fs::write(rig.dir.path().join("settings/global.mobile_data"), "1").unwrap();
+        rig.profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Android))
+            .await;
+        let log = std::fs::read_to_string(rig.dir.path().join("settings/svc.log")).unwrap();
+        assert_eq!(log.trim(), "svc wifi disable");
+
+        // Wi-Fi never recorded: nothing is switched off at all.
+        let unknown = rig_without_record("SER").await;
+        let refused = unknown
+            .profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(refused.error.unwrap().code, "no_record");
+        assert!(!unknown.dir.path().join("settings/svc.log").exists());
+    }
+
+    #[cfg(unix)]
+    async fn rig_without_record(udid: &str) -> Rig {
+        rig(udid, None, None).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuses_a_lease_that_is_not_current_and_wireless_or_ios_offline() {
+        let usb = rig("SER", Some("1"), Some("1")).await;
+        let stale = usb
+            .profiles
+            .run(&command("SER", "Offline", 6), Some(Platform::Android))
+            .await;
+        assert_eq!(stale.error.unwrap().code, "lease_not_current");
+        assert_eq!(radio(&usb, "global.wifi_on").as_deref(), Some("1"));
+        let ios = usb
+            .profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Ios))
+            .await;
+        assert_eq!(ios.error.unwrap().code, "unsupported");
+        let wireless = rig("10.0.0.2:5555", Some("1"), Some("1")).await;
+        let refused = wireless
+            .profiles
+            .run(
+                &command("10.0.0.2:5555", "Offline", 7),
+                Some(Platform::Android),
+            )
+            .await;
+        assert_eq!(refused.error.unwrap().code, "unsupported");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_real_phone_is_not_throttled_and_says_so() {
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        let g3 = rig
+            .profiles
+            .run(&command("SER", "3G", 7), Some(Platform::Android))
+            .await;
+        let result = g3.result.unwrap();
+        assert_eq!(result["app_traffic"], "none");
+        assert_eq!(result["not_applied"]["reason"], "real-device");
+        assert!(rig.console.0.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_emulator_is_throttled_and_cleanup_restores_its_shape_even_after_a_restart() {
+        let udid = "emulator-5554";
+        let rig = rig(udid, Some("1"), Some("1")).await;
+        let g3 = rig
+            .profiles
+            .run(&command(udid, "3G", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(g3.result.unwrap()["app_traffic"], "shaped");
+        let edge = rig
+            .profiles
+            .run(&command(udid, "Edge", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(edge.result.unwrap()["app_traffic"], "shaped");
+        assert_eq!(
+            *rig.console.0.lock().unwrap(),
+            vec![
+                "network status",
+                "network speed 1000:2000",
+                "network delay 100:100",
+                "network speed 150:250",
+                "network delay 400:400",
+            ]
+        );
+        // A Node restarted mid-lease still knows the shape before the first change.
+        let state = rig.dir.path().join("node.json");
+        let console = FakeConsole::default();
+        let restarted = NetworkProfiles::new(
+            "x".into(),
+            granted(udid),
+            Arc::default(),
+            rig.cleaner.clone(),
+            &state,
+        )
+        .with_console(Box::new(console.clone()));
+        assert!(restarted.restore(udid).await.unwrap().is_some());
+        assert_eq!(
+            *console.0.lock().unwrap(),
+            vec!["network speed 0:0", "network delay 0:0"]
+        );
+        assert!(restarted.restore(udid).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn reads_profiles_serials_and_console_status() {
+        assert_eq!(Profile::parse("3G"), Some(Profile::G3));
+        assert_eq!(Profile::parse("3g"), None);
+        assert_eq!(Profile::G3.shape().unwrap().down_kbps, 2_000);
+        assert_eq!(emulator_port("emulator-5554"), Some(5554));
+        assert!(is_wireless("192.168.1.9:5555"));
+        assert!(is_wireless("adb-R58M._adb-tls-connect._tcp"));
+        assert!(!is_wireless("381103b720057ece"));
+        assert_eq!(capabilities_of(Platform::Android, "R58M"), vec![OFFLINE]);
+        assert_eq!(
+            capabilities_of(Platform::Android, "emulator-5554"),
+            vec![OFFLINE, SHAPING]
+        );
+        assert!(capabilities_of(Platform::Android, "10.0.0.2:5555").is_empty());
+        assert!(capabilities_of(Platform::Ios, "0000-1").is_empty());
+        let status: Vec<String> = [
+            "Current network status:",
+            "  download speed:   2000000 bits/s (250.0 KB/s)",
+            "  upload speed:     1000000 bits/s (125.0 KB/s)",
+            "  minimum latency:  100 ms",
+            "  maximum latency:  100 ms",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            parse_status(&status),
+            Some(Shape {
+                up_kbps: 1_000,
+                down_kbps: 2_000,
+                min_ms: 100,
+                max_ms: 100
+            })
+        );
+        assert_eq!(
+            shape_commands(None),
+            vec!["network speed full", "network delay none"]
+        );
+    }
+}

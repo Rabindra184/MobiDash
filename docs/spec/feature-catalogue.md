@@ -197,15 +197,15 @@ engine or WDA screenshots.
 ## 8. Device configuration and real-world conditions
 
 | Id      | Feature                               | Pri | Status |
-| ------- | ------------------------------------- | --- | ------ |
+| ------- | ------------------------------------- | --- | ------ | ------------------------------------------------------------------------------------------------ |
 | CFG-001 | GPS location simulation               | P1  | ✅     |
 | CFG-002 | Language and locale                   | P1  | ✅     |
 | CFG-003 | Time zone                             | P1  | 🟡     |
 | CFG-004 | Orientation                           | P0  | ⬜     |
-| CFG-005 | Network switching                     | P1  | ⬜     |
-| CFG-006 | Network throttling                    | P1  | ⬜     |
-| CFG-007 | Latency and packet loss               | P1  | ⬜     |
-| CFG-008 | Offline / airplane mode               | P1  | ⬜     |
+| CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start and mid-session (`xenon: setNetworkProfile`, ADR-0032)    |
+| CFG-006 | Network throttling                    | P1  | 🟡     | emulators, through their console (ADR-0032); real phones' app traffic ⬜ (on-device VPN planned) |
+| CFG-007 | Latency and packet loss               | P1  | 🟡     | per-command delay on every platform, emulator latency (ADR-0032); packet loss ⬜                 |
+| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi and data off on Android over USB, restored by cleanup (ADR-0032); airplane mode, iOS ⬜    |
 | CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
 | CFG-010 | Cellular / SIM                        | P2  | ⬜     |
 | CFG-011 | Camera image injection                | P1  | ⬜     |
@@ -511,7 +511,7 @@ feature users have today without a port planned.
 | STR-019                   | Marks drawn on screens while recording; downloadable proof bundle             | `services/recording`                             |                                                |
 | DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | built: ADR-0029; iOS from syslog, not os_trace |
 | DBG-009, DBG-010, DBG-025 | Network capture through a proxy, request mocks, HAR export                    | `services/interceptor`                           | Android only                                   |
-| CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | Android only                                   |
+| CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | built: XEN-133 without the real-phone relay    |
 | PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: CPU only                                  |
 | DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                |
 | DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                |
@@ -571,7 +571,7 @@ Counts are maintained by hand; recount when statuses change.
 | 5 Control           | 15       | 8      | 4      | 3       |
 | 6 Automation engine | 34       | 1      | 19     | 14      |
 | 7 Apps              | 17       | 7      | 1      | 9       |
-| 8 Configuration     | 21       | 2      | 4      | 15      |
+| 8 Configuration     | 21       | 2      | 8      | 11      |
 | 9 Execution         | 20       | 4      | 6      | 10      |
 | 10 Diagnostics      | 25       | 2      | 7      | 16      |
 | 11 Multi-device     | 15       | 1      | 8      | 6       |
@@ -582,4 +582,4 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 6      | 3      | 9       |
 | 17 Analytics        | 14       | 0      | 1      | 13      |
 | 18 Operations       | 16       | 0      | 5      | 11      |
-| **Total**           | **330**  | **81** | **81** | **168** |
+| **Total**           | **330**  | **81** | **85** | **164** |

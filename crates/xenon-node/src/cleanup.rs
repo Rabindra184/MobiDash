@@ -178,7 +178,8 @@ pub fn parse_ios_app_info(output: &str) -> Result<BTreeMap<String, IosApp>, Stri
 /// Android settings put back at cleanup to what they were at the grant (CFG-020): ones a test or
 /// a person at the dashboard changes, and that `settings put` applies at once. The locale, time
 /// zone, clock, density and dark mode are recorded too, but `settings put` does not apply them:
-/// see `ANDROID_STATE`. Not covered: Wi-Fi and airplane mode, accounts.
+/// see `ANDROID_STATE`. Wi-Fi and mobile data are recorded there too (docs/adr/0032). Not covered:
+/// airplane mode, accounts.
 pub const ANDROID_SETTINGS: &[(&str, &str)] = &[
     // Automatic time and zone: `device.configure` turns them off to set either (ADR-0024).
     ("global", "auto_time"),
@@ -216,7 +217,23 @@ pub const ANDROID_STATE: &[(&str, &str)] = &[
     (NIGHT, "cmd uimode night | sed 's/Night mode: //'"),
     // Replaced by `CLOCK_OFFSET` as soon as it is read.
     ("clock/epoch", "date +%s"),
+    // `device.network` turns them off for `Offline` (docs/adr/0032); `svc` puts them back. Wi-Fi
+    // 2 is on with airplane mode, 3 off with it; anything else is unknown, empty, never compared.
+    // Mobile data only with a SIM: without one `svc data` changes nothing and `mobile_data` stays
+    // whatever it was, so it is unknown there (measured on a Samsung, Android 10).
+    (
+        RADIO_WIFI,
+        "case $(settings get global wifi_on) in (1|2) echo on;; (0|3) echo off;; (*) echo;; esac",
+    ),
+    (
+        RADIO_DATA,
+        "case $(getprop gsm.sim.state) in (*READY*|*LOADED*) case $(settings get global mobile_data) in (1) echo on;; (0) echo off;; (*) echo;; esac;; (*) echo;; esac",
+    ),
 ];
+pub const RADIO_WIFI: &str = "radio/wifi";
+pub const RADIO_DATA: &str = "radio/data";
+/// How long a radio may take to report the state `svc` put it in.
+const RADIO_SETTLE: Duration = Duration::from_secs(10);
 pub const TIME_ZONE: &str = "prop/persist.sys.timezone";
 pub const LOCALE: &str = "prop/persist.sys.locale";
 pub const DENSITY: &str = "wm/density";
@@ -777,7 +794,15 @@ impl Cleaner {
                     }
                 }
             }
-            let left = differing(&self.read_settings(platform, udid).await?);
+            let mut left = differing(&self.read_settings(platform, udid).await?);
+            // A radio reports its new state a few seconds after `svc` asks for it.
+            let radios =
+                |names: &[String]| names.iter().all(|n| n == RADIO_WIFI || n == RADIO_DATA);
+            let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
+            while !left.is_empty() && radios(&left) && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                left = differing(&self.read_settings(platform, udid).await?);
+            }
             if !left.is_empty() {
                 return Err(failed(format!(
                     "settings not restored: {}",
@@ -850,6 +875,17 @@ impl Cleaner {
                     device_config::android_set_density(adb, udid, dpi)
                         .await
                         .map_err(fail)?;
+                }
+                RADIO_WIFI | RADIO_DATA => {
+                    let radio = if name == RADIO_WIFI { "wifi" } else { "data" };
+                    let verb = match value(name).as_str() {
+                        "on" => "enable",
+                        "off" => "disable",
+                        other => {
+                            return Err(failed(format!("recorded {name} is unusable: {other:?}")))
+                        }
+                    };
+                    shell(format!("svc {radio} {verb}")).await?;
                 }
                 NIGHT => {
                     let night = value(NIGHT);
@@ -1905,6 +1941,14 @@ settings() {{
     get) if [ -f "$f" ]; then cat "$f"; else echo null; fi ;;
     put) printf '%s' "$4" > "$f" ;;
     delete) rm -f "$f" ;;
+  esac
+}}
+svc() {{
+  case "$1 $2" in
+    "wifi enable") settings put global wifi_on 1 ;;
+    "wifi disable") settings put global wifi_on 0 ;;
+    "data enable") settings put global mobile_data 1 ;;
+    "data disable") settings put global mobile_data 0 ;;
   esac
 }}
 shift 3

@@ -64,9 +64,22 @@ describe('Capabilities written for the Xenon plugin', () => {
     expect(capabilities).to.deep.equal({ platformName: 'Android' });
   });
 
+  it("reads the plugin's network profile in every spelling it reads (docs/adr/0032)", () => {
+    for (const caps of [
+      { 'xe:networkProfile': '3G' },
+      { 'xe:network_profile': '3G' },
+      { 'appium:networkProfile': '3G' },
+      { networkProfile: '3G' },
+      { 'xe:options': { network_profile: '3G' } },
+      { 'xenon:options': { networkProfile: '3G' } },
+    ]) {
+      const { capabilities, refusals } = translate(caps);
+      expect(refusals).to.deep.equal([]);
+      expect(capabilities['xenon:networkProfile'], JSON.stringify(caps)).to.equal('3G');
+    }
+  });
+
   it('refuses what the Hub cannot do rather than run the test without it', () => {
-    expect(translate({ 'xe:networkProfile': '3G' }).refusals[0]).to.contain('xe:networkProfile');
-    expect(translate({ 'xe:networkProfile': 'Normal' }).refusals).to.deep.equal([]);
     expect(translate({ 'xe:interceptor': { captureBody: true } }).refusals[0]).to.contain(
       'xe:interceptor',
     );

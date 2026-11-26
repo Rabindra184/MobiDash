@@ -785,5 +785,33 @@
         "truncated": false
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 45,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-network",
+      "command_type": "device.network",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-26T12:00:00.000Z",
+      "params": {
+        "profile": "Offline"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 46,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-network",
+      "status": "ok",
+      "result": {
+        "profile": "Offline",
+        "app_traffic": "radios"
+      }
+    }
   }
 ]
