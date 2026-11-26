@@ -985,6 +985,34 @@ export async function downloadRuns(
   return { truncated: res.headers.get('X-Xenon-Truncated') === 'true' };
 }
 
+/** Why a session failed (docs/adr/0036): its category and, when diagnosis is on, the likely cause. */
+export const fetchSessionFailure = (sessionId: string): Promise<import('./types').SessionFailure> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/failure`);
+
+/** Build and save a session's bug report ZIP (docs/adr/0036). */
+export async function downloadBugReport(
+  sessionId: string,
+  mode: 'full' | 'slice',
+  windowSec = 60,
+): Promise<void> {
+  const query = mode === 'slice' ? `?mode=slice&windowSec=${windowSec}` : '?mode=full';
+  const res = await hubFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/bug-report${query}`, {
+    method: 'POST',
+  });
+  if (!res.ok) throw await failureOf(res);
+  const name =
+    /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ??
+    `bugreport-${sessionId}.zip`;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
 /** A session's recording files, oldest first: one per part. */
 export const fetchSessionRecordings = (sessionId: string): Promise<RecordingFile[]> =>
   apiFetch<{ items: { id: string; name: string | null; sizeBytes: number | string }[] }>(

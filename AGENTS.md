@@ -106,6 +106,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   believes one only from the device's Node for a session holding (or just ended) its lease, shifts
   it by `sent_at`, and serves `GET /xenon/api/v1/sessions/:id/metrics` in the plugin's shape.
   Package names pass a strict check on both sides before any shell.
+- **Failures and bug reports** (ADR-0036, `packages/hub/src/failures/`): a failed v1 session is
+  filed under the plugin's categories (ported unchanged; the Hub's own end reasons matched whole
+  first) after its end commits (`SessionHistory.onFailed`), into `Session.failure_category`.
+  `XENON_AI_PROVIDER=anthropic` plus a key adds a likely cause (`ai_analysis`, plain text) from
+  redacted reasons and command names only; a key alone turns nothing on. `GET .../failure` and
+  `POST .../bug-report?mode=full|slice` (a ZIP, `artifacts:read`; the HAR needs
+  `devices:control`, via `hiddenKindsFor`; never capabilities).
 - **Lab operations** (ADR-0033, `packages/hub/src/lab/`): `/xenon/api/v1/lab/health`,
   `/utilisation`, `/alerts`, `/alert-settings` and Prometheus text at `/xenon/api/v1/metrics`,
   per organisation, from what Postgres already holds (`device_events`, `nodes`,
@@ -338,6 +345,8 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
 `XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).
+`XENON_AI_PROVIDER=anthropic` with `XENON_ANTHROPIC_API_KEY` (or `ANTHROPIC_API_KEY`) and
+optional `XENON_AI_MODEL` turn on failure diagnosis (ADR-0036; off otherwise).
 `XENON_METRICS_RETENTION_DAYS` (session CPU and memory, default 30; 0 keeps forever).
 `XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
 `xenon:selfHealing` true or false wins) and

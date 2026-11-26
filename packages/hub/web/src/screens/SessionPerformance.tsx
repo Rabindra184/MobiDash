@@ -137,7 +137,7 @@ export function SessionPerformance({
 
   const samples = data?.samples ?? [];
   const total =
-    samples.findLast?.((s) => s.deviceMemTotalMb !== null)?.deviceMemTotalMb ?? undefined;
+    [...samples].reverse().find((s) => s.deviceMemTotalMb !== null)?.deviceMemTotalMb ?? undefined;
   const note = data?.appId ? <span className="mono">{data.appId}</span> : undefined;
 
   return (

@@ -18,6 +18,13 @@ import {
 } from '../session/DeviceLogService';
 import { ClipboardError, type ClipboardService } from '../session/ClipboardService';
 import type { SessionMetricsService } from '../session/SessionMetricsService';
+import type { FailureAnalysis } from '../failures/FailureAnalysis';
+import {
+  BugReportError,
+  parseBugReportQuery,
+  type BugReportService,
+} from '../failures/BugReportService';
+import { hiddenKindsFor } from '../artifacts/ArtifactService';
 import {
   RunFilterError,
   exportFileName,
@@ -80,6 +87,8 @@ export function makeV1SessionRouter(
     clipboard?: ClipboardService;
     runs?: RunHistory;
     metrics?: SessionMetricsService;
+    failures?: FailureAnalysis;
+    bugReports?: BugReportService;
   },
 ): Router {
   const router = Router();
@@ -242,6 +251,50 @@ export function makeV1SessionRouter(
       if (!view) return res.status(404).json({ error: 'unknown session' });
       res.json(view);
     } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Why it failed (docs/adr/0036): its category and likely cause, readable like its commands.
+  router.get('/:sessionId/failure', async (req, res) => {
+    const failures = live?.failures;
+    if (!failures) {
+      return res.status(503).json({ error: 'failures_unavailable', message: 'not configured' });
+    }
+    try {
+      const view = await failures.read(req.principal!.orgId, req.params.sessionId);
+      if (!view) return res.status(404).json({ error: 'unknown session' });
+      res.json(view);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // One ZIP of the session's evidence (docs/adr/0036). A POST: it is built, audited and streamed.
+  router.post('/:sessionId/bug-report', requirePermission('artifacts:read'), async (req, res) => {
+    const bugReports = live?.bugReports;
+    if (!bugReports) {
+      return res.status(503).json({ error: 'bug_reports_unavailable', message: 'not configured' });
+    }
+    try {
+      const { mode, windowSec } = parseBugReportQuery(req.query as Record<string, unknown>);
+      const report = await bugReports.prepare({
+        orgId: req.principal!.orgId,
+        sessionId: req.params.sessionId,
+        mode,
+        windowSec,
+        hidden: hiddenKindsFor(req.principal!),
+      });
+      res.status(200);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${report.fileName}"`);
+      res.setHeader('Cache-Control', 'private, no-store');
+      await report.write(res);
+    } catch (err: any) {
+      if (res.headersSent) return res.end();
+      if (err instanceof BugReportError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
       res.status(500).json({ error: err.message });
     }
   });

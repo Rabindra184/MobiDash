@@ -38,6 +38,8 @@ export interface SessionSummary {
   startedAt: string;
   endedAt: string | null;
   failureReason: string | null;
+  /** What the failure is filed under (docs/adr/0036); null until analysed, or for a pass. */
+  failureCategory?: string | null;
   device: { udid: string; name: string | null; platform: string; version: string };
   /** The session asked to be recorded and its Node was told to (ADR-0018). */
   recording: boolean;
@@ -46,6 +48,12 @@ export interface SessionSummary {
 }
 
 export class SessionHistory {
+  /**
+   * Told after a session's failed end is committed (docs/adr/0036): files it under a category.
+   * Never awaited, and never inside the end's transaction.
+   */
+  onFailed?: (sessionId: string) => void;
+
   constructor(private readonly db: any) {}
 
   async started(
@@ -117,6 +125,7 @@ export class SessionHistory {
     result: SessionResult,
     reason: string | null = null,
   ): Promise<void> {
+    let closed = false;
     await this.record(sessionId, 'end', async () => {
       await this.db.$transaction(async (tx: any) => {
         // Only a running row is closed: a late or repeated end never rewrites a result, and the
@@ -130,6 +139,7 @@ export class SessionHistory {
           },
         });
         if (count === 0) return;
+        closed = true;
         const row = await tx.session.findUnique({
           where: { id: sessionId },
           include: { build: { select: { name: true } } },
@@ -144,6 +154,7 @@ export class SessionHistory {
         await enqueueWebhook(tx, row.organizationId, 'session_stopped', payload);
       });
     });
+    if (closed && result === 'failed') this.onFailed?.(sessionId);
   }
 
   /**

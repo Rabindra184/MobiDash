@@ -944,6 +944,36 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/failure`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/failure`, id);
+          const own = await call('get', `${V1}/sessions/${id}/failure`, asA).expect(200);
+          expect(own.body).to.include({ sessionId: id, category: null });
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/bug-report`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB(
+            'post',
+            (x) => `${V1}/sessions/${x}/bug-report?mode=full`,
+            id,
+            {},
+          );
+          const own = await call('post', `${V1}/sessions/${id}/bug-report?mode=full`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          expect(own.headers['content-type']).to.contain('application/zip');
+          await endSession(id);
+        },
+      },
+      {
         method: 'post',
         path: `${V1}/sessions/:sessionId/device-config`,
         kind: 'by-id',

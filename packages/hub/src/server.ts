@@ -698,6 +698,37 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/xenon/api/v1/network-tunnels', makeV1NetworkTunnelRouter(networkTunnels));
       const { CommandTimeline } = await import('./automation/CommandTimeline');
       const timeline = new CommandTimeline(db);
+      // Why failed sessions failed (ADR-0036): filed after the failed end is committed.
+      const { FailureAnalysis } = await import('./failures/FailureAnalysis');
+      // A likely cause from Claude, only when the operator turned it on (XENON_AI_PROVIDER).
+      let diagnoser: import('./failures/FailureDiagnosis').FailureDiagnosis | null = null;
+      try {
+        const { FailureDiagnosis, diagnosisConfigFromEnv } =
+          await import('./failures/FailureDiagnosis');
+        const aiConfig = diagnosisConfigFromEnv(process.env);
+        if (aiConfig) {
+          diagnoser = new FailureDiagnosis({ db, config: aiConfig, audit });
+          log.info(`Failure diagnosis on (${aiConfig.model})`);
+        }
+      } catch (err: any) {
+        log.error(`Failure diagnosis is off: ${err.message}`);
+      }
+      const failures = new FailureAnalysis({
+        db,
+        flushTimeline: () => timeline.flush(),
+        diagnoser,
+      });
+      sessionHistory.onFailed = (id) => failures.submit(id);
+      const { BugReportService } = await import('./failures/BugReportService');
+      const bugReports = new BugReportService({
+        db,
+        artifacts: artifactService ?? null,
+        timeline,
+        metrics: sessionMetrics,
+        failures,
+        audit,
+        hubVersion: (await import('./version')).HUB_VERSION,
+      });
       // Self-healing and Selector Health (ADR-0031). Its own try: without it, /wd/hub still runs.
       let healing: { engine: any; store: any } | undefined;
       try {
@@ -806,6 +837,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
           clipboard,
           runs,
           metrics: sessionMetrics,
+          failures,
+          bugReports,
         }),
       );
       app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs));

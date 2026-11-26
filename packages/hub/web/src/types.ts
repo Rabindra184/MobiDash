@@ -325,3 +325,14 @@ export interface SessionMetrics {
   recording: 'sampling' | 'stopped' | 'off';
   samples: MetricPoint[];
 }
+
+/** `GET /v1/sessions/:id/failure` (docs/adr/0036). */
+export interface SessionFailure {
+  sessionId: string;
+  status: string | null;
+  reason: string | null;
+  category: string | null;
+  /** The provider's likely cause, plain text. */
+  analysis: string | null;
+  diagnosis: 'on' | 'off';
+}

@@ -51,7 +51,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | 8   | XEN-133 🟡 | Network profiles (2026-11-27, ADR-0032); left: real-phone throttling (on-device VPN), loss, airplane   | CFG-005–009             | Node, device run                    |
 | 9   | XEN-136 🟡 | Network capture, mocks and HAR (2026-11-27, ADR-0034); left: live view, emulator CA, iOS               | DBG-009/010/025         | XEN-142 proxy path, device run      |
 | 10  | XEN-138 🟡 | CPU and memory per session (2026-11-28, ADR-0035); left: thresholds, trends, iOS app figures           | PERF-004/005            | Node, device run                    |
-| 11  | XEN-137    | Failure categories, AI analysis, bug report                                                            | DBG-016/019/022         | XEN-123                             |
+| 11  | XEN-137 🟡 | Failure categories, AI analysis, bug report (2026-11-28, ADR-0036); left: other providers, video cut   | DBG-016/019/022         | XEN-123                             |
 | 12  | XEN-187    | Recording marks, bookmarks, proof bundle, side-by-side                                                 | STR-019, MLT-010        | XEN-053                             |
 | 13  | XEN-150    | Teams and projects (the plugin's teams map to pools until then)                                        | IAM-004, SCH-012        | —                                   |
 | 14  | XEN-188    | iOS simulators and cloud devices; Prometheus and OTel on v1; reset email                               | DEV-001/002, OPS-003    | Node                                |

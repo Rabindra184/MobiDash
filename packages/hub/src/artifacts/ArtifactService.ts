@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { createLogger, type nodeProtocol } from '@xenon/core';
 import type { ArtifactStore, UploadTarget } from './ArtifactStore';
 import { hexToBase64 } from './checksum';
+import { can, type Principal } from '../auth/principal';
 import type { ArtifactStorageConfig } from './config';
 
 const log = createLogger('ArtifactService');
@@ -26,6 +27,10 @@ export const ARTIFACT_KINDS: readonly ArtifactKind[] = [
  * traffic and the hosts other apps on the phone reached, so it needs `devices:control`.
  */
 export const RESTRICTED_KINDS: readonly string[] = ['network_capture'];
+
+/** The kinds a caller may not read: the one place that rule is applied. */
+export const hiddenKindsFor = (principal: Principal): readonly string[] =>
+  can(principal, 'devices:control') ? [] : RESTRICTED_KINDS;
 
 /** A media type without line breaks or other header-breaking characters (RFC 6838 tokens). */
 const TOKEN = '[A-Za-z0-9!#$&^_.+-]+';
@@ -363,6 +368,18 @@ export class ArtifactService {
       contentType: row.contentType,
       fileName: row.name ?? `${row.kind}-${row.id}`,
     });
+  }
+
+  /** An artifact's bytes as a stream; null when the caller may not read it or there is none. */
+  async open(
+    organizationId: string,
+    id: string,
+    hidden: readonly string[],
+  ): Promise<NodeJS.ReadableStream | null> {
+    const row = await this.find(organizationId, id);
+    if (!row || hidden.includes(row.kind)) return null;
+    if (!this.store) throw new ArtifactStorageUnavailable();
+    return this.store.open(row.objectKey);
   }
 
   private find(organizationId: string, id: string): Promise<any | null> {

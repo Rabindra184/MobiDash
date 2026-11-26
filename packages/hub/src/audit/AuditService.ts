@@ -76,7 +76,9 @@ export type AuditAction =
   | 'webhook.disable'
   | 'legacy.access'
   | 'permission.denied'
-  | 'audit.export';
+  | 'audit.export'
+  | 'session.bug_report'
+  | 'session.ai_diagnosis';
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.sign_in',
@@ -151,6 +153,8 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'legacy.access',
   'permission.denied',
   'audit.export',
+  'session.bug_report',
+  'session.ai_diagnosis',
 ];
 
 export type AuditOutcome = 'success' | 'failure';

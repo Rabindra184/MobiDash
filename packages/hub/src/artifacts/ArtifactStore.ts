@@ -133,6 +133,14 @@ export class ArtifactStore {
     }
   }
 
+  /** The whole object as a stream (bug reports, ADR-0036). */
+  async open(key: string): Promise<NodeJS.ReadableStream> {
+    const out = await this.client.send(
+      new GetObjectCommand({ Bucket: this.config.bucket, Key: key }),
+    );
+    return out.Body as unknown as NodeJS.ReadableStream;
+  }
+
   /** `length` bytes of the object from `offset`, for reading an archive's index in place. */
   async readRange(key: string, offset: number, length: number): Promise<Buffer> {
     if (length <= 0) return Buffer.alloc(0);
