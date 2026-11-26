@@ -1085,6 +1085,116 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         }),
       ),
 
+      // ── lab operations (ADR-0033) ───
+      // Each organisation sees its own Nodes, devices, alerts and thresholds, and nothing else.
+      {
+        method: 'get',
+        path: `${V1}/lab/health`,
+        kind: 'collection',
+        check: async () => {
+          const udids = async (h: Headers) => {
+            const body = (await call('get', `${V1}/lab/health`, h).expect(200)).body;
+            return { total: body.devices.total, nodes: body.nodes.map((n: any) => n.id) };
+          };
+          const ofB = await udids(asB);
+          expect(ofB.total).to.equal(await db.device.count({ where: { organizationId: ORG_B } }));
+          const nodesOfA = (await db.node.findMany({ where: { organizationId: ORG_A } })).map(
+            (n: any) => n.id,
+          );
+          for (const id of nodesOfA) expect(ofB.nodes).to.not.include(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/lab/utilisation`,
+        kind: 'collection',
+        check: async () => {
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/lab/utilisation`, h).expect(200)).body.items.map(
+              (i: any) => i.id,
+            );
+          const devicesOfA = (await db.device.findMany({ where: { organizationId: ORG_A } })).map(
+            (d: any) => d.id,
+          );
+          expect(await ids(asA)).to.include.members(devicesOfA);
+          for (const id of devicesOfA) expect(await ids(asB)).to.not.include(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/lab/alerts`,
+        kind: 'collection',
+        check: async () => {
+          const alert = await db.labAlert.create({
+            data: {
+              organizationId: ORG_A,
+              kind: 'queue_stalled',
+              subjectType: 'queue',
+              subjectId: `queue-${randomUUID()}`,
+              state: 'open',
+              openedAt: new Date(),
+            },
+          });
+          const ids = async (h: Headers) =>
+            (await call('get', `${V1}/lab/alerts?state=all`, h).expect(200)).body.alerts.map(
+              (a: any) => a.id,
+            );
+          expect(await ids(asA)).to.include(alert.id);
+          expect(await ids(asB)).to.not.include(alert.id);
+          await db.labAlert.delete({ where: { id: alert.id } });
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/lab/alert-settings`,
+        kind: 'self',
+        check: async () => {
+          await db.labAlertSettings.upsert({
+            where: { organizationId: ORG_A },
+            create: { organizationId: ORG_A, queueWaitMinutes: 7 },
+            update: { queueWaitMinutes: 7 },
+          });
+          const of = async (h: Headers) =>
+            (await call('get', `${V1}/lab/alert-settings`, h).expect(200)).body.queueWaitMinutes;
+          expect(await of(asA)).to.equal(7);
+          expect(await of(asB)).to.not.equal(7);
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/lab/alert-settings`,
+        kind: 'create',
+        check: async () => {
+          const before = await db.labAlertSettings.findUnique({ where: { organizationId: ORG_A } });
+          await call('put', `${V1}/lab/alert-settings`, asB, { deviceOfflineMinutes: 11 }).expect(
+            200,
+          );
+          const ofB = await db.labAlertSettings.findUnique({ where: { organizationId: ORG_B } });
+          expect(ofB.deviceOfflineMinutes).to.equal(11);
+          const after = await db.labAlertSettings.findUnique({ where: { organizationId: ORG_A } });
+          expect(after?.deviceOfflineMinutes ?? null).to.equal(
+            before?.deviceOfflineMinutes ?? null,
+          );
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/metrics`,
+        kind: 'collection',
+        check: async () => {
+          // The device gauge of B adds up to B's devices, and none of A's.
+          const total = (text: string) =>
+            text
+              .split('\n')
+              .filter((l) => l.startsWith('xenon_devices{'))
+              .reduce((sum, l) => sum + Number(l.split(' ').pop()), 0);
+          const ofB = (await call('get', `${V1}/metrics`, asB).expect(200)).text;
+          expect(total(ofB)).to.equal(await db.device.count({ where: { organizationId: ORG_B } }));
+          const ofA = (await call('get', `${V1}/metrics`, asA).expect(200)).text;
+          expect(total(ofA)).to.equal(await db.device.count({ where: { organizationId: ORG_A } }));
+        },
+      },
+
       // ── self-healing and Selector Health (ADR-0031) ───
       // A's heal and fingerprint are seeded in A; B sees none of them, and acting on A's selector
       // answers B exactly as a selector that never healed anywhere.

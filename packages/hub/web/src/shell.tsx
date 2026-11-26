@@ -29,6 +29,7 @@ import {
   ScrollText,
   Video,
   Stethoscope,
+  Activity,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, Toggle } from './primitives';
@@ -53,6 +54,7 @@ export interface Route {
 
 export const ROUTES: readonly Route[] = [
   { key: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'monitor' },
+  { key: 'lab', label: 'Lab', icon: Activity, group: 'monitor' },
   { key: 'sessions', label: 'Sessions', icon: Monitor, group: 'monitor' },
   { key: 'builds', label: 'Builds', icon: Hammer, group: 'monitor' },
   { key: 'healing', label: 'Selector health', icon: Stethoscope, group: 'monitor' },

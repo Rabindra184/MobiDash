@@ -99,6 +99,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `network.offline`) or throttles an emulator through its console (`network.shaping`). Radio state
   is recorded at the grant with the other settings and put back by cleanup; nothing is switched
   off that was not recorded. A real phone's app traffic is never routed through the lab.
+- **Lab operations** (ADR-0033, `packages/hub/src/lab/`): `/xenon/api/v1/lab/health`,
+  `/utilisation`, `/alerts`, `/alert-settings` and Prometheus text at `/xenon/api/v1/metrics`,
+  per organisation, from what Postgres already holds (`device_events`, `nodes`,
+  `session_requests`, `Session`). A Node is offline by one rule (`nodeIsUp`: row `ONLINE` and a
+  heartbeat within 2 minutes) everywhere. `AlertService` sweeps every 30 s after a 3-minute grace
+  from start, opening and resolving `lab_alerts` rows in place and queuing the `lab_alert`
+  webhook in the same transaction. Metrics never label by udid or name.
 - **Pools** (ADR-0020): a device in a pool is granted, by session or reservation, only to a user or
   service account listed on it; the rule is a condition in `LeaseService.acquire` and `reserve`, so
   every caller must pass the request's creator (`creator`, `reservedByType`), or no pooled device is

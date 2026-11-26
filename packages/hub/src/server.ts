@@ -724,6 +724,22 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/xenon/api/v1/pools', makeV1DeviceSetRouter(deviceSets, 'pool'));
       app.use('/xenon/api/v1/groups', makeV1DeviceSetRouter(deviceSets, 'group'));
       app.use('/xenon/api/v1/nodes', makeV1NodeRouter(db, gateway));
+      // Lab health, utilisation, metrics and alerts (ADR-0033). Its own try: the rest runs
+      // without it.
+      try {
+        const { LabService } = await import('./lab/LabService');
+        const { AlertService } = await import('./lab/AlertService');
+        const { RunHistory } = await import('./session/RunHistory');
+        const { makeLabRouter, makeMetricsRouter } = await import('./routers/v1-lab.router');
+        const lab = new LabService(db, new RunHistory(db));
+        const labAlerts = new AlertService(db, audit);
+        labAlerts.start();
+        closers.push(() => labAlerts.stop());
+        app.use('/xenon/api/v1/lab', makeLabRouter(lab, labAlerts));
+        app.use('/xenon/api/v1/metrics', makeMetricsRouter(lab, labAlerts));
+      } catch (err: any) {
+        log.warn('Lab operations not mounted: ' + err.message);
+      }
       const { ScreenshotService } = await import('./session/ScreenshotService');
       // Without artifact storage the route answers 503; with it, the Node stores the image.
       const screenshots = artifactService

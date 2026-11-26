@@ -448,13 +448,13 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 ## 17. Analytics and administration
 
 | Id      | Feature                   | Pri | Status |
-| ------- | ------------------------- | --- | ------ | ---------------------------------------------------------------------------------- |
-| ANA-001 | Device utilisation        | P1  | ⬜     |
-| ANA-002 | Node utilisation          | P1  | ⬜     |
-| ANA-003 | Success / failure trends  | P0  | 🟡     | pass rate against the period before on the Sessions page (XEN-184); trend chart ⬜ |
+| ------- | ------------------------- | --- | ------ | --------------------------------------------------------------------------------------- |
+| ANA-001 | Device utilisation        | P1  | ✅     | time in use, available, offline, maintenance per device from `device_events` (ADR-0033) |
+| ANA-002 | Node utilisation          | P1  | 🟡     | the sum of a Node's devices (ADR-0033); a Node's own uptime history ⬜                  |
+| ANA-003 | Success / failure trends  | P0  | 🟡     | pass rate against the period before on the Sessions page (XEN-184); trend chart ⬜      |
 | ANA-004 | Duration analytics        | P1  | ⬜     |
-| ANA-005 | Availability analytics    | P1  | ⬜     |
-| ANA-006 | Device failure rates      | P1  | ⬜     |
+| ANA-005 | Availability analytics    | P1  | ✅     | availability per device and Node (ADR-0033)                                             |
+| ANA-006 | Device failure rates      | P1  | ✅     | sessions and failure rate per device and Node (ADR-0033)                                |
 | ANA-007 | Flaky-test trends         | P2  | ⬜     |
 | ANA-008 | Team usage                | P1  | ⬜     |
 | ANA-009 | Parallel utilisation      | P1  | ⬜     |
@@ -462,28 +462,28 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | ANA-011 | Custom dashboards         | P2  | ⬜     |
 | ANA-012 | Scheduled reports         | P1  | ⬜     |
 | ANA-013 | Usage and quota reports   | P1  | ⬜     |
-| ANA-014 | Platform health dashboard | P0  | ⬜     |
+| ANA-014 | Platform health dashboard | P0  | ✅     | the Lab page and `/xenon/api/v1/lab/health` (ADR-0033)                                  |
 
 ## 18. Operations and support
 
-| Id      | Feature                     | Pri | Status | Notes                                                |
-| ------- | --------------------------- | --- | ------ | ---------------------------------------------------- |
-| OPS-001 | Platform status dashboard   | P0  | ⬜     |                                                      |
-| OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                      |
-| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | OpenTelemetry on the legacy path                     |
-| OPS-004 | Alerting                    | P1  | ⬜     |                                                      |
-| OPS-005 | Automated backup            | P1  | ⬜     |                                                      |
-| OPS-006 | Disaster recovery           | P1  | ⬜     |                                                      |
-| OPS-007 | Hub HA                      | P2  | 🟡     | ownership logic is multi-process safe; deployment ⬜ |
-| OPS-008 | Database failover           | P2  | ⬜     |                                                      |
-| OPS-009 | Rolling Node upgrades       | P1  | ⬜     |                                                      |
-| OPS-010 | Version compatibility       | P1  | 🟡     | protocol version checked; negotiation ⬜             |
-| OPS-011 | Support bundles             | P1  | ⬜     |                                                      |
-| OPS-012 | Configuration validation    | P0  | 🟡     | at startup                                           |
-| OPS-013 | Operational audit history   | P1  | ⬜     |                                                      |
-| OPS-014 | Support workflows           | P2  | ⬜     |                                                      |
-| OPS-015 | Branding / white-labelling  | P2  | ⬜     |                                                      |
-| OPS-016 | Public status page          | P2  | ⬜     | Hub, Node and stream uptime; incident history        |
+| Id      | Feature                     | Pri | Status | Notes                                                                                               |
+| ------- | --------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------- |
+| OPS-001 | Platform status dashboard   | P0  | 🟡     | the Lab page: Nodes, devices, queue, alerts (ADR-0033); the Hub's own dependencies ⬜               |
+| OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                     |
+| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); traces on the legacy path only                       |
+| OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜ |
+| OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                     |
+| OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                     |
+| OPS-007 | Hub HA                      | P2  | 🟡     | ownership logic is multi-process safe; deployment ⬜                                                |
+| OPS-008 | Database failover           | P2  | ⬜     |                                                                                                     |
+| OPS-009 | Rolling Node upgrades       | P1  | ⬜     |                                                                                                     |
+| OPS-010 | Version compatibility       | P1  | 🟡     | protocol version checked; negotiation ⬜                                                            |
+| OPS-011 | Support bundles             | P1  | ⬜     |                                                                                                     |
+| OPS-012 | Configuration validation    | P0  | 🟡     | at startup                                                                                          |
+| OPS-013 | Operational audit history   | P1  | ⬜     |                                                                                                     |
+| OPS-014 | Support workflows           | P2  | ⬜     |                                                                                                     |
+| OPS-015 | Branding / white-labelling  | P2  | ⬜     |                                                                                                     |
+| OPS-016 | Public status page          | P2  | ⬜     | Hub, Node and stream uptime; incident history                                                       |
 
 ## 19. Further capabilities (tracked as epics)
 
@@ -580,6 +580,6 @@ Counts are maintained by hand; recount when statuses change.
 | 14 Integrations     | 19       | 3      | 3      | 13      |
 | 15 IAM              | 16       | 5      | 3      | 8       |
 | 16 Security         | 18       | 6      | 3      | 9       |
-| 17 Analytics        | 14       | 0      | 1      | 13      |
-| 18 Operations       | 16       | 0      | 5      | 11      |
-| **Total**           | **330**  | **81** | **85** | **164** |
+| 17 Analytics        | 14       | 4      | 2      | 8       |
+| 18 Operations       | 16       | 0      | 7      | 9       |
+| **Total**           | **330**  | **85** | **88** | **157** |

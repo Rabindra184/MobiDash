@@ -491,6 +491,8 @@ model Organization {
   locatorFingerprints  LocatorFingerprint[]
   healingEvents        HealingEvent[]
   selectorStates       SelectorState[]
+  labAlertSettings     LabAlertSettings?
+  labAlerts            LabAlert[]
 
   @@map("organizations")
 }
@@ -1088,4 +1090,46 @@ model SelectorFind {
 
   @@id([stateId, buildId])
   @@map("selector_finds")
+}
+
+/// When a lab's alerts open (docs/adr/0033), one row per organisation; absent means the defaults.
+/// A threshold of 0 turns that rule off.
+model LabAlertSettings {
+  organizationId       String   @id @map("organization_id")
+  nodeOfflineMinutes   Int      @default(5) @map("node_offline_minutes")
+  deviceOfflineMinutes Int      @default(30) @map("device_offline_minutes")
+  queueWaitMinutes     Int      @default(15) @map("queue_wait_minutes")
+  updatedAt            DateTime @default(now()) @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("lab_alert_settings")
+}
+
+/// One alert of a lab (docs/adr/0033): a Node offline, a device offline, the queue stalled. One row
+/// per organisation, kind and subject, opened and resolved again in place, so several Hubs never
+/// raise the same incident twice.
+model LabAlert {
+  id             String    @id @default(uuid())
+  organizationId String    @map("organization_id")
+  /// `node_offline`, `device_offline` or `queue_stalled`.
+  kind           String
+  /// `node`, `device` or `queue`.
+  subjectType    String    @map("subject_type")
+  /// A Node or `Device.id`, or `queue`.
+  subjectId      String    @map("subject_id")
+  subjectName    String?   @map("subject_name")
+  /// `open` or `resolved`.
+  state          String
+  detail         String?
+  openedAt       DateTime  @map("opened_at")
+  resolvedAt     DateTime? @map("resolved_at")
+  /// How many times it opened.
+  occurrences    Int       @default(1)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, kind, subjectId])
+  @@index([organizationId, state])
+  @@map("lab_alerts")
 }

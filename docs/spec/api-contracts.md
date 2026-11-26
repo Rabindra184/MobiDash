@@ -515,6 +515,26 @@ A selector is `(appId, strategy, selector)`; `appId` is `''` when the session na
 fixedBy, resolvedAt, mutedAt, mutedBy, muteReason, brokeAgain }`. Each heal queues the
 `healing_event` webhook (ADR-0028).
 
+## Lab operations — `/xenon/api/v1/lab`, `/xenon/api/v1/metrics` (Built, ADR-0033)
+
+All need `devices:read` and answer for the caller's organisation; changing alert settings needs
+`devices:maintain` and is audited (`lab.alert_settings`).
+
+| Route                                             | Answers                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /lab/health`                                 | `{ generatedAt, nodes: [{ id, name, status, degradedReasons, lastHeartbeatAt, devices }], devices: { total, byLifecycle, byConnection }, attention: [{ kind, subjectType, id, name, since, detail }], queue: { waiting, oldestQueuedAt, oldestWaitMs }, last24h: { sessions, passed, failed, running, failureRate, quarantines, cleanupFailures }, alerts }` |
+| `GET /lab/utilisation?days=1..90&by=device\|node` | `{ by, days, from, to, items: [{ id, name, …, knownMs, shares: { maintenance, quarantined, offline, inUse, reserved, cleanup, available, preparing }, utilisation, availability, sessions, passed, failed, failureRate }] }`                                                                                                                                 |
+| `GET /lab/alerts?state=open\|all&limit`           | `{ alerts: [{ id, kind, state, subjectType, subjectId, subjectName, detail, openedAt, resolvedAt, occurrences }] }`                                                                                                                                                                                                                                          |
+| `GET /lab/alert-settings`                         | `{ nodeOfflineMinutes, deviceOfflineMinutes, queueWaitMinutes, canChange }` (defaults 5, 30, 15)                                                                                                                                                                                                                                                             |
+| `PUT /lab/alert-settings`                         | the settings; each whole minutes 0 (off) to 10080, else `400`                                                                                                                                                                                                                                                                                                |
+| `GET /metrics`                                    | Prometheus text 0.0.4: `xenon_devices`, `xenon_nodes`, `xenon_queue_waiting`, `xenon_queue_oldest_wait_seconds`, `xenon_sessions_running`, `xenon_sessions_last_24h`, `xenon_quarantines_last_24h`, `xenon_cleanup_failures_last_24h`, `xenon_heals_last_24h`, `xenon_alerts_open`; no udid or name in a label                                               |
+
+`attention` kinds: `node_offline`, `node_degraded`, `device_quarantined`, `device_maintenance`,
+`device_offline` (on a Node that is up), `cleanup_stuck` (over 10 minutes), `device_health`. A
+Node is offline when its row is not `ONLINE` or it has not heartbeated for 2 minutes. Alerts
+(`node_offline`, `device_offline`, `queue_stalled`) open and resolve once each, after a 3-minute
+grace from the Hub's start, and are sent as the `lab_alert` webhook event.
+
 ## v1 devices — `/xenon/api/v1/devices` (Built)
 
 `GET /` (`devices:read`) → the caller's organisation's devices known through Nodes:
@@ -848,7 +868,7 @@ backlog: { waiting, full } }`; `url` is only `scheme://host/…`.
 | `POST /:id/deliveries/:deliveryId/redeliver`                     | the delivery, `pending` with a full set of attempts; `409 already_queued` while it is still queued                                                                           |
 
 `events` are `device_new`, `device_offline`, `device_quarantined`, `session_started`,
-`session_stopped`, `session_failed`, `healing_event` (ADR-0031; `selector_health_digest` is
+`session_stopped`, `session_failed`, `healing_event`, `lab_alert` (ADR-0033) (ADR-0031; `selector_health_digest` is
 `400 unsupported_event`); `format` is `json` (default) or `slack`; `template` is up to 8 KB with
 `{{name}}` placeholders and wins over the format. `url` must be http(s); an address literal that
 is private or local is `400 invalid_url` unless the Hub sets `XENON_WEBHOOK_ALLOW_PRIVATE`.

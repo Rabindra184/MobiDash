@@ -12,6 +12,7 @@ import { AccountScreen } from './screens/Account';
 import { OrganizationScreen } from './screens/Organization';
 import { AuditScreen } from './screens/Audit';
 import { SelectorHealthScreen } from './screens/SelectorHealth';
+import { LabScreen } from './screens/Lab';
 import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
@@ -20,6 +21,7 @@ import type { DashboardBuild, Session, Density, FleetState } from './types';
 
 type RouteKey =
   | 'overview'
+  | 'lab'
   | 'sessions'
   | 'builds'
   | 'healing'
@@ -51,6 +53,7 @@ const TWEAK_DEFAULTS: Tweaks = {
 
 const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   overview: ['Xenon', 'Overview'],
+  lab: ['Xenon', 'Lab'],
   sessions: ['Xenon', 'Sessions'],
   builds: ['Xenon', 'Builds'],
   healing: ['Xenon', 'Selector health'],
@@ -181,6 +184,7 @@ export function App() {
               onOpenBuild={openBuild}
             />
           ),
+          lab: <LabScreen />,
           sessions: (
             <SessionsPage
               key={sessionsKey}

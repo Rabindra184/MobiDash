@@ -1634,3 +1634,81 @@ export const actOnSelector = (
       ...(reason ? { reason } : {}),
     }),
   );
+
+// ───────── Lab operations (ADR-0033) ─────────
+export interface LabAttention {
+  kind: string;
+  subjectType: 'node' | 'device';
+  id: string;
+  name: string;
+  since: string | null;
+  detail: string | null;
+}
+
+export interface LabAlert {
+  id: string;
+  kind: 'node_offline' | 'device_offline' | 'queue_stalled';
+  state: 'open' | 'resolved';
+  subjectType: string;
+  subjectId: string;
+  subjectName: string | null;
+  detail: string | null;
+  openedAt: string;
+  resolvedAt: string | null;
+}
+
+export interface LabHealth {
+  generatedAt: string;
+  nodes: { id: string; name: string; status: 'online' | 'degraded' | 'offline'; devices: number }[];
+  devices: {
+    total: number;
+    byLifecycle: Record<string, number>;
+    byConnection: Record<string, number>;
+  };
+  attention: LabAttention[];
+  queue: { waiting: number; oldestQueuedAt: string | null; oldestWaitMs: number | null };
+  last24h: {
+    sessions: number;
+    passed: number;
+    failed: number;
+    running: number;
+    failureRate: number | null;
+    quarantines: number;
+    cleanupFailures: number;
+  };
+  alerts: LabAlert[];
+}
+
+export interface UtilisationRow {
+  id: string | null;
+  name: string | null;
+  udid?: string;
+  platform?: string;
+  devices?: number;
+  knownMs: number;
+  shares: Record<string, number>;
+  utilisation: number | null;
+  availability: number | null;
+  sessions: number;
+  failed: number;
+  failureRate: number | null;
+}
+
+export interface AlertSettings {
+  nodeOfflineMinutes: number;
+  deviceOfflineMinutes: number;
+  queueWaitMinutes: number;
+  canChange?: boolean;
+}
+
+export const fetchLabHealth = () => apiFetch<LabHealth>('/v1/lab/health');
+
+export const fetchUtilisation = (days: number, by: 'device' | 'node') =>
+  apiFetch<{ items: UtilisationRow[]; days: number; by: string }>(
+    `/v1/lab/utilisation?days=${days}&by=${by}`,
+  );
+
+export const fetchAlertSettings = () => apiFetch<AlertSettings>('/v1/lab/alert-settings');
+
+export const saveAlertSettings = (settings: AlertSettings) =>
+  apiFetch<AlertSettings>('/v1/lab/alert-settings', jsonBody('PUT', settings));
