@@ -16,7 +16,8 @@ const FLUSH_BATCH = 200;
 export const failureScreenshotRequestId = (tunnelId: string, requestId: number) =>
   `failure:${tunnelId}:${requestId}`;
 
-export type TimelineKind = 'command' | 'step' | 'status';
+/** `note` is a line the test wrote for its own log (`xenon: debug`). */
+export type TimelineKind = 'command' | 'step' | 'status' | 'note';
 
 export interface TimelineEntry {
   kind: TimelineKind;
@@ -305,7 +306,8 @@ export class CommandTimeline {
     page: { after?: number; limit?: number } = {},
   ): Promise<{ sessionId: string; items: TimelineView[]; next: number | null } | null> {
     const known = await this.db.sessionRequest.findFirst({
-      where: { id: sessionId, organizationId: orgId },
+      // An SDK lease's place in line (ADR-0030) is no session.
+      where: { id: sessionId, organizationId: orgId, kind: 'session' },
       select: { id: true },
     });
     if (!known) return null;

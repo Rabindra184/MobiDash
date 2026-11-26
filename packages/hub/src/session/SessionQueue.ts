@@ -44,7 +44,11 @@ export interface SessionRequest {
   groupId: string | null;
   groupIndex: number | null;
   groupRole: string | null;
+  /** `session`, or `sdk_lease`: a waiting SDK lease's place in line (ADR-0030). */
+  kind: SessionRequestKind;
 }
+
+export type SessionRequestKind = 'session' | 'sdk_lease';
 
 /** A claimed request: the lead row, and for a group every member in order (lead first). */
 export type ClaimedRequest = SessionRequest & { members: SessionRequest[] };
@@ -64,6 +68,8 @@ export interface EnqueueRequest {
 
 export interface EnqueueGroupRequest extends Omit<EnqueueRequest, 'id' | 'capabilities'> {
   groupId: string;
+  /** `sdk_lease` for a waiting SDK lease; `session` by default. */
+  kind?: SessionRequestKind;
   /** In order; each member's id is its session id and lease owner. */
   members: { id: string; role: string; capabilities: Record<string, unknown> }[];
 }
@@ -76,7 +82,7 @@ const COLUMNS = `id, organization_id AS "organizationId", state, capabilities, p
   lease_ttl_ms AS "leaseTtlMs", attempts, failure_reason AS "failureReason", lease_id AS "leaseId",
   recording, queued_at AS "queuedAt", deadline_at AS "deadlineAt",
   created_by_type AS "createdByType", created_by_id AS "createdById", group_id AS "groupId",
-  group_index AS "groupIndex", group_role AS "groupRole"`;
+  group_index AS "groupIndex", group_role AS "groupRole", kind`;
 /** The rows of the request `$1` names: itself, or every member of its group. */
 const SAME_REQUEST = `(id = $1 OR group_id = (SELECT group_id FROM session_requests WHERE id = $1))`;
 /** Queue order; a group sorts by its id, so all its members sit at one place in line. */
@@ -110,10 +116,10 @@ export class SessionQueue {
     const rows = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `INSERT INTO session_requests (id, state, capabilities, priority, lease_ttl_ms, queued_at,
                                      deadline_at, organization_id, created_by_type,
-                                     created_by_id, group_id, group_index, group_role)
+                                     created_by_id, group_id, group_index, group_role, kind)
        SELECT m.value->>'id', 'QUEUED', m.value->'capabilities', $2, $3, ${NOW},
               ${NOW} + ($4::double precision * interval '1 millisecond'), $5, $6, $7, $8,
-              m.ord - 1, m.value->>'role'
+              m.ord - 1, m.value->>'role', $9
          FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS m(value, ord)
        RETURNING ${COLUMNS}`,
       // One JSON parameter: Prisma does not bind arrays of JSON (or with nulls) reliably.
@@ -125,17 +131,26 @@ export class SessionQueue {
       request.createdBy?.type ?? null,
       request.createdBy?.id ?? null,
       request.groupId,
+      request.kind ?? 'session',
     );
     return rows.sort((a, b) => a.groupIndex! - b.groupIndex!);
   }
 
-  /** Every member of a group in order, or [] when unknown or of another organisation. */
-  async groupMembers(groupId: string, orgId: string): Promise<SessionRequest[]> {
+  /**
+   * Every member of a group in order, or [] when unknown or of another organisation. Only
+   * session groups unless `kind` says otherwise: a waiting SDK lease is no session group.
+   */
+  async groupMembers(
+    groupId: string,
+    orgId: string,
+    kind: SessionRequestKind = 'session',
+  ): Promise<SessionRequest[]> {
     return this.db.$queryRawUnsafe<SessionRequest[]>(
       `SELECT ${COLUMNS} FROM session_requests
-        WHERE group_id = $1 AND organization_id = $2 ORDER BY group_index`,
+        WHERE group_id = $1 AND organization_id = $2 AND kind = $3 ORDER BY group_index`,
       groupId,
       orgId,
+      kind,
     );
   }
 
@@ -174,13 +189,36 @@ export class SessionQueue {
     return rows.map((r) => r.deviceId);
   }
 
-  /** The request, or null when it is unknown or (with `orgId`) belongs to another organisation. */
-  async get(id: string, orgId?: string): Promise<SessionRequest | null> {
+  /**
+   * Every device a waiting request of the organisation is holding. A request that does not wait
+   * (an SDK lease with `waitMs` 0) counts as the last in line, so it must not take any of them.
+   */
+  async heldInOrg(orgId: string): Promise<string[]> {
+    const rows = await this.db.$queryRawUnsafe<{ deviceId: string }[]>(
+      `SELECT DISTINCT held_device_id AS "deviceId" FROM session_requests
+        WHERE organization_id = $1 AND held_device_id IS NOT NULL
+          AND state IN ('QUEUED', 'DISPATCHING') AND deadline_at > ${NOW}`,
+      orgId,
+    );
+    return rows.map((r) => r.deviceId);
+  }
+
+  /**
+   * The request, or null when it is unknown or (with `orgId`) belongs to another organisation.
+   * A session request only unless `kind` says otherwise: an SDK lease's place in line is not a
+   * session, and no session route may read it.
+   */
+  async get(
+    id: string,
+    orgId?: string,
+    kind: SessionRequestKind = 'session',
+  ): Promise<SessionRequest | null> {
     const rows = await this.db.$queryRawUnsafe<SessionRequest[]>(
       `SELECT ${COLUMNS} FROM session_requests
-        WHERE id = $1 AND ($2::text IS NULL OR organization_id = $2)`,
+        WHERE id = $1 AND ($2::text IS NULL OR organization_id = $2) AND kind = $3`,
       id,
       orgId ?? null,
+      kind,
     );
     return rows[0] ?? null;
   }

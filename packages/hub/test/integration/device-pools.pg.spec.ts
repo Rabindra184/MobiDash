@@ -192,6 +192,90 @@ function principal(id: string, type: Principal['actor']['type'] = 'user'): Princ
       expect(await udidOf(bob, { platformName: 'iOS' })).to.equal('iphone');
     });
 
+    it('matches an OS version range by number, not by text', async () => {
+      await db.device.update({
+        where: { udid_host: { udid: 'pixel', host: 'mac-1' } },
+        data: { sdk: '17.10' },
+      });
+      await db.device.update({
+        where: { udid_host: { udid: 'galaxy', host: 'mac-1' } },
+        data: { sdk: '17.9.1' },
+      });
+      await db.device.update({
+        where: { udid_host: { udid: 'iphone', host: 'mac-1' } },
+        data: { sdk: 'unknown' },
+      });
+      // As text "17.10" sorts before "17.9"; as numbers it is the newer one.
+      expect(await udidOf(bob, { 'xenon:minVersion': '17.10' })).to.equal('pixel');
+      await freeAll();
+      expect(await udidOf(bob, { 'xenon:maxVersion': '17.9' })).to.equal('galaxy');
+      await freeAll();
+      // An upper bound of 17 admits every 17.x, and a lower bound of 17.0 a phone saying "17".
+      const all17 = new Set([
+        await udidOf(bob, { 'xenon:maxVersion': 17, 'xenon:minVersion': '17.0' }),
+        await udidOf(bob, { 'xenon:maxVersion': 17, 'xenon:minVersion': '17.0' }),
+      ]);
+      expect(all17).to.deep.equal(new Set(['pixel', 'galaxy']));
+      await freeAll();
+      expect(await udidOf(bob, { 'xenon:minVersion': '18' })).to.equal(null);
+      // A device whose version is not a number matches no range.
+      expect(await udidOf(bob, { platformName: 'iOS', 'xenon:minVersion': '1' })).to.equal(null);
+      const err = await refusal(
+        sessions.create(bob, { 'xenon:minVersion': 'latest' }),
+        SelectorError,
+      );
+      expect(err.message).to.match(/xenon:minVersion/);
+    });
+
+    it('takes any one of several named devices, and the others after it', async () => {
+      const wanted = { 'xenon:udids': ['galaxy', 'iphone', 'pooled-pixel'] };
+      const got = [await udidOf(bob, wanted), await udidOf(bob, wanted), await udidOf(bob, wanted)];
+      // The pooled one stays out of bob's reach, named or not.
+      expect(new Set(got)).to.deep.equal(new Set(['galaxy', 'iphone', null]));
+    });
+
+    it('limits a request to one Node, by name, id or a part of its address', async () => {
+      await db.node.create({
+        data: { id: 'node-1', name: 'Mac-Lab-1', host: '10.0.0.5', organizationId: ORG },
+      });
+      await db.node.create({
+        data: { id: 'node-2', name: 'mac-lab-12', host: '10.0.0.12', organizationId: ORG },
+      });
+      await db.device.update({
+        where: { udid_host: { udid: 'galaxy', host: 'mac-1' } },
+        data: { nodeId: 'node-2' },
+      });
+      try {
+        expect(await udidOf(bob, { 'xenon:node': 'MAC-LAB-12' })).to.equal('galaxy');
+        expect(await udidOf(bob, { 'xenon:node': 'mac-lab-12' })).to.equal(null);
+        expect(await udidOf(bob, { 'xenon:node': 'node-1', platformName: 'iOS' })).to.equal(
+          'iphone',
+        );
+        // The request left waiting for mac-lab-12 would take the galaxy as soon as it is free.
+        await db.sessionRequest.deleteMany();
+        await freeAll();
+        // An exact name never reaches a Node whose name merely starts the same.
+        expect(await udidOf(bob, { 'xenon:node': 'mac-lab' })).to.equal(null);
+        expect(await udidOf(bob, { 'xenon:nodeHost': '0.0.12' })).to.equal('galaxy');
+        expect(await udidOf(bob, { 'xenon:nodeHost': 'nowhere' })).to.equal(null);
+      } finally {
+        await db.node.deleteMany();
+      }
+    });
+
+    it('tells an iPhone from an iPad by its model, and claims nothing about other makers', async () => {
+      await device('ipad', { platform: 'ios', model: 'iPad16,3', manufacturer: 'Apple' });
+      expect(await udidOf(bob, { 'xenon:deviceClass': 'tablet' })).to.equal('ipad');
+      expect(await udidOf(bob, { 'xenon:deviceClass': 'phone' })).to.equal('iphone');
+      // Nothing an Android phone reports says which it is.
+      expect(await udidOf(bob, { 'xenon:deviceClass': 'phone' })).to.equal(null);
+      const err = await refusal(
+        sessions.create(bob, { 'xenon:deviceClass': 'watch' }),
+        SelectorError,
+      );
+      expect(err.message).to.match(/phone.*tablet/);
+    });
+
     it('limits a request to a group, and refuses a group that does not exist', async () => {
       await sets.create(ORG, 'group', { name: 'smoke', devices: ['galaxy', 'iphone'] });
       expect(await udidOf(bob, { platformName: 'Android', 'xenon:group': 'smoke' })).to.equal(

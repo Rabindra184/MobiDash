@@ -1,0 +1,182 @@
+import { expect } from 'chai';
+import {
+  pluginText,
+  pluginVerdict,
+  translatePluginCapabilities,
+  xenonScript,
+} from '../../src/automation/pluginCompat';
+
+const translate = (caps: Record<string, unknown>) => translatePluginCapabilities(caps);
+
+describe('Capabilities written for the Xenon plugin', () => {
+  it('removes every credential from xe:options and its xenon:options alias, keeping the rest', () => {
+    const { capabilities } = translate({
+      'xe:options': { accessKey: 'ak', token: 'tk', sessionToken: 'st', build: 'nightly' },
+      'xenon:options': { leaseToken: 'lt', name: 'Checkout' },
+    });
+    expect(capabilities['xe:options']).to.deep.equal({ build: 'nightly' });
+    expect(capabilities['xenon:options']).to.deep.equal({ name: 'Checkout' });
+    expect(JSON.stringify(capabilities)).to.not.match(/"(ak|tk|st|lt)"/);
+  });
+
+  it('reads the build and the name in every spelling the plugin accepts', () => {
+    for (const caps of [
+      { 'xe:build': 'b', 'xe:name': 'n' },
+      { 'xe:buildName': 'b', 'xe:sessionName': 'n' },
+      { 'appium:build': 'b', 'appium:session_name': 'n' },
+      { 'xe:options': { build: 'b', sessionName: 'n' } },
+      { 'xenon:options': { buildName: 'b', name: 'n' } },
+    ]) {
+      expect(translate(caps).capabilities).to.include({ 'xenon:build': 'b', 'xenon:name': 'n' });
+    }
+  });
+
+  it("prefers the xe: spelling over xe:options, and the Hub's own name over both", () => {
+    expect(
+      translate({ 'xe:build': 'flat', 'xe:options': { build: 'nested' } }).capabilities[
+        'xenon:build'
+      ],
+    ).to.equal('flat');
+    expect(
+      translate({ 'xenon:build': 'own', 'xe:build': 'flat' }).capabilities['xenon:build'],
+    ).to.equal('own');
+    expect(
+      translate({ 'xe:options': { build: 'xe' }, 'xenon:options': { build: 'alias' } })
+        .capabilities['xenon:build'],
+    ).to.equal('xe');
+  });
+
+  it('turns the plugin\'s switches into the Hub\'s, on only for true or "true"', () => {
+    const { capabilities } = translate({
+      'xe:recordVideo': 'true',
+      'xe:screenshot_on_failure': 'yes',
+      'xe:options': { saveDeviceLogs: false },
+    });
+    expect(capabilities).to.include({
+      'xenon:record': true,
+      'xenon:failureScreenshots': false,
+      'xenon:deviceLogs': false,
+    });
+  });
+
+  it("leaves the Hub's defaults alone when a switch is not sent", () => {
+    const { capabilities } = translate({ platformName: 'Android' });
+    expect(capabilities).to.deep.equal({ platformName: 'Android' });
+  });
+
+  it('refuses what the Hub cannot do rather than run the test without it', () => {
+    expect(translate({ 'xe:networkProfile': '3G' }).refusals[0]).to.contain('xe:networkProfile');
+    expect(translate({ 'xe:networkProfile': 'Normal' }).refusals).to.deep.equal([]);
+    expect(translate({ 'xe:interceptor': { captureBody: true } }).refusals[0]).to.contain(
+      'xe:interceptor',
+    );
+    expect(translate({ 'xe:interceptor': { enabled: false } }).refusals).to.deep.equal([]);
+  });
+
+  it("names the SDK lease a session runs on, and drops the lease's token", () => {
+    const { capabilities, refusals } = translate({
+      'xe:options': { leaseId: 'l1', leaseToken: 'secret-token', leaseMember: 1 },
+    });
+    expect(refusals).to.deep.equal([]);
+    expect(capabilities['xenon:lease']).to.equal('l1');
+    expect(capabilities['xenon:leaseMember']).to.equal(1);
+    expect(JSON.stringify(capabilities)).to.not.contain('secret-token');
+    expect(translate({ 'xe:options': { leaseId: 42 } }).refusals[0]).to.contain('leaseId');
+  });
+
+  it("translates the plugin's device choice into the Hub's selectors", () => {
+    const { capabilities, refusals } = translate({
+      'appium:tags': 'lab-row-3, smoke',
+      'appium:udids': 'pixel-1',
+      'appium:deviceAvailabilityTimeout': '90000',
+    });
+    expect(refusals).to.deep.equal([]);
+    expect(capabilities['xenon:tags']).to.deep.equal(['lab-row-3', 'smoke']);
+    expect(capabilities['xenon:udids']).to.deep.equal(['pixel-1']);
+    expect(capabilities['xenon:queueTimeoutMs']).to.equal(90000);
+  });
+
+  it('translates OS bounds, a host filter and iPhone or iPad into selectors', () => {
+    const { capabilities, refusals } = translate({
+      'appium:udids': 'a, b',
+      'appium:minSDK': 14,
+      'appium:maxSDK': '17.4',
+      'appium:filterByHost': '10.0.0.5',
+      'appium:iPhoneOnly': true,
+    });
+    expect(refusals).to.deep.equal([]);
+    expect(capabilities).to.deep.include({
+      'xenon:udids': ['a', 'b'],
+      'xenon:minVersion': '14',
+      'xenon:maxVersion': '17.4',
+      'xenon:nodeHost': '10.0.0.5',
+      'xenon:deviceClass': 'phone',
+    });
+    // As in the plugin: the iPad wins when both are set, and "false" sets neither.
+    expect(
+      translate({ 'appium:iPhoneOnly': true, 'appium:iPadOnly': 'true' }).capabilities[
+        'xenon:deviceClass'
+      ],
+    ).to.equal('tablet');
+    expect(translate({ 'appium:iPhoneOnly': false }).capabilities).to.not.have.property(
+      'xenon:deviceClass',
+    );
+  });
+
+  it('names what it read and ignored', () => {
+    const { ignored, refusals } = translate({
+      'xe:screenshotOnEveryCommand': true,
+      'xe:teamId': 't1',
+      'xe:options': { maskInput: true, healingTiers: [1, 2] },
+    });
+    expect(refusals).to.deep.equal([]);
+    expect(ignored).to.have.length(4);
+  });
+
+  it('does not change the capabilities it was given', () => {
+    const sent = { 'xe:options': { token: 'tk', build: 'b' } };
+    translate(sent);
+    expect(sent).to.deep.equal({ 'xe:options': { token: 'tk', build: 'b' } });
+  });
+});
+
+describe('Execute commands written for the Xenon plugin', () => {
+  it('recognises the session-detail commands under xenon: and xe:', () => {
+    for (const kind of [
+      'setSessionStatus',
+      'setSessionName',
+      'addTag',
+      'debug',
+      'captureEvidence',
+    ]) {
+      expect(xenonScript(JSON.stringify({ script: `xenon: ${kind}`, args: ['x'] }))).to.deep.equal({
+        kind,
+        args: ['x'],
+      });
+      expect(xenonScript(JSON.stringify({ script: `xe:${kind}` }))).to.deep.equal({
+        kind,
+        args: [],
+      });
+    }
+    expect(xenonScript('{"script":"xenon: smartTap"}')).to.equal(null);
+    expect(xenonScript('{"script":"xenon: debug; evil()"}')).to.equal(null);
+  });
+
+  it('reads a verdict as an object or as two arguments, in any case', () => {
+    expect(pluginVerdict([{ status: 'FAILED', reason: ' declined ' }])).to.deep.equal({
+      result: 'failed',
+      reason: 'declined',
+    });
+    expect(pluginVerdict(['Success'])).to.deep.equal({ result: 'success', reason: null });
+    expect(pluginVerdict(['passed', 'ok'])).to.deep.equal({ result: 'success', reason: 'ok' });
+    expect(pluginVerdict(['maybe'])).to.equal(null);
+    expect(pluginVerdict([])).to.equal(null);
+  });
+
+  it("reads a command's text bare or in its field", () => {
+    expect(pluginText(['smoke'], 'tag')).to.equal('smoke');
+    expect(pluginText([{ tag: ' smoke ' }], 'tag')).to.equal('smoke');
+    expect(pluginText([{ name: 'x' }], 'tag')).to.equal(null);
+    expect(pluginText([''], 'tag')).to.equal(null);
+  });
+});

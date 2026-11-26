@@ -47,8 +47,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   organisation token (`xne_…`, `NodeEnrollment.ts`, `POST /xenon/api/v1/node-enrollment-tokens`) and
   joins that organisation, or with the legacy shared `XENON_NODE_TOKEN` into `org_default`; it gets
   its own credential. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`)
-  and network tunnels (`/ws/nodes/net/:id`, ADR-0025) are further Node-opened channels. With
-  `XENON_NODE_TLS_PORT/_CERT/_KEY` all four are served only
+  and network tunnels (`/ws/nodes/net/:id`, ADR-0025) and live device logs (`/ws/nodes/logs/:id`,
+  ADR-0029) are further Node-opened channels. With
+  `XENON_NODE_TLS_PORT/_CERT/_KEY` all five are served only
   on a mutual-TLS listener and each Node's self-signed certificate is pinned (`NodeTls.ts`,
   ADR-0016); every Node-channel upgrade goes through `admitNodeChannel`.
 - **Devices** are persisted by `DeviceRegistry` and change state only through `DeviceStateMachine`
@@ -71,12 +72,25 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   queue moves members together, and `LeaseService.acquireGroup` grants all leases in one
   transaction (shared `device_leases.group_id`: renewed, released and expired together). A
   waiting group holds the free devices it could use (`held_device_id`) against requests behind it.
+- **SDK leases and MCP** (ADR-0030, `lease/SdkLeaseService.ts`, `mcp/`): the plugin's
+  `/sdk/leases` at `/xenon/api/v1/sdk` and `/xenon/api/sdk`. A lease's 1 to 8 devices are
+  RESERVATION rows owned by the lease (`owner_type` `sdk_lease`, `owner_id` = `group_id` = the
+  lease id), so no plain reservation owner matches them; `sdk_leases` keeps its token hash,
+  heartbeats and end. A waiting lease keeps its place in `session_requests` as a group of kind
+  `sdk_lease`, served in one line with sessions; session reads take kind `session` only. A session
+  names a lease with `xenon:lease` (pluginCompat translates `xe:options.leaseId`) and runs only
+  for the lease's creator, pinned to the member's `Device.id`. `/xenon/mcp` (outside `/xenon/api`)
+  takes an API key only, never the cookie; its `xenon_session_capabilities` puts a WebDriver token
+  (`xwd1.`, `/wd/hub` only, re-resolved from the minting key) in `remoteServerUrl`, the one
+  credential the Hub writes into a URL (signed with `XENON_STREAM_TOKEN_SECRET`: unset, it ends at
+  a restart). Only an MCP call takes a heartbeat-free lease; session intake drops `leaseToken`.
 - **Pools** (ADR-0020): a device in a pool is granted, by session or reservation, only to a user or
   service account listed on it; the rule is a condition in `LeaseService.acquire` and `reserve`, so
   every caller must pass the request's creator (`creator`, `reservedByType`), or no pooled device is
   ever granted. Pool and group membership is keyed by `(organization_id, udid)`, not `Device.id`.
   Selectors (`xenon:model`, `xenon:manufacturer`, `xenon:group`, `xenon:pool`,
-  `xenon:capabilities`, `xenon:tags`) are read once by `device/selection.ts`.
+  `xenon:capabilities`, `xenon:tags`, `xenon:udids`, `xenon:minVersion`, `xenon:maxVersion`,
+  `xenon:node`, `xenon:nodeHost`, `xenon:deviceClass`) are read once by `device/selection.ts`.
 - **Maintenance**: `POST /xenon/api/devices/:udid/block` → `MAINTENANCE` (`DeviceAdminService`), 409
   while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count
   against the device.
@@ -101,7 +115,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **WebDriver**: `/wd/hub` (`AutomationService`, `routers/webdriver.router.ts`) leases a device, the
   Node starts Appium and tunnels traffic (ADR-0008). For iOS the Node also starts WebDriverAgent
   itself and the Hub drops a client's `webDriverAgentUrl` (XEN-051). `/wd/hub` parses its own
-  bodies (64 MB); the global JSON parser skips it. Evidence (ADR-0026): every command is a
+  bodies (64 MB); the global JSON parser skips it. The Xenon plugin's `xe:` capabilities and
+  `xenon: setSessionStatus`-style commands are translated in `automation/pluginCompat.ts` only
+  (ADR-0027): translate, ignore or refuse, never fake. Evidence (ADR-0026): every command is a
   `session_commands` row (`automation/CommandTimeline.ts`, never a body), read at
   `GET /xenon/api/v1/sessions/:id/commands`; `xenon: step` / `xenon: status` scripts are answered by
   the Hub. The Node (`crates/xenon-node/src/evidence.rs`) screenshots a failed command before it
@@ -160,6 +176,26 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   through Appium Settings; iOS language and region through lockdown, GPS through the developer
   location service (`ios_location.rs`, a held connection). Cleanup records all of it at the grant
   and puts it back (`cleanup.rs`).
+- **Session history** (XEN-184, `session/RunHistory.ts`): the Sessions and Builds pages read
+  `GET /xenon/api/v1/sessions` (filters, `(startTime, id)` cursor), `/sessions/summary`,
+  `/sessions/export` and `/xenon/api/v1/builds` (a build by `?name=`, never in the path). Counts
+  are SQL over the whole range; statuses go through `STATUS_BUCKETS`, since the legacy path writes
+  the same `Session` table. Exports never carry capabilities; CSV cells are formula-neutralised.
+- **Live device logs and clipboard** (ADR-0029): `GET /xenon/api/v1/sessions/:id/device-log/live`
+  (`DeviceLogService`) is a streamed NDJSON response, not a WebSocket, so it goes through the normal
+  auth; `GET .../clipboard` (`ClipboardService`). Both need `devices:control`, the session's creator
+  and its lease token (`device.logs.open`, `device.clipboard`); the Hub re-checks a live view every
+  2 s and the Node ends a lease's views at the next grant, the lease's end or cleanup
+  (`crates/xenon-node/src/live_logs.rs`, `clipboard.rs`). Filters run on the Node. Lines and
+  clipboard text are never stored, logged or audited. iOS clipboard: unsupported.
+- **Webhooks** (ADR-0028, `packages/hub/src/webhooks/v1/`): `/xenon/api/v1/webhooks`
+  (`webhooks:manage`). Events go into the `webhook_deliveries` outbox through
+  `xenon_webhook_enqueue`, in the transaction of the change: the `device_events_webhooks` trigger
+  for device events, `SessionHistory` for session events. Never enqueue outside that function or
+  update an endpoint row from a producer (it would lock it inside lease transactions).
+  `WebhookWorker` sends (claim, commit, then POST), signed; `outbound.ts` checks the address
+  actually connected to. The plugin's event and field names are a contract: add, never rename.
+  The legacy `/xenon/api/webhooks` and `EventBus` dispatcher are separate.
 - **Audit** (ADR-0014, `packages/hub/src/audit/`): services call `audit.record(...)` (or the
   `audited(...)` helper) next to the change they make, never routers; the actor and address come
   from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and
@@ -263,6 +299,8 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
 `XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
+`XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
+`XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).
 `XENON_CLEANUP_REINSTALL=0` stops the Hub offering app-library builds to reinstall iPhone apps
 during cleanup (on by default when artifact storage is configured).
 Session recording (ADR-0018), limits sent to the Node: `XENON_RECORDING_MAX_BYTES` (1 GiB, never

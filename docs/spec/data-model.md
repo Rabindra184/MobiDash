@@ -64,7 +64,7 @@ cascade), `occurred_at`, `kind` (`lifecycle` / `connection`), `from_state`, `to_
 | `kind`                                                                     | `OWNERSHIP` (a session is using it), `RESERVATION` (set aside for an owner), `CONTROL` (reserved for future use) |
 | `state`                                                                    | `ACTIVE`, `RELEASED`, `EXPIRED`, `REVOKED`                                                                       |
 | `fencing_token`                                                            | `BIGSERIAL`, unique, monotonic across all leases                                                                 |
-| `owner_type`, `owner_id`                                                   | e.g. `session` + session id, `reservation` + the reserving actor's id                                            |
+| `owner_type`, `owner_id`                                                   | e.g. `session` + session id, `reservation` + the reserving actor's id, `sdk_lease` + the SDK lease's id          |
 | `acquired_at`, `renewed_at`, `expires_at`, `released_at`, `release_reason` |                                                                                                                  |
 | `note`                                                                     | free text, e.g. reservation reason                                                                               |
 | `organization_id`                                                          | FK → `organizations`, required, no default (the caller's organisation)                                           |
@@ -102,15 +102,28 @@ lease's `owner_id`.
 | `created_by_type`, `created_by_id`      | the principal that made the request (nullable)                                               |
 | `group_id`, `group_index`, `group_role` | a multi-device request is one row per member sharing `group_id` (ADR-0022); index 0 leads    |
 | `held_device_id`                        | the free device a waiting group would take for this member; refused to requests behind it    |
+| `kind`                                  | `session`, or `sdk_lease`: a waiting SDK lease's place in line (ADR-0030); never a session   |
 
 Index: `(state, priority, queued_at)`, `held_device_id`; unique `(group_id, group_index)` and
 `(group_id, group_role)`. A group's members always share state, priority, queue time and deadline.
+
+### `sdk_leases` (`SdkLease`, ADR-0030)
+
+One SDK lease: `id` (also its devices' reservation `owner_id` and `group_id`, and its place in
+line), `organization_id` (cascade), `token_hash` (SHA-256 hex; the token is shown once),
+`created_by_type` / `created_by_id`, `members` (JSONB `[{ filters, deviceId? }]`, the device ids
+once granted), `heartbeat_seconds`, `heartbeat_free` (an agent's lease, set only through
+`/xenon/mcp`), `duration_ms`, `reason`, `build_id`, `state` (`WAITING`, `GRANTED`, `ENDED`),
+`end_reason`, `created_at`, `heartbeat_at`, `wait_until`, `granted_at`, `ends_at` (never more than
+24 h after the grant), `ended_at`. Indexes: `organization_id`, `state`. Its devices' reservations
+expire at the nearer of `ends_at` and the last heartbeat plus three intervals.
 
 ### `Session` (legacy dashboard table, written by v1)
 
 One row per allocated v1 session (`SessionHistory`): device fields inline, `status` `running` →
 `success` / `failed`, `failure_reason`, `desired_capabilities`, `session_capabilities` (Appium's
-reply for automation sessions), `build_id` from `xenon:build`, `name` from `xenon:name`.
+reply for automation sessions), `build_id` from `xenon:build`, `name` from `xenon:name` or the
+test's `xenon: setSessionName`, `tags` a JSON list filled by `xenon: addTag` (ADR-0027).
 
 ### `session_commands` (`SessionCommand`, ADR-0026)
 
@@ -236,6 +249,22 @@ provisioning profile; null for older rows), `size_bytes`, `sha256` (unique per o
 stored once), `created_by_type` / `created_by_id`, `created_at`. Replaces the legacy `App` table
 for v1 callers; deleting a row deletes its artifact row and object.
 
+### `webhook_endpoints` (`WebhookEndpoint`), `webhook_deliveries` (`WebhookEndpointDelivery`), ADR-0028
+
+`webhook_endpoints`: `id`, `organization_id` (FK, cascade), `name`, `url` and `secret` (bearer
+secrets, stored as written), `format` (`json` / `slack`), `template`, `events` (text[]), `active`,
+`disabled_reason`, and the worker's health fields `consecutive_failures`, `failing_since`,
+`paused_until`, `last_success_at`, `last_failure_at`; `created_by_type` / `created_by_id`.
+
+`webhook_deliveries`, the outbox: one row per event per endpoint (FK, cascade), `organization_id`,
+`event_id` (shared by every endpoint of one event), `event`, `payload` (JSONB), `status`
+(`pending` → `sending` → `delivered` / `failed`, or back to `pending` for a retry), `attempts`,
+`next_attempt_at`, `claimed_until` / `claim_token` (a worker's claim), `last_attempt_at`,
+`response_status`, `error` (a code), `delivered_at`, `created_at`. Rows are written only by
+`xenon_webhook_enqueue(org, event, payload)`, called by the `device_events_webhooks` trigger and by
+`SessionHistory` inside their own transactions; finished rows are deleted after
+`XENON_WEBHOOK_RETENTION_DAYS`. The legacy `WebhookConfig` / `WebhookDelivery` tables are separate.
+
 ## Planned entities
 
 | Table               | Purpose                                   |
@@ -274,6 +303,7 @@ Every new table carries `organization_id` from the start.
 | `20261122700000_device_pools_and_groups` | Device `model`, `manufacturer`, `metadata`; pool and group tables               |
 | `20261125100000_session_groups`          | `device_leases.group_id`; `session_requests` group and hold columns             |
 | `20261125300000_session_commands`        | `session_commands`                                                              |
+| `20261126200000_sdk_leases`              | `sdk_leases`; `session_requests.kind`                                           |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

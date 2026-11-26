@@ -15,6 +15,7 @@ import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { ClaimedRequest, SessionQueue, SessionRequest } from './SessionQueue';
 import { deviceSupports, type CapabilitiesOf } from '../device/capabilities';
 import { parseSelectors, SelectorError, type SelectionCheck } from '../device/selection';
+import { SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
 import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
 
 const log = createLogger('LeasedSessionService');
@@ -139,6 +140,11 @@ export interface LeasedSessionOptions {
   cleanup?: Pick<DeviceCleanupService, 'kick'>;
   /** Where session creation and ends are audited. */
   audit?: AuditSink;
+  /**
+   * SDK leases (ADR-0030): serves the waiting ones in this queue's line, and says which device a
+   * session naming a lease (`xenon:lease`) must take. Without it such a session is refused.
+   */
+  sdkLeases?: Pick<SdkLeaseService, 'serveQueued' | 'binding'>;
   defaultTtlMs?: number;
   defaultQueueTimeoutMs?: number;
   commandTimeoutMs?: number;
@@ -159,6 +165,7 @@ export class LeasedSessionService {
   private readonly history: LeasedSessionOptions['history'];
   private readonly cleanup: LeasedSessionOptions['cleanup'];
   private readonly audit: LeasedSessionOptions['audit'];
+  private readonly sdkLeases: LeasedSessionOptions['sdkLeases'];
   private readonly defaultTtlMs: number;
   private readonly defaultQueueTimeoutMs: number;
   private readonly commandTimeoutMs: number;
@@ -180,6 +187,7 @@ export class LeasedSessionService {
     this.history = options.history;
     this.cleanup = options.cleanup;
     this.audit = options.audit;
+    this.sdkLeases = options.sdkLeases;
     this.defaultTtlMs = options.defaultTtlMs ?? 5 * 60_000;
     this.defaultQueueTimeoutMs = options.defaultQueueTimeoutMs ?? 5 * 60_000;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 10_000;
@@ -221,10 +229,11 @@ export class LeasedSessionService {
   private async createSession(
     sessionId: string,
     principal: Pick<Principal, 'orgId' | 'actor'>,
-    capabilities: Record<string, unknown>,
+    requested: Record<string, unknown>,
     options: CreateSessionOptions,
   ): Promise<SessionOutcome> {
     const orgId = principal.orgId;
+    const capabilities = withoutOptionSecrets(requested);
     await this.checkRequest(principal, capabilities);
     await this.queue.enqueue({
       id: sessionId,
@@ -262,6 +271,44 @@ export class LeasedSessionService {
     // Malformed, unknown or forbidden selectors are refused here, never queued (ADR-0020).
     const selectors = parseSelectors(capabilities);
     await this.selection?.check(principal.orgId, principal.actor, selectors);
+    // A lease that is not the caller's, or not granted, is refused before anything is queued.
+    const lease = leaseOf(capabilities);
+    if (lease) await this.bindLease(principal.orgId, principal.actor, lease);
+  }
+
+  /** The device a session on an SDK lease must take; throws SdkLeaseError when it cannot. */
+  private bindLease(
+    orgId: string,
+    creator: { type: string; id: string } | null,
+    lease: { id: string; member?: number },
+  ) {
+    if (!this.sdkLeases) {
+      throw new SdkLeaseError(400, 'bad_request', 'This Hub serves no SDK leases');
+    }
+    return this.sdkLeases.binding(orgId, creator, lease.id, lease.member);
+  }
+
+  /**
+   * What a stored request asks of its device: its selectors, and for a session on an SDK lease
+   * the lease member's device alone, reserved for that lease. Throws SelectorError or
+   * SdkLeaseError when it can no longer be served.
+   */
+  private async criteriaFor(request: SessionRequest) {
+    const selectors = parseSelectors(request.capabilities);
+    const creator =
+      request.createdByType && request.createdById
+        ? { type: request.createdByType, id: request.createdById }
+        : null;
+    const lease = leaseOf(request.capabilities);
+    if (!lease) return { ...selectors, creator, reservedBy: reservationOwnerFor(request) };
+    const bound = await this.bindLease(request.organizationId, creator, lease);
+    return {
+      ...selectors,
+      creator,
+      deviceIds: [bound.deviceId],
+      reservedBy: bound.leaseId,
+      reservedByType: 'sdk_lease' as const,
+    };
   }
 
   /**
@@ -323,14 +370,15 @@ export class LeasedSessionService {
       }
       await this.checkRequest(principal, caps);
     }
+    const stored = members.map((m) => withoutOptionSecrets(m.capabilities ?? {}));
     await this.queue.enqueueGroup({
       groupId,
       organizationId: principal.orgId,
       createdBy: principal.actor,
-      members: members.map((m) => ({
+      members: members.map((m, i) => ({
         id: randomUUID(),
         role: m.role,
-        capabilities: m.capabilities ?? {},
+        capabilities: stored[i],
       })),
       leaseTtlMs: options.ttlMs ?? this.defaultTtlMs,
       queueTimeoutMs: options.queueTimeoutMs ?? this.defaultQueueTimeoutMs,
@@ -618,14 +666,21 @@ export class LeasedSessionService {
   }
 
   private async serve(request: ClaimedRequest): Promise<void> {
+    // A waiting SDK lease keeps its place in this line (ADR-0030); its own service serves it.
+    if (request.kind === 'sdk_lease') {
+      if (this.sdkLeases) return this.sdkLeases.serveQueued(request);
+      await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', 'no SDK lease service');
+      return;
+    }
     if (request.groupId) return this.serveGroup(request);
     const capabilities = request.capabilities;
-    let selectors;
+    let criteria;
     try {
-      selectors = parseSelectors(capabilities);
+      criteria = await this.criteriaFor(request);
     } catch (err) {
-      // Queued before selectors were checked at create: fail it rather than match any device.
-      if (!(err instanceof SelectorError)) throw err;
+      // Queued before selectors were checked at create, or its lease has ended since: fail it
+      // rather than match any device.
+      if (!(err instanceof SelectorError) && !(err instanceof SdkLeaseError)) throw err;
       if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
         this.settled.emit(request.id);
       }
@@ -636,12 +691,7 @@ export class LeasedSessionService {
       // Only devices of the organisation that made the request.
       organizationId: request.organizationId,
       ttlMs: request.leaseTtlMs,
-      ...selectors,
-      creator:
-        request.createdByType && request.createdById
-          ? { type: request.createdByType, id: request.createdById }
-          : null,
-      reservedBy: reservationOwnerFor(request),
+      ...criteria,
       // Free devices a waiting group ahead of this request is holding are its, not ours.
       excludeDeviceIds: await this.queue.heldAhead(request.id),
     });
@@ -693,27 +743,21 @@ export class LeasedSessionService {
     const settle = () => {
       for (const m of members) this.settled.emit(m.id);
     };
-    let selectors;
+    const criteria: Awaited<ReturnType<LeasedSessionService['criteriaFor']>>[] = [];
     try {
-      selectors = members.map((m) => parseSelectors(m.capabilities));
+      for (const m of members) criteria.push(await this.criteriaFor(m));
     } catch (err) {
-      if (!(err instanceof SelectorError)) throw err;
+      if (!(err instanceof SelectorError) && !(err instanceof SdkLeaseError)) throw err;
       if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) settle();
       return;
     }
-    const creator =
-      request.createdByType && request.createdById
-        ? { type: request.createdByType, id: request.createdById }
-        : null;
     const result = await this.leases.acquireGroup({
       organizationId: request.organizationId,
       ttlMs: request.leaseTtlMs,
       excludeDeviceIds: await this.queue.heldAhead(request.id),
       members: members.map((m, i) => ({
         owner: { type: 'session', id: m.id },
-        ...selectors[i],
-        creator,
-        reservedBy: reservationOwnerFor(m),
+        ...criteria[i],
       })),
     });
     if (!result.granted) {
@@ -884,6 +928,45 @@ function reservationOwnerFor(request: SessionRequest): string | undefined {
     if (named !== undefined) return named;
   }
   return request.createdById ?? undefined;
+}
+
+/** Secrets a client may send in Xenon's options, as the plugin's clients do (ADR-0027, 0030). */
+const OPTION_SECRETS = ['accessKey', 'token', 'sessionToken', 'leaseToken'];
+
+/**
+ * The capabilities without the secrets of `xe:options` / `xenon:options`: an SDK lease's
+ * `appiumCapabilities` carry its token, and nothing that is stored, logged or sent to a Node may.
+ * `/wd/hub` drops them in pluginCompat already; this covers every other way in.
+ */
+export function withoutOptionSecrets(caps: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...caps };
+  for (const key of ['xe:options', 'xenon:options']) {
+    const value = out[key];
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
+    const kept = { ...(value as Record<string, unknown>) };
+    for (const secret of OPTION_SECRETS) delete kept[secret];
+    out[key] = kept;
+  }
+  return out;
+}
+
+/**
+ * The SDK lease a session names (`xenon:lease`, and `xenon:leaseMember` for a lease of several
+ * devices), or null. The plugin's `xe:options.leaseId` arrives here translated (pluginCompat).
+ */
+export function leaseOf(caps: Record<string, unknown>): { id: string; member?: number } | null {
+  const id = caps['xenon:lease'];
+  if (id === undefined || id === null) return null;
+  if (typeof id !== 'string' || id === '' || id.length > 128) {
+    throw new SelectorError('xenon:lease must be the id of an SDK lease');
+  }
+  const raw = caps['xenon:leaseMember'];
+  if (raw === undefined || raw === null) return { id };
+  const member = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw;
+  if (typeof member !== 'number' || !Number.isInteger(member) || member < 0 || member > 63) {
+    throw new SelectorError('xenon:leaseMember must be a member index: 0, 1, ...');
+  }
+  return { id, member };
 }
 
 function asString(value: unknown): string | undefined {

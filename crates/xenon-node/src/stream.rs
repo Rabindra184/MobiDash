@@ -528,7 +528,7 @@ fn android_bytes(event: InputEvent, width: u32, height: u32) -> Vec<u8> {
 }
 
 /// Stops a spawned task when its owner goes away, so an aborted stream also stops its reader.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

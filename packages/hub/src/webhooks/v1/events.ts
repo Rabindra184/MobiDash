@@ -1,0 +1,272 @@
+/**
+ * What each v1 webhook event carries, and the three bodies a webhook can be sent (ADR-0028).
+ *
+ * The event names and the field names promised for each are the Xenon plugin's, so a receiver
+ * written for the plugin keeps working; fields are only ever added. A value that is not known is
+ * empty text, never missing.
+ */
+
+export type WebhookEvent =
+  | 'device_offline'
+  | 'device_new'
+  | 'device_quarantined'
+  | 'session_started'
+  | 'session_stopped'
+  | 'session_failed';
+
+/** The plugin's events that need what this Hub does not have yet (self-healing, ADR-0027). */
+export const NOT_YET_EVENTS = new Set(['healing_event', 'selector_health_digest']);
+
+interface EventDef {
+  when: string;
+  /** The names a template can use besides `eventType`; the plugin's first. */
+  fields: string[];
+  sample: () => Record<string, unknown>;
+}
+
+const DEVICE_FIELDS = [
+  'udid',
+  'name',
+  'host',
+  'platform',
+  'deviceId',
+  'osVersion',
+  'model',
+  'manufacturer',
+  'nodeName',
+  'reason',
+  'time',
+];
+const SESSION_FIELDS = [
+  'sessionId',
+  'sessionName',
+  'udid',
+  'deviceName',
+  'platform',
+  'osVersion',
+  'startTime',
+  'buildName',
+  'tags',
+];
+const ENDED_FIELDS = ['status', 'failureReason', 'endTime', 'durationMs'];
+
+const sampleDevice = () => ({
+  udid: 'test-device-udid',
+  name: 'Test Device',
+  host: 'mac-lab-1',
+  platform: 'android',
+  deviceId: 'test-device-id',
+  osVersion: '15',
+  model: 'Pixel 9',
+  manufacturer: 'Google',
+  nodeName: 'mac-lab-1',
+  reason: '',
+  time: new Date().toISOString(),
+});
+
+const sampleSession = (ended: boolean, failed: boolean) => {
+  const start = new Date(Date.now() - 150_000);
+  const end = new Date();
+  return {
+    sessionId: 'test-session-id',
+    sessionName: 'Checkout flow',
+    udid: 'test-device-udid',
+    deviceName: 'Test Device',
+    platform: 'android',
+    osVersion: '15',
+    startTime: start.toISOString(),
+    buildName: 'nightly-42',
+    tags: ['smoke'],
+    ...(ended && {
+      status: failed ? 'failed' : 'success',
+      failureReason: failed ? 'Test message: element not found' : '',
+      endTime: end.toISOString(),
+      durationMs: end.getTime() - start.getTime(),
+    }),
+  };
+};
+
+export const WEBHOOK_EVENTS: Record<WebhookEvent, EventDef> = {
+  device_offline: {
+    when: 'A device stops being reachable: unplugged, or its Node went away.',
+    fields: DEVICE_FIELDS,
+    sample: sampleDevice,
+  },
+  device_new: {
+    when: 'A device becomes reachable: plugged in, or its Node came back.',
+    fields: DEVICE_FIELDS,
+    sample: sampleDevice,
+  },
+  device_quarantined: {
+    when: 'A device is quarantined: failed grants or a failed cleanup. `reason` says why.',
+    fields: DEVICE_FIELDS,
+    sample: () => ({ ...sampleDevice(), reason: 'cleanup failed' }),
+  },
+  session_started: {
+    when: 'A session gets a device, once per session.',
+    fields: SESSION_FIELDS,
+    sample: () => sampleSession(false, false),
+  },
+  session_stopped: {
+    when: 'A session ends, however it ends, once per session. `status` is success or failed.',
+    fields: [...SESSION_FIELDS, ...ENDED_FIELDS],
+    sample: () => sampleSession(true, false),
+  },
+  session_failed: {
+    when: 'A session ends as failed, once per session, together with session_stopped.',
+    fields: [...SESSION_FIELDS, ...ENDED_FIELDS],
+    sample: () => sampleSession(true, true),
+  },
+};
+
+export const EVENT_NAMES = Object.keys(WEBHOOK_EVENTS) as WebhookEvent[];
+
+export const isWebhookEvent = (value: unknown): value is WebhookEvent =>
+  typeof value === 'string' && Object.prototype.hasOwnProperty.call(WEBHOOK_EVENTS, value);
+
+// ── Templates: ported from the plugin's `renderTemplate`, so its templates read the same ──
+
+function lookup(data: unknown, path: string): unknown {
+  let value: any = data;
+  for (const key of path.trim().split('.')) {
+    value = value === null || value === undefined ? undefined : value[key];
+  }
+  return value;
+}
+
+const asText = (value: unknown) =>
+  typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
+
+/** `{{name}}` filled in from `data` as text; a name `data` doesn't have stays as written. */
+function fill(text: string, data: unknown): string {
+  return text.replace(/\{\{([^}]+)\}\}/g, (match, path) => {
+    const value = lookup(data, path);
+    return value === undefined ? match : asText(value);
+  });
+}
+
+function fillStrings(node: unknown, data: unknown): unknown {
+  if (typeof node === 'string') return fill(node, data);
+  if (Array.isArray(node)) return node.map((item) => fillStrings(item, data));
+  if (node && typeof node === 'object') {
+    return Object.fromEntries(
+      Object.entries(node).map(([key, value]) => [key, fillStrings(value, data)]),
+    );
+  }
+  return node;
+}
+
+/**
+ * The body a custom template sends. A template that is JSON as written is filled in string by
+ * string, so a value with a quote or a line break cannot break it. Any other template is filled
+ * in as text, then sent as JSON if the result parses, and as `{ "text": "<result>" }` if not.
+ */
+export function renderTemplate(template: string, data: Record<string, unknown>): unknown {
+  let written: unknown;
+  try {
+    written = JSON.parse(template);
+  } catch {
+    written = undefined;
+  }
+  if (written !== null && typeof written === 'object') return fillStrings(written, data);
+  const text = fill(template, data);
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { text };
+  }
+}
+
+// ── Slack ──
+
+/** Color goes with a word in the text, never alone (docs/spec/design-system.md). */
+const RED = '#d92d20';
+const GREEN = '#16a34a';
+const GREY = '#6b7280';
+
+const str = (value: unknown) => (value === undefined || value === null ? '' : String(value));
+
+/** A Slack incoming-webhook message: one attachment, headline first, every field listed. */
+export function slackMessage(event: string, payload: Record<string, unknown>): unknown {
+  const device = str(payload.deviceName) || str(payload.name) || str(payload.udid);
+  const session = str(payload.sessionName) || str(payload.sessionId);
+  let text: string;
+  let color = GREY;
+  switch (event) {
+    case 'device_offline':
+      text = `*Device offline*: ${device} (${str(payload.udid)}) on ${str(payload.host)}`;
+      color = RED;
+      break;
+    case 'device_new':
+      text = `*Device connected*: ${device} (${str(payload.udid)}) on ${str(payload.host)}`;
+      color = GREEN;
+      break;
+    case 'device_quarantined':
+      text =
+        `*Device quarantined*: ${device} (${str(payload.udid)})` +
+        (payload.reason ? `\nReason: ${str(payload.reason)}` : '');
+      color = RED;
+      break;
+    case 'session_started':
+      text = `*Session started*: ${session}\nDevice: ${device} (${str(payload.udid)})`;
+      break;
+    case 'session_failed':
+      text =
+        `*Session failed*: ${session}\nReason: ${str(payload.failureReason) || 'none recorded'}` +
+        `\nDevice: ${device} (${str(payload.udid)})`;
+      color = RED;
+      break;
+    case 'session_stopped': {
+      const failed = payload.status === 'failed';
+      text =
+        `*Session ${failed ? 'failed' : 'passed'}*: ${session}` +
+        (payload.failureReason ? `\nReason: ${str(payload.failureReason)}` : '') +
+        `\nDevice: ${device} (${str(payload.udid)})`;
+      color = failed ? RED : GREEN;
+      break;
+    }
+    default:
+      text = `*${event}*`;
+  }
+  return {
+    text: text.split('\n')[0].replace(/\*/g, ''),
+    attachments: [
+      {
+        color,
+        text,
+        fields: Object.entries(payload).map(([title, value]) => ({
+          title,
+          value: asText(value ?? ''),
+          short: true,
+        })),
+        footer: 'Xenon',
+        ts: Math.floor(Date.now() / 1000),
+      },
+    ],
+  };
+}
+
+export interface BodyInput {
+  format: string;
+  template: string | null;
+  event: string;
+  eventId: string;
+  occurredAt: Date;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * The JSON body of one delivery. A template wins over the format, as in the plugin; the JSON
+ * format is the plugin's `{ event, payload }` with the event's id and time added.
+ */
+export function bodyOf(input: BodyInput): unknown {
+  if (input.template)
+    return renderTemplate(input.template, { eventType: input.event, ...input.payload });
+  if (input.format === 'slack') return slackMessage(input.event, input.payload);
+  return {
+    event: input.event,
+    payload: input.payload,
+    id: input.eventId,
+    occurredAt: input.occurredAt.toISOString(),
+  };
+}

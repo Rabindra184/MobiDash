@@ -5,6 +5,7 @@ import {
   FieldError,
   IconAlert,
   IconCamera,
+  IconCopy,
   IconDevices,
   IconDownload,
   Panel,
@@ -17,6 +18,7 @@ import {
   deviceCan,
   fetchFarmDevices,
   openScreen,
+  readClipboard,
   releaseControl,
   renewControl,
   takeControl,
@@ -30,6 +32,7 @@ import {
   type ScreenMessage,
 } from '../screenStream';
 import { ShareViewLink } from './ShareViewLink';
+import { DeviceLogPanel } from './DeviceLogPanel';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
 
@@ -225,6 +228,9 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   /** The last screenshot taken under the current control session, to offer as a download. */
   const [shot, setShot] = useState<{ id: string; name: string } | null>(null);
   const [shooting, setShooting] = useState(false);
+  /** The clipboard as last read, shown until hidden or control ends; never stored. */
+  const [clip, setClip] = useState<{ text: string; truncated: boolean } | null>(null);
+  const [reading, setReading] = useState(false);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const supported = decoderSupported();
@@ -322,8 +328,24 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
     }
   };
 
-  // A screenshot belongs to the control session it was taken under.
-  useEffect(() => setShot(null), [control]);
+  // A screenshot belongs to the control session it was taken under, as does a clipboard read.
+  useEffect(() => {
+    setShot(null);
+    setClip(null);
+  }, [control]);
+
+  const clipboard = async () => {
+    if (!control) return;
+    setReading(true);
+    setMessage(null);
+    try {
+      setClip(await readClipboard(control));
+    } catch (err: any) {
+      setMessage(err?.message ?? 'The clipboard could not be read');
+    } finally {
+      setReading(false);
+    }
+  };
 
   const screenshot = async () => {
     if (!control) return;
@@ -417,6 +439,9 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   const canInput = deviceCan(device, 'screen.input', true);
   // Before devices reported capabilities only Android Nodes took stills (STR-011).
   const canScreenshot = deviceCan(device, 'device.screenshot', device.platform !== 'ios');
+  // Only Nodes that report these offer them (ADR-0029).
+  const canClipboard = deviceCan(device, 'device.clipboard', false);
+  const canLogs = deviceCan(device, 'device.logs.open', false);
   const hint = control
     ? canInput
       ? 'You are in control. Click and drag on the screen; type to send text.'
@@ -565,7 +590,7 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
               }}
             />
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
             {(!canInput
               ? []
               : device.platform === 'ios'
@@ -601,7 +626,73 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
                 {shooting ? 'Taking…' : 'Screenshot'}
               </Btn>
             )}
+            {canClipboard && (
+              <Btn
+                variant="secondary"
+                size="md"
+                icon={<IconCopy size={16} />}
+                disabled={!control || reading}
+                onClick={clipboard}
+              >
+                {reading ? 'Reading…' : 'Read clipboard'}
+              </Btn>
+            )}
           </div>
+          {clip && (
+            <div
+              role="status"
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                padding: 12,
+                border: '1px solid var(--line)',
+                borderRadius: 8,
+                background: 'var(--surface-raised)',
+                fontSize: 14,
+              }}
+            >
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ color: 'var(--text-secondary)', marginBottom: 4 }}>
+                  Device clipboard{clip.truncated ? ' (first 64 KB)' : ''}
+                </div>
+                {clip.text ? (
+                  <pre
+                    className="mono"
+                    style={{
+                      margin: 0,
+                      fontSize: 12,
+                      lineHeight: '18px',
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                      maxHeight: 160,
+                      overflow: 'auto',
+                    }}
+                  >
+                    {clip.text}
+                  </pre>
+                ) : (
+                  <span style={{ color: 'var(--text-muted)' }}>The clipboard is empty.</span>
+                )}
+              </div>
+              {clip.text && (
+                <Btn
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void navigator.clipboard?.writeText(clip.text)}
+                >
+                  Copy
+                </Btn>
+              )}
+              <Btn variant="ghost" size="sm" onClick={() => setClip(null)}>
+                Hide
+              </Btn>
+            </div>
+          )}
+          {control && canLogs && (
+            <DeviceLogPanel sessionId={control} platform={device.platform ?? 'android'} />
+          )}
           {shot && (
             <div
               role="status"

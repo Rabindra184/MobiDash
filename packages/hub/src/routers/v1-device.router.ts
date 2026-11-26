@@ -75,11 +75,32 @@ export function makeV1DeviceRouter(
       });
       const sessionOf = new Map<string, string>();
       const reservationOf = new Map<string, { by: string; until: Date }>();
+      // An SDK lease's reservation is owned by the lease (ADR-0030): its holder is who took it.
+      const sdkLeaseIds = leases
+        .filter((l: any) => l.kind === 'RESERVATION' && l.ownerType === 'sdk_lease')
+        .map((l: any) => l.ownerId);
+      const sdkLeases = sdkLeaseIds.length
+        ? await db.sdkLease.findMany({
+            where: { id: { in: sdkLeaseIds }, organizationId },
+            select: { id: true, createdById: true },
+          })
+        : [];
+      const sdkHolder = new Map<string, string>(
+        sdkLeases.map((l: any) => [l.id, l.createdById] as [string, string]),
+      );
+      const sdkLeaseOf = new Map<string, string>();
       for (const l of leases) {
         if (l.kind === 'OWNERSHIP' && l.ownerType === 'session')
           sessionOf.set(l.deviceId, l.ownerId);
-        if (l.kind === 'RESERVATION')
+        if (l.kind === 'RESERVATION' && l.ownerType === 'sdk_lease') {
+          sdkLeaseOf.set(l.deviceId, l.ownerId);
+          reservationOf.set(l.deviceId, {
+            by: sdkHolder.get(l.ownerId) ?? l.ownerId,
+            until: l.expiresAt,
+          });
+        } else if (l.kind === 'RESERVATION') {
           reservationOf.set(l.deviceId, { by: l.ownerId, until: l.expiresAt });
+        }
       }
       // By device id: the same udid may be another organisation's device on another host.
       const streaming = new Map((relay?.openStreams() ?? []).map((s) => [s.deviceId, s.viewers]));
@@ -123,6 +144,8 @@ export function makeV1DeviceRouter(
           sessionId: sessionOf.get(d.id) ?? null,
           reservedBy: reservationOf.get(d.id)?.by ?? null,
           reservedUntil: reservationOf.get(d.id)?.until.toISOString() ?? null,
+          // The SDK lease holding the device, when one does (ADR-0030); its token is never shown.
+          sdkLeaseId: sdkLeaseOf.get(d.id) ?? null,
         })),
       );
     } catch (err: any) {

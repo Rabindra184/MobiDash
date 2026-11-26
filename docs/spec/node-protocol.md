@@ -14,9 +14,10 @@ Every channel is a WebSocket the **Node opens** to the Hub.
 | `/ws/nodes/media/:streamId`  | one per stream: H.264 frames out, input in                       | headers `x-xenon-node-id`, `x-xenon-node-credential`    |
 | `/ws/nodes/tunnel/:tunnelId` | one per automation session: WebDriver requests in, responses out | same headers                                            |
 | `/ws/nodes/net/:channelId`   | one per automation session using a private-network tunnel        | same headers                                            |
+| `/ws/nodes/logs/:streamId`   | one per live device log (ADR-0029): `logs.batch` frames out      | same headers                                            |
 
-The Hub accepts a media, tunnel or network connection only for an id it issued, to the Node it
-issued it to.
+The Hub accepts a media, tunnel, network or log connection only for an id it issued, to the Node
+it issued it to.
 
 The network channel (ADR-0025) carries binary relay frames, `[type u8][stream u32 BE][payload]`:
 `1 OPEN "host:port"` (Node to Hub only), `2 OPENED`, `3 DATA` (at most 32 KiB; an empty one means
@@ -25,7 +26,7 @@ A stream closes once both sides have finished. Each side keeps at most 256 KiB o
 DATA per stream, and a channel has at most 256 open streams. The Node only accepts connections
 from the phone and relays them; it never dials a target.
 
-With the Hub's Node TLS listener on (ADR-0016), all four channels are served only there, over TLS
+With the Hub's Node TLS listener on (ADR-0016), all five channels are served only there, over TLS
 with a client certificate, and refused (403) on the main listener. The Hub pins the SHA-256 of the
 certificate a Node presented at enrollment and refuses (401) any channel without a certificate,
 with an expired one, or with a certificate other than that Node's pin. A pinned Node is held to its
@@ -94,6 +95,9 @@ The Hub keeps the newest values and derives a Node's `degraded` state from `host
 | `device.cleanup`    | `lease_id`, `reason`, `reinstall?` (ADR-0013)                                                                                 | token must be ≥ newest; becomes newest; clears current |
 | `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                                                          | token must equal the device's **current** lease        |
 | `device.configure`  | any of `locale`, `time_zone`, `appearance`, `font_scale`, `display_density`, `time`, `location` (ADR-0024); answers `applied` | token must equal the device's **current** lease        |
+| `device.logs.open`  | `stream_id`, optional `min_level`, `process`, `contains` (ADR-0029); answers `stream_id`, `source`                            | token must equal the device's **current** lease        |
+| `device.logs.close` | `stream_id`                                                                                                                   | not fenced                                             |
+| `device.clipboard`  | none; answers `text`, `truncated` (at most 64 KiB)                                                                            | token must equal the device's **current** lease        |
 
 `recording` on `lease.grant` (ADR-0018): `{ max_size, max_bytes, max_seconds }`. Present means
 "record this lease and upload the result as a `video` artifact of session `owner_id`". The Hub
@@ -211,6 +215,19 @@ B access unit. Config is sent when it changes (start, rotation, encoder restart)
 Hub → Node: text `{"type":"input","fencing_token":"…","event":{…}}` with `event` one of
 `{kind:"touch", action:"down"|"move"|"up", x, y}` (stream pixels), `{kind:"key", keycode}` (Android
 key codes; the iOS Node maps 3 → Home, 187 → app switcher), `{kind:"text", text}`.
+
+## Log channel
+
+An Android Node clears the phone's log buffer when it grants a lease and reads the buffer back
+(at most 1000 lines) only for views under that lease; any other view, and every iPhone view,
+starts from now. A re-sent `device.clipboard` is answered `not_kept`, never with the text.
+
+Node → Hub only (ADR-0029): text frames `{"type":"logs.batch","records":[…],"dropped":N}`, oldest
+record first, at most 1000 records a frame; a record is `{ts, level, tag, pid, process?, message}`
+with `ts` in Unix ms and `level` one of `V D I W E F`. `dropped` (omitted when 0) counts records
+left out since the previous frame. The Node closes the channel when the reader ends, on
+`device.logs.close`, when the view's lease ends or a newer one is granted, on cleanup and when the
+control connection drops; the Hub closes it to end the view.
 
 ## Tunnel channel
 

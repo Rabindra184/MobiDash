@@ -125,6 +125,9 @@ impl LeaseBook {
             }
             CommandType::StreamOpen
             | CommandType::StreamClose
+            | CommandType::DeviceLogsOpen
+            | CommandType::DeviceLogsClose
+            | CommandType::DeviceClipboard
             | CommandType::AutomationStart
             | CommandType::AutomationStop
             | CommandType::AppInstall

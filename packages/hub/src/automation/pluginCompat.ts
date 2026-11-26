@@ -1,0 +1,221 @@
+/**
+ * Capabilities and execute commands of the original Xenon Appium plugin, read at `/wd/hub` so a
+ * suite written for the plugin runs against the Hub unchanged (docs/adr/0027). The plugin's
+ * spellings are translated to the Hub's own once, here; nothing else in the Hub knows them.
+ *
+ * Three outcomes for a plugin capability: translated to the Hub's own capability, ignored because
+ * it changes nothing a test can observe, or refused because the Hub cannot do it yet and running
+ * without it would give a result the test did not ask for (an offline test on a live network).
+ */
+
+/** Secrets the plugin takes in `xe:options`. The Hub authenticates by header; these are dropped. */
+const OPTION_SECRETS = ['accessKey', 'token', 'sessionToken', 'leaseToken'];
+const OPTION_KEYS = ['xe:options', 'xenon:options'];
+
+export interface PluginTranslation {
+  /** The capabilities the rest of the Hub reads: secrets removed, the Hub's own names added. */
+  capabilities: Record<string, unknown>;
+  /** Why the session cannot run as asked; the first one answers the client. */
+  refusals: string[];
+  /** Plugin capabilities that were read and change nothing here, for the log. */
+  ignored: string[];
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The plugin's switches are on for `true` and `"true"` and off for anything else. */
+const switchOf = (value: unknown): boolean => value === true || value === 'true';
+
+const camel = (snake: string) => snake.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+
+/**
+ * A session setting in the plugin's order of preference: `xe:`, `appium:`, no prefix, then inside
+ * `xe:options`; each as snake_case first, then camelCase. Undefined when the client sent none.
+ */
+function setting(
+  caps: Record<string, unknown>,
+  options: Record<string, unknown>,
+  names: string[],
+): unknown {
+  const spellings = names.flatMap((name) => [...new Set([name, camel(name)])]);
+  for (const prefix of ['xe:', 'appium:', '']) {
+    for (const name of spellings) {
+      if (caps[`${prefix}${name}`] !== undefined) return caps[`${prefix}${name}`];
+    }
+  }
+  for (const name of spellings) {
+    if (options[name] !== undefined) return options[name];
+  }
+  return undefined;
+}
+
+const text = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+
+/** A comma-separated list as the plugin writes it, or an array of strings. */
+function listOf(value: unknown): string[] | null {
+  const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : null;
+  if (!items) return null;
+  const out = items
+    .filter((v): v is string => typeof v === 'string')
+    .map((v) => v.trim())
+    .filter((v) => v !== '');
+  return out.length ? [...new Set(out)] : null;
+}
+
+const NOT_YET = 'is not supported by this Hub yet';
+
+/**
+ * Translate a session request's merged capabilities. Pure: the same input always reads the same.
+ * A capability the Hub already has under its own name wins over the plugin's spelling of it.
+ */
+export function translatePluginCapabilities(requested: Record<string, unknown>): PluginTranslation {
+  const caps: Record<string, unknown> = { ...requested };
+  const refusals: string[] = [];
+  const ignored: string[] = [];
+
+  // `xe:options` wins over its `xenon:options` alias, field by field.
+  const options: Record<string, unknown> = {};
+  for (const key of [...OPTION_KEYS].reverse()) {
+    if (isObject(caps[key])) Object.assign(options, caps[key]);
+  }
+  // Secrets leave before anything stores, forwards or logs the capabilities.
+  for (const key of OPTION_KEYS) {
+    if (!isObject(caps[key])) continue;
+    const kept = { ...(caps[key] as Record<string, unknown>) };
+    for (const secret of OPTION_SECRETS) delete kept[secret];
+    caps[key] = kept;
+  }
+  const add = (name: string, value: unknown) => {
+    if (caps[name] === undefined && value !== undefined && value !== null) caps[name] = value;
+  };
+
+  add('xenon:build', text(setting(caps, options, ['build', 'build_name'])));
+  add('xenon:name', text(setting(caps, options, ['name', 'session_name'])));
+
+  // The plugin records unless told not to; the Hub records only when asked (ADR-0018). A client
+  // that says nothing keeps the Hub's default, so only an explicit switch is translated.
+  const record = setting(caps, options, ['record_video']);
+  if (record !== undefined) add('xenon:record', switchOf(record));
+  const failureShots = setting(caps, options, ['screenshot_on_failure']);
+  if (failureShots !== undefined) add('xenon:failureScreenshots', switchOf(failureShots));
+  const deviceLogs = setting(caps, options, ['save_device_logs']);
+  if (deviceLogs !== undefined) add('xenon:deviceLogs', switchOf(deviceLogs));
+
+  if (switchOf(setting(caps, options, ['screenshot_on_every_command']))) {
+    ignored.push('xe:screenshotOnEveryCommand (failures and `xenon: step` take screenshots)');
+  }
+  // The timeline never keeps what a session types (CommandTimeline), asked or not.
+  if (
+    options.maskInput !== undefined ||
+    caps['xe:maskInput'] !== undefined ||
+    caps['xe:mask'] !== undefined
+  ) {
+    ignored.push('xe:maskInput (typing is never kept)');
+  }
+  if (options.healingTiers !== undefined) ignored.push('xe:options.healingTiers (no self-healing)');
+  if (
+    options.team !== undefined ||
+    options.teamId !== undefined ||
+    ['xe:teamId', 'xe:team', 'xenon:team', 'xenon:teamId'].some((k) => caps[k] !== undefined)
+  ) {
+    ignored.push('team (device access is decided by pools: xenon:pool)');
+  }
+  if (caps['xe:isolation_profile'] !== undefined) ignored.push('xe:isolation_profile');
+  if (caps['appium:deviceRetryInterval'] !== undefined) {
+    ignored.push('appium:deviceRetryInterval (the queue serves a freed device at once)');
+  }
+
+  const profile = text(setting(caps, options, ['network_profile']));
+  if (profile && profile.toLowerCase() !== 'normal') {
+    refusals.push(`xe:networkProfile '${profile}' ${NOT_YET} (network conditioning)`);
+  }
+  const interceptor = setting(caps, options, ['interceptor']);
+  const interceptorOn = isObject(interceptor)
+    ? interceptor.enabled !== false && interceptor.enabled !== 'false'
+    : switchOf(interceptor);
+  if (interceptorOn) refusals.push(`xe:interceptor ${NOT_YET} (network capture)`);
+  // A session on an SDK lease (ADR-0030). The token was dropped above with the other secrets: the
+  // lease's creator is who may run sessions on it, so the Hub checks the caller, not the token.
+  const leaseId = text(options.leaseId);
+  if (options.leaseId !== undefined && !leaseId)
+    refusals.push('xe:options.leaseId must be a lease id');
+  add('xenon:lease', leaseId);
+  const member = options.leaseMember;
+  if (member !== undefined && member !== null) add('xenon:leaseMember', member);
+
+  // Device choice, in the Hub's selectors (device/selection.ts, docs/adr/0020).
+  const tags = listOf(caps['appium:tags']);
+  if (tags) add('xenon:tags', tags);
+  const udids = listOf(caps['appium:udids']);
+  if (udids) add('xenon:udids', udids);
+  // Checked for shape by device/selection.ts, which refuses what is not a version.
+  for (const [theirs, ours] of [
+    ['appium:minSDK', 'xenon:minVersion'],
+    ['appium:maxSDK', 'xenon:maxVersion'],
+  ]) {
+    const value = caps[theirs];
+    if (typeof value === 'string' || typeof value === 'number') add(ours, String(value).trim());
+  }
+  add('xenon:nodeHost', text(caps['appium:filterByHost']));
+  // As in the plugin, the iPad wins when a session sets both.
+  if (switchOf(caps['appium:iPadOnly'])) add('xenon:deviceClass', 'tablet');
+  else if (switchOf(caps['appium:iPhoneOnly'])) add('xenon:deviceClass', 'phone');
+  const wait = Number(caps['appium:deviceAvailabilityTimeout']);
+  if (Number.isFinite(wait) && wait > 0) add('xenon:queueTimeoutMs', Math.trunc(wait));
+
+  return { capabilities: caps, refusals, ignored };
+}
+
+export type XenonScriptKind =
+  | 'step'
+  | 'status'
+  | 'setSessionStatus'
+  | 'setSessionName'
+  | 'addTag'
+  | 'debug'
+  | 'captureEvidence';
+
+const SCRIPT =
+  /^\s*(?:xenon|xe):\s*(step|status|setSessionStatus|setSessionName|addTag|debug|captureEvidence)\s*$/;
+
+/**
+ * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, and the
+ * plugin's session-detail commands. Null for anything else, which goes to Appium.
+ */
+export function xenonScript(
+  body: string | undefined,
+): { kind: XenonScriptKind; args: unknown[] } | null {
+  if (!body) return null;
+  let parsed: any;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const match = typeof parsed?.script === 'string' ? SCRIPT.exec(parsed.script) : null;
+  if (!match) return null;
+  return { kind: match[1] as XenonScriptKind, args: Array.isArray(parsed.args) ? parsed.args : [] };
+}
+
+/**
+ * The verdict of the plugin's `setSessionStatus`: `{ status, reason }` or the two as separate
+ * arguments; `passed`, `success` or `failed` in any case. Null for any other status.
+ */
+export function pluginVerdict(
+  args: unknown[],
+): { result: 'success' | 'failed'; reason: string | null } | null {
+  const first = args[0];
+  const status = isObject(first) ? first.status : first;
+  const reason = isObject(first) ? first.reason : args[1];
+  const word = typeof status === 'string' ? status.trim().toLowerCase() : '';
+  if (word !== 'passed' && word !== 'success' && word !== 'failed') return null;
+  return { result: word === 'failed' ? 'failed' : 'success', reason: text(reason) };
+}
+
+/** A command's one string, given bare or as `{ <field> }`. */
+export function pluginText(args: unknown[], field: string): string | null {
+  const first = args[0];
+  return text(isObject(first) ? first[field] : first);
+}

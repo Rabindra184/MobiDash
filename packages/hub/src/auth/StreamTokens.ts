@@ -52,6 +52,22 @@ export interface StreamTarget {
   id: string;
 }
 
+/** WebDriver tokens (ADR-0030): `xwd1.<payload>.<signature>`, for `/wd/hub` only. */
+export const WEBDRIVER_TOKEN_PREFIX = 'xwd1.';
+/** At most a day, and never past the credential that minted it. */
+export const WEBDRIVER_TOKEN_TTL_MS = 24 * 60 * 60_000;
+
+export interface WebDriverTokenClaims {
+  kid: string;
+  org: string;
+  act: { t: Principal['actor']['type']; id: string };
+  via: string;
+  aud: 'webdriver';
+  iat: number;
+  exp: number;
+  jti: string;
+}
+
 export function encodeVia(v: MintedVia): string {
   switch (v.kind) {
     case 'key':
@@ -216,6 +232,60 @@ export class StreamTokens {
     if (this.used.has(claims.jti)) return false;
     this.used.set(claims.jti, claims.exp);
     return true;
+  }
+
+  /**
+   * Mints a WebDriver token (ADR-0030): the credential of the `remoteServerUrl` an agent's
+   * `xenon_session_capabilities` answers, since appium-mcp sends nothing but the URL's user info
+   * after it creates a session. It works on `/wd/hub` only, as the minter's actor, and stands on
+   * `via` like a stream token, so revoking what minted it refuses it at once.
+   */
+  mintWebDriver(
+    principal: Pick<Principal, 'orgId' | 'actor'>,
+    via: MintedVia,
+    ttlMs: number,
+  ): { token: string; claims: WebDriverTokenClaims } {
+    const key = this.keys[0];
+    const iat = this.now();
+    const claims: WebDriverTokenClaims = {
+      kid: key.kid,
+      org: principal.orgId,
+      act: { t: principal.actor.type, id: principal.actor.id },
+      via: encodeVia(via),
+      aud: 'webdriver',
+      iat,
+      exp: iat + ttlMs,
+      jti: randomBytes(16).toString('base64url'),
+    };
+    const body = WEBDRIVER_TOKEN_PREFIX + b64(JSON.stringify(claims));
+    return { token: `${body}.${this.sign(key, body)}`, claims };
+  }
+
+  /** A WebDriver token's claims when it is ours, well formed and not expired; else null. */
+  verifyWebDriver(token: string): WebDriverTokenClaims | null {
+    if (typeof token !== 'string' || token.length > MAX_TOKEN_LENGTH) return null;
+    if (!token.startsWith(WEBDRIVER_TOKEN_PREFIX)) return null;
+    const dot = token.lastIndexOf('.');
+    if (dot <= WEBDRIVER_TOKEN_PREFIX.length) return null;
+    const body = token.slice(0, dot);
+    let claims: WebDriverTokenClaims;
+    try {
+      claims = JSON.parse(
+        Buffer.from(body.slice(WEBDRIVER_TOKEN_PREFIX.length), 'base64url').toString('utf8'),
+      );
+    } catch {
+      return null;
+    }
+    if (!claims || typeof claims !== 'object') return null;
+    const key = this.keys.find((k) => k.kid === claims.kid);
+    if (!key || !safeEqual(token.slice(dot + 1), this.sign(key, body))) return null;
+    if (claims.aud !== 'webdriver') return null;
+    if (typeof claims.org !== 'string' || typeof claims.act?.id !== 'string') return null;
+    if (typeof claims.iat !== 'number' || typeof claims.exp !== 'number') return null;
+    if (!decodeVia(claims.via)) return null;
+    const now = this.now();
+    if (claims.iat > now + MAX_FUTURE_SKEW_MS || now >= claims.exp) return null;
+    return claims;
   }
 
   private sign(key: SigningKey, body: string): string {

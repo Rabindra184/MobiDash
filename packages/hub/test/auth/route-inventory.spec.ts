@@ -149,13 +149,15 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const probes: Probe[] = [];
       const mounts = new Set<string>();
       walk(app._router.stack, '', probes, mounts);
-      // /xenon is the dashboard redirect, /xenon/health is open by design, /wd/hub authenticates
-      // itself (WebDriver-shaped 401). Anything else must sit under the /xenon/api guard.
+      // /xenon is the dashboard redirect, /xenon/health is open by design, /wd/hub and /xenon/mcp
+      // authenticate themselves (WebDriver- and MCP-shaped 401s; mcp-endpoint.spec.ts). Anything
+      // else must sit under the /xenon/api guard.
       const allowed = (p: string) =>
         p === '/xenon' ||
         p.startsWith('/xenon/api/') ||
         p === '/xenon/api' ||
         p.startsWith('/xenon/health') ||
+        p === '/xenon/mcp' ||
         p.startsWith('/wd/hub');
       const outside = [...mounts, ...probes.map((x) => x.path)].filter((p) => !allowed(p));
       expect(outside).to.deep.equal([]);
@@ -203,9 +205,25 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/v1/sessions/some-id/screenshots' },
         { method: 'get', path: '/xenon/api/v1/sessions/some-id/commands' },
         { method: 'post', path: '/xenon/api/v1/sessions/some-id/device-config' },
+        { method: 'get', path: '/xenon/api/v1/sessions/some-id/clipboard' },
+        { method: 'get', path: '/xenon/api/v1/sessions/summary' },
+        { method: 'get', path: '/xenon/api/v1/sessions/export' },
+        { method: 'get', path: '/xenon/api/v1/builds' },
+        { method: 'get', path: '/xenon/api/v1/builds/by-name?name=x' },
+        { method: 'get', path: '/xenon/api/v1/sessions/some-id/device-log/live' },
         { method: 'post', path: '/xenon/api/v1/session-groups' },
         { method: 'get', path: '/xenon/api/v1/session-groups/some-id' },
         { method: 'delete', path: '/xenon/api/v1/session-groups/some-id' },
+        { method: 'get', path: '/xenon/api/v1/sdk/version' },
+        { method: 'get', path: '/xenon/api/v1/sdk/leases' },
+        { method: 'post', path: '/xenon/api/v1/sdk/leases' },
+        { method: 'get', path: '/xenon/api/v1/sdk/leases/some-id' },
+        { method: 'post', path: '/xenon/api/v1/sdk/leases/some-id/heartbeat' },
+        { method: 'post', path: '/xenon/api/v1/sdk/leases/some-id/extend' },
+        { method: 'delete', path: '/xenon/api/v1/sdk/leases/some-id' },
+        { method: 'get', path: '/xenon/api/sdk/version' },
+        { method: 'post', path: '/xenon/api/sdk/leases' },
+        { method: 'delete', path: '/xenon/api/sdk/leases/some-id' },
         { method: 'get', path: '/xenon/api/v1/artifacts' },
         { method: 'get', path: '/xenon/api/v1/artifacts/some-id/download' },
         { method: 'get', path: '/xenon/api/v1/apps' },

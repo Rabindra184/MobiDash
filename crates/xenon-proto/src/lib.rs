@@ -370,11 +370,19 @@ pub enum CommandType {
     /// session (docs/adr/0024); cleanup puts them back.
     #[serde(rename = "device.configure")]
     DeviceConfigure,
+    /// Stream the device's log live to the Hub over a log channel (docs/adr/0029).
+    #[serde(rename = "device.logs.open")]
+    DeviceLogsOpen,
+    #[serde(rename = "device.logs.close")]
+    DeviceLogsClose,
+    /// Read the device's clipboard as plain text.
+    #[serde(rename = "device.clipboard")]
+    DeviceClipboard,
 }
 
 impl CommandType {
     /// Every command type, in protocol order.
-    pub const ALL: [CommandType; 13] = [
+    pub const ALL: [CommandType; 16] = [
         CommandType::LeaseGrant,
         CommandType::LeaseEnd,
         CommandType::StreamOpen,
@@ -388,6 +396,9 @@ impl CommandType {
         CommandType::AppTerminate,
         CommandType::DeviceScreenshot,
         CommandType::DeviceConfigure,
+        CommandType::DeviceLogsOpen,
+        CommandType::DeviceLogsClose,
+        CommandType::DeviceClipboard,
     ];
 
     /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
@@ -413,6 +424,8 @@ impl CommandType {
                 | CommandType::AppTerminate
                 | CommandType::DeviceScreenshot
                 | CommandType::DeviceConfigure
+                | CommandType::DeviceLogsOpen
+                | CommandType::DeviceClipboard
         )
     }
 
@@ -431,6 +444,9 @@ impl CommandType {
             CommandType::AppTerminate => "app.terminate",
             CommandType::DeviceScreenshot => "device.screenshot",
             CommandType::DeviceConfigure => "device.configure",
+            CommandType::DeviceLogsOpen => "device.logs.open",
+            CommandType::DeviceLogsClose => "device.logs.close",
+            CommandType::DeviceClipboard => "device.clipboard",
         }
     }
 }
@@ -586,6 +602,8 @@ pub const NODE_TUNNEL_WS_PREFIX: &str = "/ws/nodes/tunnel/";
 /// Network channel path a Node opens per automation session that uses a private-network tunnel
 /// (ADR-0025); append the channel id. Binary relay frames, see `xenon_node::net_tunnel`.
 pub const NODE_NET_WS_PREFIX: &str = "/ws/nodes/net/";
+/// Log channel path a Node opens per live device log (docs/adr/0029); append the stream id.
+pub const NODE_LOGS_WS_PREFIX: &str = "/ws/nodes/logs/";
 
 /// One HTTP request for the Node's Appium server, Hub to Node over a tunnel channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -618,6 +636,34 @@ pub struct MediaMeta {
     pub codec: String,
     pub width: u32,
     pub height: u32,
+}
+
+/// One line of a device's log, as a log channel carries it (docs/adr/0029).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogRecord {
+    /// Unix ms: Android's own time for the line; on iOS when the Node read it.
+    pub ts: i64,
+    /// V, D, I, W, E or F.
+    pub level: String,
+    pub tag: String,
+    pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    pub message: String,
+}
+
+/// A text frame on a log channel, Node to Hub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename = "logs.batch")]
+pub struct LogBatch {
+    pub records: Vec<LogRecord>,
+    /// Records left out since the previous frame because the log ran faster than it is sent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dropped: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// One input event, Hub to Node over a media channel.

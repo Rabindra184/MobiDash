@@ -22,10 +22,8 @@ import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
-import {
-  CommandTimeline,
-  failureScreenshotRequestId,
-} from '../../src/automation/CommandTimeline';
+import { CommandTimeline, failureScreenshotRequestId } from '../../src/automation/CommandTimeline';
+import { DeviceLogService } from '../../src/session/DeviceLogService';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -55,6 +53,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
     async function start(
       options: Partial<ConstructorParameters<typeof AutomationService>[0]> = {},
+      supportedCommands?: string[],
     ) {
       const app = express();
       server = http.createServer(app);
@@ -75,6 +74,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         gateway,
         sessions,
         timeline,
+        history: new SessionHistory(db),
         startTimeoutMs: 3_000,
         ...options,
       });
@@ -87,7 +87,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         ),
       );
       node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
-      await node.connect({ name: 'mac-1', enrollmentToken: 'enroll' });
+      await node.connect({ name: 'mac-1', enrollmentToken: 'enroll', supportedCommands });
       const stored = once(gateway, 'inventory');
       node.inventory([{ udid: 'pixel', os_version: '17' }]);
       await stored;
@@ -165,6 +165,67 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         'DELETE /session/appium-1',
       ]);
       await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(404);
+    });
+
+    it("follows the device log of a WebDriver session, by the session's Xenon id", async () => {
+      await start({}, [
+        'lease.grant',
+        'lease.end',
+        'automation.start',
+        'automation.stop',
+        'device.logs.open',
+        'device.logs.close',
+      ]);
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(200);
+      const appiumId = created.body.value.sessionId;
+      const request = await db.sessionRequest.findFirst();
+      const logs = new DeviceLogService({
+        db,
+        sessions: new LeasedSessionService({
+          leases: new LeaseService(db),
+          queue: new SessionQueue(db),
+          gateway,
+        }),
+        leases: new LeaseService(db),
+        gateway,
+        resolver: new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false }),
+        openTimeoutMs: 1_500,
+        recheckMs: 200,
+      });
+      logs.attach(server);
+      try {
+        // The key the WebDriver client used, so the view's re-checks keep resolving.
+        const key = { kind: 'key', key: API_KEY, source: 'header' } as const;
+        const view = await logs.open(BOOTSTRAP_PRINCIPAL, request.id, { minLevel: 'E' }, key);
+        const events: any[] = [];
+        view.start({ send: (e) => (events.push(e), true), close: () => undefined });
+        const [channel] = [...node.logChannels.values()];
+        // Under the lease the WebDriver session holds.
+        const [grant] = commandsOf('lease.grant');
+        expect(commandsOf('device.logs.open')[0].fencing_token).to.equal(grant.fencing_token);
+        channel.batch([{ level: 'E', tag: 'AndroidRuntime', message: 'FATAL EXCEPTION: main' }]);
+        for (let i = 0; i < 100 && !events.some((e) => e.type === 'records'); i++) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        expect(events.find((e) => e.type === 'records').records[0]).to.include({
+          tag: 'AndroidRuntime',
+        });
+        // Quitting the WebDriver session ends the view with its lease.
+        await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC).expect(200);
+        for (let i = 0; i < 100 && !events.some((e) => e.type === 'ended'); i++) {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        expect(events.at(-1)).to.deep.equal({
+          type: 'ended',
+          reason: 'the session no longer holds the device',
+        });
+      } finally {
+        await logs.close();
+      }
     });
 
     it('records every command on the session timeline, without bodies, with correlation ids', async () => {
@@ -288,6 +349,163 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(second!.items.map((c) => c.seq)).to.deep.equal([5]);
       expect(second!.next).to.equal(5);
       expect(await timeline.list('org_other', sessionId)).to.equal(null);
+    });
+
+    it('runs a suite written for the Xenon plugin: its capabilities and session commands', async () => {
+      await start();
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send({
+          capabilities: {
+            alwaysMatch: {
+              platformName: 'Android',
+              'xe:build': 'nightly-42',
+              'xe:saveDeviceLogs': false,
+              'xe:options': { accessKey: 'plugin-access', token: 'plugin-secret', name: 'Login' },
+            },
+            firstMatch: [{}],
+          },
+        })
+        .expect(200);
+      const appiumId = created.body.value.sessionId;
+      const sessionId = created.headers['x-xenon-session-id'];
+      const [startCmd] = commandsOf('automation.start');
+      expect(startCmd.params.evidence).to.deep.equal({
+        failure_screenshots: true,
+        device_logs: false,
+      });
+      // The plugin's credentials reach neither the queue, the record nor the Node.
+      const request = await db.sessionRequest.findFirst();
+      const row = () => db.session.findFirst({ where: { id: sessionId } });
+      for (const stored of [request.capabilities, (await row()).desiredCapabilities, startCmd]) {
+        const text = JSON.stringify(stored);
+        expect(text).to.not.contain('plugin-secret');
+        expect(text).to.not.contain('plugin-access');
+      }
+      expect(await row()).to.include({ name: 'Login' });
+      expect((await db.build.findFirst()).name).to.equal('nightly-42');
+
+      const run = async (script: string, args: unknown[]) =>
+        (
+          await wd()
+            .post(`/wd/hub/session/${appiumId}/execute/sync`)
+            .set('Authorization', BASIC)
+            .send({ script, args })
+            .expect(200)
+        ).body.value;
+      expect(await run('xenon: setSessionName', ['Checkout: pay by card'])).to.deep.equal({
+        recorded: true,
+      });
+      expect(await run('xenon: addTag', ['smoke'])).to.deep.equal({ recorded: true });
+      expect(await run('xenon: addTag', [{ tag: 'smoke' }])).to.deep.equal({ recorded: true });
+      expect(await run('xe: addTag', ['payments'])).to.deep.equal({ recorded: true });
+      expect(await run('xenon: debug', ['Reached the payment screen'])).to.deep.equal({
+        recorded: true,
+      });
+      // A command that saves nothing says why, and never fails the test.
+      expect(await run('xenon: setSessionName', [])).to.include({ recorded: false });
+      expect(await run('xenon: setSessionStatus', [{ status: 'maybe' }])).to.include({
+        recorded: false,
+      });
+      // FakeNode stores no screenshot, so the evidence is not recorded either.
+      const evidence = await run('xenon: captureEvidence', [{ reason: 'Paid', label: 'receipt' }]);
+      expect(evidence.recorded).to.equal(false);
+      expect(evidence.message).to.be.a('string');
+      expect(
+        await run('xenon: setSessionStatus', [
+          { status: 'Failed', reason: 'Payment was declined' },
+        ]),
+      ).to.deep.equal({ recorded: true });
+      await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC).expect(200);
+      expect(node.tunnelRequests.map((r) => r.path)).to.not.include(
+        `/session/${appiumId}/execute/sync`,
+      );
+
+      const ended = await row();
+      expect(ended).to.include({
+        name: 'Checkout: pay by card',
+        status: 'failed',
+        failureReason: 'Payment was declined',
+      });
+      expect(JSON.parse(ended.tags)).to.deep.equal(['smoke', 'payments']);
+      const listed = await new SessionHistory(db).list('org_default');
+      expect(listed.sessions[0].tags).to.deep.equal(['smoke', 'payments']);
+      const items = (await timeline.list('org_default', sessionId))!.items;
+      expect(items.map((c) => [c.kind, c.name, c.detail ?? c.message])).to.deep.include.members([
+        ['note', 'debug', 'Reached the payment screen'],
+        ['status', 'failed', 'Payment was declined'],
+      ]);
+      expect(items.find((c) => c.kind === 'step')).to.include({ name: 'Paid', detail: 'receipt' });
+      // Another organisation cannot name or tag the session.
+      const history = new SessionHistory(db);
+      expect(await history.rename('org_other', sessionId, 'x')).to.be.a('string');
+      expect(await history.addTag('org_other', sessionId, 'x')).to.be.a('string');
+    });
+
+    it('keeps the screenshot of xenon: captureEvidence on the timeline', async () => {
+      await start();
+      // The Node stores the screenshot as an artifact and answers with its id (XEN-113).
+      const send = gateway.sendCommand.bind(gateway);
+      const supports = gateway.supports.bind(gateway);
+      (gateway as any).supports = (nodeId: string, command: string) =>
+        command === 'device.screenshot' || supports(nodeId, command as any);
+      (gateway as any).sendCommand = (nodeId: string, command: any) =>
+        command.commandType === 'device.screenshot'
+          ? Promise.resolve({ artifact_id: 'evidence-1' })
+          : send(nodeId, command);
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(ANDROID)
+        .expect(200);
+      const appiumId = created.body.value.sessionId;
+      const sessionId = created.headers['x-xenon-session-id'];
+      await db.artifact.create({
+        data: {
+          id: 'evidence-1',
+          organizationId: 'org_default',
+          kind: 'screenshot',
+          status: 'AVAILABLE',
+          objectKey: 'orgs/org_default/artifacts/evidence-1',
+          contentType: 'image/png',
+          sizeBytes: 10n,
+          sha256: '0'.repeat(64),
+          sessionId,
+          createdByType: 'node',
+          createdById: 'n',
+        },
+      });
+      const answer = await wd()
+        .post(`/wd/hub/session/${appiumId}/execute/sync`)
+        .set('Authorization', BASIC)
+        .send({ script: 'xenon: captureEvidence', args: ['Payment confirmed'] })
+        .expect(200);
+      expect(answer.body.value).to.deep.equal({ recorded: true });
+      await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC).expect(200);
+      const items = (await timeline.list('org_default', sessionId))!.items;
+      expect(items.find((c) => c.kind === 'step')).to.include({
+        name: 'Payment confirmed',
+        screenshotArtifactId: 'evidence-1',
+      });
+    });
+
+    it('refuses a plugin capability the Hub cannot honour, leasing nothing', async () => {
+      await start();
+      const refused = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send({
+          capabilities: {
+            alwaysMatch: { platformName: 'Android', 'xe:networkProfile': 'Offline' },
+            firstMatch: [{}],
+          },
+        })
+        .expect(400);
+      expect(refused.body.value.error).to.equal('invalid argument');
+      expect(refused.body.value.message).to.contain('xe:networkProfile');
+      expect(await db.sessionRequest.count()).to.equal(0);
+      expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
     });
 
     it('records a session whose start failed, and why a session ended', async () => {

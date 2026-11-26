@@ -16,6 +16,7 @@ export type Permission =
   | 'members:manage'
   | 'audit:read'
   | 'nodes:enroll'
+  | 'webhooks:manage'
   | 'nodes:manage'
   | 'orgs:manage'
   | 'legacy:access';
@@ -34,7 +35,7 @@ export interface Principal {
    * mints never outlives it (ADR-0015).
    */
   credentialExpiresAt?: number;
-  via: 'cookie' | 'key' | 'bootstrap' | 'stream_token';
+  via: 'cookie' | 'key' | 'bootstrap' | 'stream_token' | 'webdriver_token';
   /** Set only for a principal resolved from a signed stream token (ADR-0015): what it may view. */
   stream?: StreamGrant;
 }
@@ -81,6 +82,7 @@ const ORG_ADMIN: Permission[] = [
   'members:manage',
   'audit:read',
   'nodes:enroll',
+  'webhooks:manage',
 ];
 
 /**

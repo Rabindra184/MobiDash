@@ -50,6 +50,13 @@ export interface HubConfig {
    * (ADR-0015). Unset: a random secret per process, so share links end when the Hub restarts.
    */
   streamTokenSecrets?: string[] | null;
+  /**
+   * XENON_WEBHOOK_ALLOW_PRIVATE: let v1 webhooks reach loopback and private networks (an on-prem
+   * Jenkins, say). Off by default; cloud metadata and link-local addresses are refused either way.
+   */
+  webhookAllowPrivate?: boolean;
+  /** XENON_WEBHOOK_RETENTION_DAYS: how long delivered and failed webhook deliveries are kept. 7. */
+  webhookRetentionDays?: number;
 }
 
 /** A whole number of days, or the default when unset; a bad value refuses to start. */
@@ -58,6 +65,16 @@ function retentionDays(raw: string | undefined): number {
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 0) {
     throw new Error('XENON_AUDIT_RETENTION_DAYS must be a whole number of days (0 keeps forever)');
+  }
+  return n;
+}
+
+/** At least one day; a bad value refuses to start. */
+function webhookRetention(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 7;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error('XENON_WEBHOOK_RETENTION_DAYS must be a whole number of days, at least 1');
   }
   return n;
 }
@@ -92,5 +109,9 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     auditRetentionDays: retentionDays(env.XENON_AUDIT_RETENTION_DAYS),
     // Throws on a secret shorter than 32 characters: the Hub refuses to start.
     streamTokenSecrets: parseStreamTokenSecrets(env.XENON_STREAM_TOKEN_SECRET),
+    webhookAllowPrivate: ['1', 'true', 'yes'].includes(
+      (env.XENON_WEBHOOK_ALLOW_PRIVATE ?? '').trim().toLowerCase(),
+    ),
+    webhookRetentionDays: webhookRetention(env.XENON_WEBHOOK_RETENTION_DAYS),
   };
 }

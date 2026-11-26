@@ -1,5 +1,5 @@
 import type * as http from 'http';
-import type { StreamTarget } from './StreamTokens';
+import { WEBDRIVER_TOKEN_PREFIX, type StreamTarget } from './StreamTokens';
 
 export type KeyCredential = {
   kind: 'key';
@@ -20,10 +20,13 @@ export type Credential =
   | { kind: 'cookie'; token: string }
   | KeyCredential
   | InvalidCredential
-  | StreamTokenCredential;
+  | StreamTokenCredential
+  | WebDriverTokenCredential;
 
 /** A signed stream token (ADR-0015) and the media path it was presented on. */
 export type StreamTokenCredential = { kind: 'stream_token'; token: string; target: StreamTarget };
+/** A WebDriver token (ADR-0030), read only on `/wd/hub`; anywhere else it is no credential. */
+export type WebDriverTokenCredential = { kind: 'webdriver_token'; token: string };
 
 export const SESSION_COOKIE = 'xenon_session';
 
@@ -116,9 +119,22 @@ function queryToken(req: http.IncomingMessage): StreamTokenCredential | null {
  */
 export function extractCredential(req: http.IncomingMessage): Credential | null {
   const key = extractKey(req);
+  if (key?.kind === 'key' && key.key.startsWith(WEBDRIVER_TOKEN_PREFIX)) {
+    // A WebDriver token stands in a URL's user info: it is good for `/wd/hub` and nothing else.
+    return onWebDriverPath(req)
+      ? { kind: 'webdriver_token', token: key.key }
+      : { kind: 'invalid', source: key.source === 'header' ? 'header' : 'authorization' };
+  }
   if (key) return key;
   const cookie = cookieValue(headerValue((req.headers ?? {}).cookie), SESSION_COOKIE);
   return cookie ? { kind: 'cookie', token: cookie } : null;
+}
+
+/** `/wd/hub` itself or below it, as the router sees the raw path. */
+function onWebDriverPath(req: http.IncomingMessage): boolean {
+  const url = fullUrl(req) ?? '';
+  const path = url.split('?')[0];
+  return path === '/wd/hub' || path.startsWith('/wd/hub/');
 }
 
 function extractKey(

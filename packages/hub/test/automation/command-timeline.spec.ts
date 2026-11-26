@@ -62,14 +62,14 @@ describe('Appium command timeline (XEN-123)', () => {
     expect(clientRequestIdOf({ 'x-request-id': 'x'.repeat(129) })).to.equal(null);
   });
 
-  it('recognises xenon: step and xenon: status and nothing else', () => {
+  it('recognises the scripts the Hub answers itself and nothing else', () => {
     expect(xenonScript('{"script":"xenon: step","args":[{"name":"a"}]}')).to.deep.equal({
       kind: 'step',
-      arg: { name: 'a' },
+      args: [{ name: 'a' }],
     });
     expect(xenonScript('{"script":"xenon:status","args":["passed"]}')).to.deep.equal({
       kind: 'status',
-      arg: 'passed',
+      args: ['passed'],
     });
     expect(xenonScript('{"script":"mobile: swipe"}')).to.equal(null);
     expect(xenonScript('{"script":"xenon: step; evil()"}')).to.equal(null);

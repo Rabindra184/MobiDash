@@ -114,7 +114,7 @@ export class ReservationManager {
   ): Promise<{ reservation: Reservation; extended: boolean }> {
     const ttlMs = this.parseDuration(duration);
 
-    const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
+    const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid, 'reservation');
     if (existing) {
       if (existing.lease.ownerId !== owner) throw alreadyReserved(udid, existing);
       // Reserved before the device was pooled, or by someone since taken off the pool: it runs
@@ -142,7 +142,7 @@ export class ReservationManager {
     const device = await this.findInOrg(orgId, udid);
     if (!device) throw new Error(`Device not found: ${udid}`);
     await this.assertOnPool(orgId, udid, owner, ownerType);
-    const [winner] = await this.leases.listActive(orgId, 'RESERVATION', udid);
+    const [winner] = await this.leases.listActive(orgId, 'RESERVATION', udid, 'reservation');
     if (winner) throw alreadyReserved(udid, winner);
     if (device.connectionState && device.connectionState !== 'CONNECTED') {
       const word = device.connectionState === 'NOT_READY' ? 'not ready' : 'disconnected';
@@ -182,7 +182,7 @@ export class ReservationManager {
     actor: string,
     mayReleaseOthers: boolean,
   ): Promise<string> {
-    const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid);
+    const [existing] = await this.leases.listActive(orgId, 'RESERVATION', udid, 'reservation');
     if (!existing) {
       const device = await this.findInOrg(orgId, udid);
       if (!device) throw new Error(`Device not found: ${udid}`);
@@ -202,7 +202,9 @@ export class ReservationManager {
   }
 
   async listReservations(orgId: string): Promise<Reservation[]> {
-    return (await this.leases.listActive(orgId, 'RESERVATION')).map(toReservation);
+    return (await this.leases.listActive(orgId, 'RESERVATION', undefined, 'reservation')).map(
+      toReservation,
+    );
   }
 
   /** End every lease past its TTL. Returns how many ended. */

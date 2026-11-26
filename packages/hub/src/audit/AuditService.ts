@@ -27,6 +27,10 @@ export type AuditAction =
   | 'reservation.create'
   | 'reservation.extend'
   | 'reservation.release'
+  | 'sdk_lease.create'
+  | 'sdk_lease.extend'
+  | 'sdk_lease.release'
+  | 'sdk_lease.end'
   | 'control.take'
   | 'control.release'
   | 'stream.share'
@@ -38,6 +42,8 @@ export type AuditAction =
   | 'app.terminate'
   | 'session.screenshot'
   | 'session.configure_device'
+  | 'session.device_log_view'
+  | 'session.clipboard_read'
   | 'pool.create'
   | 'pool.update'
   | 'pool.delete'
@@ -55,6 +61,13 @@ export type AuditAction =
   | 'network_tunnel.connect'
   | 'network_tunnel.disconnect'
   | 'network_tunnel.use'
+  | 'webhook.create'
+  | 'webhook.update'
+  | 'webhook.delete'
+  | 'webhook.rotate_secret'
+  | 'webhook.test'
+  | 'webhook.redeliver'
+  | 'webhook.disable'
   | 'legacy.access'
   | 'permission.denied'
   | 'audit.export';
@@ -82,6 +95,10 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'reservation.create',
   'reservation.extend',
   'reservation.release',
+  'sdk_lease.create',
+  'sdk_lease.extend',
+  'sdk_lease.release',
+  'sdk_lease.end',
   'control.take',
   'control.release',
   'stream.share',
@@ -93,6 +110,8 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'app.terminate',
   'session.screenshot',
   'session.configure_device',
+  'session.device_log_view',
+  'session.clipboard_read',
   'pool.create',
   'pool.update',
   'pool.delete',
@@ -110,6 +129,13 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'network_tunnel.connect',
   'network_tunnel.disconnect',
   'network_tunnel.use',
+  'webhook.create',
+  'webhook.update',
+  'webhook.delete',
+  'webhook.rotate_secret',
+  'webhook.test',
+  'webhook.redeliver',
+  'webhook.disable',
   'legacy.access',
   'permission.denied',
   'audit.export',

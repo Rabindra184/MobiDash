@@ -221,7 +221,10 @@
         "tunnel_id": "tn-2",
         "platform": "android",
         "session_id": "4f1c2b8e-0a6d-4c55-9f3e-2d7b9a1e6c40",
-        "evidence": { "failure_screenshots": true, "device_logs": false },
+        "evidence": {
+          "failure_screenshots": true,
+          "device_logs": false
+        },
         "network": {
           "channel_id": "6a0f3c1e-2b7d-4e59-9c1a-0d4b8e2f7a31",
           "hosts": ["staging.example.test:443", "localhost:3000"],
@@ -708,6 +711,78 @@
       "status": "ok",
       "result": {
         "applied": ["locale", "time_zone", "font_scale", "location"]
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 40,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-logs-open",
+      "command_type": "device.logs.open",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-26T12:00:00.000Z",
+      "params": {
+        "stream_id": "9b1c2d3e-0000-4000-8000-000000000001",
+        "min_level": "W",
+        "process": "com.example.shop",
+        "contains": "checkout"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 41,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-logs-open",
+      "status": "ok",
+      "result": {
+        "stream_id": "9b1c2d3e-0000-4000-8000-000000000001",
+        "source": "logcat"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 42,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-logs-close",
+      "command_type": "device.logs.close",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "0",
+      "deadline": "2026-11-26T12:00:00.000Z",
+      "params": {
+        "stream_id": "9b1c2d3e-0000-4000-8000-000000000001"
+      }
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 43,
+    "type": "command",
+    "payload": {
+      "command_id": "cmd-clipboard",
+      "command_type": "device.clipboard",
+      "device_udid": "48241FDAS000BM",
+      "fencing_token": "42",
+      "deadline": "2026-11-26T12:00:00.000Z",
+      "params": {}
+    }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 44,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-clipboard",
+      "status": "ok",
+      "result": {
+        "text": "ORDER-1234",
+        "truncated": false
       }
     }
   }

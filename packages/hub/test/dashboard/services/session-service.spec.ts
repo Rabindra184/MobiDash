@@ -80,6 +80,22 @@ describe('SessionService', () => {
       expect(updateCall.data.status).to.equal('failed');
     });
 
+    it("files only the default organisation's build-less sessions under its Default Build", async () => {
+      mockPrisma.session.findMany.resolves([]);
+      mockPrisma.session.count.resolves(2);
+      mockPrisma.build.findFirst.resolves(null);
+      mockPrisma.build.create.resolves({ id: 'b-default' });
+      await cleanupZombieSessions([], mockPrisma);
+      expect(mockPrisma.session.count.firstCall.args[0].where).to.deep.equal({
+        buildId: null,
+        organizationId: 'org_default',
+      });
+      expect(mockPrisma.session.updateMany.lastCall.args[0]).to.deep.equal({
+        where: { buildId: null, organizationId: 'org_default' },
+        data: { buildId: 'b-default' },
+      });
+    });
+
     it('should skip sessions in ignoreSessionIds', async () => {
       mockPrisma.session.findMany.resolves([]);
       mockPrisma.session.updateMany.resolves({ count: 0 });

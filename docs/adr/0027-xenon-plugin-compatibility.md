@@ -1,0 +1,68 @@
+# ADR-0027: Suites written for the Xenon plugin run at `/wd/hub` unchanged
+
+Status: accepted, 2026-11-26
+
+## Context
+
+Teams that use the original Appium plugin (`@xenon-device-management/xenon`, 2.39) have suites
+that set `xe:` capabilities and call `xenon: setSessionStatus` and its siblings. The Hub has its
+own names for the same things (`xenon:build`, `xenon:record`, `xenon: status`, ADR-0026). Without
+a translation those suites lose their build grouping, names and verdicts, and their credentials in
+`xe:options` are stored with the session and sent on to the Node and Appium.
+
+The plugin also has capabilities the Hub cannot honour yet (network profiles, the interceptor,
+plugin leases, several device filters).
+
+## Decision
+
+One module, `packages/hub/src/automation/pluginCompat.ts`, reads the plugin's spellings at
+`/wd/hub` and nowhere else. It runs on the merged capabilities before anything stores, queues or
+forwards them. `/wd/hub` is already the compatibility adapter (ADR-0008); `/xenon/api/v1` keeps
+only the Hub's own names.
+
+Each plugin capability has one of three outcomes:
+
+| Outcome    | When                                                                      | Capabilities                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Translated | the Hub has the feature under its own name                                | build, name → `xenon:build`, `xenon:name`; `record_video` → `xenon:record`; `screenshot_on_failure` → `xenon:failureScreenshots`; `save_device_logs` → `xenon:deviceLogs`; `appium:tags`, `udids`, `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`, `iPadOnly` (ADR-0020 selectors), `appium:deviceAvailabilityTimeout`; `xe:options.leaseId`, `leaseMember` → `xenon:lease`, `xenon:leaseMember` (ADR-0030) |
+| Ignored    | leaving it out changes nothing a test can observe; logged at info         | `screenshot_on_every_command`, `maskInput` (typing is never kept), `healingTiers`, team, `isolation_profile`, `appium:deviceRetryInterval`                                                                                                                                                                                                                                                                    |
+| Refused    | running without it gives a result the test did not ask for; 400, no lease | `network_profile` other than `Normal`, `interceptor`                                                                                                                                                                                                                                                                                                                                                          |
+
+- Settings are read in the plugin's order: `xe:`, `appium:`, no prefix, then inside `xe:options`
+  (`xenon:options` is its alias), snake_case before camelCase. The Hub's own capability, when the
+  client also sends it, wins.
+- `accessKey`, `token`, `sessionToken` and `leaseToken` are removed from `xe:options` and
+  `xenon:options`. The Hub does not authenticate from capabilities: a request still needs a key
+  header, Bearer or Basic credential (ADR-0011). A session on an SDK lease is therefore proved by
+  its caller, who must be the lease's creator, not by the dropped `leaseToken` (ADR-0030).
+- `xenon:record` never fails a session (ADR-0018), so a suite that sets `xe:recordVideo` runs
+  the same on a Hub without artifact storage or a Node that cannot record.
+- A switch the client does not send keeps the Hub's default. The plugin records video unless told
+  not to; the Hub records only when asked (ADR-0018), and that stays.
+
+Execute commands, under `xenon:` or `xe:`, answered by the Hub and never forwarded:
+
+| Command            | Effect                                                                  |
+| ------------------ | ----------------------------------------------------------------------- |
+| `setSessionStatus` | the test's verdict, as `xenon: status`; `passed`, `success` or `failed` |
+| `setSessionName`   | the session's name (`Session.name`)                                     |
+| `addTag`           | a tag in `Session.tags` (a JSON list, at most 32 tags of 64 characters) |
+| `debug`            | a `note` entry on the timeline                                          |
+| `captureEvidence`  | a `step` entry with a screenshot, named by its reason                   |
+
+As in the plugin they never fail a test: each answers `{ recorded: true }` or
+`{ recorded: false, message }`. `xenon: step` and `xenon: status` keep their stricter contract.
+
+## Consequences
+
+- A refused capability is a visible difference from the plugin, which is the point: each one is a
+  feature to port, listed in `feature-catalogue.md` under "Prior art". When one lands, its refusal
+  becomes a translation in this module.
+- A verdict set with `setSessionStatus` is written when the session ends, not at once.
+- Plugin teams map to pools by hand; a team id in the capabilities selects nothing.
+
+## Not verified
+
+No run against a real device or a real Appium: the change is in what the Hub reads and records.
+The Postgres suite drives it through `FakeNode`; the screenshot of `captureEvidence` is a stubbed
+Node answer there. The `Note` row of the dashboard's timeline was not looked at in a browser.

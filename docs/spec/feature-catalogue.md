@@ -65,26 +65,26 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 ## 3. Allocation and scheduling
 
-| Id      | Feature                            | Pri | Status | Notes                                 |
-| ------- | ---------------------------------- | --- | ------ | ------------------------------------- |
-| SCH-001 | Reserve a specific device          | P0  | ✅     |                                       |
-| SCH-002 | Allocate by platform and OS        | P0  | ✅     |                                       |
-| SCH-003 | Allocate by model and manufacturer | P0  | ✅     | `xenon:model`, `xenon:manufacturer`   |
-| SCH-004 | Allocate by tags and capabilities  | P0  | ✅     | `xenon:tags`, `xenon:capabilities`    |
-| SCH-005 | Exclusive leases                   | P0  | ✅     |                                       |
-| SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                       |
-| SCH-007 | Automatic release and cleanup      | P0  | ✅     | ADR-0013; real devices 2026-11-22     |
-| SCH-008 | Atomic multi-device allocation     | P1  | ✅     | `/v1/session-groups`, ADR-0022        |
-| SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                             |
-| SCH-010 | Priority scheduling                | P1  | ✅     |                                       |
-| SCH-011 | Reservation calendar               | P1  | 🟡     | reservations with expiry; calendar ⬜ |
-| SCH-012 | Team and project quotas            | P1  | ⬜     |                                       |
-| SCH-013 | Fair scheduling across teams       | P1  | ⬜     |                                       |
-| SCH-014 | Cross-Node allocation              | P1  | ✅     |                                       |
-| SCH-015 | Quarantine after failed cleanup    | P0  | ✅     | failed grants and failed cleanup      |
-| SCH-016 | Fencing tokens                     | P0  | ✅     |                                       |
-| SCH-017 | Health-aware allocation            | P2  | ⬜     |                                       |
-| SCH-018 | Cost/utilisation-aware scheduling  | P2  | ⬜     |                                       |
+| Id      | Feature                            | Pri | Status | Notes                                                                                  |
+| ------- | ---------------------------------- | --- | ------ | -------------------------------------------------------------------------------------- |
+| SCH-001 | Reserve a specific device          | P0  | ✅     |                                                                                        |
+| SCH-002 | Allocate by platform and OS        | P0  | ✅     |                                                                                        |
+| SCH-003 | Allocate by model and manufacturer | P0  | ✅     | `xenon:model`, `xenon:manufacturer`; OS range, Node, device class, UDID list (XEN-181) |
+| SCH-004 | Allocate by tags and capabilities  | P0  | ✅     | `xenon:tags`, `xenon:capabilities`                                                     |
+| SCH-005 | Exclusive leases                   | P0  | ✅     |                                                                                        |
+| SCH-006 | Lease expiry and renewal           | P0  | ✅     |                                                                                        |
+| SCH-007 | Automatic release and cleanup      | P0  | ✅     | ADR-0013; real devices 2026-11-22                                                      |
+| SCH-008 | Atomic multi-device allocation     | P1  | ✅     | `/v1/session-groups`, ADR-0022; SDK leases of 1–8 devices, ADR-0030                    |
+| SCH-009 | Queue when unavailable             | P1  | ✅     | persisted                                                                              |
+| SCH-010 | Priority scheduling                | P1  | ✅     |                                                                                        |
+| SCH-011 | Reservation calendar               | P1  | 🟡     | reservations with expiry; calendar ⬜                                                  |
+| SCH-012 | Team and project quotas            | P1  | ⬜     |                                                                                        |
+| SCH-013 | Fair scheduling across teams       | P1  | ⬜     |                                                                                        |
+| SCH-014 | Cross-Node allocation              | P1  | ✅     |                                                                                        |
+| SCH-015 | Quarantine after failed cleanup    | P0  | ✅     | failed grants and failed cleanup                                                       |
+| SCH-016 | Fencing tokens                     | P0  | ✅     |                                                                                        |
+| SCH-017 | Health-aware allocation            | P2  | ⬜     |                                                                                        |
+| SCH-018 | Cost/utilisation-aware scheduling  | P2  | ⬜     |                                                                                        |
 
 ## 4. Remote access and live streaming
 
@@ -115,23 +115,23 @@ engine or WDA screenshots.
 
 ## 5. Remote interaction and control
 
-| Id       | Feature                          | Pri | Status | Notes                                                                                        |
-| -------- | -------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------- |
-| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                                                              |
-| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                                                          |
-| CTRL-003 | Long press                       | P1  | ✅     |                                                                                              |
-| CTRL-004 | Text input                       | P1  | ✅     |                                                                                              |
-| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace                                                                 |
-| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                                                              |
-| CTRL-007 | Rotation                         | P1  | ⬜     |                                                                                              |
-| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                                                              |
-| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease                                                                 |
-| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device                                      |
-| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                         |
-| CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014); individual inputs are not recorded |
-| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                         |
-| CTRL-014 | Remote clipboard                 | P2  | ⬜     |                                                                                              |
-| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                              |
+| Id       | Feature                          | Pri | Status | Notes                                                                                                           |
+| -------- | -------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------- |
+| CTRL-001 | Tap / coordinate input           | P0  | ✅     |                                                                                                                 |
+| CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                                                                             |
+| CTRL-003 | Long press                       | P1  | ✅     |                                                                                                                 |
+| CTRL-004 | Text input                       | P1  | ✅     |                                                                                                                 |
+| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace                                                                                    |
+| CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                                                                                 |
+| CTRL-007 | Rotation                         | P1  | ⬜     |                                                                                                                 |
+| CTRL-008 | Read-only viewing                | P0  | ✅     |                                                                                                                 |
+| CTRL-009 | Manual-control lease             | P0  | ✅     | control = the device's lease                                                                                    |
+| CTRL-010 | Pause automation before takeover | P1  | ⬜     | today takeover is refused while a test holds the device                                                         |
+| CTRL-011 | Control ownership and timeout    | P0  | 🟡     | 2-minute lease renewed by the viewer                                                                            |
+| CTRL-012 | Audit manual interactions        | P1  | ✅     | `control.take` / `control.release` per viewer (ADR-0014); individual inputs are not recorded                    |
+| CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                                            |
+| CTRL-014 | Remote clipboard                 | P2  | 🟡     | Android read through Appium Settings (ADR-0029); iOS: unsupported (only the app in front may read it); no write |
+| CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                                                 |
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 
@@ -251,28 +251,28 @@ and wired headset-jack loopback is untested.
 
 ## 9. Execution orchestration
 
-| Id      | Feature                     | Pri | Status | Notes                                             |
-| ------- | --------------------------- | --- | ------ | ------------------------------------------------- |
-| EXE-001 | Create execution            | P0  | 🟡     | v1 sessions / WebDriver sessions; `executions` ⬜ |
-| EXE-002 | Test suites                 | P1  | ⬜     |                                                   |
-| EXE-003 | Suite execution             | P0  | ⬜     |                                                   |
-| EXE-004 | Parallel execution          | P0  | ✅     |                                                   |
-| EXE-005 | Execution queues            | P1  | ✅     | session queue                                     |
-| EXE-006 | Priorities                  | P1  | ✅     |                                                   |
-| EXE-007 | Multi-device execution      | P1  | ⬜     |                                                   |
-| EXE-008 | Cancellation                | P0  | 🟡     | per session                                       |
-| EXE-009 | Timeout                     | P0  | 🟡     | queue deadline, lease expiry                      |
-| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data 🟡 (ADR-0013)    |
-| EXE-011 | Retry policies              | P1  | ⬜     |                                                   |
-| EXE-012 | Grouping and tagging        | P1  | 🟡     | `xenon:build`                                     |
-| EXE-013 | Environment configuration   | P1  | ⬜     |                                                   |
-| EXE-014 | Scheduled execution         | P1  | ⬜     |                                                   |
-| EXE-015 | Selection and filtering     | P1  | ⬜     |                                                   |
-| EXE-016 | Sharding                    | P1  | ⬜     |                                                   |
-| EXE-017 | Dependencies                | P2  | ⬜     |                                                   |
-| EXE-018 | Recovery after Node failure | P1  | ⬜     |                                                   |
-| EXE-019 | History and comparison      | P0  | 🟡     | history ✅; comparison ⬜                         |
-| EXE-020 | Execution APIs and webhooks | P0  | 🟡     | APIs ✅; v1 webhooks ⬜                           |
+| Id      | Feature                     | Pri | Status | Notes                                                                                        |
+| ------- | --------------------------- | --- | ------ | -------------------------------------------------------------------------------------------- |
+| EXE-001 | Create execution            | P0  | 🟡     | v1 sessions / WebDriver sessions; `executions` ⬜                                            |
+| EXE-002 | Test suites                 | P1  | ⬜     |                                                                                              |
+| EXE-003 | Suite execution             | P0  | ⬜     |                                                                                              |
+| EXE-004 | Parallel execution          | P0  | ✅     |                                                                                              |
+| EXE-005 | Execution queues            | P1  | ✅     | session queue                                                                                |
+| EXE-006 | Priorities                  | P1  | ✅     |                                                                                              |
+| EXE-007 | Multi-device execution      | P1  | ⬜     |                                                                                              |
+| EXE-008 | Cancellation                | P0  | 🟡     | per session                                                                                  |
+| EXE-009 | Timeout                     | P0  | 🟡     | queue deadline, lease expiry                                                                 |
+| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data 🟡 (ADR-0013)                                               |
+| EXE-011 | Retry policies              | P1  | ⬜     |                                                                                              |
+| EXE-012 | Grouping and tagging        | P1  | ✅     | `xenon:build` and tags (`xenon: addTag`); Sessions and Builds pages filter by both (XEN-184) |
+| EXE-013 | Environment configuration   | P1  | ⬜     |                                                                                              |
+| EXE-014 | Scheduled execution         | P1  | ⬜     |                                                                                              |
+| EXE-015 | Selection and filtering     | P1  | ⬜     |                                                                                              |
+| EXE-016 | Sharding                    | P1  | ⬜     |                                                                                              |
+| EXE-017 | Dependencies                | P2  | ⬜     |                                                                                              |
+| EXE-018 | Recovery after Node failure | P1  | ⬜     |                                                                                              |
+| EXE-019 | History and comparison      | P0  | 🟡     | history, totals, CSV/JSON export, build pages (XEN-184); run-to-run comparison ⬜            |
+| EXE-020 | Execution APIs and webhooks | P0  | 🟡     | APIs ✅; v1 webhooks ⬜                                                                      |
 
 ## 10. Diagnostics, logs and debugging
 
@@ -281,9 +281,9 @@ and wired headset-jack loopback is untested.
 | DBG-001 | Automatic screenshots               | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                   |
 | DBG-002 | Full test video                     | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`; not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018)          |
 | DBG-003 | Step-level screenshots              | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                          |
-| DBG-004 | Device logs                         | P0  | 🟡     | Appium sessions: the device log for the session span as a `device_log` artifact (ADR-0026); live view ⬜                                                  |
-| DBG-005 | logcat collection                   | P0  | 🟡     | Appium sessions: `logcat.txt` per session, UTC timestamps (ADR-0026); live, filtered view ⬜                                                              |
-| DBG-006 | iOS diagnostic logs                 | P1  | 🟡     | Appium sessions: `idevicesyslog` as `ios-syslog.txt` (ADR-0026); crash reports, sysdiagnose ⬜                                                            |
+| DBG-004 | Device logs                         | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                   |
+| DBG-005 | logcat collection                   | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                      |
+| DBG-006 | iOS diagnostic logs                 | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                            |
 | DBG-007 | Crash detection                     | P1  | ⬜     |
 | DBG-008 | ANR detection                       | P1  | ⬜     |
 | DBG-009 | Network request/response inspection | P1  | ⬜     |
@@ -379,26 +379,27 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 
 ## 14. CI/CD and developer integrations
 
-| Id      | Feature                         | Pri | Status | Notes                                    |
-| ------- | ------------------------------- | --- | ------ | ---------------------------------------- |
-| INT-001 | REST APIs                       | P0  | ✅     | `api-contracts.md`                       |
-| INT-002 | Webhooks                        | P0  | 🟡     | legacy dispatcher; v1 events ⬜          |
-| INT-003 | CLI                             | P0  | ⬜     |                                          |
-| INT-004 | GitHub Actions                  | P1  | ⬜     |                                          |
-| INT-005 | Jenkins                         | P1  | ⬜     |                                          |
-| INT-006 | GitLab CI                       | P1  | ⬜     |                                          |
-| INT-007 | Azure DevOps                    | P1  | ⬜     |                                          |
-| INT-008 | Build and release integration   | P1  | ⬜     |                                          |
-| INT-009 | Jira                            | P1  | ⬜     |                                          |
-| INT-010 | Slack                           | P1  | 🟡     | legacy webhook payload format            |
-| INT-011 | Microsoft Teams                 | P1  | ⬜     |                                          |
-| INT-012 | TypeScript SDK                  | P1  | ⬜     |                                          |
-| INT-013 | Java / Kotlin SDK               | P1  | ⬜     |                                          |
-| INT-014 | Python SDK                      | P2  | ⬜     |                                          |
-| INT-015 | OpenAPI documentation           | P0  | ⬜     |                                          |
-| INT-016 | Build-to-execution traceability | P1  | ⬜     |                                          |
-| INT-017 | Private-network testing tunnel  | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜ |
-| INT-018 | MCP server for AI agents        | P1  | ⬜     | port: plugin `src/mcp`                   |
+| Id      | Feature                           | Pri | Status | Notes                                                                             |
+| ------- | --------------------------------- | --- | ------ | --------------------------------------------------------------------------------- |
+| INT-001 | REST APIs                         | P0  | ✅     | `api-contracts.md`                                                                |
+| INT-002 | Webhooks                          | P0  | ✅     | v1: signed, retried, outbox (ADR-0028); dashboard page ⬜                         |
+| INT-003 | CLI                               | P0  | ⬜     |                                                                                   |
+| INT-004 | GitHub Actions                    | P1  | ⬜     |                                                                                   |
+| INT-005 | Jenkins                           | P1  | ⬜     |                                                                                   |
+| INT-006 | GitLab CI                         | P1  | ⬜     |                                                                                   |
+| INT-007 | Azure DevOps                      | P1  | ⬜     |                                                                                   |
+| INT-008 | Build and release integration     | P1  | ⬜     |                                                                                   |
+| INT-009 | Jira                              | P1  | ⬜     |                                                                                   |
+| INT-010 | Slack                             | P1  | ✅     | `format: slack` on v1 webhooks (ADR-0028)                                         |
+| INT-011 | Microsoft Teams                   | P1  | ⬜     |                                                                                   |
+| INT-012 | TypeScript SDK                    | P1  | ⬜     |                                                                                   |
+| INT-013 | Java / Kotlin SDK                 | P1  | ⬜     |                                                                                   |
+| INT-014 | Python SDK                        | P2  | ⬜     |                                                                                   |
+| INT-015 | OpenAPI documentation             | P0  | ⬜     |                                                                                   |
+| INT-016 | Build-to-execution traceability   | P1  | ⬜     |                                                                                   |
+| INT-017 | Private-network testing tunnel    | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜                                          |
+| INT-018 | MCP server for AI agents          | P1  | 🟡     | `/xenon/mcp` with API keys (ADR-0030); OAuth sign-in ⬜                           |
+| INT-019 | Xenon plugin suites run unchanged | P1  | 🟡     | capabilities and session commands (ADR-0027); refused ones listed under Prior art |
 
 ## 15. Identity and access management
 
@@ -447,10 +448,10 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 ## 17. Analytics and administration
 
 | Id      | Feature                   | Pri | Status |
-| ------- | ------------------------- | --- | ------ |
+| ------- | ------------------------- | --- | ------ | ---------------------------------------------------------------------------------- |
 | ANA-001 | Device utilisation        | P1  | ⬜     |
 | ANA-002 | Node utilisation          | P1  | ⬜     |
-| ANA-003 | Success / failure trends  | P0  | ⬜     |
+| ANA-003 | Success / failure trends  | P0  | 🟡     | pass rate against the period before on the Sessions page (XEN-184); trend chart ⬜ |
 | ANA-004 | Duration analytics        | P1  | ⬜     |
 | ANA-005 | Availability analytics    | P1  | ⬜     |
 | ANA-006 | Device failure rates      | P1  | ⬜     |
@@ -504,26 +505,36 @@ lessons, not its Appium-coupled code: in Xenon each one runs on protocol v1, the
 organisation scoping and the lease model. Retiring the legacy path (XEN-070) should not drop a
 feature users have today without a port planned.
 
-| Catalogue ids             | In the plugin                                                                 | Plugin module (`src/…`)                          | Limits there                 |
-| ------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------- |
-| STR-010, DBG-002, MLT-010 | Session video; several phones recorded side by side                           | `services/recording`                             |                              |
-| STR-019                   | Marks drawn on screens while recording; downloadable proof bundle             | `services/recording`                             |                              |
-| DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | iOS from driver and os_trace |
-| DBG-009, DBG-010, DBG-025 | Network capture through a proxy, request mocks, HAR export                    | `services/interceptor`                           | Android only                 |
-| CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | Android only                 |
-| PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: CPU only                |
-| DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                              |
-| DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                              |
-| AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | Appium `findElement` only    |
-| AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           |                              |
-| AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             |                              |
-| AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              |                              |
-| CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         |                              |
-| STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | in progress as XEN-065       |
-| IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | in progress as XEN-064       |
-| IAM-004, SCH-012          | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          |                              |
-| INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          |                              |
-| INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  |                              |
+| Catalogue ids             | In the plugin                                                                 | Plugin module (`src/…`)                          | Limits there                                   |
+| ------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------- |
+| STR-010, DBG-002, MLT-010 | Session video; several phones recorded side by side                           | `services/recording`                             |                                                |
+| STR-019                   | Marks drawn on screens while recording; downloadable proof bundle             | `services/recording`                             |                                                |
+| DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | built: ADR-0029; iOS from syslog, not os_trace |
+| DBG-009, DBG-010, DBG-025 | Network capture through a proxy, request mocks, HAR export                    | `services/interceptor`                           | Android only                                   |
+| CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | Android only                                   |
+| PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: CPU only                                  |
+| DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                |
+| DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                |
+| AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | Appium `findElement` only                      |
+| AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           |                                                |
+| AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             |                                                |
+| AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              |                                                |
+| CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         | built for Android: ADR-0029; iOS refused       |
+| STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | built: ADR-0015                                |
+| IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | built: ADR-0014                                |
+| IAM-004, SCH-012          | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          |                                                |
+| INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | built with API keys: ADR-0030; no OAuth        |
+| INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  | built: ADR-0028; no healing events             |
+| INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027                                |
+| SCH-008, MLT-001          | SDK leases: several phones leased with a heartbeat, sessions run on a lease   | `services/lease`, `app/routers/sdk-leases.ts`    | built: ADR-0030                                |
+| SCH-003                   | Device filters `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`, `iPadOnly`   | `XenonCapabilityManager`                         | built: ADR-0020 selectors                      |
+| DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | adb emulators: built                           |
+| EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                 |
+| CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                      |
+| OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | legacy path only                               |
+| SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        |                                                |
+| IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | reset links by CLI only                        |
+| —                         | Xenon Control, the macOS app that installs and runs a server                  | `mac-app`                                        | Node installer: ADR-0021                       |
 
 Features neither the plugin nor Xenon has today are the ⬜ rows without a plugin module above, among
 them GPS, locale and time zone, biometrics, camera and media injection, appearance and font
@@ -553,22 +564,22 @@ Counts are maintained by hand; recount when statuses change.
 
 | Area                | Features | ✅     | 🟡     | ⬜      |
 | ------------------- | -------- | ------ | ------ | ------- |
-| 1 Devices           | 18       | 5      | 3      | 10      |
-| 2 Nodes             | 18       | 6      | 5      | 7       |
-| 3 Scheduling        | 18       | 8      | 4      | 6       |
-| 4 Streaming         | 19       | 5      | 4      | 10      |
-| 5 Control           | 15       | 7      | 3      | 5       |
+| 1 Devices           | 18       | 10     | 3      | 5       |
+| 2 Nodes             | 18       | 9      | 4      | 5       |
+| 3 Scheduling        | 18       | 13     | 1      | 4       |
+| 4 Streaming         | 19       | 9      | 4      | 6       |
+| 5 Control           | 15       | 8      | 4      | 3       |
 | 6 Automation engine | 34       | 1      | 17     | 16      |
-| 7 Apps              | 17       | 0      | 6      | 11      |
-| 8 Configuration     | 21       | 0      | 0      | 21      |
-| 9 Execution         | 20       | 3      | 7      | 10      |
-| 10 Diagnostics      | 25       | 0      | 1      | 24      |
-| 11 Multi-device     | 15       | 0      | 0      | 15      |
+| 7 Apps              | 17       | 7      | 1      | 9       |
+| 8 Configuration     | 21       | 2      | 4      | 15      |
+| 9 Execution         | 20       | 4      | 6      | 10      |
+| 10 Diagnostics      | 25       | 2      | 7      | 16      |
+| 11 Multi-device     | 15       | 1      | 8      | 6       |
 | 12 Performance      | 14       | 0      | 0      | 14      |
-| 13 Artifacts        | 13       | 0      | 0      | 13      |
-| 14 Integrations     | 18       | 1      | 2      | 15      |
-| 15 IAM              | 16       | 4      | 3      | 9       |
-| 16 Security         | 18       | 1      | 2      | 15      |
-| 17 Analytics        | 14       | 0      | 0      | 14      |
+| 13 Artifacts        | 13       | 1      | 5      | 7       |
+| 14 Integrations     | 19       | 3      | 3      | 13      |
+| 15 IAM              | 16       | 5      | 3      | 8       |
+| 16 Security         | 18       | 6      | 3      | 9       |
+| 17 Analytics        | 14       | 0      | 1      | 13      |
 | 18 Operations       | 16       | 0      | 5      | 11      |
-| **Total**           | **329**  | **41** | **62** | **226** |
+| **Total**           | **330**  | **81** | **79** | **170** |

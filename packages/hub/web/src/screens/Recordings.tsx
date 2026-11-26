@@ -160,7 +160,7 @@ export const RecordingsScreen = () => {
 };
 
 /** The recording of one session: its files (one per device orientation) and a player. */
-function Player({ session }: { session: V1Session }) {
+export function Player({ session }: { session: V1Session }) {
   const [files, setFiles] = useState<RecordingFile[] | null>(null);
   const [part, setPart] = useState(0);
   const [src, setSrc] = useState<string | null>(null);

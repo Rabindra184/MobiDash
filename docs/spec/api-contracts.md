@@ -125,7 +125,15 @@ organisation. Another organisation's session id answers `404`.
 ### `GET /`
 
 The organisation's sessions that got a device, newest first; any member may list.
-`?limit=` (1–200, default 50), `?before=<nextBefore>` for the next page.
+`?limit=` (1–200, default 50); `?before=<nextBefore>&beforeId=<nextBeforeId>` for the next page
+(`before` alone still works, but can skip sessions that started at the same moment).
+
+Filters (EXE-012, EXE-019), also taken by `/summary` and `/export`: `status` (`passed`, `failed`,
+`running`, `other`), `build` (a name, exactly), `tag` (one tag, exactly), `q` (text in the name,
+id, failure reason, device or build name; never the capabilities; at most 200 characters), `since`
+and `until` (on the start time). `400` for a value that is not one. Statuses are bucketed the same
+way everywhere: `passed` is `success`, `passed` or `ended`; `failed` is `failed`, `error` or
+`timeout` (the legacy path writes these too); `other` is anything else, such as `unmarked`.
 
 ```json
 {
@@ -139,12 +147,33 @@ The organisation's sessions that got a device, newest first; any member may list
       "endedAt": null,
       "failureReason": null,
       "device": { "udid": "…", "name": "Pixel 9 Pro XL", "platform": "android", "version": "17" },
-      "recording": true
+      "recording": true,
+      "tags": ["smoke"]
     }
   ],
-  "nextBefore": null
+  "nextBefore": null,
+  "nextBeforeId": null
 }
 ```
+
+### `GET /summary`
+
+Totals for the filters, counted over everything they match:
+`{ current: { total, passed, failed, running, other, medianDurationMs }, previous, runningNow }`.
+`medianDurationMs` is over ended sessions (`null` without one). With `since` and no `build`,
+`previous` holds the same counts for the same length of time just before `since`; otherwise
+`null`. `runningNow` counts running sessions whatever the time range (within the build, with
+`build`). Any member.
+
+### `GET /export[?format=csv|json]`
+
+The filtered sessions as a file, newest first, at most 5000: CSV (default) with the columns `id,
+build, name, status, result, failure_reason, device_platform, device_version, device_name,
+device_udid, started_at, ended_at, duration_ms, tags`, or JSON `{ sessions, truncated }` with the
+listing's fields. `X-Xenon-Truncated: true` when there were more. Never the capabilities a session
+was started with. A CSV cell that a spreadsheet would run as a formula (starting `=`, `+`, `-`,
+`@`, tab or CR) gets a leading `'`. The file name is built from the build name's safe characters
+only. Any member.
 
 ### `POST /`
 
@@ -181,7 +210,11 @@ example `"xenon:reservedBy": "ci-bot"`), and is allocated that owner's reservati
 
 Selection (ADR-0020): `xenon:model` and `xenon:manufacturer` match the Node's report
 case-insensitively; `xenon:group` and `xenon:pool` take a group or pool name; `xenon:capabilities`
-needs every name in the device's reported list (a device whose Node reports none never matches). A
+needs every name in the device's reported list (a device whose Node reports none never matches).
+`xenon:udids` takes any one of a list; `xenon:minVersion` / `xenon:maxVersion` bound the OS version
+number by number (`maxVersion: "17"` admits 17.4); `xenon:node` is a Node's name or id,
+`xenon:nodeHost` a part of its name or address; `xenon:deviceClass` is `phone` or `tablet` and
+matches Apple devices only. A
 pooled device goes only to a session whose creator is a member of its pool, whatever else the
 request says; a member gets pooled devices after the free unpooled ones, or only them with
 `xenon:pool`. Refused before anything is queued: a malformed `xenon:` selector (`400 { error:
@@ -237,15 +270,63 @@ of the session's organisation may read it; `404` unknown or another organisation
 `{ id, seq, kind, at, durationMs, method, path, name, detail, status, error, message,
 screenshotArtifactId, correlation: { appiumSessionId, tunnelId, tunnelRequestId, clientRequestId } }`.
 `kind` is `command` (a WebDriver command: `path` below `/session/:id`, `name` such as
-`find element`, `detail` the locator), `step` (`xenon: step`) or `status` (a test verdict or why the
-session ended). No body, typed text, script, URL or stacktrace is ever stored. A failed command's
+`find element`, `detail` the locator), `step` (`xenon: step`), `note` (a line the test wrote with
+`xenon: debug`, in `message`) or `status` (a test verdict or why the session ended). No body, typed text, script, URL or stacktrace is ever stored. A failed command's
 `screenshotArtifactId` is the screenshot the Node took before answering, once it has been stored.
+
+### `GET /:sessionId/clipboard` (CTRL-014, ADR-0029)
+
+The clipboard of the device the session holds, as plain text: `200 { text, truncated }`, `text` at
+most 64 KiB (`truncated` when it was cut), `Cache-Control: no-store`. Needs `devices:control` and is
+bound to the creator like renew; the command carries the lease's fencing token. `404` unknown or
+another organisation's session, `403` someone else's, `409 lease_not_held` once the session holds
+no device, `409 busy` while an Appium session runs on the device (read it through Appium),
+`501 unsupported` for a device whose Node does not offer it (every iPhone; Android without the
+Appium Settings APK) or `501 not_supported_by_node`, `503` with the Node offline, `502` when the
+read failed. The text is never stored or logged; the audit trail records the read and its length.
+
+### `GET /:sessionId/device-log/live[?level=&process=&contains=]` (DBG-004/005/006, ADR-0029)
+
+The device's log as it is written, for as long as the session holds the device. `level` is the
+lowest level shown (`V D I W E F`), `process` an Android package (its `:name` processes too) or an
+iOS process name, `contains` text the tag or message must contain (case-insensitive, at most 200
+characters); all are applied on the Node. Needs `devices:control` and the session's creator, like
+the clipboard; at most three open per session.
+
+`200` with `Content-Type: application/x-ndjson`, one JSON event a line:
+`{type:"status", state:"streaming", source:"logcat"|"syslog"}` first, then
+`{type:"records", records:[{ts, level, tag, pid, process?, message}], dropped}` as lines arrive
+(`dropped`: lines skipped since the last event because the log ran faster than 2000 lines a
+second), `{type:"ping"}` every 15 s, and `{type:"ended", reason}` last. Android starts with the
+lines written since the session took the device (the Node clears the buffer at the grant; at most
+1000 lines), or from now when that clear failed; iPhones start from now, and their `ts` is when
+the Node read the line. It ends when the session no
+longer holds the device, the caller's credential stops resolving or loses `devices:control`, the
+device's log stops, or the reader falls more than 4 MB behind. Refusals before it starts:
+`400 invalid_filter`, `404`, `403`, `409 lease_not_held`, `429 too_many_views`, `501`, `503`,
+`502 logs_failed`, `504` when the Node did not open its log channel in time. Lines are never
+stored, logged or audited; opening a view is audited with its level and process.
 
 ### `DELETE /:sessionId[?result=failed&reason=...]`
 
 Cancels a queued request or ends an allocated session, recording `result` in history. `204`, or
 `404` when there was nothing to end. Bound to the creator like renew (`403` for someone else's
 session unless org admin or platform admin with `devices:maintain` in scope). `GET` stays open to the whole organisation.
+
+## v1 builds — `/xenon/api/v1/builds` (Built, XEN-184)
+
+Sessions grouped by `xenon:build` (or the plugin's `xe:build`). Any member may read. A build is
+addressed by its name in the query, never in the path (names may hold `/` or `%`); its sessions,
+totals and export are the session routes above with `?build=`.
+
+| Route          | Answers                                                                                                                                                                                              |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /`        | `{ builds, nextBefore, nextBeforeName }`, most recently active first; `?q=` (text in the name), `?since=` (a session started since), `?limit=` (1–200, 50), `?before=&beforeName=` for the next page |
+| `GET /by-name` | one build (`?name=`), or `404` when the organisation has no session in it                                                                                                                            |
+
+A build: `{ name, status, total, passed, failed, running, other, startedAt, lastActivityAt }`;
+`status` is `running` while one of its sessions runs, else `failed` if any failed, else `passed`
+(`other` when none has a verdict).
 
 ## v1 session groups — `/xenon/api/v1/session-groups` (Built, XEN-130)
 
@@ -297,6 +378,112 @@ runs out, every member is `EXPIRED`). `404` if unknown.
 Cancels a waiting group or ends every member's session (`?result=failed&reason=...`); `204`, or
 `404` when nothing was left.
 
+## SDK leases — `/xenon/api/v1/sdk` and `/xenon/api/sdk` (Built, XEN-185)
+
+The plugin's lease routes, bodies and error codes, at both prefixes (ADR-0030). A lease holds 1 to
+8 devices for a pipeline or an agent, all or none; its devices are reserved for it, and only its
+creator's sessions that name it take one. Everything below needs `reservations:own`, except
+`GET /version` and `GET /leases` (`devices:read`). `/leases/:id` routes need the lease token in
+`x-xenon-lease-token`. An unknown lease, another organisation's and a wrong token all answer
+`403 { error: "token_mismatch" }`; a missing header is `403 missing_lease_token`.
+
+### `POST /leases`
+
+```json
+{
+  "filters": { "platform": "android", "tags": ["lab-row-3"], "excludeTags": ["authoring"] },
+  "durationMs": 1800000,
+  "heartbeatSeconds": 30,
+  "waitMs": 0,
+  "reason": "nightly",
+  "buildId": "build-42"
+}
+```
+
+`filters` (one device) or `members: [{ filters }]` (1 to 8), never both. Filters: `platform`
+(`android` or `ios`, required), `udid`, `host` (the device row's host, exactly), `deviceType`
+(`real`, `emulator`, `simulator`), `tags` (all of them), `excludeTags` (none of them),
+`platformVersion` or `sdk` (that version: `14` admits 14.x), `minSDK`, `maxSDK`, `deviceName`
+(any case); anything else, `teamId` included, is ignored. `durationMs` is kept within 1 minute and
+24 hours (default 30 minutes), `heartbeatSeconds` within 10 and 300 (default 30), `waitMs` 0 to 3600000.
+
+| Status | Body                                                                                                                                                         |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `201`  | `{ leaseId, leaseToken, status: "granted", device, expiresAt, heartbeatSeconds, allocatedPorts: {}, appiumCapabilities, members: [{ index, device, ... }] }` |
+| `202`  | `{ leaseId, leaseToken, status: "waiting", position, waitUntil, heartbeatSeconds }` (with `waitMs` > 0)                                                      |
+| `400`  | `{ error: "bad_request", details }`                                                                                                                          |
+| `404`  | `{ error: "no_matching_device", message }`: no device the caller may use could ever serve it                                                                 |
+| `409`  | `{ error: "all_matching_busy", message, retryAfterMs: 2000 }`                                                                                                |
+
+`device` is `{ udid, host, platform, sdk, name, screen, realDevice }`; member 0 also fills the
+top-level fields. `appiumCapabilities` carry `platformName`, `appium:automationName`,
+`appium:udid`, `appium:deviceName`, `appium:platformVersion`, `appium:newCommandTimeout: 120`,
+`xenon:lease`, `xenon:leaseMember` and the plugin's `xe:options { leaseId, leaseToken,
+leaseMember, buildId? }`. `leaseToken` is stored only as a hash. A waiting lease waits in one line
+with sessions, in arrival order; one with `waitMs` 0 counts as the last in line. A REST lease
+always needs heartbeats: only `/xenon/mcp` takes heartbeat-free ones.
+
+### `GET /leases/:id?waitMs=`
+
+`200` with the granted body, `202` with the waiting one, `410 { error: "gone", message, reason? }`
+once it has ended (`reason`: `released`, `missed_heartbeats`, `expired`, `wait_timed_out`,
+`member <i> (<udid>) disconnected|maintenance|quarantined`). Counts as a heartbeat. With `waitMs`
+(at most 25000) a waiting lease is answered as soon as it is granted or its position changes.
+
+### `POST /leases/:id/heartbeat`
+
+`{ heartbeatedAt, expiresAt }`, plus `status: "waiting"` and `position` while it waits. A lease
+ends after three missed heartbeats; heartbeats do not move `expiresAt`.
+
+### `POST /leases/:id/extend` — `{ "durationMs": 1800000 }`
+
+`{ expiresAt }`: at least `durationMs` from now, never shorter than before, at most 24 hours after
+the grant. Counts as a heartbeat. `409 lease_waiting` while it waits; `400` without `durationMs`.
+
+### `DELETE /leases/:id`
+
+`204`: releases the devices or gives up the wait. `404 not_found` once it had already ended.
+
+### `GET /leases`
+
+`{ leases: [{ leaseId, state, createdBy, heartbeatFree, expiresAt, waitUntil, reason, devices }] }`:
+the organisation's live leases, never a token.
+
+### `GET /version`
+
+`{ pluginVersion, supports: ["leases", "heartbeat", "lease-groups", "lease-queue"] }`.
+
+### Sessions on a lease
+
+Name it in the session's capabilities: `xenon:lease` (and `xenon:leaseMember`, required for a
+lease of several devices), or the plugin's `xe:options.leaseId` / `leaseMember` at `/wd/hub`. Only
+the lease's creator may; anyone else, and a lease that has ended or is unknown, is
+`403 { error: "lease_not_held" }` (`/wd/hub`: `session not created`). A lease still waiting is
+`409 lease_waiting`. The session takes the member's device only, and keeps it if the lease ends
+first.
+
+## MCP — `/xenon/mcp` (Built, XEN-185)
+
+MCP Streamable HTTP for AI agents (ADR-0030), stateless: `POST` only (`405` otherwise), JSON
+answers. Authentication is an API key (`X-Xenon-API-Key` or `Authorization: Bearer`), never the
+dashboard cookie, a stream token or a WebDriver token: `401` without one. A request whose `Origin`
+is another site's is `403 { error: "forbidden_origin" }`. A caller sees only the tools it may call:
+
+| Tool                         | Needs              | Answers                                                                     |
+| ---------------------------- | ------------------ | --------------------------------------------------------------------------- |
+| `xenon_lab_info`             | any caller         | `{ version, features, organizationId, userId, actorType, role, scopes }`    |
+| `xenon_list_devices`         | `devices:read`     | `[{ udid, name, platform, os, busy, lockedBy?, host, myLease? }]`           |
+| `xenon_acquire_device`       | `reservations:own` | `{ udid, host, lockId, leaseToken, appiumCapabilities }` (heartbeat-free)   |
+| `xenon_release_device`       | `reservations:own` | `{ released: true }`                                                        |
+| `xenon_extend_device`        | `reservations:own` | `{ lockId, expiresAt }`                                                     |
+| `xenon_session_capabilities` | `sessions:create`  | `{ remoteServerUrl, capabilities: { alwaysMatch, firstMatch }, expiresAt }` |
+
+A refusal is a tool error whose text is `{ error, message }` with the lease routes' codes, plus
+`not_found` and `ambiguous_phone` (two devices share the udid: pass `host`).
+`remoteServerUrl` is `<origin>/wd/hub` with a WebDriver token as its Basic password: valid on
+`/wd/hub` only, as the caller, for a day at most and never past the caller's key, which it stands
+on (revoking the key refuses it). The lease token is not in the answer's capabilities.
+
 ## v1 devices — `/xenon/api/v1/devices` (Built)
 
 `GET /` (`devices:read`) → the caller's organisation's devices known through Nodes:
@@ -340,6 +527,10 @@ the phone: another Node reports it, or a lease on that row is still active (XEN-
 notes on the device, set with `PUT /:id/metadata` `{ "metadata": { "rack": "B2" } }`
 (`devices:maintain`; at most 32 keys of up to 64 characters, values up to 256; it replaces the
 object). It is shown, never matched. `pool` and `groups` are names (ADR-0020).
+
+`sessionId` is the session using the device, `reservedBy` / `reservedUntil` who holds it set
+aside: a reservation's owner, or for an SDK lease its creator, with `sdkLeaseId` naming that lease
+(never its token, ADR-0030).
 
 ### Pools and groups — `/xenon/api/v1/pools`, `/xenon/api/v1/groups` (Built, ADR-0020)
 
@@ -549,6 +740,15 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   marks a step (answered `{ value: { commandId, screenshotArtifactId, screenshotError } }`); with
   `xenon: status` and `[{ status: "passed" | "failed", reason? }]` it records the test's verdict,
   which a quit keeps as the session's result. Both are answered by the Hub, never by Appium.
+- Suites written for the Xenon plugin (ADR-0027): `xe:` capabilities and `xe:options` are
+  translated to the Hub's own (build, name, `recordVideo`, `screenshotOnFailure`,
+  `saveDeviceLogs`, `appium:tags`, `udids`, `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`,
+  `iPadOnly`); credentials inside `xe:options` are dropped, never used. A
+  plugin capability the Hub cannot honour yet (`xe:networkProfile`, `xe:interceptor`,
+  `xe:options.leaseId`) is `400 invalid argument` and leases
+  nothing. The scripts `xenon: setSessionStatus`, `setSessionName`, `addTag`, `debug` and
+  `captureEvidence` (also as `xe:`) answer `{ value: { recorded: true } }` or
+  `{ recorded: false, message }` and never fail.
 - Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
   HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
   phone's `localhost:3000` to the tester's (each must be an allowed `localhost:<port>`);
@@ -585,6 +785,44 @@ All need `nodes:enroll` (org admins; platform admins) and act on the caller's or
 
 A Node presents the token once as `enrollment_token` in `node.hello` and joins the token's
 organisation; the token is then spent.
+
+## Webhooks — `/xenon/api/v1/webhooks` (Built, ADR-0028)
+
+All need `webhooks:manage` (org admins; platform admins); another organisation's webhook or
+delivery is `404`, like an unknown id. A webhook is
+`{ id, name, url, events, format, template, active, disabledReason, createdAt, updatedAt,
+health: { consecutiveFailures, failingSince, pausedUntil, lastSuccessAt, lastFailureAt },
+backlog: { waiting, full } }`; `url` is only `scheme://host/…`.
+
+| Request                                                          | Result                                                                                                                                                                       |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /events`                                                    | `{ events: [{ name, when, fields }] }`                                                                                                                                       |
+| `GET /`                                                          | `{ webhooks: [webhook] }`                                                                                                                                                    |
+| `POST /` `{ url, events, name?, format?, template?, active? }`   | `201 { webhook, secret }`; `secret` (`whsec_…`) is shown only here. At most 50 per organisation (`409`)                                                                      |
+| `GET /:id`                                                       | webhook                                                                                                                                                                      |
+| `PATCH /:id` (any of the create fields; `template: null` clears) | webhook. `active: false` gives up queued deliveries; `active: true` clears `disabledReason` and the failures                                                                 |
+| `DELETE /:id`                                                    | `204`, with its deliveries                                                                                                                                                   |
+| `POST /:id/rotate-secret`                                        | `{ secret }`; the old one stops signing at once                                                                                                                              |
+| `POST /:id/test` `{ event? }`                                    | `{ delivered, event, status, error, durationMs }`: a sample sent now with `X-Xenon-Test: true`; never the body                                                               |
+| `GET /:id/deliveries?status=&limit=&before=`                     | `{ deliveries: [{ id, eventId, event, status, attempts, payload, createdAt, lastAttemptAt, nextAttemptAt, deliveredAt, responseStatus, error }], nextBefore }`, newest first |
+| `POST /:id/deliveries/:deliveryId/redeliver`                     | the delivery, `pending` with a full set of attempts; `409 already_queued` while it is still queued                                                                           |
+
+`events` are `device_new`, `device_offline`, `device_quarantined`, `session_started`,
+`session_stopped`, `session_failed` (`healing_event` and `selector_health_digest` are
+`400 unsupported_event`); `format` is `json` (default) or `slack`; `template` is up to 8 KB with
+`{{name}}` placeholders and wins over the format. `url` must be http(s); an address literal that
+is private or local is `400 invalid_url` unless the Hub sets `XENON_WEBHOOK_ALLOW_PRIVATE`.
+
+Each delivery is a `POST` with `Content-Type: application/json`, `X-Xenon-Event`,
+`X-Xenon-Event-Id` (the same on every retry and every webhook of one event),
+`X-Xenon-Delivery-Id` and `X-Xenon-Signature: t=<unix s>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`.
+The `json` body is `{ event, payload, id, occurredAt }`; payload fields are the plugin's (device:
+`udid`, `name`, `host`, `platform`; session: `sessionId`, `sessionName`, `udid`, `deviceName`,
+`platform`, `osVersion`, `startTime`, and when ended `status`, `failureReason`, `endTime`,
+`durationMs`) plus `deviceId`, `osVersion`, `model`, `manufacturer`, `nodeName`, `reason`, `time`,
+`buildName` and `tags`; a value not known is empty text. A 2xx is delivered; a 5xx, 408, 425, 429,
+timeout (10 s) or connection error is retried up to 8 times, from 30 s to an hour apart; any other
+answer, a redirect included, fails at once.
 
 ## Planned
 

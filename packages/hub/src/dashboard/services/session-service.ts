@@ -1,15 +1,14 @@
 import { createLogger } from '@xenon/core';
+import { DEFAULT_ORG_ID } from '../../auth/principal';
 
 const log = createLogger('SessionService');
 
 const BUILD_WARM_WINDOW_MINUTES = 30;
 
-export async function getOrCreateNewBuild(
-  buildName: string,
-  prisma: any,
-): Promise<any> {
+export async function getOrCreateNewBuild(buildName: string, prisma: any): Promise<any> {
+  // The legacy path's builds are the default organisation's; never another's of the same name.
   const build = await prisma.build.findFirst({
-    where: { name: buildName },
+    where: { name: buildName, organizationId: DEFAULT_ORG_ID },
     orderBy: { updatedAt: 'desc' },
   });
 
@@ -75,16 +74,16 @@ export async function cleanupZombieSessions(
     });
   }
 
-  // Repair sessions with no buildId
-  const missingBuildCount = await prisma.session.count({
-    where: { buildId: null },
-  });
+  // Repair sessions with no buildId. Only the default organisation's: "Default Build" is created
+  // there, and another organisation's session must never point at a build it does not own.
+  const missing = { buildId: null, organizationId: DEFAULT_ORG_ID };
+  const missingBuildCount = await prisma.session.count({ where: missing });
 
   if (missingBuildCount > 0) {
     log.info(`Repairing ${missingBuildCount} orphaned sessions...`);
     const defaultBuild = await getOrCreateNewBuild('Default Build', prisma);
     await prisma.session.updateMany({
-      where: { buildId: null },
+      where: missing,
       data: { buildId: defaultBuild.id },
     });
   }

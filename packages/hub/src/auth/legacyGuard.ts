@@ -10,6 +10,8 @@ import { currentAuditContext } from '../audit/context';
 const EXEMPT: RegExp[] = [
   /^\/v1(\/|$)/,
   /^\/reservation(\/|$)/,
+  // The plugin's SDK lease routes (ADR-0030): the same organisation-scoped router as /v1/sdk.
+  /^\/sdk\/(leases|version)(\/|$)/,
   // Device management (device-mgmt.router.ts); the legacy device list and detail stay restricted.
   /^\/devices\/[^/]+\/(block|unblock|quarantine|unquarantine|tags)\/?$/,
 ];

@@ -844,7 +844,7 @@ interface RawV1Session {
   status: string;
   startedAt: string;
   endedAt: string | null;
-  device: { udid: string; name: string | null; platform: string };
+  device: { udid: string; name: string | null; platform: string; version?: string };
   recording: boolean;
 }
 
@@ -862,6 +862,128 @@ export const fetchV1Sessions = (): Promise<V1Session[]> =>
       recording: s.recording,
     })),
   );
+
+// ───────── Session history (EXE-012, EXE-019) ─────────
+/** A session as the history pages show it (`GET /v1/sessions`). */
+export interface RunSession extends V1Session {
+  build: string | null;
+  failureReason: string | null;
+  version: string;
+  tags: string[];
+}
+
+export interface RunFilter {
+  status?: 'passed' | 'failed' | 'running' | 'other';
+  build?: string;
+  tag?: string;
+  q?: string;
+  since?: string;
+}
+
+export interface RunCounts {
+  total: number;
+  passed: number;
+  failed: number;
+  running: number;
+  other: number;
+}
+
+export interface RunSummary {
+  current: RunCounts & { medianDurationMs: number | null };
+  previous: RunCounts | null;
+  runningNow: number;
+}
+
+export interface BuildSummary extends RunCounts {
+  name: string;
+  status: 'running' | 'failed' | 'passed' | 'other';
+  startedAt: string;
+  lastActivityAt: string;
+}
+
+const runQuery = (filter: RunFilter, extra: Record<string, string> = {}): string => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries({ ...filter, ...extra })) if (v) q.set(k, v);
+  const s = q.toString();
+  return s ? `?${s}` : '';
+};
+
+const toRunSession = (s: RawV1Session & Record<string, any>): RunSession => ({
+  id: s.id,
+  name: s.name,
+  status: s.status,
+  startedAt: Date.parse(s.startedAt),
+  endedAt: s.endedAt ? Date.parse(s.endedAt) : null,
+  udid: s.device.udid,
+  deviceName: s.device.name,
+  platform: s.device.platform.toLowerCase() === 'ios' ? 'ios' : 'android',
+  recording: s.recording,
+  build: s.build ?? null,
+  failureReason: s.failureReason ?? null,
+  version: s.device.version ?? '',
+  tags: Array.isArray(s.tags) ? s.tags : [],
+});
+
+export interface RunPage {
+  sessions: RunSession[];
+  next: { before: string; beforeId: string } | null;
+}
+
+export const fetchRunPage = (
+  filter: RunFilter,
+  cursor?: { before: string; beforeId: string } | null,
+  limit = 50,
+): Promise<RunPage> =>
+  apiFetch<{ sessions: any[]; nextBefore: string | null; nextBeforeId: string | null }>(
+    `/v1/sessions${runQuery(filter, { limit: String(limit), ...(cursor ?? {}) })}`,
+  ).then((r) => ({
+    sessions: r.sessions.map(toRunSession),
+    next:
+      r.nextBefore && r.nextBeforeId ? { before: r.nextBefore, beforeId: r.nextBeforeId } : null,
+  }));
+
+export const fetchRunSummary = (filter: RunFilter): Promise<RunSummary> =>
+  apiFetch<RunSummary>(`/v1/sessions/summary${runQuery(filter)}`);
+
+/** Every failed session the filter matches (up to the export limit). */
+export const fetchFailedRuns = (
+  filter: RunFilter,
+): Promise<{ sessions: RunSession[]; truncated: boolean }> =>
+  apiFetch<{ sessions: any[]; truncated: boolean }>(
+    `/v1/sessions/export${runQuery({ ...filter, status: 'failed' }, { format: 'json' })}`,
+  ).then((r) => ({ sessions: r.sessions.map(toRunSession), truncated: r.truncated }));
+
+export const fetchV1Builds = (filter: { q?: string; since?: string }): Promise<BuildSummary[]> =>
+  apiFetch<{ builds: BuildSummary[] }>(
+    `/v1/builds${runQuery(filter as RunFilter, { limit: '200' })}`,
+  ).then((r) => r.builds);
+
+export const fetchV1Build = (name: string): Promise<BuildSummary> =>
+  apiFetch<BuildSummary>(`/v1/builds/by-name?name=${encodeURIComponent(name)}`);
+
+/**
+ * Download the filtered sessions as a file. Fetched rather than navigated to, so a dashboard
+ * signed in with a key sends it. Resolves with how many rows and whether the Hub cut the list.
+ */
+export async function downloadRuns(
+  filter: RunFilter,
+  format: 'csv' | 'json',
+): Promise<{ truncated: boolean }> {
+  const res = await hubFetch(`/v1/sessions/export${runQuery(filter, { format })}`);
+  if (!res.ok) throw await failureOf(res);
+  const name =
+    /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ??
+    `sessions.${format}`;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  return { truncated: res.headers.get('X-Xenon-Truncated') === 'true' };
+}
 
 /** A session's recording files, oldest first: one per part. */
 export const fetchSessionRecordings = (sessionId: string): Promise<RecordingFile[]> =>
@@ -1265,6 +1387,72 @@ export async function takeControl(udid: string): Promise<ControlOutcome> {
 }
 
 /** Capture the screen of the device the session holds; stored as a screenshot artifact. */
+/** The clipboard of the device a session holds, as text (ADR-0029). */
+export const readClipboard = (sessionId: string): Promise<{ text: string; truncated: boolean }> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/clipboard`);
+
+/** One line of a live device log: a record as the Node read it. */
+export interface DeviceLogRecord {
+  ts: number;
+  level: 'V' | 'D' | 'I' | 'W' | 'E' | 'F';
+  tag: string;
+  pid: number;
+  process?: string;
+  message: string;
+}
+
+export type DeviceLogEvent =
+  | { type: 'status'; state: 'streaming'; source: string }
+  | { type: 'records'; records: DeviceLogRecord[]; dropped: number }
+  | { type: 'ping' }
+  | { type: 'ended'; reason: string };
+
+export interface DeviceLogFilter {
+  level?: string;
+  process?: string;
+  contains?: string;
+}
+
+/**
+ * Follow the live log of a session's device until it ends or `signal` aborts. A fetch, not a
+ * WebSocket, so it carries the key header or the cookie like every other call (ADR-0029).
+ * Resolves with the reason it ended; throws an `ApiError` when the Hub refuses to open it.
+ */
+export async function followDeviceLog(
+  sessionId: string,
+  filter: DeviceLogFilter,
+  onEvent: (event: DeviceLogEvent) => void,
+  signal: AbortSignal,
+): Promise<string> {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(filter)) if (v) query.set(k, v);
+  const q = query.toString();
+  const res = await hubFetch(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/device-log/live${q ? `?${q}` : ''}`,
+    { headers: { Accept: 'application/x-ndjson' }, signal },
+  );
+  if (!res.ok) throw await failureOf(res);
+  if (!res.body) return 'This browser cannot read a streamed response';
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffered = '';
+  let reason = 'The log ended';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return reason;
+    buffered += value;
+    let nl: number;
+    while ((nl = buffered.indexOf('\n')) >= 0) {
+      const line = buffered.slice(0, nl);
+      buffered = buffered.slice(nl + 1);
+      if (!line) continue;
+      const event = parseJson(line) as DeviceLogEvent | null;
+      if (!event) continue;
+      if (event.type === 'ended') reason = event.reason;
+      onEvent(event);
+    }
+  }
+}
+
 export const takeScreenshot = (
   sessionId: string,
 ): Promise<{ id: string; name: string | null; width: number; height: number }> =>

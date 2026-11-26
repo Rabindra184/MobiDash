@@ -33,6 +33,29 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 | —   | XEN-100 ✅     | Native automation proof (done 2026-11-21, ADR-0010)                                | —                                                                                                                                 |
 | —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011)         | left: teams/projects (XEN-150), OIDC/SAML/MFA (XEN-061), Node-to-organisation assignment (XEN-066)                                |
 
+## Plugin parity (ADR-0027)
+
+What a team moving from the Xenon plugin (2.39) still misses, in the order to build it. The map of
+plugin modules is "Prior art" in `feature-catalogue.md`. Each task ends by turning its refusal or
+gap in `automation/pluginCompat.ts` into a translation.
+
+| #   | Id         | Task                                                                                                   | Catalogue               | Needs                               |
+| --- | ---------- | ------------------------------------------------------------------------------------------------------ | ----------------------- | ----------------------------------- |
+| 1   | XEN-180 ✅ | Plugin capabilities and session commands at `/wd/hub` (done 2026-11-26)                                | INT-019, EXE-012        | —                                   |
+| 2   | XEN-181 ✅ | Device filters: OS range, Node, iPhone or iPad, several UDIDs (done 2026-11-26)                        | SCH-003                 | —                                   |
+| 3   | XEN-182 ✅ | v1 webhooks and Slack on device and session events (done 2026-11-26, ADR-0028)                         | INT-002, INT-010        | —                                   |
+| 4   | XEN-183 ✅ | Live device-log view; clipboard read (done 2026-11-26, ADR-0029)                                       | DBG-004–006, CTRL-014   | protocol, Node, device run          |
+| 5   | XEN-184 ✅ | Sessions and builds pages: totals, build page, CSV export, tags (done 2026-11-26)                      | EXE-012/019             | Hub and dashboard                   |
+| 6   | XEN-185 🟡 | MCP server and SDK leases (2026-11-26, ADR-0030; left: OAuth, recording tools, `xenon_execute_script`) | INT-018, SCH-008        | Hub only                            |
+| 7   | XEN-186    | Self-healing, Selector health, OCR and AI locators, inspector, smart tap                               | AUT-005/013/031/032/034 | page source and screenshot per find |
+| 8   | XEN-133    | Network conditioning (`xe:networkProfile`)                                                             | CFG-005–009             | Node, device run                    |
+| 9   | XEN-136    | Network interceptor, mocks and HAR (`xe:interceptor`)                                                  | DBG-009/010/025         | XEN-142 proxy path, device run      |
+| 10  | XEN-138    | CPU and memory per session                                                                             | PERF-004/005            | Node, device run                    |
+| 11  | XEN-137    | Failure categories, AI analysis, bug report                                                            | DBG-016/019/022         | XEN-123                             |
+| 12  | XEN-187    | Recording marks, bookmarks, proof bundle, side-by-side                                                 | STR-019, MLT-010        | XEN-053                             |
+| 13  | XEN-150    | Teams and projects (the plugin's teams map to pools until then)                                        | IAM-004, SCH-012        | —                                   |
+| 14  | XEN-188    | iOS simulators and cloud devices; Prometheus and OTel on v1; reset email                               | DEV-001/002, OPS-003    | Node                                |
+
 ## Phase 1 — Core device farm (remaining)
 
 | Id         | Task                                                                            | Catalogue                     | Depends on | Acceptance                                                                                                                                                 |
@@ -91,7 +114,7 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 | XEN-138    | Performance metrics and thresholds                                                                                                                      | PERF-001–005/007–009/011/014     | XEN-123          |
 | XEN-139    | CLI, OpenAPI, SDKs (TypeScript, Java/Kotlin)                                                                                                            | INT-003/012/013/015              | XEN-121          |
 | XEN-140    | CI integrations (GitHub Actions, Jenkins, GitLab, Azure DevOps), build traceability                                                                     | INT-004–008/016                  | XEN-139          |
-| XEN-141    | Webhooks on v1; Slack, Teams, Jira                                                                                                                      | INT-002/009–011                  | XEN-122          |
+| XEN-141    | Webhooks on v1 ✅ and Slack ✅ (XEN-182); Teams, Jira, dashboard page ⬜                                                                                | INT-002/009–011                  | XEN-122          |
 | XEN-142    | Private-network tunnel 🟡 Android under Appium (ADR-0025); iOS ⬜                                                                                       | INT-017                          | —                |
 | XEN-143    | Manual takeover with automation pause                                                                                                                   | CTRL-010/013                     | XEN-122          |
 

@@ -87,13 +87,17 @@ function peerCertificate(req: http.IncomingMessage): CertificateCheck {
   return checkPeerCertificate(socket.getPeerCertificate(false) as PresentedCertificate);
 }
 
-/** True for the four paths a Node opens (control, media, WebDriver tunnel, network, ADR-0025). */
+/**
+ * True for the paths a Node opens: control, media, WebDriver tunnel, network (ADR-0025) and log
+ * (ADR-0029).
+ */
 export function isNodeChannelPath(pathname: string): boolean {
   return (
     pathname === nodeProtocol.NODE_WS_PATH ||
     pathname.startsWith(nodeProtocol.NODE_MEDIA_WS_PREFIX) ||
     pathname.startsWith(nodeProtocol.NODE_TUNNEL_WS_PREFIX) ||
-    pathname.startsWith(nodeProtocol.NODE_NET_WS_PREFIX)
+    pathname.startsWith(nodeProtocol.NODE_NET_WS_PREFIX) ||
+    pathname.startsWith(nodeProtocol.NODE_LOGS_WS_PREFIX)
   );
 }
 
