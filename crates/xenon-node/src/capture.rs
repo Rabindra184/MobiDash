@@ -1,0 +1,1783 @@
+//! Network capture for an Appium session (docs/adr/0034).
+//!
+//! A proxy on 127.0.0.1 behind the phone's proxy port. Plain HTTP is captured whole. A `CONNECT`
+//! is answered `200` and the phone's TLS is terminated with a certificate for that host, signed by
+//! this Node's capture CA; the upstream is a fresh TLS connection that verifies the real
+//! certificate. A host whose client refuses our certificate is recorded once and passed through
+//! untouched for the rest of the session, so other apps keep working. HTTP is served and forwarded
+//! with hyper (HTTP/1.1 both sides); bodies stream, and the capture keeps a capped copy.
+//!
+//! Upstreams leave from this host only to public addresses (the Hub's webhook guard, ported), or
+//! through the session's private-network tunnel. Credentials in headers are redacted before
+//! anything is recorded.
+
+use crate::net_tunnel::TunnelDialer;
+use anyhow::{anyhow, bail, Context, Result};
+use base64::Engine as _;
+use bytes::Bytes;
+use chrono::{DateTime, Datelike, Utc};
+use http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
+use http_body_util::{combinators::BoxBody, BodyExt, Full};
+use hyper::body::{Body, Frame, Incoming, SizeHint};
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, KeyUsagePurpose,
+    SanType, SerialNumber,
+};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::convert::Infallible;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tracing::{debug, info, warn};
+
+/// Listed in `supported_commands`, and a device capability, by a Node that captures.
+pub const CAPABILITY: &str = "network.capture";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+/// A body larger than this is not buffered for a rewrite; it passes unchanged.
+const REWRITE_LIMIT: usize = 16 * 1024 * 1024;
+const MAX_RULES: usize = 100;
+const REDACTED: &str = "[redacted]";
+const REDACT: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+];
+const HOP_BY_HOP: &[&str] = &[
+    "proxy-connection",
+    "proxy-authorization",
+    "keep-alive",
+    "te",
+    "trailer",
+];
+
+type ProxyBody = BoxBody<Bytes, hyper::Error>;
+
+// ── Configuration ───────────────────────────────────────────────────────────────────────────────
+
+/// What a session asked for, from `automation.start` `capture` (checked by the Hub first).
+#[derive(Debug, Clone)]
+pub struct CaptureConfig {
+    pub capture_bodies: bool,
+    pub body_limit: usize,
+    pub buffer: usize,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub mocks: Vec<Value>,
+    /// Tests only: let upstreams reach private addresses (the test servers are on loopback).
+    pub allow_private: bool,
+}
+
+pub fn parse_config(params: &Map<String, Value>) -> Result<Option<CaptureConfig>> {
+    let Some(capture) = params.get("capture") else {
+        return Ok(None);
+    };
+    let capture = capture
+        .as_object()
+        .ok_or_else(|| anyhow!("capture must be an object"))?;
+    let strings = |name: &str| -> Result<Vec<String>> {
+        match capture.get(name) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(|s| s.to_ascii_lowercase())
+                        .ok_or_else(|| anyhow!("{name} must be strings"))
+                })
+                .collect(),
+            _ => bail!("{name} must be a list"),
+        }
+    };
+    let mocks = match capture.get("mocks") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rules)) => rules.clone(),
+        _ => bail!("mocks must be a list"),
+    };
+    if mocks.len() > MAX_RULES {
+        bail!("at most {MAX_RULES} mocks");
+    }
+    Ok(Some(CaptureConfig {
+        capture_bodies: capture
+            .get("capture_bodies")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        body_limit: capture
+            .get("body_limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(256 * 1024)
+            .min(4 * 1024 * 1024) as usize,
+        buffer: capture
+            .get("buffer")
+            .and_then(Value::as_u64)
+            .unwrap_or(1000)
+            .clamp(1, 5000) as usize,
+        include: strings("include_hosts")?,
+        exclude: strings("exclude_hosts")?,
+        mocks,
+        allow_private: false,
+    }))
+}
+
+/// The plugin's host patterns: `*` is one label, `**` any number of labels, a bare `*` any host.
+pub fn host_matches(pattern: &str, host: &str) -> bool {
+    let pattern = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if pattern == "*" {
+        return true;
+    }
+    fn go(p: &[&str], h: &[&str]) -> bool {
+        match (p.first(), h.first()) {
+            (None, None) => true,
+            (Some(&"**"), _) => go(&p[1..], h) || (!h.is_empty() && go(p, &h[1..])),
+            (Some(&"*"), Some(_)) => go(&p[1..], &h[1..]),
+            (Some(a), Some(b)) => a == b && go(&p[1..], &h[1..]),
+            _ => false,
+        }
+    }
+    let p: Vec<&str> = pattern.split('.').collect();
+    let h: Vec<&str> = host.split('.').collect();
+    go(&p, &h)
+}
+
+/// The plugin's URL globs: no `*` means equal; `*` stays within a path segment, `**` crosses them.
+pub fn url_matches(pattern: &str, url: &str) -> bool {
+    if !pattern.contains('*') {
+        return pattern == url;
+    }
+    fn go(p: &[u8], u: &[u8]) -> bool {
+        if p.is_empty() {
+            return u.is_empty();
+        }
+        if p.starts_with(b"**") {
+            let rest = &p[2..];
+            return (0..=u.len()).any(|i| go(rest, &u[i..]));
+        }
+        if p[0] == b'*' {
+            let rest = &p[1..];
+            let mut i = 0;
+            loop {
+                if go(rest, &u[i..]) {
+                    return true;
+                }
+                if i >= u.len() || u[i] == b'/' {
+                    return false;
+                }
+                i += 1;
+            }
+        }
+        !u.is_empty() && p[0] == u[0] && go(&p[1..], &u[1..])
+    }
+    go(pattern.as_bytes(), url.as_bytes())
+}
+
+// ── Address guard (the Hub's webhooks/v1/outbound.ts, ported) ─────────────────────────────────────
+
+/// Why the Node may not connect to `addr`, or None when it may.
+pub fn refused_address(addr: IpAddr, allow_private: bool) -> Option<&'static str> {
+    let ip = match addr {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        v4 => v4,
+    };
+    let always = match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 0
+                || (o[0] == 169 && o[1] == 254)
+                || o[0] >= 224
+                || v4 == Ipv4Addr::new(100, 100, 100, 200)
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_unspecified()
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xff00) == 0xff00
+                || v6 == "fd00:ec2::254".parse::<Ipv6Addr>().unwrap()
+        }
+    };
+    if always {
+        return Some("refused_address");
+    }
+    if allow_private {
+        return None;
+    }
+    let private = match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 127
+                || o[0] == 10
+                || (o[0] == 172 && (16..=31).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 168)
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
+                || (o[0] == 198 && (18..=19).contains(&o[1]))
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+    };
+    private.then_some("refused_address")
+}
+
+// ── The capture CA ───────────────────────────────────────────────────────────────────────────────
+
+/// This Node's capture CA: made once, kept 0600 beside the Node's state; its certificate is what
+/// teams add to a debug build. Leaf certificates are minted per host and cached.
+pub struct CaptureCa {
+    pub cert_pem: String,
+    ca_der: CertificateDer<'static>,
+    ca_cert: rcgen::Certificate,
+    ca_key: KeyPair,
+    leaf_key: KeyPair,
+    leaves: Mutex<HashMap<String, Arc<rustls::ServerConfig>>>,
+}
+
+fn ca_params() -> CertificateParams {
+    let mut params = CertificateParams::default();
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, "Xenon capture CA");
+    dn.push(DnType::OrganizationName, "Xenon");
+    params.distinguished_name = dn;
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    params.not_before = rcgen::date_time_ymd(2026, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2036, 1, 1);
+    params.serial_number = Some(SerialNumber::from(vec![0x58, 0x65, 0x6e, 0x6f, 0x6e]));
+    params
+}
+
+impl CaptureCa {
+    /// Load the CA key from `<state>.capture-ca.key`, or make one. The certificate is rebuilt
+    /// from fixed parameters and the key, so it is the same certificate every start.
+    pub fn load_or_create(state_path: &Path) -> Result<Arc<Self>> {
+        let key_path = state_path.with_extension("capture-ca.key");
+        let ca_key = match std::fs::read_to_string(&key_path) {
+            Ok(pem) => KeyPair::from_pem(&pem).context("reading the capture CA key")?,
+            Err(_) => {
+                let key = KeyPair::generate().context("making the capture CA key")?;
+                let tmp = key_path.with_extension("key.tmp");
+                std::fs::write(&tmp, key.serialize_pem())?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+                }
+                std::fs::rename(&tmp, &key_path)?;
+                key
+            }
+        };
+        let ca_cert = ca_params().self_signed(&ca_key)?;
+        Ok(Arc::new(CaptureCa {
+            cert_pem: ca_cert.pem(),
+            ca_der: ca_cert.der().clone(),
+            ca_cert,
+            ca_key,
+            leaf_key: KeyPair::generate()?,
+            leaves: Mutex::new(HashMap::new()),
+        }))
+    }
+
+    /// A TLS server config for `host`, with a certificate signed by this CA.
+    pub fn server_config(&self, host: &str) -> Result<Arc<rustls::ServerConfig>> {
+        if let Some(config) = self.leaves.lock().unwrap().get(host) {
+            return Ok(config.clone());
+        }
+        let mut params = CertificateParams::default();
+        params.subject_alt_names = vec![match host.parse::<IpAddr>() {
+            Ok(ip) => SanType::IpAddress(ip),
+            Err(_) => SanType::DnsName(host.try_into().context("host name")?),
+        }];
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, host);
+        params.distinguished_name = dn;
+        let now = Utc::now();
+        let before = now - chrono::Duration::days(1);
+        let after = now + chrono::Duration::days(365);
+        params.not_before =
+            rcgen::date_time_ymd(before.year(), before.month() as u8, before.day() as u8);
+        params.not_after =
+            rcgen::date_time_ymd(after.year(), after.month() as u8, after.day() as u8);
+        params.use_authority_key_identifier_extension = true;
+        let leaf = params.signed_by(&self.leaf_key, &self.ca_cert, &self.ca_key)?;
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.leaf_key.serialize_der()));
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone(), self.ca_der.clone()], key)?;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let config = Arc::new(config);
+        self.leaves
+            .lock()
+            .unwrap()
+            .insert(host.to_string(), config.clone());
+        Ok(config)
+    }
+}
+
+// ── Entries and the HAR ──────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Failure {
+    pub kind: &'static str,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: String,
+    pub started_at: DateTime<Utc>,
+    pub method: String,
+    pub url: String,
+    pub host: String,
+    pub status: Option<u16>,
+    pub request_headers: Vec<(String, String)>,
+    pub response_headers: Vec<(String, String)>,
+    #[serde(skip)]
+    pub request_body: Option<Vec<u8>>,
+    #[serde(skip)]
+    pub response_body: Option<Vec<u8>>,
+    pub request_size: u64,
+    pub response_size: u64,
+    pub duration_ms: u64,
+    pub mocked: bool,
+    pub mock_id: Option<String>,
+    pub modified: bool,
+    pub passthrough: bool,
+    pub failure: Option<Failure>,
+}
+
+/// Header pairs with credential values redacted.
+pub fn redacted(headers: &HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            let name = name.as_str().to_string();
+            let value = if REDACT.contains(&name.as_str()) {
+                REDACTED.to_string()
+            } else {
+                String::from_utf8_lossy(value.as_bytes()).into_owned()
+            };
+            (name, value)
+        })
+        .collect()
+}
+
+fn body_json(body: &Option<Vec<u8>>) -> Value {
+    match body {
+        None => Value::Null,
+        Some(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => json!(text),
+            Err(_) => json!({ "base64": base64::engine::general_purpose::STANDARD.encode(bytes) }),
+        },
+    }
+}
+
+impl Entry {
+    /// As the plugin's `getRequests` answers one, bodies optional.
+    pub fn view(&self, bodies: bool) -> Value {
+        let mut v = serde_json::to_value(self).unwrap_or(Value::Null);
+        if bodies {
+            v["requestBody"] = body_json(&self.request_body);
+            v["responseBody"] = body_json(&self.response_body);
+        }
+        v
+    }
+
+    fn har(&self) -> Value {
+        let headers = |h: &[(String, String)]| -> Vec<Value> {
+            h.iter()
+                .map(|(n, v)| json!({ "name": n, "value": v }))
+                .collect()
+        };
+        let mime = |h: &[(String, String)]| {
+            h.iter()
+                .find(|(n, _)| n == "content-type")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        let query: Vec<Value> = self
+            .url
+            .split_once('?')
+            .map(|(_, q)| {
+                q.split('&')
+                    .filter(|p| !p.is_empty())
+                    .map(|p| {
+                        let (n, v) = p.split_once('=').unwrap_or((p, ""));
+                        json!({ "name": n, "value": v })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let content = match &self.response_body {
+            Some(bytes) => match std::str::from_utf8(bytes) {
+                Ok(text) => {
+                    json!({ "size": self.response_size, "mimeType": mime(&self.response_headers), "text": text })
+                }
+                Err(_) => json!({
+                    "size": self.response_size,
+                    "mimeType": mime(&self.response_headers),
+                    "text": base64::engine::general_purpose::STANDARD.encode(bytes),
+                    "encoding": "base64",
+                }),
+            },
+            None => json!({ "size": self.response_size, "mimeType": mime(&self.response_headers) }),
+        };
+        let mut request = json!({
+            "method": self.method,
+            "url": self.url,
+            "httpVersion": "HTTP/1.1",
+            "headers": headers(&self.request_headers),
+            "queryString": query,
+            "cookies": [],
+            "headersSize": -1,
+            "bodySize": self.request_size,
+        });
+        if let Some(body) = &self.request_body {
+            request["postData"] = json!({
+                "mimeType": mime(&self.request_headers),
+                "text": String::from_utf8_lossy(body),
+            });
+        }
+        json!({
+            "startedDateTime": self.started_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            "time": self.duration_ms,
+            "request": request,
+            "response": {
+                "status": self.status.unwrap_or(0),
+                "statusText": "",
+                "httpVersion": "HTTP/1.1",
+                "headers": headers(&self.response_headers),
+                "cookies": [],
+                "content": content,
+                "redirectURL": "",
+                "headersSize": -1,
+                "bodySize": self.response_size,
+            },
+            "cache": {},
+            "timings": { "send": 0, "wait": self.duration_ms, "receive": 0 },
+            "_mocked": self.mocked,
+            "_modified": self.modified,
+            "_mockId": self.mock_id,
+            "_passthrough": self.passthrough,
+        })
+    }
+}
+
+/// HAR 1.2 of `entries`, failed ones left out as the plugin does.
+pub fn har_of(entries: &[Entry], session: &str) -> Value {
+    json!({
+        "log": {
+            "version": "1.2",
+            "creator": { "name": "Xenon", "version": env!("CARGO_PKG_VERSION"), "comment": format!("session={session}") },
+            "entries": entries.iter().filter(|e| e.failure.is_none()).map(Entry::har).collect::<Vec<_>>(),
+        }
+    })
+}
+
+// ── Rules ────────────────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+struct Rule {
+    id: String,
+    url: String,
+    method: Option<String>,
+    raw: Value,
+}
+
+fn rule_of(raw: &Value, n: u64) -> Result<Rule> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| anyhow!("a mock must be an object"))?;
+    let m = obj
+        .get("match")
+        .and_then(Value::as_object)
+        .ok_or_else(|| anyhow!("a mock needs match"))?;
+    let url = m
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("match.url must be text"))?
+        .to_string();
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(String::from)
+        .unwrap_or_else(|| format!("mock-{}-{n}", Utc::now().timestamp_millis()));
+    let mut raw = raw.clone();
+    raw["id"] = json!(id);
+    raw["addedAt"] = json!(Utc::now().to_rfc3339());
+    Ok(Rule {
+        id,
+        url,
+        method: m
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_uppercase),
+        raw,
+    })
+}
+
+fn body_bytes(v: &Value) -> Vec<u8> {
+    match v {
+        Value::String(s) => s.clone().into_bytes(),
+        Value::Null => Vec::new(),
+        other => other.to_string().into_bytes(),
+    }
+}
+
+/// The shallow `jsonMerge` of the plugin: the patch's fields over the original object.
+fn json_merge(original: &[u8], patch: &Value) -> Vec<u8> {
+    match (serde_json::from_slice::<Value>(original), patch) {
+        (Ok(Value::Object(mut base)), Value::Object(p)) => {
+            for (k, v) in p {
+                base.insert(k.clone(), v.clone());
+            }
+            Value::Object(base).to_string().into_bytes()
+        }
+        _ => body_bytes(patch),
+    }
+}
+
+// ── Upstream ─────────────────────────────────────────────────────────────────────────────────────
+
+trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+#[derive(Clone)]
+enum Upstream {
+    Direct { allow_private: bool },
+    Tunnel(TunnelDialer),
+}
+
+impl Upstream {
+    /// A byte stream to `host:port`, or why not. Direct: the address connected to is the one
+    /// checked, never a second lookup.
+    async fn dial(&self, host: &str, port: u16) -> std::result::Result<Box<dyn Io>, Failure> {
+        match self {
+            Upstream::Tunnel(dialer) => dialer
+                .dial(host, port)
+                .await
+                .map(|s| Box::new(s) as Box<dyn Io>)
+                .map_err(|reason| Failure {
+                    kind: "tunnel",
+                    reason,
+                }),
+            Upstream::Direct { allow_private } => {
+                let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+                    .await
+                    .map_err(|e| Failure {
+                        kind: "dns",
+                        reason: e.to_string(),
+                    })?
+                    .collect();
+                let allowed: Vec<SocketAddr> = addrs
+                    .iter()
+                    .copied()
+                    .filter(|a| refused_address(a.ip(), *allow_private).is_none())
+                    .collect();
+                if allowed.is_empty() {
+                    return Err(Failure {
+                        kind: "refused_address",
+                        reason: format!(
+                            "{host} is not a public address; the Node does not connect to it"
+                        ),
+                    });
+                }
+                let mut last = String::new();
+                for addr in allowed {
+                    match timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+                        Ok(Ok(s)) => return Ok(Box::new(s)),
+                        Ok(Err(e)) => last = e.to_string(),
+                        Err(_) => last = "timed out".into(),
+                    }
+                }
+                Err(Failure {
+                    kind: "connect_failed",
+                    reason: last,
+                })
+            }
+        }
+    }
+}
+
+// ── The session's capture ────────────────────────────────────────────────────────────────────────
+
+pub struct Capture {
+    session_id: String,
+    config: CaptureConfig,
+    ca: Arc<CaptureCa>,
+    tls_client: Arc<rustls::ClientConfig>,
+    rules: Mutex<Vec<Rule>>,
+    entries: Mutex<VecDeque<Entry>>,
+    passthrough: Mutex<HashSet<String>>,
+    counter: AtomicU64,
+}
+
+/// The OS roots, for verifying real upstream certificates; `extra` too (tests).
+pub fn client_config(extra: &[CertificateDer<'static>]) -> Result<Arc<rustls::ClientConfig>> {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+    }
+    for cert in extra {
+        roots.add(cert.clone())?;
+    }
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
+fn full(bytes: impl Into<Bytes>) -> ProxyBody {
+    Full::new(bytes.into())
+        .map_err(|never| match never {})
+        .boxed()
+}
+
+fn plain(status: StatusCode, text: &str) -> Response<ProxyBody> {
+    let mut res = Response::new(full(format!("{text}\n")));
+    *res.status_mut() = status;
+    res.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    res.headers_mut()
+        .insert("x-xenon-capture", HeaderValue::from_static("refused"));
+    res
+}
+
+impl Capture {
+    pub fn new(
+        session_id: &str,
+        config: CaptureConfig,
+        ca: Arc<CaptureCa>,
+        tls_client: Arc<rustls::ClientConfig>,
+    ) -> Result<Arc<Self>> {
+        let capture = Capture {
+            session_id: session_id.to_string(),
+            config: config.clone(),
+            ca,
+            tls_client,
+            rules: Mutex::new(Vec::new()),
+            entries: Mutex::new(VecDeque::new()),
+            passthrough: Mutex::new(HashSet::new()),
+            counter: AtomicU64::new(0),
+        };
+        for raw in &config.mocks {
+            capture.add_rule(raw)?;
+        }
+        Ok(Arc::new(capture))
+    }
+
+    pub fn add_rule(&self, raw: &Value) -> Result<String> {
+        let mut rules = self.rules.lock().unwrap();
+        if rules.len() >= MAX_RULES {
+            bail!("at most {MAX_RULES} mocks");
+        }
+        let rule = rule_of(raw, self.counter.fetch_add(1, Ordering::SeqCst))?;
+        let id = rule.id.clone();
+        rules.retain(|r| r.id != id);
+        rules.push(rule);
+        Ok(id)
+    }
+
+    pub fn remove_rule(&self, id: &str) -> bool {
+        let mut rules = self.rules.lock().unwrap();
+        let before = rules.len();
+        rules.retain(|r| r.id != id);
+        rules.len() != before
+    }
+
+    pub fn clear_rules(&self) {
+        self.rules.lock().unwrap().clear();
+    }
+
+    pub fn rules(&self) -> Vec<Value> {
+        self.rules
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.raw.clone())
+            .collect()
+    }
+
+    pub fn entries(&self) -> Vec<Entry> {
+        self.entries.lock().unwrap().iter().cloned().collect()
+    }
+
+    pub fn har(&self) -> Value {
+        har_of(&self.entries(), &self.session_id)
+    }
+
+    /// The newest rule matching, the plugin's LIFO.
+    fn rule_for(&self, method: &Method, url: &str) -> Option<Rule> {
+        self.rules
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|r| {
+                r.method.as_deref().is_none_or(|m| m == method.as_str()) && url_matches(&r.url, url)
+            })
+            .cloned()
+    }
+
+    fn recorded(&self, host: &str) -> bool {
+        let host = host.to_ascii_lowercase();
+        (self.config.include.is_empty()
+            || self.config.include.iter().any(|p| host_matches(p, &host)))
+            && !self.config.exclude.iter().any(|p| host_matches(p, &host))
+    }
+
+    fn passes_through(&self, host: &str) -> bool {
+        !self.recorded(host)
+            || self
+                .passthrough
+                .lock()
+                .unwrap()
+                .contains(&host.to_ascii_lowercase())
+    }
+
+    fn push(&self, entry: Entry) {
+        if !self.recorded(&entry.host) {
+            return;
+        }
+        let mut entries = self.entries.lock().unwrap();
+        while entries.len() >= self.config.buffer {
+            entries.pop_front();
+        }
+        entries.push_back(entry);
+    }
+
+    fn new_entry(&self, method: &str, url: &str, host: &str) -> Entry {
+        Entry {
+            id: format!(
+                "{}-{}",
+                self.session_id,
+                self.counter.fetch_add(1, Ordering::SeqCst)
+            ),
+            started_at: Utc::now(),
+            method: method.to_string(),
+            url: url.to_string(),
+            host: host.to_ascii_lowercase(),
+            status: None,
+            request_headers: Vec::new(),
+            response_headers: Vec::new(),
+            request_body: None,
+            response_body: None,
+            request_size: 0,
+            response_size: 0,
+            duration_ms: 0,
+            mocked: false,
+            mock_id: None,
+            modified: false,
+            passthrough: false,
+            failure: None,
+        }
+    }
+
+    fn fail(&self, mut entry: Entry, started: Instant, kind: &'static str, reason: String) {
+        entry.duration_ms = started.elapsed().as_millis() as u64;
+        entry.failure = Some(Failure { kind, reason });
+        self.push(entry);
+    }
+
+    /// Serve the phone's proxy connections on `listener` until the task is aborted.
+    pub fn serve(
+        self: Arc<Self>,
+        listener: TcpListener,
+        tunnel: Option<TunnelDialer>,
+    ) -> tokio::task::JoinHandle<()> {
+        let upstream = match tunnel {
+            Some(dialer) => Upstream::Tunnel(dialer),
+            None => Upstream::Direct {
+                allow_private: self.config.allow_private,
+            },
+        };
+        tokio::spawn(async move {
+            while let Ok((phone, _)) = listener.accept().await {
+                let me = self.clone();
+                let upstream = upstream.clone();
+                tokio::spawn(async move {
+                    me.serve_connection(phone, upstream, None).await;
+                });
+            }
+        })
+    }
+
+    /// One HTTP/1.1 connection from the phone: plain (`authority` None) or decrypted.
+    async fn serve_connection<S>(
+        self: Arc<Self>,
+        io: S,
+        upstream: Upstream,
+        authority: Option<(String, u16)>,
+    ) where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let me = self.clone();
+        let service = service_fn(move |req: Request<Incoming>| {
+            let me = me.clone();
+            let upstream = upstream.clone();
+            let authority = authority.clone();
+            async move { Ok::<_, Infallible>(me.handle(req, upstream, authority).await) }
+        });
+        if let Err(e) = hyper::server::conn::http1::Builder::new()
+            .preserve_header_case(true)
+            .serve_connection(TokioIo::new(io), service)
+            .with_upgrades()
+            .await
+        {
+            debug!(error = %e, "capture connection ended");
+        }
+    }
+
+    async fn handle(
+        self: Arc<Self>,
+        req: Request<Incoming>,
+        upstream: Upstream,
+        authority: Option<(String, u16)>,
+    ) -> Response<ProxyBody> {
+        if req.method() == Method::CONNECT {
+            return self.connect(req, upstream);
+        }
+        // Where the request goes: the absolute URI of a plain proxy request, or the decrypted
+        // connection's host.
+        let (scheme, host, port) = match &authority {
+            Some((host, port)) => ("https", host.clone(), *port),
+            None => {
+                let uri = req.uri();
+                let Some(host) = uri.host() else {
+                    return plain(
+                        StatusCode::BAD_REQUEST,
+                        "a proxy request needs an absolute URL",
+                    );
+                };
+                if uri.scheme_str() != Some("http") {
+                    return plain(
+                        StatusCode::BAD_REQUEST,
+                        "only http:// is proxied without CONNECT",
+                    );
+                }
+                ("http", host.to_string(), uri.port_u16().unwrap_or(80))
+            }
+        };
+        let path = req
+            .uri()
+            .path_and_query()
+            .map(|p| p.as_str().to_string())
+            .unwrap_or_else(|| "/".into());
+        let default_port = if scheme == "https" { 443 } else { 80 };
+        let host_port = if port == default_port {
+            host.clone()
+        } else {
+            format!("{host}:{port}")
+        };
+        let url = format!("{scheme}://{host_port}{path}");
+        self.forward(req, upstream, scheme, host, port, path, url)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn forward(
+        self: Arc<Self>,
+        req: Request<Incoming>,
+        upstream: Upstream,
+        scheme: &'static str,
+        host: String,
+        port: u16,
+        path: String,
+        url: String,
+    ) -> Response<ProxyBody> {
+        let started = Instant::now();
+        let mut entry = self.new_entry(req.method().as_str(), &url, &host);
+        let rule = self.rule_for(req.method(), &url);
+        let (mut parts, body) = req.into_parts();
+        for name in HOP_BY_HOP {
+            parts.headers.remove(*name);
+        }
+        let limit = if self.config.capture_bodies {
+            self.config.body_limit
+        } else {
+            0
+        };
+
+        // A mock answers without the upstream.
+        if let Some(rule) = rule.as_ref().filter(|r| r.raw.get("respondWith").is_some()) {
+            entry.request_headers = redacted(&parts.headers);
+            let request = collect_capped(body, REWRITE_LIMIT).await;
+            entry.request_size = request.len() as u64;
+            if limit > 0 && !request.is_empty() {
+                entry.request_body = Some(request[..request.len().min(limit)].to_vec());
+            }
+            let respond = &rule.raw["respondWith"];
+            if let Some(ms) = respond.get("delayMs").and_then(Value::as_u64) {
+                tokio::time::sleep(Duration::from_millis(ms.min(60_000))).await;
+            }
+            let status = respond
+                .get("status")
+                .and_then(Value::as_u64)
+                .and_then(|s| StatusCode::from_u16(s as u16).ok())
+                .unwrap_or(StatusCode::OK);
+            let bytes = body_bytes(respond.get("body").unwrap_or(&Value::Null));
+            let mut res = Response::new(full(bytes.clone()));
+            *res.status_mut() = status;
+            let headers = res.headers_mut();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            if let Some(extra) = respond.get("headers").and_then(Value::as_object) {
+                for (k, v) in extra {
+                    if let (Ok(name), Some(Ok(value))) = (
+                        header::HeaderName::from_bytes(k.as_bytes()),
+                        v.as_str().map(HeaderValue::from_str),
+                    ) {
+                        headers.insert(name, value);
+                    }
+                }
+            }
+            entry.status = Some(status.as_u16());
+            entry.response_headers = redacted(res.headers());
+            entry.response_size = bytes.len() as u64;
+            if limit > 0 {
+                entry.response_body = Some(bytes[..bytes.len().min(limit)].to_vec());
+            }
+            entry.mocked = true;
+            entry.mock_id = Some(rule.id.clone());
+            entry.duration_ms = started.elapsed().as_millis() as u64;
+            self.push(entry);
+            return res;
+        }
+
+        // A request rewrite: headers merged, body replaced.
+        let mut outgoing_body: ProxyBody = body.boxed();
+        if let Some(rewrite) = rule.as_ref().and_then(|r| r.raw.get("rewriteRequest")) {
+            if let Some(extra) = rewrite.get("headers").and_then(Value::as_object) {
+                for (k, v) in extra {
+                    if let (Ok(name), Some(Ok(value))) = (
+                        header::HeaderName::from_bytes(k.as_bytes()),
+                        v.as_str().map(HeaderValue::from_str),
+                    ) {
+                        parts.headers.insert(name, value);
+                    }
+                }
+                entry.modified = true;
+            }
+            if let Some(new_body) = rewrite.get("body") {
+                let bytes = body_bytes(new_body);
+                parts
+                    .headers
+                    .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+                parts.headers.remove(header::TRANSFER_ENCODING);
+                parts
+                    .headers
+                    .entry(header::CONTENT_TYPE)
+                    .or_insert(HeaderValue::from_static("application/json"));
+                outgoing_body = full(bytes);
+                entry.modified = true;
+            }
+            entry.mock_id = rule.as_ref().map(|r| r.id.clone());
+        }
+        entry.request_headers = redacted(&parts.headers);
+
+        // Upstream: a fresh connection, TLS verified against the real certificate.
+        let stream = match upstream.dial(&host, port).await {
+            Ok(s) => s,
+            Err(f) => {
+                let res = plain(StatusCode::BAD_GATEWAY, &f.reason);
+                self.fail(entry, started, f.kind, f.reason);
+                return res;
+            }
+        };
+        let stream: Box<dyn Io> = if scheme == "https" {
+            let name = match ServerName::try_from(host.clone()) {
+                Ok(n) => n,
+                Err(_) => {
+                    self.fail(entry, started, "bad_host", host.clone());
+                    return plain(StatusCode::BAD_GATEWAY, "not a host name");
+                }
+            };
+            match timeout(
+                HANDSHAKE_TIMEOUT,
+                TlsConnector::from(self.tls_client.clone()).connect(name, stream),
+            )
+            .await
+            {
+                Ok(Ok(tls)) => Box::new(tls),
+                Ok(Err(e)) => {
+                    let reason = format!("the upstream certificate did not verify: {e}");
+                    self.fail(entry, started, "upstream_tls", reason.clone());
+                    return plain(StatusCode::BAD_GATEWAY, &reason);
+                }
+                Err(_) => {
+                    self.fail(
+                        entry,
+                        started,
+                        "upstream_tls",
+                        "TLS handshake timed out".into(),
+                    );
+                    return plain(StatusCode::GATEWAY_TIMEOUT, "upstream TLS timed out");
+                }
+            }
+        } else {
+            stream
+        };
+        let (mut sender, conn) = match hyper::client::conn::http1::Builder::new()
+            .preserve_header_case(true)
+            .handshake::<_, ProxyBody>(TokioIo::new(stream))
+            .await
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.fail(entry, started, "upstream_http", e.to_string());
+                return plain(StatusCode::BAD_GATEWAY, "upstream refused HTTP");
+            }
+        };
+        tokio::spawn(async move {
+            let _ = conn.with_upgrades().await;
+        });
+        // A WebSocket (or other) upgrade: the phone's side, to join to the upstream's on a 101.
+        let phone_upgrade = if parts.headers.contains_key(header::UPGRADE) {
+            parts.extensions.remove::<hyper::upgrade::OnUpgrade>()
+        } else {
+            None
+        };
+        let mut out =
+            Request::from_parts(parts, BodyExt::boxed(TeeBody::new(outgoing_body, limit)));
+        *out.uri_mut() = path
+            .parse::<Uri>()
+            .unwrap_or_else(|_| Uri::from_static("/"));
+        if !out.headers().contains_key(header::HOST) {
+            let default_port = if scheme == "https" { 443 } else { 80 };
+            let value = if port == default_port {
+                host.clone()
+            } else {
+                format!("{host}:{port}")
+            };
+            if let Ok(v) = HeaderValue::from_str(&value) {
+                out.headers_mut().insert(header::HOST, v);
+            }
+        }
+        let mut res = match sender.send_request(out).await {
+            Ok(res) => res,
+            Err(e) => {
+                self.fail(entry, started, "upstream_http", e.to_string());
+                return plain(StatusCode::BAD_GATEWAY, "the upstream did not answer");
+            }
+        };
+        entry.status = Some(res.status().as_u16());
+        entry.response_headers = redacted(res.headers());
+
+        if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+            if let Some(phone_side) = phone_upgrade {
+                let upstream_side = hyper::upgrade::on(&mut res);
+                tokio::spawn(async move {
+                    if let (Ok(p), Ok(u)) = (phone_side.await, upstream_side.await) {
+                        let _ = tokio::io::copy_bidirectional(
+                            &mut TokioIo::new(p),
+                            &mut TokioIo::new(u),
+                        )
+                        .await;
+                    }
+                });
+            }
+            entry.duration_ms = started.elapsed().as_millis() as u64;
+            self.push(entry);
+            let (rparts, _) = res.into_parts();
+            return Response::from_parts(rparts, full(Bytes::new()));
+        }
+
+        // A response rewrite needs the whole body.
+        if let Some(rewrite) = rule.as_ref().and_then(|r| r.raw.get("rewriteResponse")) {
+            let (mut rparts, rbody) = res.into_parts();
+            if let Some(status) = rewrite
+                .get("status")
+                .and_then(Value::as_u64)
+                .and_then(|s| StatusCode::from_u16(s as u16).ok())
+            {
+                rparts.status = status;
+            }
+            if let Some(extra) = rewrite.get("headers").and_then(Value::as_object) {
+                for (k, v) in extra {
+                    if let (Ok(name), Some(Ok(value))) = (
+                        header::HeaderName::from_bytes(k.to_ascii_lowercase().as_bytes()),
+                        v.as_str().map(HeaderValue::from_str),
+                    ) {
+                        rparts.headers.insert(name, value);
+                    }
+                }
+            }
+            let original = collect_capped(rbody, REWRITE_LIMIT).await;
+            let bytes = match (
+                rewrite.get("bodyTransform").and_then(Value::as_str),
+                rewrite.get("body"),
+            ) {
+                (Some("jsonMerge"), Some(patch)) => json_merge(&original, patch),
+                (_, Some(body)) => body_bytes(body),
+                _ => original,
+            };
+            rparts.headers.remove(header::CONTENT_LENGTH);
+            rparts
+                .headers
+                .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+            rparts.headers.remove(header::TRANSFER_ENCODING);
+            entry.status = Some(rparts.status.as_u16());
+            entry.response_headers = redacted(&rparts.headers);
+            entry.response_size = bytes.len() as u64;
+            if limit > 0 {
+                entry.response_body = Some(bytes[..bytes.len().min(limit)].to_vec());
+            }
+            entry.modified = true;
+            entry.mock_id = rule.as_ref().map(|r| r.id.clone());
+            entry.duration_ms = started.elapsed().as_millis() as u64;
+            self.push(entry);
+            return Response::from_parts(rparts, full(bytes));
+        }
+
+        let (rparts, rbody) = res.into_parts();
+        let me = self.clone();
+        let tee = TeeBody::new(rbody.boxed(), limit).on_end(move |bytes, size| {
+            let mut entry = entry;
+            entry.response_size = size;
+            if limit > 0 {
+                entry.response_body = Some(bytes);
+            }
+            entry.duration_ms = started.elapsed().as_millis() as u64;
+            me.push(entry);
+        });
+        Response::from_parts(rparts, tee.boxed())
+    }
+
+    /// `CONNECT host:port`: decrypt, or pass the host through untouched.
+    fn connect(self: Arc<Self>, req: Request<Incoming>, upstream: Upstream) -> Response<ProxyBody> {
+        let Some(authority) = req.uri().authority().cloned() else {
+            return plain(StatusCode::BAD_REQUEST, "CONNECT needs host:port");
+        };
+        let host = authority
+            .host()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+        let port = authority.port_u16().unwrap_or(443);
+        let me = self.clone();
+        tokio::spawn(async move {
+            let upgraded = match hyper::upgrade::on(req).await {
+                Ok(u) => TokioIo::new(u),
+                Err(e) => return debug!(error = %e, "CONNECT upgrade failed"),
+            };
+            if me.passes_through(&host) {
+                me.pass_through(upgraded, &upstream, &host, port).await;
+                return;
+            }
+            let config = match me.ca.server_config(&host) {
+                Ok(c) => c,
+                Err(e) => return warn!(host, error = %e, "no capture certificate"),
+            };
+            match timeout(
+                HANDSHAKE_TIMEOUT,
+                TlsAcceptor::from(config).accept(upgraded),
+            )
+            .await
+            {
+                Ok(Ok(tls)) => {
+                    me.clone()
+                        .serve_connection(tls, upstream, Some((host, port)))
+                        .await
+                }
+                Ok(Err(e)) => {
+                    // The phone refused our certificate: pinned, or the CA is not trusted. Its
+                    // later connections pass through untouched.
+                    me.passthrough
+                        .lock()
+                        .unwrap()
+                        .insert(host.to_ascii_lowercase());
+                    let entry = me.new_entry("CONNECT", &format!("https://{host}:{port}"), &host);
+                    me.fail(entry, Instant::now(), "not_decrypted", format!(
+                        "the phone did not accept the capture certificate ({e}); passed through from now on"
+                    ));
+                    info!(
+                        host,
+                        "capture: passing through a host that refused the certificate"
+                    );
+                }
+                Err(_) => debug!(host, "capture: TLS handshake from the phone timed out"),
+            }
+        });
+        Response::new(full(Bytes::new()))
+    }
+
+    async fn pass_through<S>(&self, mut phone: S, upstream: &Upstream, host: &str, port: u16)
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let started = Instant::now();
+        let mut entry = self.new_entry("CONNECT", &format!("https://{host}:{port}"), host);
+        entry.passthrough = true;
+        match upstream.dial(host, port).await {
+            Ok(mut remote) => {
+                let (up, down) = tokio::io::copy_bidirectional(&mut phone, &mut remote)
+                    .await
+                    .unwrap_or((0, 0));
+                entry.request_size = up;
+                entry.response_size = down;
+                entry.duration_ms = started.elapsed().as_millis() as u64;
+                self.push(entry);
+            }
+            Err(f) => self.fail(entry, started, f.kind, f.reason),
+        }
+    }
+}
+
+async fn collect_capped<B>(body: B, limit: usize) -> Vec<u8>
+where
+    B: Body<Data = Bytes>,
+{
+    let mut out = Vec::new();
+    let mut body = std::pin::pin!(body);
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else { break };
+        if let Ok(data) = frame.into_data() {
+            if out.len() + data.len() > limit {
+                break;
+            }
+            out.extend_from_slice(&data);
+        }
+    }
+    out
+}
+
+/// What a tee'd body calls when it ends: its copy, and its full size.
+type OnEnd = Box<dyn FnOnce(Vec<u8>, u64) + Send + Sync>;
+
+/// A body passed on unchanged, keeping a copy of its first `limit` bytes; `on_end` gets the copy
+/// and the full size when it ends (or is dropped early).
+struct TeeBody {
+    inner: ProxyBody,
+    limit: usize,
+    copy: Vec<u8>,
+    size: u64,
+    on_end: Option<OnEnd>,
+}
+
+impl TeeBody {
+    fn new(inner: ProxyBody, limit: usize) -> Self {
+        TeeBody {
+            inner,
+            limit,
+            copy: Vec::new(),
+            size: 0,
+            on_end: None,
+        }
+    }
+
+    fn on_end(mut self, f: impl FnOnce(Vec<u8>, u64) + Send + Sync + 'static) -> Self {
+        self.on_end = Some(Box::new(f));
+        self
+    }
+
+    fn finish(&mut self) {
+        if let Some(f) = self.on_end.take() {
+            f(std::mem::take(&mut self.copy), self.size);
+        }
+    }
+}
+
+impl Drop for TeeBody {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl Body for TeeBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<std::result::Result<Frame<Bytes>, hyper::Error>>> {
+        let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        match &polled {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    self.size += data.len() as u64;
+                    let room = self.limit.saturating_sub(self.copy.len());
+                    let take = room.min(data.len());
+                    if take > 0 {
+                        let chunk = data.slice(..take);
+                        self.copy.extend_from_slice(&chunk);
+                    }
+                }
+            }
+            Poll::Ready(None) | Poll::Ready(Some(Err(_))) => self.finish(),
+            Poll::Pending => {}
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// The plugin's scripts on a running capture: `network.capture` (docs/adr/0034). Answers fit in
+/// `budget` bytes: the newest entries, bodies dropped first.
+pub fn run_action(capture: &Capture, params: &Map<String, Value>, budget: usize) -> Result<Value> {
+    let action = params.get("action").and_then(Value::as_str).unwrap_or("");
+    Ok(match action {
+        "add_mock" => json!(capture.add_rule(params.get("rule").unwrap_or(&Value::Null))?),
+        "remove_mock" => {
+            json!(capture.remove_rule(params.get("id").and_then(Value::as_str).unwrap_or("")))
+        }
+        "clear_mocks" => {
+            capture.clear_rules();
+            json!({ "ok": true })
+        }
+        "get_mocks" => json!(capture.rules()),
+        "get_requests" => fit(capture.entries(), budget, |entries, bodies| {
+            json!(entries.iter().map(|e| e.view(bodies)).collect::<Vec<_>>())
+        }),
+        "export_har" => fit(capture.entries(), budget, |entries, bodies| {
+            let mut kept: Vec<Entry> = entries.to_vec();
+            if !bodies {
+                for e in &mut kept {
+                    e.request_body = None;
+                    e.response_body = None;
+                }
+            }
+            har_of(&kept, &capture.session_id)
+        }),
+        other => bail!("unknown capture action {other:?}"),
+    })
+}
+
+/// The largest answer of the newest entries within `budget`: with bodies if they fit, else
+/// without, else fewer entries.
+fn fit(entries: Vec<Entry>, budget: usize, render: impl Fn(&[Entry], bool) -> Value) -> Value {
+    for bodies in [true, false] {
+        let mut start = 0;
+        while start <= entries.len() {
+            let value = render(&entries[start..], bodies);
+            if value.to_string().len() <= budget {
+                return value;
+            }
+            start += (entries.len() - start).div_ceil(4).max(1);
+        }
+    }
+    render(&[], false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_hosts_and_urls_like_the_plugin() {
+        assert!(host_matches("*", "a.b"));
+        assert!(host_matches("*.example.com", "api.example.com"));
+        assert!(!host_matches("*.example.com", "a.b.example.com"));
+        assert!(host_matches("**.example.com", "a.b.example.com"));
+        assert!(host_matches("**.example.com", "example.com"));
+        assert!(host_matches("API.Example.com", "api.example.com."));
+        assert!(url_matches("https://a.com/x", "https://a.com/x"));
+        assert!(!url_matches("https://a.com/x", "https://a.com/x/y"));
+        assert!(url_matches("https://a.com/*/z", "https://a.com/y/z"));
+        assert!(!url_matches("https://a.com/*", "https://a.com/y/z"));
+        assert!(url_matches("https://a.com/**", "https://a.com/y/z?q=1"));
+        assert!(url_matches("**/login", "https://a.com/api/login"));
+    }
+
+    #[test]
+    fn refuses_the_nodes_own_and_private_networks() {
+        let r = |s: &str| refused_address(s.parse().unwrap(), false);
+        for bad in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.20.0.1",
+            "192.168.1.1",
+            "100.64.0.1",
+            "169.254.169.254",
+            "100.100.100.200",
+            "0.0.0.0",
+            "224.0.0.1",
+            "::1",
+            "fe80::1",
+            "fd12::1",
+            "fd00:ec2::254",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(r(bad).is_some(), "{bad}");
+        }
+        for good in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(r(good).is_none(), "{good}");
+        }
+        assert!(refused_address("127.0.0.1".parse().unwrap(), true).is_none());
+        assert!(refused_address("169.254.169.254".parse().unwrap(), true).is_some());
+    }
+
+    #[test]
+    fn redacts_credentials_and_builds_a_har() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", HeaderValue::from_static("Bearer secret"));
+        headers.insert("cookie", HeaderValue::from_static("sid=secret"));
+        headers.insert("accept", HeaderValue::from_static("*/*"));
+        let pairs = redacted(&headers);
+        assert!(!format!("{pairs:?}").contains("secret"));
+        assert!(pairs.contains(&("accept".into(), "*/*".into())));
+        let ok = Entry {
+            status: Some(200),
+            request_headers: pairs,
+            response_body: Some(b"{\"a\":1}".to_vec()),
+            response_size: 7,
+            ..empty("GET", "http://x.test/p?q=1")
+        };
+        let failed = Entry {
+            failure: Some(Failure {
+                kind: "refused_address",
+                reason: "no".into(),
+            }),
+            ..empty("GET", "http://10.0.0.1/")
+        };
+        let har = har_of(&[ok, failed], "s1");
+        let entries = har["log"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(har["log"]["version"], "1.2");
+        assert_eq!(entries[0]["request"]["queryString"][0]["name"], "q");
+        assert_eq!(entries[0]["response"]["content"]["text"], "{\"a\":1}");
+        assert!(!har.to_string().contains("secret"));
+    }
+
+    fn empty(method: &str, url: &str) -> Entry {
+        Entry {
+            id: "e".into(),
+            started_at: Utc::now(),
+            method: method.into(),
+            url: url.into(),
+            host: "x.test".into(),
+            status: None,
+            request_headers: vec![],
+            response_headers: vec![],
+            request_body: None,
+            response_body: None,
+            request_size: 0,
+            response_size: 0,
+            duration_ms: 0,
+            mocked: false,
+            mock_id: None,
+            modified: false,
+            passthrough: false,
+            failure: None,
+        }
+    }
+
+    #[test]
+    fn merges_json_like_the_plugin() {
+        assert_eq!(
+            json_merge(br#"{"a":1,"b":2}"#, &json!({"b":3})),
+            br#"{"a":1,"b":3}"#.to_vec()
+        );
+        assert_eq!(
+            json_merge(b"not json", &json!({"b":3})),
+            br#"{"b":3}"#.to_vec()
+        );
+    }
+
+    #[test]
+    fn fits_answers_in_a_budget() {
+        let big: Vec<Entry> = (0..50)
+            .map(|i| Entry {
+                response_body: Some(vec![b'x'; 10_000]),
+                ..empty("GET", &format!("http://x.test/{i}"))
+            })
+            .collect();
+        let v = fit(big, 100_000, |e, bodies| {
+            json!(e.iter().map(|x| x.view(bodies)).collect::<Vec<_>>())
+        });
+        assert!(v.to_string().len() <= 100_000);
+        assert!(!v.as_array().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A test upstream on 127.0.0.1: answers `{"path": "<path>", "auth": <had Authorization>}`.
+    async fn answer(mut s: impl AsyncRead + AsyncWrite + Unpin) {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            match s.read(&mut chunk).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        let head = String::from_utf8_lossy(&buf).to_string();
+        let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+        let body =
+            json!({ "path": path, "auth": head.to_ascii_lowercase().contains("authorization:") })
+                .to_string();
+        let res = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: sid=secret\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = s.write_all(res.as_bytes()).await;
+        let _ = s.shutdown().await;
+    }
+
+    async fn http_upstream() -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                tokio::spawn(answer(s));
+            }
+        });
+        port
+    }
+
+    /// A TLS upstream with a certificate from its own test CA, which only the capture trusts.
+    async fn https_upstream() -> (u16, CertificateDer<'static>) {
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca = CertificateParams::default();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_cert = ca.self_signed(&ca_key).unwrap();
+        let leaf_key = KeyPair::generate().unwrap();
+        let leaf = CertificateParams::new(vec!["localhost".into()])
+            .unwrap()
+            .signed_by(&leaf_key, &ca_cert, &ca_key)
+            .unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+        )
+        .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    if let Ok(tls) = acceptor.accept(s).await {
+                        answer(tls).await;
+                    }
+                });
+            }
+        });
+        (port, ca_cert.der().clone())
+    }
+
+    async fn proxy(
+        allow_private: bool,
+        upstream_ca: Option<CertificateDer<'static>>,
+    ) -> (Arc<Capture>, u16, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap();
+        let pem = ca.cert_pem.clone();
+        let extra: Vec<_> = upstream_ca.into_iter().collect();
+        let config = CaptureConfig {
+            capture_bodies: true,
+            body_limit: 4096,
+            buffer: 100,
+            include: vec![],
+            exclude: vec![],
+            mocks: vec![],
+            allow_private,
+        };
+        let capture = Capture::new("s1", config, ca, client_config(&extra).unwrap()).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        capture.clone().serve(l, None);
+        std::mem::forget(dir);
+        (capture, port, pem)
+    }
+
+    async fn json_of(res: reqwest::Response) -> Value {
+        serde_json::from_str(&res.text().await.unwrap()).unwrap()
+    }
+
+    fn client(proxy_port: u16, trust: Option<&str>) -> reqwest::Client {
+        let mut b = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{proxy_port}")).unwrap())
+            .timeout(Duration::from_secs(10));
+        if let Some(pem) = trust {
+            b = b.add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap());
+        }
+        b.build().unwrap()
+    }
+
+    #[tokio::test]
+    async fn captures_plain_http_with_credentials_redacted() {
+        let up = http_upstream().await;
+        let (capture, port, _) = proxy(true, None).await;
+        let res = client(port, None)
+            .get(format!("http://localhost:{up}/hello?x=1"))
+            .header("authorization", "Bearer secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200);
+        let body = json_of(res).await;
+        assert_eq!(body["path"], "/hello?x=1");
+        assert_eq!(body["auth"], true, "the upstream gets the real header");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let entries = capture.entries();
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert_eq!((e.method.as_str(), e.status), ("GET", Some(200)));
+        assert_eq!(e.url, format!("http://localhost:{up}/hello?x=1"));
+        assert!(String::from_utf8_lossy(e.response_body.as_ref().unwrap()).contains("/hello"));
+        let all = format!("{:?}{:?}", e.request_headers, e.response_headers);
+        assert!(
+            all.contains("[redacted]") && !all.contains("secret"),
+            "{all}"
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_from_a_mock_and_rewrites_json() {
+        let up = http_upstream().await;
+        let (capture, port, _) = proxy(true, None).await;
+        capture
+            .add_rule(&json!({ "id": "m1", "match": { "url": format!("http://localhost:{up}/api/**"), "method": "get" },
+                               "respondWith": { "status": 418, "body": { "mocked": true } } }))
+            .unwrap();
+        capture
+            .add_rule(&json!({ "match": { "url": format!("http://localhost:{up}/merge") },
+                               "rewriteResponse": { "bodyTransform": "jsonMerge", "body": { "auth": "merged" } } }))
+            .unwrap();
+        let c = client(port, None);
+        let mocked = c
+            .get(format!("http://localhost:{up}/api/v1/user"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mocked.status(), 418);
+        assert_eq!(json_of(mocked).await, json!({ "mocked": true }));
+        let merged = json_of(
+            c.get(format!("http://localhost:{up}/merge"))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(merged, json!({ "path": "/merge", "auth": "merged" }));
+        let entries = capture.entries();
+        assert!(entries[0].mocked && entries[0].mock_id.as_deref() == Some("m1"));
+        assert!(entries[1].modified);
+    }
+
+    #[tokio::test]
+    async fn decrypts_https_for_a_client_that_trusts_the_ca_and_verifies_upstream() {
+        let (up, upstream_ca) = https_upstream().await;
+        let (capture, port, pem) = proxy(true, Some(upstream_ca)).await;
+        let body = json_of(
+            client(port, Some(&pem))
+                .get(format!("https://localhost:{up}/secure"))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(body["path"], "/secure");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let e = &capture.entries()[0];
+        assert_eq!(e.url, format!("https://localhost:{up}/secure"));
+        assert_eq!(e.status, Some(200));
+
+        // An upstream whose certificate does not verify is never re-signed for the phone.
+        let (_, strict_port, strict_pem) = proxy(true, None).await;
+        let res = client(strict_port, Some(&strict_pem))
+            .get(format!("https://localhost:{up}/secure"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 502);
+    }
+
+    #[tokio::test]
+    async fn passes_a_host_through_after_its_client_refuses_the_certificate() {
+        let (up, upstream_ca) = https_upstream().await;
+        let (capture, port, _) = proxy(true, Some(upstream_ca.clone())).await;
+        // A client that trusts only the real server's CA, as a pinned app would.
+        let pinned = || {
+            reqwest::Client::builder()
+                .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).unwrap())
+                .tls_built_in_root_certs(false)
+                .add_root_certificate(reqwest::Certificate::from_der(&upstream_ca).unwrap())
+                .build()
+                .unwrap()
+        };
+        assert!(pinned()
+            .get(format!("https://localhost:{up}/a"))
+            .send()
+            .await
+            .is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let refused = &capture.entries()[0];
+        assert_eq!(refused.failure.as_ref().unwrap().kind, "not_decrypted");
+        // From now on that host is passed through, and the app works end to end.
+        let ok = pinned()
+            .get(format!("https://localhost:{up}/b"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(capture
+            .entries()
+            .iter()
+            .any(|e| e.passthrough && e.failure.is_none()));
+    }
+
+    #[tokio::test]
+    async fn refuses_private_addresses_from_the_node() {
+        let up = http_upstream().await;
+        let (capture, port, _) = proxy(false, None).await;
+        let res = client(port, None)
+            .get(format!("http://127.0.0.1:{up}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 502);
+        assert_eq!(
+            capture.entries()[0].failure.as_ref().unwrap().kind,
+            "refused_address"
+        );
+    }
+}

@@ -515,6 +515,24 @@ A selector is `(appId, strategy, selector)`; `appId` is `''` when the session na
 fixedBy, resolvedAt, mutedAt, mutedBy, muteReason, brokeAgain }`. Each heal queues the
 `healing_event` webhook (ADR-0028).
 
+## Network capture (Built, ADR-0034)
+
+`xenon:networkCapture` (`true` or `{ captureBodies, bufferSize, includeHosts, excludeHosts,
+mocks }`), or the plugin's `xe:interceptor` in its object or flat form, captures an Android
+session's HTTP(S) on its Node:
+
+- **Refused (400):** on iOS, with the `Offline` network profile, and for a malformed option or
+  mock. A Node that cannot capture makes it `500 session not created`.
+- **Mid-session:** `xenon: addMock` (a rule `{ id?, match: { url, method? }, respondWith |
+rewriteRequest | rewriteResponse }`), `removeMock { id }`, `clearMocks`, `getMocks`,
+  `getRequests` and `exportHar`, also as `xe:`. A session that does not capture answers `400`.
+  `setNetworkProfile Offline` is `400` while capturing.
+- **At the end:** the HAR is a `network_capture` artifact of the session. Listing, reading and
+  downloading one needs `devices:control`; otherwise it is answered as if it did not exist.
+- **The CA bundle:** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
+  certificates of the organisation's Nodes' capture CAs, for a debug build's
+  `network_security_config`.
+
 ## Lab operations — `/xenon/api/v1/lab`, `/xenon/api/v1/metrics` (Built, ADR-0033)
 
 All need `devices:read` and answer for the caller's organisation; changing alert settings needs
@@ -794,9 +812,9 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
 - Suites written for the Xenon plugin (ADR-0027): `xe:` capabilities and `xe:options` are
   translated to the Hub's own (build, name, `recordVideo`, `screenshotOnFailure`,
   `saveDeviceLogs`, `appium:tags`, `udids`, `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`,
-  `iPadOnly`); credentials inside `xe:options` are dropped, never used. A
-  plugin capability the Hub cannot honour yet (`xe:interceptor`) is `400 invalid argument` and
-  leases nothing. The scripts `xenon: setSessionStatus`, `setSessionName`, `addTag`, `debug` and
+  `iPadOnly`); credentials inside `xe:options` are dropped, never used. A malformed plugin
+  capability (an empty `leaseId`, an unknown network profile, a capture the Hub refuses) is
+  `400 invalid argument` and leases nothing. The scripts `xenon: setSessionStatus`, `setSessionName`, `addTag`, `debug` and
   `captureEvidence` (also as `xe:`) answer `{ value: { recorded: true } }` or
   `{ recorded: false, message }` and never fail.
 - Network profiles (ADR-0032): `xenon:networkProfile`, or the plugin's `xe:networkProfile` in any

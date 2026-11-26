@@ -497,13 +497,13 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         .set('Authorization', BASIC)
         .send({
           capabilities: {
-            alwaysMatch: { platformName: 'Android', 'xe:interceptor': { captureBody: true } },
+            alwaysMatch: { platformName: 'Android', 'xe:options': { leaseId: '' } },
             firstMatch: [{}],
           },
         })
         .expect(400);
       expect(refused.body.value.error).to.equal('invalid argument');
-      expect(refused.body.value.message).to.contain('xe:interceptor');
+      expect(refused.body.value.message).to.contain('leaseId');
       expect(await db.sessionRequest.count()).to.equal(0);
       expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
     });

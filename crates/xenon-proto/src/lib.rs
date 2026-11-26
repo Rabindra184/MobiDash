@@ -96,6 +96,9 @@ pub struct NodeHello {
     /// else. Plain strings so an older Hub accepts names it does not know.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supported_commands: Option<Vec<String>>,
+    /// This Node's network capture CA certificate (docs/adr/0034).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_ca_pem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,11 +385,14 @@ pub enum CommandType {
     /// (docs/adr/0032); cleanup puts both back.
     #[serde(rename = "device.network")]
     DeviceNetwork,
+    /// The plugin's capture scripts on a running capture (docs/adr/0034).
+    #[serde(rename = "network.capture")]
+    NetworkCapture,
 }
 
 impl CommandType {
     /// Every command type, in protocol order.
-    pub const ALL: [CommandType; 17] = [
+    pub const ALL: [CommandType; 18] = [
         CommandType::LeaseGrant,
         CommandType::LeaseEnd,
         CommandType::StreamOpen,
@@ -404,6 +410,7 @@ impl CommandType {
         CommandType::DeviceLogsClose,
         CommandType::DeviceClipboard,
         CommandType::DeviceNetwork,
+        CommandType::NetworkCapture,
     ];
 
     /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
@@ -432,6 +439,7 @@ impl CommandType {
                 | CommandType::DeviceLogsOpen
                 | CommandType::DeviceClipboard
                 | CommandType::DeviceNetwork
+                | CommandType::NetworkCapture
         )
     }
 
@@ -454,6 +462,7 @@ impl CommandType {
             CommandType::DeviceLogsClose => "device.logs.close",
             CommandType::DeviceClipboard => "device.clipboard",
             CommandType::DeviceNetwork => "device.network",
+            CommandType::NetworkCapture => "network.capture",
         }
     }
 }
@@ -486,6 +495,8 @@ pub enum ArtifactKind {
     Video,
     DeviceLog,
     Other,
+    /// A session's network capture as HAR 1.2 (docs/adr/0034).
+    NetworkCapture,
 }
 
 /// Node asks where to upload a file it produced; the Hub answers with [`HubArtifact`].

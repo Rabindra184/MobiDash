@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
+import { can, type Principal } from '../auth/principal';
 import {
   ARTIFACT_KINDS,
+  RESTRICTED_KINDS,
   ArtifactStorageUnavailable,
   type ArtifactKind,
   type ArtifactService,
@@ -11,6 +13,10 @@ import {
 const log = createLogger('ArtifactRouter');
 
 const one = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
+
+/** A network capture needs `devices:control` to read (docs/adr/0034). */
+const hiddenFor = (principal: Principal): readonly string[] =>
+  can(principal, 'devices:control') ? [] : RESTRICTED_KINDS;
 
 /**
  * Artifacts of the caller's organisation (docs/adr/0012-artifact-storage.md). Mounted at
@@ -38,6 +44,7 @@ export function makeV1ArtifactRouter(artifacts: ArtifactService): Router {
         kind,
         limit,
         after: one(req.query.after),
+        hidden: hiddenFor(req.principal!),
       });
       res.json({ items, next: items.length === (limit ?? 50) ? items[items.length - 1].id : null });
     } catch (err: any) {
@@ -48,7 +55,11 @@ export function makeV1ArtifactRouter(artifacts: ArtifactService): Router {
 
   router.get('/:artifactId', async (req, res) => {
     try {
-      const artifact = await artifacts.get(req.principal!.orgId, req.params.artifactId);
+      const artifact = await artifacts.get(
+        req.principal!.orgId,
+        req.params.artifactId,
+        hiddenFor(req.principal!),
+      );
       if (!artifact) return res.status(404).json({ error: 'artifact not found' });
       res.json(artifact);
     } catch (err: any) {
@@ -60,7 +71,11 @@ export function makeV1ArtifactRouter(artifacts: ArtifactService): Router {
   router.get('/:artifactId/download', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      const signed = await artifacts.downloadUrl(req.principal!.orgId, req.params.artifactId);
+      const signed = await artifacts.downloadUrl(
+        req.principal!.orgId,
+        req.params.artifactId,
+        hiddenFor(req.principal!),
+      );
       if (!signed) return res.status(404).json({ error: 'artifact not found' });
       // The URL is a bearer secret for its lifetime: returned, never logged.
       res.json({ url: signed.url, expiresAt: signed.expiresAt.toISOString() });

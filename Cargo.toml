@@ -41,6 +41,15 @@ rustls-native-certs = "0.8"
 rustls-pki-types = { version = "1.9", features = ["std"] }
 # The Node's self-signed client certificate, generated once per Node.
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
+# Network capture (docs/adr/0034): HTTP/1.1 served and forwarded with hyper, TLS terminated and
+# re-originated with rustls (ring provider only, as everywhere here). All already in the lock
+# through reqwest; only hyper's server half is new.
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+http = "1"
+bytes = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

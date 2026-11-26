@@ -48,7 +48,9 @@ we learned on real hardware. Changing one of them needs an ADR, not a pull reque
 ## Security
 
 15. **Least access by default.** Every API needs authentication; Node credentials are per Node and
-    stored hashed; only WebDriver paths are forwarded to Appium; no remote shell.
+    stored hashed; only WebDriver paths are forwarded to Appium; no remote shell. A Node connects
+    to targets for a phone only when its session asked for network capture, and then only to
+    public addresses (ADR-0034).
 16. **Every resource will be organisation-scoped.** New tables carry `organization_id` from the start
     even before multi-tenancy is enforced (`docs/spec/security.md`).
 17. **No secrets in logs, URLs we build, or fixtures.**

@@ -18,6 +18,8 @@ Constraints:
 - **Least access (constitution 15).** A tunnel belongs to one organisation and one owner, and only
   that owner's sessions may use it. It must never let one tenant reach another's network, or let a
   phone reach the Node's own network.
+  (Amended by ADR-0034: a session that captures its traffic has the Node dial public addresses
+  for it, still never the Node's own machine or networks.)
 - **The phone end can't be an arbitrary VPN.** There is no MDM, no VPN profile and no `devicectl`
   (ADR-0006). The farm's phones include personal ones.
 - XEN-130 is changing `LeaseService` and `SessionQueue` and XEN-134 the device settings, so this

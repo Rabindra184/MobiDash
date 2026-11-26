@@ -230,6 +230,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'get', path: '/xenon/api/v1/lab/alert-settings' },
         { method: 'put', path: '/xenon/api/v1/lab/alert-settings' },
         { method: 'get', path: '/xenon/api/v1/metrics' },
+        { method: 'get', path: '/xenon/api/v1/network-capture/ca' },
         { method: 'get', path: '/xenon/api/v1/healing/events' },
         { method: 'get', path: '/xenon/api/v1/healing/selector-health' },
         { method: 'get', path: '/xenon/api/v1/healing/summary' },

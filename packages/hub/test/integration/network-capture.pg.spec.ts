@@ -1,0 +1,227 @@
+/**
+ * Network capture on /wd/hub (docs/adr/0034): the plugin's xe:interceptor and scripts through a
+ * fake Node, what is refused, who may read a capture, and the Nodes' CA bundle. Skipped unless
+ * XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
+ */
+import { expect } from 'chai';
+import { once } from 'events';
+import express from 'express';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import request from 'supertest';
+import { AutomationService } from '../../src/automation/AutomationService';
+import { LeaseService } from '../../src/lease/LeaseService';
+import { NodeGateway } from '../../src/node-gateway/NodeGateway';
+import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
+import { makeV1ArtifactRouter } from '../../src/routers/v1-artifact.router';
+import { makeNetworkCaptureRouter } from '../../src/routers/v1-network-capture.router';
+import { ArtifactService } from '../../src/artifacts/ArtifactService';
+import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
+import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
+import { LeasedSessionService } from '../../src/session/LeasedSessionService';
+import { SessionHistory } from '../../src/session/SessionHistory';
+import { SessionQueue } from '../../src/session/SessionQueue';
+import { CommandTimeline } from '../../src/automation/CommandTimeline';
+import { FakeNode } from '../support/FakeNode';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const API_KEY = 'capture-key';
+const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
+const COMMANDS = ['lease.grant', 'lease.end', 'automation.start', 'automation.stop', 'network.capture'];
+const PEM = '-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIFWGVub24wCgYIKoZIzj0EAwIw\n-----END CERTIFICATE-----\n';
+
+(TEST_DATABASE_URL ? describe : describe.skip)('Network capture (real Postgres)', function () {
+  this.timeout(60_000);
+
+  let testDb: TestDb;
+  let db: any;
+  let server: http.Server;
+  let gateway: NodeGateway;
+  let automation: AutomationService;
+  let node: FakeNode;
+  const audited: any[] = [];
+
+  const wd = () => request(server);
+  const captureCommands = () => node.commands.filter((c) => c.command_type === 'network.capture');
+
+  async function start(
+    capabilities: string[] = ['automation.start', 'network.capture'],
+    supportedCommands = COMMANDS,
+  ) {
+    const app = express();
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
+    gateway.attach(server);
+    automation = new AutomationService({
+      db,
+      gateway,
+      sessions: new LeasedSessionService({
+        leases: new LeaseService(db),
+        queue: new SessionQueue(db),
+        gateway,
+        history: new SessionHistory(db),
+      }),
+      timeline: new CommandTimeline(db),
+      history: new SessionHistory(db),
+      startTimeoutMs: 3_000,
+      audit: { record: async (e: any) => void audited.push(e) },
+    });
+    automation.attach(server);
+    app.use(
+      '/wd/hub',
+      makeWebDriverRouter(automation, new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false })),
+    );
+    node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+    await node.connect({ name: 'mac-1', enrollmentToken: 'enroll', supportedCommands, captureCaPem: PEM });
+    const stored = once(gateway, 'inventory');
+    node.inventory([{ udid: 'pixel', capabilities }] as any);
+    await stored;
+  }
+
+  const open = (caps: Record<string, unknown>) =>
+    wd()
+      .post('/wd/hub/session')
+      .set('Authorization', BASIC)
+      .send({
+        capabilities: {
+          alwaysMatch: { platformName: 'Android', 'xenon:queueTimeoutMs': 1_500, ...caps },
+          firstMatch: [{}],
+        },
+      });
+  const script = (id: string, name: string, args: unknown[] = []) =>
+    wd()
+      .post(`/wd/hub/session/${id}/execute/sync`)
+      .set('Authorization', BASIC)
+      .send({ script: `xenon: ${name}`, args });
+  const quit = (id: string) => wd().delete(`/wd/hub/session/${id}`).set('Authorization', BASIC);
+
+  before(() => {
+    testDb = createTestDb('network_capture_test');
+    db = testDb.db;
+  });
+
+  after(async () => {
+    if (testDb) await testDb.drop();
+  });
+
+  beforeEach(async () => {
+    audited.length = 0;
+    for (const table of ['artifact', 'sessionCommand', 'session', 'sessionRequest', 'deviceLease', 'device', 'node']) {
+      await db[table].deleteMany();
+    }
+  });
+
+  afterEach(async () => {
+    await node?.crash();
+    await automation?.close();
+    await gateway?.close();
+    if (server) await new Promise((resolve) => server.close(resolve));
+  });
+
+  it("starts a capture from the plugin's xe:interceptor, audited, and answers its scripts", async () => {
+    await start();
+    const mock = { match: { url: 'https://api.example.com/**' }, respondWith: { status: 200, body: { ok: 1 } } };
+    const created = await open({
+      'xe:interceptor': { captureBodies: false, mocks: [mock], includeHosts: ['**.example.com'] },
+    }).expect(200);
+    const id = created.body.value.sessionId;
+    const [startCmd] = node.commands.filter((c) => c.command_type === 'automation.start');
+    expect(startCmd.params.capture).to.deep.equal({
+      capture_bodies: false,
+      buffer: 1000,
+      include_hosts: ['**.example.com'],
+      exclude_hosts: [],
+      mocks: [mock],
+    });
+    expect(audited.map((e) => [e.action, e.detail.mocks])).to.deep.equal([['session.network_capture', 1]]);
+
+    const added = await script(id, 'addMock', [{ match: { url: 'http://x.test/*' }, respondWith: { status: 503 } }]).expect(200);
+    expect(added.body.value).to.equal('mock-1');
+    await script(id, 'addMock', [{ match: {} }]).expect(400);
+    await script(id, 'removeMock', [{ id: 'mock-1' }]).expect(200);
+    node.captureAnswer = () => [{ method: 'GET', url: 'https://api.example.com/x', status: 200 }];
+    const requests = await script(id, 'getRequests').expect(200);
+    expect(requests.body.value[0]).to.include({ url: 'https://api.example.com/x' });
+    expect(captureCommands().map((c) => c.params.action)).to.deep.equal(['add_mock', 'remove_mock', 'get_requests']);
+    const [grant] = node.commands.filter((c) => c.command_type === 'lease.grant');
+    expect(captureCommands()[0].fencing_token).to.equal(grant.fencing_token);
+    // Offline would not be offline while the capture proxy is up.
+    await script(id, 'setNetworkProfile', ['Offline']).expect(400);
+    await quit(id).expect(200);
+    const notes = await db.sessionCommand.findMany({ where: { name: { startsWith: 'network capture' } } });
+    expect(notes.map((n: any) => [n.detail, n.message])).to.deep.equal([
+      [null, null],
+      [null, null],
+      [null, null],
+    ]);
+  });
+
+  it('refuses what cannot be captured, leasing nothing', async () => {
+    await start();
+    const ios = await open({ platformName: 'iOS', 'xe:interceptor': { enabled: true } }).expect(400);
+    expect(ios.body.value.message).to.contain('Android');
+    const offline = await open({ 'xe:interceptor': {}, 'xe:networkProfile': 'Offline' }).expect(400);
+    expect(offline.body.value.message).to.contain('Offline');
+    const bad = await open({ 'xe:interceptor': { mocks: [{ match: { url: 'x' } }] } }).expect(400);
+    expect(bad.body.value.message).to.contain('respondWith');
+    expect(await db.sessionRequest.count()).to.equal(0);
+    // Not capturing: the scripts say so.
+    const id = (await open({}).expect(200)).body.value.sessionId;
+    await script(id, 'getRequests').expect(400);
+    await quit(id);
+  });
+
+  it('never runs a capturing session uncaptured', async () => {
+    await start(['automation.start', 'network.capture'], ['lease.grant', 'lease.end', 'automation.start', 'automation.stop']);
+    const refused = await open({ 'xe:interceptor': true }).expect(500);
+    expect(refused.body.value.message).to.contain('does not capture');
+    expect(node.commands.filter((c) => c.command_type === 'automation.start')).to.have.length(0);
+  });
+
+  it('lets only devices:control read a capture, and serves the Nodes CA bundle', async () => {
+    await start();
+    const nodeRow = await db.node.findFirst();
+    expect(nodeRow.captureCaPem).to.equal(PEM);
+    const device = await db.device.findFirst();
+    const artifact = await db.artifact.create({
+      data: {
+        id: 'capture-artifact-1',
+        organizationId: 'org_default',
+        kind: 'network_capture',
+        status: 'AVAILABLE',
+        objectKey: 'orgs/org_default/artifacts/x',
+        contentType: 'application/json',
+        sizeBytes: 10,
+        sha256: '0'.repeat(64),
+        deviceId: device.id,
+        nodeRequestId: 'capture:s1',
+        nodeId: nodeRow.id,
+        createdByType: 'node',
+        createdById: nodeRow.id,
+      },
+    });
+    const as = (principal: Principal) => {
+      const app = express();
+      app.use((req: any, _res, next) => {
+        req.principal = principal;
+        next();
+      });
+      app.use('/artifacts', makeV1ArtifactRouter(new ArtifactService(db, null, null)));
+      app.use('/network-capture', makeNetworkCaptureRouter(db));
+      return request(app);
+    };
+    const viewer: Principal = { ...BOOTSTRAP_PRINCIPAL, role: 'viewer', platformAdmin: false, actor: { type: 'user', id: 'v' } };
+    const engineer: Principal = { ...viewer, role: 'engineer', actor: { type: 'user', id: 'e' } };
+    expect((await as(viewer).get('/artifacts').expect(200)).body.items).to.deep.equal([]);
+    expect((await as(viewer).get('/artifacts?kind=network_capture').expect(200)).body.items).to.deep.equal([]);
+    await as(viewer).get(`/artifacts/${artifact.id}`).expect(404);
+    await as(viewer).get(`/artifacts/${artifact.id}/download`).expect(404);
+    expect((await as(engineer).get('/artifacts').expect(200)).body.items.map((a: any) => a.id)).to.deep.equal([artifact.id]);
+    await as(engineer).get(`/artifacts/${artifact.id}`).expect(200);
+    const bundle = await as(viewer).get('/network-capture/ca').expect(200);
+    expect(bundle.text).to.equal(PEM);
+  });
+});

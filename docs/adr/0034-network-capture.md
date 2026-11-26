@@ -1,0 +1,155 @@
+# ADR-0034: Network capture on the Node (XEN-136)
+
+Status: accepted, 2026-11-27
+
+## Context
+
+The Xenon plugin's `xe:interceptor` records an Appium session's HTTP(S) traffic as a HAR, mocks
+requests and rewrites them. The Hub refused it (ADR-0027).
+
+**How the plugin does it:**
+
+- an `http-mitm-proxy` runs on the machine the phone is plugged into, bound to every interface;
+- the phone's global `http_proxy` points at it through `adb reverse`;
+- **every** `CONNECT` is decrypted with a CA of its own;
+- traffic leaves for the internet from that machine;
+- nothing is redacted;
+- on a real phone the CA is only copied to the SD card, so in practice HTTPS is read only on
+  rooted emulators and in apps that trust a user CA.
+
+**Measured here (ADR-0025):**
+
+- Android's proxy setting is phone-wide: update checks and Safe Browsing go through it too.
+- The phones include personal ones.
+
+**Decided with the user, 2026-11-27.** Capture runs on the Node, and traffic leaves from the
+Node's machine behind address guards. A session that has a private-network tunnel sends its
+traffic through the tunnel instead. Not chosen: capture through the tunnel only, or on the phone.
+
+## Decision
+
+### Asking for it
+
+**The capability.** pluginCompat reads both of the plugin's forms into `xenon:networkCapture`:
+
+- the object form `xe:interceptor: { enabled, captureBodies, bufferSize, mocks, includeHosts,
+excludeHosts }`;
+- the flat `interceptor_enabled` / `interceptorBufferSize` / `…IncludeHosts` / `…ExcludeHosts`
+  keys, which carry no mocks.
+
+`enabled: false` asks for nothing. A bare `xe:interceptor: true` turns it on, which the plugin
+ignores.
+
+**Checked at intake** (`automation/networkCapture.ts`):
+
+- mocks: at most 100 rules;
+- host lists: at most 100 patterns each;
+- `bufferSize`: 1 to 5000, default 1000.
+
+**Refused:**
+
+- on iOS: no proxy setting is reachable there (ADR-0025);
+- together with the `Offline` network profile: the proxy reaches the internet over USB with the
+  radios off, so the session would not be offline. `setNetworkProfile Offline` is refused while
+  capturing, too;
+- on a Node that does not list `network.capture`, rather than run the session uncaptured.
+
+A capturing session is matched only to a device with the `network.capture` capability (Android).
+Starting a capture is audited (`session.network_capture`).
+
+### On the Node: `capture.rs`
+
+**The phone.** It is pointed at the Node exactly as for a private-network tunnel:
+
+- `adb reverse` of the device port, and `http_proxy=127.0.0.1:<device port>`;
+- recorded first in the tunnel's `net.json`, and put back by the same restore at the session's
+  end, at Node start and at cleanup.
+
+Capture replaces the tunnel's plain proxy listener with its own. The listener binds `127.0.0.1`
+only.
+
+**HTTP.** HTTP is served and forwarded with `hyper` (HTTP/1.1 on both sides; no HTTP parsing of our
+own). Bodies stream; the capture keeps a copy of at most `bodyLimit` (256 KiB) of each.
+
+**Plain HTTP** is captured whole.
+
+**HTTPS.**
+
+- A `CONNECT` to a host that is not passed through is answered `200`.
+- The phone's TLS is then terminated with a certificate for that host, signed by the **Node's own
+  capture CA** and offering ALPN `http/1.1` only.
+- The CA is ECDSA P-256, made once and kept 0600 beside the Node's state.
+- The upstream is a new TLS connection that verifies the real certificate against the OS roots.
+  A host whose real certificate does not verify is never re-signed: the phone gets `502`, and the
+  capture records why.
+
+**Pass-through.**
+
+- A phone that refuses our certificate (a pinned app, or one that does not trust the CA) is
+  recorded once as `not_decrypted`.
+- That host is passed through untouched (raw TCP) for the rest of the session, so other apps keep
+  working.
+- With `includeHosts`, every other host is passed through from the start.
+- Pass-through traffic is recorded as one `CONNECT` entry: host, bytes, duration.
+
+**Where traffic leaves.**
+
+- **Directly from the Node**, to the address actually connected to, which is checked first. The
+  checks are the Hub's webhook guard (`webhooks/v1/outbound.ts`) ported, so the two agree:
+  - always refused: loopback, link-local and metadata (169.254.0.0/16, 100.100.100.200,
+    fd00:ec2::254), unspecified, multicast;
+  - also refused: private ranges (10/8, 172.16/12, 192.168/16, 100.64/10, 198.18/15, fc00::/7);
+  - IPv4-mapped IPv6 is checked as the IPv4 address it carries.
+
+  A refused host gets `502` and an entry `refused_address`. A host the phone reaches today on the
+  lab's Wi-Fi is refused under capture, by design.
+
+- **Through the tunnel**, when the session has one: to the hosts on its allow list, as before.
+  The tunnel's relay accepts any byte stream for this.
+
+**Mocks and rewrites** use the plugin's rules:
+
+- a rule is `match { url, method }` with `respondWith`, `rewriteRequest` or `rewriteResponse`;
+- in a URL, `*` matches within a path segment and `**` across segments;
+- the newest matching rule wins.
+
+**Entries.**
+
+- What is recorded: method, URL, status, headers, the capped bodies, sizes, timings, and `mocked`,
+  `modified`, `failure`.
+- Redacted: the values of `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie`, at
+  capture, so no output ever has them.
+- The buffer is bounded (FIFO).
+
+**At the session's end** the Node uploads the HAR 1.2 as a `network_capture` artifact of the
+session (ADR-0012). Without artifact storage it is not kept; a session's
+`xenon: exportHar` still answers while it runs.
+
+**Mid-session**, `network.capture` (lease-bound) answers the plugin's scripts: `addMock`,
+`removeMock`, `clearMocks`, `getMocks`, `getRequests` and `exportHar`. `getRequests` and
+`exportHar` answer the newest entries that fit in 4 MiB, bodies first dropped; the artifact has
+everything. The timeline keeps neither their arguments nor their answers.
+
+### Reading captures
+
+A capture shows what the app under test sent and received, and the hostnames other apps on the
+phone reached during the session. A `network_capture` artifact is listed and downloaded only with
+`devices:control` (engineers and up): never by a viewer, nor through a share link.
+
+**The CA bundle.** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
+certificates of the organisation's Nodes. Each Node reports its own in `node.hello`
+(`capture_ca_pem`). A team adds the bundle to its debug build's `network_security_config` to see
+its own HTTPS. Nothing is installed on a phone.
+
+## Consequences
+
+- The Node now dials targets for a phone. It does so only for a session that asked for capture,
+  only to public addresses, and never to its own machine or networks. This amends ADR-0025's
+  "the Node never dials a target" and the constitution's least-access note.
+- Not built:
+  - installing the CA on emulators (it needs root and a writable system store);
+  - iOS;
+  - HTTP/2 to the phone (apps fall back to HTTP/1.1);
+  - HTTP/3 and other UDP;
+  - apps that ignore the system proxy;
+  - capture through the plugin's REST routes (the Hub's own artifact routes serve the HAR).

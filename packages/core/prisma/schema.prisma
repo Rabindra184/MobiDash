@@ -295,6 +295,8 @@ model Node {
   hostHealth          Json?        @map("host_health")
   /// When the Hub received `hostHealth`.
   healthReportedAt    DateTime?    @map("health_reported_at")
+  /// The PEM certificate of the Node's network capture CA, from its hello (docs/adr/0034).
+  captureCaPem        String?      @map("capture_ca_pem")
   organizationId      String       @default("org_default") @map("organization_id")
   createdAt           DateTime     @default(now()) @map("created_at")
   updatedAt           DateTime     @updatedAt @map("updated_at")

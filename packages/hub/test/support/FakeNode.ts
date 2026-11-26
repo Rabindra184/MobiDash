@@ -16,6 +16,8 @@ export interface FakeNodeIdentity {
   credential?: string;
   /** Sent as `supported_commands` in node.hello; absent like an older Node by default. */
   supportedCommands?: string[];
+  /** Sent as `capture_ca_pem` in node.hello (docs/adr/0034). */
+  captureCaPem?: string;
 }
 
 /** Every command type the fake can run, for a Node that advertises cleanup. */
@@ -82,6 +84,9 @@ export class FakeNode {
    * What device.network answers (docs/adr/0032): by default Offline takes the radios off, an
    * `emulator-` device is shaped, anything else delays only; or an error code to refuse with.
    */
+  /** What network.capture answers as `value` (docs/adr/0034), or an error code to refuse with. */
+  captureAnswer: (params: Record<string, unknown>) => unknown = (params) =>
+    params.action === 'add_mock' ? 'mock-1' : params.action === 'get_requests' ? [] : { ok: true };
   networkAnswer: (profile: string, udid: string) => Record<string, unknown> | string = (
     profile,
     udid,
@@ -181,6 +186,7 @@ export class FakeNode {
           ...(identity.nodeId ? { node_id: identity.nodeId } : {}),
           ...(identity.credential ? { credential: identity.credential } : {}),
           ...(identity.supportedCommands ? { supported_commands: identity.supportedCommands } : {}),
+          ...(identity.captureCaPem ? { capture_ca_pem: identity.captureCaPem } : {}),
         }),
       );
       ws.on('message', (data) => {
@@ -335,6 +341,21 @@ export class FakeNode {
     }
     if (command.command_type.startsWith('app.')) {
       this.onAppCommand(command);
+      return;
+    }
+    if (command.command_type === 'network.capture') {
+      this.send('command.ack', { command_id: command.command_id, accepted: true });
+      const value = this.captureAnswer(command.params ?? {});
+      this.send(
+        'command.result',
+        typeof value === 'string' && value.startsWith('error:')
+          ? {
+              command_id: command.command_id,
+              status: 'error',
+              error: { code: value.slice(6), message: `simulated: ${value.slice(6)}` },
+            }
+          : { command_id: command.command_id, status: 'ok', result: { value } },
+      );
       return;
     }
     if (command.command_type === 'device.network') {

@@ -149,8 +149,16 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   attaches to `/xenon/api/v1/network-tunnels/:id/connect` with its key and dials only its own
   `--allow` list; an Appium session of the tunnel's creator (no admin exception) passes
   `xenon:networkTunnel` (and `xenon:networkPorts`), and the Android phone's `http_proxy` and
-  `adb reverse` point at per-session Node listeners relayed over `/ws/nodes/net/:id`. The Node and
-  Hub never dial a target. Not on iOS.
+  `adb reverse` point at per-session Node listeners relayed over `/ws/nodes/net/:id`. The Hub
+  never dials a target; the Node does only for a capturing session (below). Not on iOS.
+- **Network capture** (ADR-0034, `crates/xenon-node/src/capture.rs`,
+  `automation/networkCapture.ts`): `xenon:networkCapture` (the plugin's `xe:interceptor`) puts a
+  hyper-based proxy behind the phone's proxy port, the tunnel's records restoring it. HTTPS is
+  decrypted with the Node's own CA (`<state>.capture-ca.key`, 0600; the certificate is in
+  `node.hello`), upstream TLS is always verified, and a host whose client refuses our certificate
+  is passed through untouched from then on. Upstreams go through the session's tunnel, or from
+  the Node to public addresses only (the webhook guard, ported). Credential headers are redacted
+  at capture. The HAR is a `network_capture` artifact readable with `devices:control` only.
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
   wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub. Tests may

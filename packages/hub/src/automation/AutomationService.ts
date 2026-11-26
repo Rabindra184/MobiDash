@@ -65,6 +65,18 @@ import {
   type NetworkProfile,
   type NetworkState,
 } from './networkProfiles';
+import {
+  CAPTURE_CAPABILITY,
+  CAPTURE_COMMAND,
+  CAPTURE_SCRIPTS,
+  captureRefusal,
+  isCaptureScript,
+  requestedCapture,
+  ruleRefusal,
+  type CaptureParams,
+  type CaptureScript,
+} from './networkCapture';
+import type { AuditSink } from '../audit/AuditService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
 
 const log = createLogger('AutomationService');
@@ -96,6 +108,8 @@ export interface AutomationOptions {
     'authorizeUse' | 'openChannel' | 'closeChannel' | 'recordUse' | 'refuseAfterAllocation'
   >;
   sessions: Pick<LeasedSessionService, 'create' | 'renew' | 'end' | 'get'>;
+  /** Where capture starts are audited (docs/adr/0034). */
+  audit?: AuditSink;
   /** Self-healing of root finds (docs/adr/0031); without it nothing heals or is learnt. */
   healing?: { engine: SelfHealing; store: Pick<SelectorHealthService, 'recordHeal'> };
   /** The sessions' records; without it a test cannot name or tag its session. */
@@ -142,6 +156,8 @@ interface AutomationSession {
   healing: HealingSession | null;
   /** Its network profile (docs/adr/0032); every forwarded command waits its delay. */
   network: NetworkState;
+  /** Whether its traffic is captured (docs/adr/0034). */
+  capturing: boolean;
 }
 
 /** A network profile the device could not take. */
@@ -291,6 +307,7 @@ export class AutomationService {
   private readonly timeline: CommandTimeline | null;
   private readonly history: AutomationOptions['history'] | null;
   private readonly healing: AutomationOptions['healing'] | null;
+  private readonly audit: AuditSink | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly tunnels = new Map<string, Tunnel>();
   private readonly active = new Map<string, AutomationSession>();
@@ -339,6 +356,7 @@ export class AutomationService {
     this.timeline = options.timeline ?? null;
     this.history = options.history ?? null;
     this.healing = options.healing ?? null;
+    this.audit = options.audit ?? null;
   }
 
   /** Record a timeline entry; returns the headers that name it to the client. */
@@ -420,6 +438,22 @@ export class AutomationService {
           ? listed.split(',').map((c) => c.trim())
           : [];
       requested['xenon:capabilities'] = [...new Set([...list, OFFLINE_CAPABILITY])];
+    }
+    // Network capture (docs/adr/0034), checked before any device is leased.
+    const capture = requestedCapture(requested);
+    if (capture && 'refusal' in capture) {
+      return webdriverError(400, 'invalid argument', capture.refusal);
+    }
+    if (capture) {
+      const why = captureRefusal(requested);
+      if (why) return webdriverError(400, 'invalid argument', why);
+      const listed = requested['xenon:capabilities'];
+      const list = Array.isArray(listed)
+        ? listed
+        : typeof listed === 'string'
+          ? listed.split(',').map((c) => c.trim())
+          : [];
+      requested['xenon:capabilities'] = [...new Set([...list, CAPTURE_CAPABILITY])];
     }
     // A tunnel is checked before any device is leased, so a refusal never holds one.
     const network = networkRequestOf(requested);
@@ -546,6 +580,24 @@ export class AutomationService {
       });
     }
 
+    // A Node that cannot capture never runs the session uncaptured.
+    if (
+      capture &&
+      this.gateway.supports &&
+      !this.gateway.supports(outcome.device.nodeId, CAPTURE_COMMAND)
+    ) {
+      if (channel) this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
+      await this.sessions.end(outcome.sessionId, orgId, 'network_capture_unsupported', 'failed');
+      const reply = started(
+        webdriverError(
+          500,
+          'session not created',
+          "Xenon could not capture the session's traffic: the device's Node does not capture",
+        ),
+      );
+      await this.timeline?.flush();
+      return reply;
+    }
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
     try {
@@ -560,6 +612,7 @@ export class AutomationService {
           // An older Node ignores both, and collects nothing (docs/adr/0026).
           session_id: outcome.sessionId,
           evidence: evidenceFor(requested),
+          ...(capture ? { capture } : {}),
           ...(channel && network && tunnel
             ? {
                 network: {
@@ -645,7 +698,9 @@ export class AutomationService {
       declared: null,
       healing: this.healingFor(orgId, appiumId, outcome, requested, reply.body),
       network: NORMAL,
+      capturing: !!capture,
     });
+    if (capture) this.auditCapture(principal, outcome.sessionId, capture as CaptureParams);
     if (profile && profile !== 'Normal') {
       const session = this.active.get(appiumId)!;
       try {
@@ -823,6 +878,9 @@ export class AutomationService {
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
   ): Promise<WebDriverReply> {
+    if (isCaptureScript(script.kind)) {
+      return this.captureScript(session, script.kind, script.args, startedAt, correlation);
+    }
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
       return this.networkScript(session, script.kind, script.args, startedAt, correlation);
     }
@@ -888,7 +946,10 @@ export class AutomationService {
    */
   private async pluginCommand(
     session: AutomationSession,
-    kind: Exclude<XenonScriptKind, 'step' | 'status' | 'setNetworkProfile' | 'getNetworkProfile'>,
+    kind: Exclude<
+      XenonScriptKind,
+      'step' | 'status' | 'setNetworkProfile' | 'getNetworkProfile' | CaptureScript
+    >,
     args: unknown[],
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
@@ -1059,10 +1120,12 @@ export class AutomationService {
       );
     }
     if (asked === 'Offline') {
-      const why = offlineRefusal(
-        session.leaseSession.device.platform,
-        session.networkChannelId ?? undefined,
-      );
+      const why = session.capturing
+        ? 'The Offline network profile cannot be used while the session captures its traffic'
+        : offlineRefusal(
+            session.leaseSession.device.platform,
+            session.networkChannelId ?? undefined,
+          );
       if (why) return webdriverError(400, 'invalid argument', why);
     }
     try {
@@ -1076,6 +1139,82 @@ export class AutomationService {
     }
     const headers = this.noteNetwork(session, startedAt, correlation);
     return { status: 200, body: JSON.stringify({ value: session.network }), headers };
+  }
+
+  /** A capture start, in the audit trail of the session's creator (docs/adr/0034). */
+  private auditCapture(principal: Principal, sessionId: string, capture: CaptureParams): void {
+    void this.audit
+      ?.record({
+        orgId: principal.orgId,
+        action: 'session.network_capture',
+        target: { type: 'session', id: sessionId },
+        detail: {
+          mocks: capture.mocks.length,
+          includeHosts: capture.include_hosts.length,
+          excludeHosts: capture.exclude_hosts.length,
+          captureBodies: capture.capture_bodies,
+        },
+      })
+      .catch(() => undefined);
+  }
+
+  /**
+   * The plugin's capture scripts (docs/adr/0034), answered by the session's Node. Neither their
+   * arguments nor their answers go on the timeline: they hold the app's traffic.
+   */
+  private async captureScript(
+    session: AutomationSession,
+    kind: CaptureScript,
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    if (!session.capturing) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        `xenon: ${kind} needs a session that captures its traffic (xe:interceptor)`,
+      );
+    }
+    const first: any = args[0];
+    const params: Record<string, unknown> = { action: CAPTURE_SCRIPTS[kind] };
+    if (kind === 'addMock') {
+      const why = ruleRefusal(first);
+      if (why) return webdriverError(400, 'invalid argument', `xenon: addMock: ${why}`);
+      params.rule = first;
+    }
+    if (kind === 'removeMock') {
+      const id = typeof first === 'string' ? first : first?.id;
+      if (typeof id !== 'string' || !id) {
+        return webdriverError(400, 'invalid argument', 'xenon: removeMock takes { id }');
+      }
+      params.id = id;
+    }
+    const { device, fencingToken } = session.leaseSession;
+    let result: any;
+    try {
+      result = await this.gateway.sendCommand(device.nodeId, {
+        commandType: CAPTURE_COMMAND,
+        deviceUdid: device.udid,
+        fencingToken: BigInt(fencingToken),
+        timeoutMs: 30_000,
+        params,
+      });
+    } catch (err) {
+      return webdriverError(
+        500,
+        'unknown error',
+        `xenon: ${kind}: ${(err as Error).message.slice(0, 300)}`,
+      );
+    }
+    const headers = this.record(session.timeline, {
+      kind: 'note',
+      name: `network capture: ${kind}`,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    return { status: 200, body: JSON.stringify({ value: result?.value ?? null }), headers };
   }
 
   /** The profile on the device, through its Node (`device.network`), under the session's lease. */

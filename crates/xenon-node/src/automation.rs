@@ -8,7 +8,7 @@
 //! screenshot when a command fails, taken before the failing reply is sent, and the device's log
 //! for the session's span, uploaded once the session's tree has stopped.
 
-use crate::artifacts::Uploads;
+use crate::artifacts::{UploadSpec, Uploads};
 use crate::evidence::{
     failure_signature, wants_shot, Capture, DeviceLogs, EvidenceRequest, FailureShots, LogCapture,
 };
@@ -52,6 +52,61 @@ struct Running {
     logs: Option<(LogCapture, Arc<Uploads>)>,
     /// The session's private-network tunnel (ADR-0025), stopped last: it puts the phone back.
     net: Option<NetSession>,
+    /// Its network capture (ADR-0034), and the session it belongs to: the HAR is uploaded at the
+    /// end.
+    capture: Option<CaptureRun>,
+}
+
+/// A session id as a file name.
+fn safe(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// A session's capture, its session id, and where its HAR goes.
+type CaptureRun = (Arc<crate::capture::Capture>, String, Option<Arc<Uploads>>);
+
+/// The session's HAR as a `network_capture` artifact (ADR-0034); never fails the session's end.
+async fn upload_har(
+    uploads: &Uploads,
+    udid: &str,
+    session_id: &str,
+    capture: &crate::capture::Capture,
+) {
+    let path = std::env::temp_dir().join(format!("xenon-capture-{}.har", safe(session_id)));
+    let har = capture.har();
+    let entries = har["log"]["entries"].as_array().map(Vec::len).unwrap_or(0);
+    if let Err(e) = tokio::fs::write(&path, har.to_string()).await {
+        warn!(error = %e, "could not write the network capture");
+        return;
+    }
+    let spec = UploadSpec {
+        request_id: format!("capture:{session_id}"),
+        device_udid: udid.to_string(),
+        session_id: Some(session_id.to_string()),
+        kind: xenon_proto::ArtifactKind::NetworkCapture,
+        content_type: "application/json".into(),
+        name: Some("network.har".into()),
+        path: path.clone(),
+    };
+    match uploads.upload(&spec).await {
+        Ok(artifact) => info!(
+            device = udid,
+            session = session_id,
+            entries,
+            artifact,
+            "network capture stored"
+        ),
+        Err(e) => warn!(device = udid, error = %e, "network capture not stored"),
+    }
+    let _ = tokio::fs::remove_file(&path).await;
 }
 
 /// Live sessions, and the Appium trees still being stopped (until their exit, a cleanup of that
@@ -83,6 +138,7 @@ impl Sessions {
                 continue;
             };
             let (finished, done) = watch::channel(());
+            let device = running.device.clone();
             // On its own task, so it completes even when whoever asked stops waiting.
             tokio::spawn(async move {
                 running.task.abort();
@@ -98,6 +154,9 @@ impl Sessions {
                 }
                 if let Some(net) = running.net {
                     net.stop().await;
+                }
+                if let Some((capture, session_id, Some(uploads))) = running.capture {
+                    upload_har(&uploads, &device, &session_id, &capture).await;
                 }
                 drop(finished);
             });
@@ -135,6 +194,8 @@ pub struct Automation {
     running: Mutex<Sessions>,
     /// Where failure screenshots and device logs go; None collects nothing.
     evidence: Option<EvidenceConfig>,
+    /// This Node's capture CA and upstream TLS (ADR-0034); None refuses capturing sessions.
+    capture: Option<(Arc<crate::capture::CaptureCa>, Arc<rustls::ClientConfig>)>,
 }
 
 /// What the Node needs to keep a session's evidence (docs/adr/0026).
@@ -186,7 +247,28 @@ impl Automation {
             identity: Mutex::new(None),
             running: Mutex::new(Sessions::default()),
             evidence: None,
+            capture: None,
         }
+    }
+
+    /// Capture the traffic of sessions that ask for it (ADR-0034).
+    pub fn with_capture(
+        mut self,
+        ca: Arc<crate::capture::CaptureCa>,
+        client: Arc<rustls::ClientConfig>,
+    ) -> Self {
+        self.capture = Some((ca, client));
+        self
+    }
+
+    /// The running capture of the session on `udid`, for `network.capture`.
+    pub fn capture_of(&self, udid: &str) -> Option<Arc<crate::capture::Capture>> {
+        let sessions = self.running.lock().unwrap();
+        sessions
+            .live
+            .values()
+            .find(|r| r.device == udid)
+            .and_then(|r| r.capture.as_ref().map(|(c, _, _)| c.clone()))
     }
 
     /// Keep failure screenshots and device logs of the sessions the Hub names.
@@ -271,10 +353,34 @@ impl Automation {
                 "network tunnels are not available on iOS (ADR-0025)",
             );
         }
+        let capture = match crate::capture::parse_config(&command.params) {
+            Ok(c) => c,
+            Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
+        };
+        if capture.is_some() && ios {
+            return CommandResult::error(
+                id,
+                "unsupported",
+                "network capture is not available on iOS (ADR-0034)",
+            );
+        }
+        let session_id = command
+            .params
+            .get("session_id")
+            .and_then(Value::as_str)
+            .unwrap_or(&tunnel_id)
+            .to_string();
         let evidence = EvidenceRequest::from_params(&command.params);
         match self
             .clone()
-            .run(&command.device_udid, &tunnel_id, ios, net, evidence)
+            .run(
+                &command.device_udid,
+                &tunnel_id,
+                ios,
+                net,
+                evidence,
+                capture.map(|c| (c, session_id)),
+            )
             .await
         {
             Ok(port) => CommandResult::ok(
@@ -316,6 +422,7 @@ impl Automation {
         ios: bool,
         net: Option<NetworkRequest>,
         evidence: Option<EvidenceRequest>,
+        capture: Option<(crate::capture::CaptureConfig, String)>,
     ) -> Result<u16> {
         let collect = self.evidence.clone().zip(evidence);
         // From before Appium starts, so a session that fails to start still has its log.
@@ -332,7 +439,7 @@ impl Automation {
             _ => None,
         };
         let started = self
-            .launch(udid, tunnel_id, ios, net, collect, &mut logs)
+            .launch(udid, tunnel_id, ios, net, collect, &mut logs, capture)
             .await;
         // Still here only when the start failed: upload what the log caught.
         if let Some((logs, uploads)) = logs.take() {
@@ -343,6 +450,7 @@ impl Automation {
 
     /// Start Appium (and WebDriverAgent, and the network tunnel) and serve the session; on
     /// success the log capture moves into the session's entry.
+    #[allow(clippy::too_many_arguments)]
     async fn launch(
         self: Arc<Self>,
         udid: &str,
@@ -351,6 +459,7 @@ impl Automation {
         net: Option<NetworkRequest>,
         collect: Option<(EvidenceConfig, EvidenceRequest)>,
         logs: &mut Option<(LogCapture, Arc<Uploads>)>,
+        capture: Option<(crate::capture::CaptureConfig, String)>,
     ) -> Result<u16> {
         let (node_id, credential) = self
             .identity
@@ -361,6 +470,22 @@ impl Automation {
         if net.is_some() && self.network.is_none() {
             bail!("this Node serves no network tunnels");
         }
+        // Made before Appium starts: a session that cannot be captured never starts uncaptured.
+        let capture = match capture {
+            None => None,
+            Some((config, session_id)) => {
+                let (ca, client) = self
+                    .capture
+                    .clone()
+                    .ok_or_else(|| anyhow!("this Node does not capture network traffic"))?;
+                if self.network.is_none() {
+                    bail!("this Node cannot point a phone at its capture proxy");
+                }
+                let capture = crate::capture::Capture::new(&session_id, config, ca, client)?;
+                let uploads = self.evidence.as_ref().map(|e| e.uploads.clone());
+                Some((capture, session_id, uploads))
+            }
+        };
         // Every Android session starts from a phone pointed at nothing the Node left behind, so a
         // crashed session's proxy can never reach this one's listener (ADR-0025).
         if !ios {
@@ -426,21 +551,33 @@ impl Automation {
                 return Err(e);
             }
         };
-        let net = match net {
-            None => None,
-            Some(request) => match self
-                .start_network(&node_id, &credential, udid, request)
+        let server = capture.as_ref().map(|(c, _, _)| {
+            let c = c.clone();
+            Box::new(move |listener, dialer| c.serve(listener, dialer)) as net_tunnel::ProxyServer
+        });
+        let net = match (net, server) {
+            (None, None) => Ok(None),
+            (None, Some(server)) => self
+                .network
+                .clone()
+                .expect("checked above")
+                .start_capture(udid, server)
                 .await
-            {
-                Ok(net) => Some(net),
-                Err(e) => {
-                    appium.stop().await;
-                    if let Some(wda) = wda {
-                        wda.stop().await;
-                    }
-                    return Err(e);
+                .map(Some),
+            (Some(request), server) => self
+                .start_network(&node_id, &credential, udid, request, server)
+                .await
+                .map(Some),
+        };
+        let net = match net {
+            Ok(net) => net,
+            Err(e) => {
+                appium.stop().await;
+                if let Some(wda) = wda {
+                    wda.stop().await;
                 }
-            },
+                return Err(e);
+            }
         };
         let shots = collect.and_then(|(config, request)| {
             if !request.failure_screenshots {
@@ -473,6 +610,7 @@ impl Automation {
                     logs.take(),
                     shots,
                     net,
+                    capture,
                 );
                 Ok(port)
             }
@@ -496,6 +634,7 @@ impl Automation {
         credential: &str,
         udid: &str,
         request: NetworkRequest,
+        capture: Option<net_tunnel::ProxyServer>,
     ) -> Result<NetSession> {
         let network = self
             .network
@@ -515,7 +654,7 @@ impl Automation {
             .connect(channel)
             .await
             .context("opening the network tunnel channel")?;
-        network.start(udid, request, socket).await
+        network.start(udid, request, socket, capture).await
     }
 
     /// Open the tunnel to the Hub for this session.
@@ -554,6 +693,7 @@ impl Automation {
         logs: Option<(LogCapture, Arc<Uploads>)>,
         shots: Option<Arc<FailureShots>>,
         net: Option<NetSession>,
+        capture: Option<CaptureRun>,
     ) {
         let (mut sink, mut inbound) = socket.split();
 
@@ -614,6 +754,7 @@ impl Automation {
                 wda,
                 logs,
                 net,
+                capture,
             },
         );
     }
@@ -751,6 +892,7 @@ mod tests {
                 wda: None,
                 logs: None,
                 net: None,
+                capture: None,
             },
         );
         // The Hub closed the tunnel: its task starts the stop (and may be aborted mid-wait).
@@ -797,6 +939,7 @@ mod tests {
                 wda: Some(wda),
                 logs: None,
                 net: None,
+                capture: None,
             },
         );
         let (count, gone) = sessions.stop_where(|_, device| device == "iphone");
@@ -819,7 +962,7 @@ mod tests {
         automation.set_identity("node", "secret");
         let error = automation
             .clone()
-            .run("iphone", "t1", true, None, None)
+            .run("iphone", "t1", true, None, None, None)
             .await
             .unwrap_err();
         assert!(
@@ -829,7 +972,7 @@ mod tests {
         // Android sessions are unaffected: they get as far as starting Appium.
         let error = automation
             .clone()
-            .run("pixel", "t2", false, None, None)
+            .run("pixel", "t2", false, None, None, None)
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("XENON_APPIUM"), "{error:#}");

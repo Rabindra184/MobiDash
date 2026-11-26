@@ -72,6 +72,8 @@ pub struct Agent {
     clipboard: Arc<Clipboard>,
     /// Network profiles (docs/adr/0032).
     profiles: Arc<NetworkProfiles>,
+    /// This Node's network capture CA (docs/adr/0034); None when it could not be made.
+    capture_ca: Option<Arc<crate::capture::CaptureCa>>,
 }
 
 /// The newest health sample, if this connection has not sent it yet.
@@ -108,25 +110,43 @@ impl Agent {
             Network::records_path(&config.state_path),
             config.net_proxy_device_port,
         ));
-        let automation = Arc::new(
-            Automation::new(
-                config.appium.clone(),
-                config.appium_args.clone(),
-                config.ios_wda_xctestrun.clone().map(|xctestrun| WdaConfig {
-                    xctestrun,
-                    iproxy: config.iproxy.clone(),
-                }),
-                &config.hub_url,
-                config.tls.clone(),
-            )
-            // Failure screenshots and device logs of Appium sessions (docs/adr/0026).
-            .with_evidence(EvidenceConfig {
-                adb: config.adb.clone(),
-                uploads: uploads.clone(),
-                logs: DeviceLogs::from_env(&config.adb, &config.state_path),
-            })
-            .with_network(network.clone()),
-        );
+        // The capture CA is made once and kept beside the state (docs/adr/0034); without it, no
+        // session is captured, and capturing sessions are refused.
+        let capture_ca = match crate::capture::CaptureCa::load_or_create(&config.state_path) {
+            Ok(ca) => Some(ca),
+            Err(e) => {
+                warn!(error = %e, "network capture is off: no capture CA");
+                None
+            }
+        };
+        let capture_client = match crate::capture::client_config(&[]) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                warn!(error = %e, "network capture is off: no upstream TLS");
+                None
+            }
+        };
+        let mut automation = Automation::new(
+            config.appium.clone(),
+            config.appium_args.clone(),
+            config.ios_wda_xctestrun.clone().map(|xctestrun| WdaConfig {
+                xctestrun,
+                iproxy: config.iproxy.clone(),
+            }),
+            &config.hub_url,
+            config.tls.clone(),
+        )
+        // Failure screenshots and device logs of Appium sessions (docs/adr/0026).
+        .with_evidence(EvidenceConfig {
+            adb: config.adb.clone(),
+            uploads: uploads.clone(),
+            logs: DeviceLogs::from_env(&config.adb, &config.state_path),
+        })
+        .with_network(network.clone());
+        if let (Some(ca), Some(client)) = (capture_ca.clone(), capture_client) {
+            automation = automation.with_capture(ca, client);
+        }
+        let automation = Arc::new(automation);
         // One held connection per iPhone with a simulated location, shared so cleanup can end it.
         let locations: Arc<dyn LocationSim> = Arc::new(IosLocations::default());
         let builds = Arc::new(HubBuilds::new(
@@ -207,6 +227,7 @@ impl Agent {
             live_logs,
             clipboard,
             profiles,
+            capture_ca,
         })
     }
 
@@ -291,6 +312,7 @@ impl Agent {
                     ])
                     .collect(),
             ),
+            capture_ca_pem: self.capture_ca.as_ref().map(|ca| ca.cert_pem.clone()),
         };
         if hello.credential.is_none() && hello.enrollment_token.is_none() {
             return Ended::Fatal(anyhow!(
@@ -572,6 +594,42 @@ impl Agent {
                             clipboard.run(&command, platform, busy).await
                         }
                         CommandType::DeviceNetwork => profiles.run(&command, platform).await,
+                        CommandType::NetworkCapture => {
+                            let id = &command.command_id;
+                            let udid = &command.device_udid;
+                            if !book
+                                .lock()
+                                .unwrap()
+                                .allows_input(udid, command.fencing_token())
+                            {
+                                CommandResult::error(id, "lease_not_current", "the lease has ended")
+                            } else {
+                                match automation.capture_of(udid) {
+                                    None => CommandResult::error(
+                                        id,
+                                        "not_capturing",
+                                        "no network capture runs on this device",
+                                    ),
+                                    // Answers fit well inside a protocol message (ADR-0034).
+                                    Some(capture) => match crate::capture::run_action(
+                                        &capture,
+                                        &command.params,
+                                        4 * 1024 * 1024,
+                                    ) {
+                                        Ok(value) => {
+                                            let mut result = serde_json::Map::new();
+                                            result.insert("value".into(), value);
+                                            CommandResult::ok(id, result)
+                                        }
+                                        Err(e) => CommandResult::error(
+                                            id,
+                                            "invalid_params",
+                                            format!("{e:#}"),
+                                        ),
+                                    },
+                                }
+                            }
+                        }
                         CommandType::DeviceCleanup => {
                             // After any app command of the ended lease, so what it installed is
                             // listed and removed (see apps.rs).
@@ -699,7 +757,8 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         | CommandType::DeviceLogsOpen
         | CommandType::DeviceLogsClose
         | CommandType::DeviceClipboard
-        | CommandType::DeviceNetwork => CommandResult::error(
+        | CommandType::DeviceNetwork
+        | CommandType::NetworkCapture => CommandResult::error(
             id,
             "internal_error",
             "only lease commands are carried out here; the others have their own handlers",

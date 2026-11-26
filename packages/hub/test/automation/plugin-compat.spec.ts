@@ -64,6 +64,24 @@ describe('Capabilities written for the Xenon plugin', () => {
     expect(capabilities).to.deep.equal({ platformName: 'Android' });
   });
 
+  it("reads the plugin's interceptor in both its forms as network capture (docs/adr/0034)", () => {
+    const capture = (caps: Record<string, unknown>) =>
+      translate(caps).capabilities['xenon:networkCapture'];
+    expect(
+      capture({ 'xe:interceptor': { captureBodies: 'false', bufferSize: 50, mocks: [{ m: 1 }] } }),
+    ).to.deep.equal({ captureBodies: false, bufferSize: 50, mocks: [{ m: 1 }] });
+    expect(capture({ 'xe:interceptor': true })).to.deep.equal({});
+    expect(capture({ 'xe:interceptor': { enabled: false } })).to.equal(undefined);
+    expect(
+      capture({
+        'xe:interceptor_enabled': 'true',
+        'xe:interceptor_buffer_size': '20',
+        'xe:interceptorIncludeHosts': 'a.com, *.b.com',
+      }),
+    ).to.deep.equal({ bufferSize: 20, includeHosts: ['a.com', '*.b.com'] });
+    expect(translate({ 'xe:interceptor': {} }).refusals).to.deep.equal([]);
+  });
+
   it("reads the plugin's network profile in every spelling it reads (docs/adr/0032)", () => {
     for (const caps of [
       { 'xe:networkProfile': '3G' },
@@ -80,10 +98,7 @@ describe('Capabilities written for the Xenon plugin', () => {
   });
 
   it('refuses what the Hub cannot do rather than run the test without it', () => {
-    expect(translate({ 'xe:interceptor': { captureBody: true } }).refusals[0]).to.contain(
-      'xe:interceptor',
-    );
-    expect(translate({ 'xe:interceptor': { enabled: false } }).refusals).to.deep.equal([]);
+    expect(translate({ 'xe:options': { leaseId: '' } }).refusals[0]).to.contain('leaseId');
   });
 
   it("names the SDK lease a session runs on, and drops the lease's token", () => {
