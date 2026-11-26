@@ -92,6 +92,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   editable field's text. Heals, selector states (`active`, `pending`, `resolved`, `muted`) and
   clean finds per build are in Postgres; routes at `/xenon/api/v1/healing` and the plugin's
   `/xenon/api/healing`, plus two MCP tools. Only the plugin's Fuzzy XML tier is built.
+- **Network profiles** (ADR-0032, `automation/networkProfiles.ts`,
+  `crates/xenon-node/src/network_profile.rs`): `xenon:networkProfile` (the plugin's
+  `xe:networkProfile`) delays every forwarded `/wd/hub` command by the profile's latency;
+  `device.network` takes an Android device over USB offline with `svc` (capability
+  `network.offline`) or throttles an emulator through its console (`network.shaping`). Radio state
+  is recorded at the grant with the other settings and put back by cleanup; nothing is switched
+  off that was not recorded. A real phone's app traffic is never routed through the lab.
 - **Pools** (ADR-0020): a device in a pool is granted, by session or reservation, only to a user or
   service account listed on it; the rule is a condition in `LeaseService.acquire` and `reserve`, so
   every caller must pass the request's creator (`creator`, `reservedByType`), or no pooled device is

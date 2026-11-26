@@ -78,6 +78,25 @@ export class FakeNode {
   readonly commands: nodeProtocol.CommandPayload[] = [];
   /** Commands the Node actually ran (accepted and not a duplicate). */
   readonly executed: nodeProtocol.CommandPayload[] = [];
+  /**
+   * What device.network answers (docs/adr/0032): by default Offline takes the radios off, an
+   * `emulator-` device is shaped, anything else delays only; or an error code to refuse with.
+   */
+  networkAnswer: (profile: string, udid: string) => Record<string, unknown> | string = (
+    profile,
+    udid,
+  ) =>
+    profile === 'Offline'
+      ? { profile, app_traffic: 'radios' }
+      : profile === 'Normal'
+        ? { profile, app_traffic: 'none' }
+        : udid.startsWith('emulator-')
+          ? { profile, app_traffic: 'shaped' }
+          : {
+              profile,
+              app_traffic: 'none',
+              not_applied: { reason: 'real-device', message: 'commands are delayed only' },
+            };
   readonly newestToken = new Map<string, bigint>();
   /** Streams opened by stream.open, by stream id. */
   readonly streams = new Map<string, FakeStream>();
@@ -316,6 +335,20 @@ export class FakeNode {
     }
     if (command.command_type.startsWith('app.')) {
       this.onAppCommand(command);
+      return;
+    }
+    if (command.command_type === 'device.network') {
+      this.send('command.ack', { command_id: command.command_id, accepted: true });
+      const answer = this.networkAnswer(String(command.params?.profile), command.device_udid);
+      const result: nodeProtocol.CommandResultPayload =
+        typeof answer === 'string'
+          ? {
+              command_id: command.command_id,
+              status: 'error',
+              error: { code: answer, message: `simulated: ${answer}` },
+            }
+          : { command_id: command.command_id, status: 'ok', result: answer };
+      this.send('command.result', result);
       return;
     }
     if (

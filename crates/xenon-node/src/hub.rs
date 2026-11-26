@@ -17,6 +17,7 @@ use crate::ios_location::{IosLocations, LocationSim};
 use crate::leases::{LeaseBook, Verdict};
 use crate::live_logs::LiveLogs;
 use crate::net_tunnel::{self, Network};
+use crate::network_profile::NetworkProfiles;
 use crate::recording::{self, Recorder};
 use crate::reinstall::HubBuilds;
 use crate::screenshot::Screenshots;
@@ -69,6 +70,8 @@ pub struct Agent {
     /// Live device logs (docs/adr/0029).
     live_logs: Arc<LiveLogs>,
     clipboard: Arc<Clipboard>,
+    /// Network profiles (docs/adr/0032).
+    profiles: Arc<NetworkProfiles>,
 }
 
 /// The newest health sample, if this connection has not sent it yet.
@@ -176,6 +179,13 @@ impl Agent {
             config.android_settings_apk.clone(),
             locks.clone(),
         ));
+        let profiles = Arc::new(NetworkProfiles::new(
+            config.adb.clone(),
+            book.clone(),
+            locks.clone(),
+            cleaner.clone(),
+            &config.state_path,
+        ));
         Ok(Agent {
             config,
             state,
@@ -196,6 +206,7 @@ impl Agent {
             network,
             live_logs,
             clipboard,
+            profiles,
         })
     }
 
@@ -504,6 +515,7 @@ impl Agent {
                 let features = self.features;
                 let live_logs = self.live_logs.clone();
                 let clipboard = self.clipboard.clone();
+                let profiles = self.profiles.clone();
                 // A lease's live logs end with it: the next lease's lines must never reach the
                 // viewer of the one before.
                 let (udid, token) = (command.device_udid.clone(), command.fencing_token());
@@ -559,6 +571,7 @@ impl Agent {
                             let busy = automation.runs_on(&command.device_udid);
                             clipboard.run(&command, platform, busy).await
                         }
+                        CommandType::DeviceNetwork => profiles.run(&command, platform).await,
                         CommandType::DeviceCleanup => {
                             // After any app command of the ended lease, so what it installed is
                             // listed and removed (see apps.rs).
@@ -567,6 +580,28 @@ impl Agent {
                             let _device = locks.lock(&command.device_udid).await;
                             let stopped = automation.stop_device(&command.device_udid).await;
                             let runners = streams.cleanup_runners(&command.device_udid);
+                            // An emulator's throttling first (docs/adr/0032); the radios come
+                            // back with the settings. A shape not put back fails the cleanup.
+                            match profiles.restore(&command.device_udid).await {
+                                Ok(Some(shape)) => {
+                                    info!(
+                                        device = command.device_udid,
+                                        shape, "network shape restored"
+                                    )
+                                }
+                                Ok(None) => {}
+                                Err(e) => {
+                                    return {
+                                        let result = CommandResult::error(
+                                            &command.command_id,
+                                            "cleanup_failed",
+                                            format!("putting back the emulator's network: {e:#}"),
+                                        );
+                                        book.lock().unwrap().remember(result.clone());
+                                        let _ = results.send(result).await;
+                                    };
+                                }
+                            }
                             cleaner.run(&command, platform, stopped, runners).await
                         }
                         CommandType::LeaseGrant => {
@@ -663,7 +698,8 @@ async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) 
         | CommandType::DeviceConfigure
         | CommandType::DeviceLogsOpen
         | CommandType::DeviceLogsClose
-        | CommandType::DeviceClipboard => CommandResult::error(
+        | CommandType::DeviceClipboard
+        | CommandType::DeviceNetwork => CommandResult::error(
             id,
             "internal_error",
             "only lease commands are carried out here; the others have their own handlers",

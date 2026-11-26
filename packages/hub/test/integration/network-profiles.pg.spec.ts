@@ -1,0 +1,231 @@
+/**
+ * Network profiles on /wd/hub (docs/adr/0032): the plugin's capability and scripts, the Hub's
+ * command delay, and `device.network` to a fake Node. Skipped unless XENON_TEST_DATABASE_URL is
+ * set (see lease-service.pg.spec.ts).
+ */
+import { expect } from 'chai';
+import { once } from 'events';
+import express from 'express';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import request from 'supertest';
+import { DeviceState } from '@xenon/core';
+import { AutomationService } from '../../src/automation/AutomationService';
+import { LeaseService } from '../../src/lease/LeaseService';
+import { NodeGateway } from '../../src/node-gateway/NodeGateway';
+import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
+import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
+import { LeasedSessionService } from '../../src/session/LeasedSessionService';
+import { SessionHistory } from '../../src/session/SessionHistory';
+import { SessionQueue } from '../../src/session/SessionQueue';
+import { CommandTimeline } from '../../src/automation/CommandTimeline';
+import { FakeNode } from '../support/FakeNode';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const API_KEY = 'net-key';
+const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
+const BASE = ['lease.grant', 'lease.end', 'automation.start', 'automation.stop'];
+const WITH_NETWORK = [...BASE, 'device.network'];
+
+(TEST_DATABASE_URL ? describe : describe.skip)('Network profiles (real Postgres)', function () {
+  this.timeout(60_000);
+
+  let testDb: TestDb;
+  let db: any;
+  let server: http.Server;
+  let gateway: NodeGateway;
+  let automation: AutomationService;
+  let node: FakeNode;
+
+  const wd = () => request(server);
+  const networkCommands = () => node.commands.filter((c) => c.command_type === 'device.network');
+  const stateOf = async (udid: string) =>
+    (await db.device.findFirst({ where: { udid } })).lifecycleState;
+
+  async function start(
+    devices: { udid: string; platform?: string; capabilities?: string[] }[],
+    supportedCommands: string[] | undefined = WITH_NETWORK,
+  ) {
+    const app = express();
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
+    gateway.attach(server);
+    const sessions = new LeasedSessionService({
+      leases: new LeaseService(db),
+      queue: new SessionQueue(db),
+      gateway,
+      history: new SessionHistory(db),
+    });
+    automation = new AutomationService({
+      db,
+      gateway,
+      sessions,
+      timeline: new CommandTimeline(db),
+      history: new SessionHistory(db),
+      startTimeoutMs: 3_000,
+    });
+    automation.attach(server);
+    app.use(
+      '/wd/hub',
+      makeWebDriverRouter(
+        automation,
+        new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false }),
+      ),
+    );
+    node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+    await node.connect({ name: 'mac-1', enrollmentToken: 'enroll', supportedCommands });
+    const stored = once(gateway, 'inventory');
+    node.inventory(devices as any);
+    await stored;
+  }
+
+  const open = (caps: Record<string, unknown>) =>
+    wd()
+      .post('/wd/hub/session')
+      .set('Authorization', BASIC)
+      .send({
+        capabilities: {
+          alwaysMatch: { platformName: 'Android', 'xenon:queueTimeoutMs': 1_500, ...caps },
+          firstMatch: [{}],
+        },
+      });
+  const script = (id: string, name: string, args: unknown[] = []) =>
+    wd()
+      .post(`/wd/hub/session/${id}/execute/sync`)
+      .set('Authorization', BASIC)
+      .send({ script: `xenon: ${name}`, args });
+  const quit = (id: string) => wd().delete(`/wd/hub/session/${id}`).set('Authorization', BASIC);
+
+  before(() => {
+    testDb = createTestDb('network_profiles_test');
+    db = testDb.db;
+  });
+
+  after(async () => {
+    if (testDb) await testDb.drop();
+  });
+
+  beforeEach(async () => {
+    for (const table of [
+      'sessionCommand',
+      'session',
+      'sessionRequest',
+      'deviceLease',
+      'device',
+      'node',
+    ]) {
+      await db[table].deleteMany();
+    }
+  });
+
+  afterEach(async () => {
+    await node?.crash();
+    await automation?.close();
+    await gateway?.close();
+    if (server) await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('takes a session offline on a device that can be, under its lease, and says so', async () => {
+    await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.offline'] }]);
+    const created = await open({ 'xe:networkProfile': 'Offline' }).expect(200);
+    const id = created.body.value.sessionId;
+    const [applied] = networkCommands();
+    expect(applied.params).to.deep.equal({ profile: 'Offline' });
+    const [grant] = node.commands.filter((c) => c.command_type === 'lease.grant');
+    expect(applied.fencing_token).to.equal(grant.fencing_token);
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.deep.equal({ profile: 'Offline', appTraffic: 'radios', commandDelayMs: 0 });
+
+    // Mid-session, back online, in either of the plugin's argument shapes.
+    const back = (await script(id, 'setNetworkProfile', [{ profile: 'Normal' }]).expect(200)).body;
+    expect(back.value).to.include({ profile: 'Normal', appTraffic: 'none' });
+    await script(id, 'setNetworkProfile', ['Offline']).expect(200);
+    expect(networkCommands().map((c) => c.params.profile)).to.deep.equal([
+      'Offline',
+      'Normal',
+      'Offline',
+    ]);
+    await script(id, 'setNetworkProfile', [{ profile: '3g' }]).expect(400);
+    await quit(id).expect(200);
+    const notes = await db.sessionCommand.findMany({ where: { name: 'network profile' } });
+    expect(notes.map((n: any) => n.detail.split(':')[0])).to.deep.equal([
+      'Offline',
+      'Normal',
+      'Offline',
+    ]);
+  });
+
+  it('only picks a device that can be taken offline, and refuses what cannot be had', async () => {
+    await start([{ udid: 'pixel', capabilities: ['automation.start'] }]);
+    const none = await open({ 'xe:networkProfile': 'Offline' }).expect(500);
+    expect(none.body.value.message).to.contain('could not allocate a device');
+    expect(networkCommands()).to.have.length(0);
+
+    const unknown = await open({ 'xe:network_profile': '3g' }).expect(400);
+    expect(unknown.body.value.message).to.contain('Normal, 4G, 3G, Edge, Offline');
+    const ios = await open({ platformName: 'iOS', 'xe:networkProfile': 'Offline' }).expect(400);
+    expect(ios.body.value.message).to.contain('iPhone');
+    const tunnel = await open({
+      'xe:networkProfile': 'Offline',
+      'xenon:networkTunnel': 't1',
+    }).expect(400);
+    expect(tunnel.body.value.message).to.contain('xenon:networkTunnel');
+    expect(await stateOf('pixel')).to.equal(DeviceState.AVAILABLE);
+  });
+
+  it('delays every forwarded command by the profile, and says a real phone is not throttled', async () => {
+    await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.offline'] }]);
+    const id = (await open({ 'xe:options': { networkProfile: 'Edge' } }).expect(200)).body.value
+      .sessionId;
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.deep.include({ profile: 'Edge', appTraffic: 'none', commandDelayMs: 400 });
+    expect(now.notApplied.reason).to.equal('real-device');
+    const t = Date.now();
+    await wd().get(`/wd/hub/session/${id}/source`).set('Authorization', BASIC).expect(200);
+    expect(Date.now() - t).to.be.at.least(390);
+    await quit(id);
+  });
+
+  it('throttles an emulator', async () => {
+    await start([
+      {
+        udid: 'emulator-5554',
+        capabilities: ['automation.start', 'network.offline', 'network.shaping'],
+      },
+    ]);
+    const id = (await open({ 'xe:networkProfile': '3G' }).expect(200)).body.value.sessionId;
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.deep.equal({ profile: '3G', appTraffic: 'shaped', commandDelayMs: 100 });
+    await quit(id);
+  });
+
+  it('starts no session on a network the device refused, and frees the device', async () => {
+    await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.offline'] }]);
+    node.networkAnswer = () => 'no_record';
+    const refused = await open({ 'xe:networkProfile': 'Offline' }).expect(500);
+    expect(refused.body.value.error).to.equal('session not created');
+    expect(refused.body.value.message).to.contain('no_record');
+    expect(node.commands.filter((c) => c.command_type === 'automation.stop')).to.have.length(1);
+    const session = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+    expect(session.status).to.equal('failed');
+  });
+
+  it('on a Node without device.network: Offline is refused, 4G only delays', async () => {
+    await start([{ udid: 'pixel', capabilities: ['automation.start', 'network.offline'] }], BASE);
+    const refused = await open({ 'xe:networkProfile': 'Offline' }).expect(500);
+    expect(refused.body.value.message).to.contain('cannot take a device offline');
+    // The refused session's device comes back through cleanup first.
+    for (let i = 0; i < 50 && (await stateOf('pixel')) !== DeviceState.AVAILABLE; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const id = (await open({ 'xe:networkProfile': '4G' }).expect(200)).body.value.sessionId;
+    const now = (await script(id, 'getNetworkProfile').expect(200)).body.value;
+    expect(now).to.deep.include({ profile: '4G', appTraffic: 'none', commandDelayMs: 20 });
+    expect(now.notApplied.reason).to.equal('node');
+    expect(networkCommands()).to.have.length(0);
+    await quit(id);
+  });
+});

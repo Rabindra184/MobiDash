@@ -182,6 +182,7 @@ pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDe
             d.capabilities = Some(
                 of(d.platform, features)
                     .iter()
+                    .chain(crate::network_profile::capabilities_of(d.platform, &d.udid).iter())
                     .map(|c| c.to_string())
                     .collect(),
             );

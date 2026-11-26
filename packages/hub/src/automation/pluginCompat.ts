@@ -137,10 +137,10 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
     ignored.push('appium:deviceRetryInterval (the queue serves a freed device at once)');
   }
 
-  const profile = text(setting(caps, options, ['network_profile']));
-  if (profile && profile.toLowerCase() !== 'normal') {
-    refusals.push(`xe:networkProfile '${profile}' ${NOT_YET} (network conditioning)`);
-  }
+  // Network profiles (docs/adr/0032): checked against the five names by the Hub's own reader,
+  // which refuses any other value, as the plugin's code does.
+  const profile = setting(caps, options, ['network_profile']);
+  if (profile !== undefined && profile !== null) add('xenon:networkProfile', profile);
   const interceptor = setting(caps, options, ['interceptor']);
   const interceptorOn = isObject(interceptor)
     ? interceptor.enabled !== false && interceptor.enabled !== 'false'
@@ -185,10 +185,12 @@ export type XenonScriptKind =
   | 'setSessionName'
   | 'addTag'
   | 'debug'
-  | 'captureEvidence';
+  | 'captureEvidence'
+  | 'setNetworkProfile'
+  | 'getNetworkProfile';
 
 const SCRIPT =
-  /^\s*(?:xenon|xe):\s*(step|status|setSessionStatus|setSessionName|addTag|debug|captureEvidence)\s*$/;
+  /^\s*(?:xenon|xe):\s*(step|status|setSessionStatus|setSessionName|addTag|debug|captureEvidence|setNetworkProfile|getNetworkProfile)\s*$/;
 
 /**
  * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, and the

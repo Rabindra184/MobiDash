@@ -1,0 +1,92 @@
+/**
+ * Network profiles for Appium sessions (docs/adr/0032). The Hub delays every forwarded command by
+ * the profile's latency; the Node applies what the device can take (`device.network`): radios
+ * off for `Offline`, an emulator's throttling for the others. Every answer says what was really
+ * shaped, in the plugin's words.
+ */
+
+export const NETWORK_COMMAND = 'device.network';
+/** The device capability `Offline` needs: Android over USB. */
+export const OFFLINE_CAPABILITY = 'network.offline';
+
+export const NETWORK_PROFILES = ['Normal', '4G', '3G', 'Edge', 'Offline'] as const;
+export type NetworkProfile = (typeof NETWORK_PROFILES)[number];
+
+/** The plugin's latencies: each forwarded command waits this long. */
+const LATENCY_MS: Record<NetworkProfile, number> = {
+  Normal: 0,
+  '4G': 20,
+  '3G': 100,
+  Edge: 400,
+  Offline: 0,
+};
+
+export const commandDelayMs = (profile: NetworkProfile) => LATENCY_MS[profile];
+
+export const isNetworkProfile = (value: unknown): value is NetworkProfile =>
+  typeof value === 'string' && (NETWORK_PROFILES as readonly string[]).includes(value);
+
+export const PROFILE_LIST = NETWORK_PROFILES.join(', ');
+
+/** What a session's network is now, as `xenon: getNetworkProfile` answers it. */
+export interface NetworkState {
+  profile: NetworkProfile;
+  appTraffic: 'shaped' | 'radios' | 'none';
+  commandDelayMs: number;
+  notApplied?: { reason: string; message: string };
+}
+
+export const NORMAL: NetworkState = { profile: 'Normal', appTraffic: 'none', commandDelayMs: 0 };
+
+/**
+ * The profile a session asked for (`xenon:networkProfile`, which pluginCompat fills from the
+ * plugin's spellings): null when none, or a refusal for a name that is not one of the five.
+ */
+export function requestedProfile(
+  caps: Record<string, unknown>,
+): NetworkProfile | null | { refusal: string } {
+  const value = caps['xenon:networkProfile'];
+  if (value === undefined || value === null) return null;
+  if (!isNetworkProfile(value)) {
+    return {
+      refusal: `xenon:networkProfile must be one of ${PROFILE_LIST} (got ${String(value).slice(0, 40)})`,
+    };
+  }
+  return value;
+}
+
+/** Why `Offline` cannot be had here, or null when it can be asked of the device. */
+export function offlineRefusal(platformName: unknown, networkTunnel: unknown): string | null {
+  if (String(platformName ?? '').toLowerCase() === 'ios') {
+    return 'The Offline network profile needs an Android device: an iPhone cannot be taken offline';
+  }
+  if (networkTunnel !== undefined && networkTunnel !== null) {
+    return 'The Offline network profile cannot be used with xenon:networkTunnel';
+  }
+  return null;
+}
+
+/** The Node's answer to `device.network` as the plugin's outcome. */
+export function stateOf(profile: NetworkProfile, result: any): NetworkState {
+  const traffic = result?.app_traffic;
+  const state: NetworkState = {
+    profile,
+    appTraffic: traffic === 'shaped' || traffic === 'radios' ? traffic : 'none',
+    commandDelayMs: commandDelayMs(profile),
+  };
+  const missing = result?.not_applied;
+  if (missing && typeof missing.reason === 'string') {
+    state.notApplied = { reason: missing.reason, message: String(missing.message ?? '') };
+  }
+  return state;
+}
+
+/** A profile only the Hub's delay can give: nothing on the device to change. */
+export function delayOnly(profile: NetworkProfile, reason: string, message: string): NetworkState {
+  return {
+    profile,
+    appTraffic: 'none',
+    commandDelayMs: commandDelayMs(profile),
+    ...(profile === 'Normal' ? {} : { notApplied: { reason, message } }),
+  };
+}
