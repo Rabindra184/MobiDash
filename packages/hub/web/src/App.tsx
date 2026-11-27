@@ -14,6 +14,7 @@ import { AuditScreen } from './screens/Audit';
 import { SelectorHealthScreen } from './screens/SelectorHealth';
 import { LabScreen } from './screens/Lab';
 import { WallScreen } from './screens/Wall';
+import { LiveGridScreen } from './screens/LiveGrid';
 import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
@@ -30,6 +31,7 @@ type RouteKey =
   | 'recordings'
   | 'devices'
   | 'remote'
+  | 'live'
   | 'nodes'
   | 'reservations'
   | 'apps'
@@ -58,6 +60,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   recordings: ['Xenon', 'Runs'],
   devices: ['Xenon', 'Devices'],
   remote: ['Xenon', 'Remote control'],
+  live: ['Xenon', 'Live devices'],
   nodes: ['Xenon', 'Nodes'],
   reservations: ['Xenon', 'Reservations'],
   apps: ['Xenon', 'Apps'],
@@ -203,6 +206,7 @@ export function App() {
           recordings: <RecordingsScreen />,
           devices: <DevicesScreen onOpenDevice={openDevice} />,
           remote: <RemoteControlScreen key={remoteKey} />,
+          live: <LiveGridScreen onOpenDevice={openDevice} />,
           nodes: <NodesScreen />,
           webhooks: <WebhooksScreen />,
           reservations: <ReservationsScreen />,

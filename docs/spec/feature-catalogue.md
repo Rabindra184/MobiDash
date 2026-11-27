@@ -88,27 +88,27 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 ## 4. Remote access and live streaming
 
-| Id      | Feature                           | Pri | Status | Notes                                                                                                                            |
-| ------- | --------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                                                |
-| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                                           |
-| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                                                  |
-| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                                                        |
-| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                                  |
-| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                                  |
-| STR-007 | Orientation handling              | P0  | ✅     | stream and touches follow a rotation (XEN-044); iOS landscape touches are slower (session routes)                                |
-| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                                   |
-| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                  |
-| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                          |
-| STR-011 | Screenshot capture                | P0  | ✅     | dashboard and `POST /sessions/:id/screenshots`; full resolution; iOS through instruments where a runner is configured (ADR-0019) |
-| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                                 |
-| STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built  |
-| STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015)                 |
-| STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                                  |
-| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                                  |
-| STR-017 | Several screens in one view       | P1  | 🟡     | wall view (`#/wall`): every device, live screens view only; no input per tile                                                    |
-| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                                  |
-| STR-019 | Recording marks and proof bundle  | P2  | 🟡     | session recordings: marks, bookmarks, proof bundle (ADR-0037); burned-in marks, on-demand recording ⬜                           |
+| Id      | Feature                           | Pri | Status | Notes                                                                                                                                                      |
+| ------- | --------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| STR-001 | Live Android streaming            | P0  | ✅     | scrcpy, 55–60 fps                                                                                                                                          |
+| STR-002 | Live iOS streaming                | P0  | ✅     | CoreMediaIO, 50–60 fps                                                                                                                                     |
+| STR-003 | Browser viewer                    | P0  | ✅     |                                                                                                                                                            |
+| STR-004 | Low latency                       | P0  | ✅     | 90–180 ms input to screen                                                                                                                                  |
+| STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                                                            |
+| STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                                                            |
+| STR-007 | Orientation handling              | P0  | ✅     | stream and touches follow a rotation (XEN-044); iOS landscape touches are slower (session routes)                                                          |
+| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                                                             |
+| STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                                            |
+| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                                                    |
+| STR-011 | Screenshot capture                | P0  | ✅     | dashboard and `POST /sessions/:id/screenshots`; full resolution; iOS through instruments where a runner is configured (ADR-0019)                           |
+| STR-012 | Stream health metrics             | P0  | 🟡     | fps in viewer; server metrics ⬜                                                                                                                           |
+| STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built                            |
+| STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015)                                           |
+| STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                                                            |
+| STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                                                            |
+| STR-017 | Several screens in one view       | P1  | 🟡     | wall view (`#/wall`); Live devices (chosen devices in a 1, 2×1, 2×2, 3×2 or fitted grid, recorded to a video in the browser); view only, no input per tile |
+| STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                                                            |
+| STR-019 | Recording marks and proof bundle  | P2  | 🟡     | session recordings: marks, bookmarks, proof bundle (ADR-0037); burned-in marks, on-demand recording ⬜                                                     |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.
@@ -141,7 +141,7 @@ engine or WDA screenshots.
 | AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                                               |
 | AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                                    |
 | AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                                       |
-| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, picking, checked locators, Java recorder; copy as Java/Python/WebdriverIO     |
+| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, picking, checked locators, Java recorder; copy as Java/Python/WebdriverIO                |
 | AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                                        |
 | AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                                       |
 | AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                                     |
@@ -168,7 +168,7 @@ engine or WDA screenshots.
 | AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                           |
 | AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                           |
 | AUT-031 | Self-healing locators            | P1  | 🟡     | in the Hub on `/wd/hub` from learnt fingerprints (XEN-186, ADR-0031); OCR, Visual AI and LLM tiers ⬜                     |
-| AUT-032 | OCR and AI-description locators  | P1  | 🟡     | `-custom:ai-text` (local OCR) and `-custom:ai-icon` (Claude, opt-in), ADR-0041 |
+| AUT-032 | OCR and AI-description locators  | P1  | 🟡     | `-custom:ai-text` (local OCR) and `-custom:ai-icon` (Claude, opt-in), ADR-0041                                            |
 | AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                                               |
 | AUT-034 | Selector health report           | P1  | 🟡     | heals, states, verification by builds, page, routes, MCP tools, webhook (ADR-0031); hotspots, CI gate, digest ⬜          |
 
@@ -516,7 +516,7 @@ feature users have today without a port planned.
 | DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                |
 | DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                |
 | AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | built: XEN-186 (Fuzzy XML, learnt only)        |
-| AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           | built: XEN-186 (ADR-0041) |
+| AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           | built: XEN-186 (ADR-0041)                      |
 | AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             |                                                |
 | AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              |                                                |
 | CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         | built for Android: ADR-0029; iOS refused       |
