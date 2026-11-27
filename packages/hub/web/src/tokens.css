@@ -226,6 +226,48 @@ a {
 .ds-table .primary {
   color: var(--text-primary);
 }
+/* Below 1280px a table wider than its panel scrolls sideways inside the panel instead of being
+   clipped at its edge. The table itself stays full width. Not at desktop width, where tables fit:
+   the rule makes the parent a scroll container, and a sticky header (stickyTh) then sticks to it
+   rather than to the page. */
+@media (max-width: 1279px) {
+  :where(*):has(> table.ds-table) {
+    overflow-x: auto;
+  }
+}
+
+/* Remote control: the device list beside the viewer from 1024px, above it below. */
+.remote-layout {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px;
+  display: flex;
+  gap: 24px;
+  align-items: flex-start;
+}
+.remote-layout > :first-child {
+  width: 320px;
+  flex: none;
+}
+.remote-layout > :nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 1023px) {
+  .remote-layout {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 16px;
+    gap: 16px;
+  }
+  .remote-layout > :first-child {
+    width: auto;
+  }
+  .remote-layout > :nth-child(2) {
+    flex: none;
+  }
+}
 
 /* SessionDetail two-column above 960px; stack below. */
 .session-detail-grid {

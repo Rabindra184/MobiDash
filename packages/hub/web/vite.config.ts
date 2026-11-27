@@ -2,6 +2,9 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+// The Hub the dev server proxies to; set XENON_DEV_HUB to work against another one.
+const hub = process.env.XENON_DEV_HUB ?? 'http://localhost:4723';
+
 export default defineConfig({
   root:     path.resolve(__dirname),
   base:     '/xenon/',
@@ -15,11 +18,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/xenon/api':    'http://localhost:4723',
-      '/xenon/health': 'http://localhost:4723',
+      '/xenon/api':    hub,
+      '/xenon/health': hub,
       // The live inspector's Appium session (docs/adr/0042).
-      '/wd/hub':       'http://localhost:4723',
-      '/socket.io':    { target: 'ws://localhost:4723', ws: true },
+      '/wd/hub':       hub,
+      '/socket.io':    { target: hub.replace(/^http/, 'ws'), ws: true },
     },
   },
 });

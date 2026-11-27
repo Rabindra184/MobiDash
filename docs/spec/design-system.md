@@ -129,6 +129,29 @@ Weights are 400, 500 and 600 only. Numbers that line up (tables, stats, counters
 - Pages are one continuous canvas. Earn a card only for a real group (a device, a form, a chart),
   never to wrap every section. No cards inside cards.
 
+### Breakpoints
+
+Tailwind's `md` (768px), `lg` (1024px) and `xl` (1280px). Every screen works from 375px wide with
+no sideways page scroll.
+
+| Width          | Navigation                                 | Top bar                                                                  |
+| -------------- | ------------------------------------------ | ------------------------------------------------------------------------ |
+| below 768px    | drawer from the menu button                | page name only; search, refresh, Tweaks and account as icons; API hidden |
+| 768 to 1023px  | drawer from the menu button                | breadcrumb and search field; Tweaks and API as icons                     |
+| 1024 to 1279px | sidebar (full or icons, the user's choice) | adds the Live / Offline state                                            |
+| 1280px and up  | sidebar                                    | adds Active and Queue (platform administrators only) and button labels   |
+
+- The drawer is a modal: Escape and the backdrop close it, focus starts on the current page and
+  returns to the menu button.
+- Below 1280px a table wider than its panel scrolls sideways inside the panel (`tokens.css`);
+  never clip it. At desktop width tables must fit.
+- A side rail (Overview's health and activity) sits beside the page from 1280px and follows it in
+  one scroll below. A list-and-detail screen (Remote control) puts the list above the detail
+  below 1024px.
+- Multi-column card rows step down: four KPI cards become two below 1024px; paired panels stack.
+- Responsive layout belongs in Tailwind classes or a named class in `tokens.css`; an inline
+  `style` cannot take a breakpoint.
+
 ## Motion
 
 Still by default. Motion only explains a change (a row appearing, a panel opening) and lasts at

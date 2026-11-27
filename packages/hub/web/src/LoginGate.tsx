@@ -538,7 +538,7 @@ const muted: CSSProperties = { color: 'var(--text-secondary)', fontSize: 14, lin
 const mono: CSSProperties = { fontFamily: 'var(--font-mono)' };
 const errorText: CSSProperties = { color: 'var(--state-error)', fontSize: 14 };
 const noticeText: CSSProperties = { color: 'var(--text-secondary)', fontSize: 14 };
-const formCol: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 16, width: 360 };
+const formCol: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 16, width: '100%' };
 
 export const inputStyle: CSSProperties = {
   height: 36,
@@ -577,10 +577,13 @@ function GateFrame({ children }: { children: ReactNode }) {
   return (
     <div
       style={{
+        // Scrolls on a short screen (a phone with the keyboard up) instead of cutting the form.
         height: '100vh',
+        overflowY: 'auto',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        padding: 16,
         background: 'var(--surface-canvas)',
         color: 'var(--text-primary)',
         fontFamily: 'var(--font-sans)',
@@ -588,7 +591,10 @@ function GateFrame({ children }: { children: ReactNode }) {
     >
       <main
         style={{
-          padding: 32,
+          width: '100%',
+          maxWidth: 426, // a 360px form inside the 32px padding and border
+          margin: 'auto',
+          padding: 'clamp(20px, 6vw, 32px)',
           border: '1px solid var(--line)',
           borderRadius: 12,
           background: 'var(--surface-raised)',

@@ -96,21 +96,11 @@ export const RemoteControlScreen = () => {
   }, [selected]);
 
   return (
-    <div
-      style={{
-        flex: 1,
-        overflow: 'auto',
-        padding: 24,
-        display: 'flex',
-        gap: 24,
-        minHeight: 0,
-        alignItems: 'flex-start',
-      }}
-    >
+    // The list beside the viewer from 1024px; above it on narrower screens (tokens.css).
+    <div className="remote-layout">
       <Panel
         title="Devices"
         subtitle={`${devices.filter(viewable).length} of ${devices.length} can be viewed`}
-        style={{ width: 320, flex: 'none' }}
         noPad
       >
         {devices.length === 0 ? (
@@ -198,7 +188,15 @@ export const RemoteControlScreen = () => {
       {device && viewable(device) ? (
         <DeviceViewer key={device.udid} device={device} onChanged={refetch} />
       ) : (
-        <div style={{ flex: 1, alignSelf: 'stretch', display: 'grid', placeItems: 'center' }}>
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            alignSelf: 'stretch',
+            display: 'grid',
+            placeItems: 'center',
+          }}
+        >
           <EmptyState
             icon={IconDevices}
             title={device ? 'This device cannot be viewed right now' : 'No device selected'}
