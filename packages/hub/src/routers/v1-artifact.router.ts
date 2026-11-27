@@ -1,3 +1,4 @@
+import { pipeline } from 'node:stream';
 import { Router } from 'express';
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
@@ -143,11 +144,12 @@ export function makeV1ArtifactRouter(
       res.type('application/json');
       res.set('Content-Length', String(seen.sizeBytes));
       res.set('X-Content-Type-Options', 'nosniff');
-      body.on('error', (err: Error) => {
-        log.error(`streaming a capture failed: ${err?.message ?? err}`);
-        res.destroy(err);
+      // pipeline, not pipe: a reader who leaves early also stops the read from the store.
+      pipeline(body, res, (err) => {
+        if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+          log.error(`streaming a capture failed: ${err.message}`);
+        }
       });
-      body.pipe(res);
     } catch (err: any) {
       if (err instanceof ArtifactStorageUnavailable) {
         return res.status(503).json({ error: 'artifact_storage_unavailable' });

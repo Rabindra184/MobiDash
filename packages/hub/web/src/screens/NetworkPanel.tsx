@@ -27,7 +27,10 @@ const statusTone = (r: HarRow): StateTone =>
         ? 'off'
         : 'ok';
 
-export function NetworkPanel({ sessionId }: { sessionId: string }) {
+/** How often a running session's captures are looked for: the Node uploads one at the end. */
+const POLL_MS = 5_000;
+
+export function NetworkPanel({ sessionId, running }: { sessionId: string; running: boolean }) {
   const { can } = useMe();
   const allowed = can('devices:control');
   const [captures, setCaptures] = useState<SessionArtifact[] | null>(null);
@@ -41,13 +44,18 @@ export function NetworkPanel({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     if (!allowed) return;
     let live = true;
-    fetchSessionArtifacts(sessionId, 'network_capture')
-      .then((items) => live && setCaptures(items))
-      .catch(() => live && setCaptures([]));
+    const load = () =>
+      fetchSessionArtifacts(sessionId, 'network_capture')
+        .then((items) => live && setCaptures(items))
+        .catch(() => live && setCaptures((c) => c ?? []));
+    void load();
+    // A running session's capture arrives as it ends; one more look after it ended catches it.
+    const timer = running ? setInterval(load, POLL_MS) : null;
     return () => {
       live = false;
+      if (timer) clearInterval(timer);
     };
-  }, [sessionId, allowed]);
+  }, [sessionId, allowed, running]);
 
   const capture = captures?.[captures.length - 1] ?? null;
   const show = async () => {

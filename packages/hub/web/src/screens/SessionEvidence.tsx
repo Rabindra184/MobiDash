@@ -358,7 +358,7 @@ export function SessionEvidence({
           )}
         </section>
 
-        <NetworkPanel sessionId={session.id} />
+        <NetworkPanel sessionId={session.id} running={running} />
 
         <SessionPerformance sessionId={session.id} running={running} />
 
