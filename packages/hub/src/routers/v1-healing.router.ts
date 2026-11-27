@@ -1,3 +1,4 @@
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { createLogger } from '@xenon/core';
@@ -30,8 +31,20 @@ const MAX_SELECTOR = 2_000;
  * Reading needs `devices:read`, deciding `sessions:create`. Everything is the caller's
  * organisation's: another one's selector is not found.
  */
-export function makeHealingRouter(health: SelectorHealthService): Router {
+export function makeHealingRouter(
+  health: SelectorHealthService,
+  visibility?: TeamVisibility,
+): Router {
   const router = Router();
+  // Heals on devices hidden from the caller (team pools, ADR-0038) are left out, unless they
+  // asked for one session they may see.
+  const unhidden = async <T extends { deviceUdid?: string | null }>(
+    req: Request,
+    rows: T[],
+  ): Promise<T[]> => {
+    const hidden = (await visibility?.hiddenUdids(req.principal!)) ?? new Set<string>();
+    return hidden.size ? rows.filter((r) => !r.deviceUdid || !hidden.has(r.deviceUdid)) : rows;
+  };
   const read = requirePermission('devices:read');
 
   const fail = (res: Response, err: unknown, what: string) => {
@@ -62,12 +75,15 @@ export function makeHealingRouter(health: SelectorHealthService): Router {
 
   router.get('/events', read, async (req, res) => {
     try {
-      res.json(
-        await health.events(req.principal!.orgId, {
-          sessionId: str(req.query.sessionId),
-          limit: req.query.limit,
-        }),
-      );
+      const sessionId = str(req.query.sessionId);
+      if (visibility && sessionId && (await visibility.sessionHidden(req.principal!, sessionId))) {
+        return res.json({ events: [] });
+      }
+      const page = await health.events(req.principal!.orgId, {
+        sessionId,
+        limit: req.query.limit,
+      });
+      res.json(sessionId ? page : { ...page, events: await unhidden(req, page.events) });
     } catch (err) {
       fail(res, err, 'events');
     }
@@ -112,7 +128,11 @@ export function makeHealingRouter(health: SelectorHealthService): Router {
       const detail = await health.detail(req.principal!.orgId, key, { days: req.query.days });
       if (!detail)
         return res.status(404).json({ error: 'not_found', message: 'Selector not found' });
-      res.json({ ...detail, canAct: can(req.principal!, 'sessions:create') });
+      res.json({
+        ...detail,
+        recent: await unhidden(req, detail.recent),
+        canAct: can(req.principal!, 'sessions:create'),
+      });
     } catch (err) {
       fail(res, err, 'detail');
     }

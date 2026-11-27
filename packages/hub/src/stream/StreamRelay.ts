@@ -1,3 +1,4 @@
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -42,6 +43,8 @@ export interface StreamRelayOptions {
   leases: Pick<LeaseService, 'findActiveByOwner'>;
   /** Authenticates viewers: header, cookie or a stream token (browsers cannot set WebSocket headers). */
   resolver: PrincipalResolver;
+  /** Team pools (ADR-0038): a device hidden from the viewer is unknown, checked again on re-check. */
+  visibility?: Pick<TeamVisibility, 'deviceHidden'>;
   /**
    * XENON_ALLOWED_ORIGINS. A viewer signed in by cookie must come from the Hub's own origin or one
    * of these; key-authenticated viewers are not checked.
@@ -120,6 +123,7 @@ export class StreamRelay {
   private readonly gateway: StreamRelayOptions['gateway'];
   private readonly leases: StreamRelayOptions['leases'];
   private readonly resolver: PrincipalResolver;
+  private readonly visibility?: Pick<TeamVisibility, 'deviceHidden'>;
   private readonly allowedOrigins: readonly string[];
   private readonly trustProxy: boolean;
   private readonly maxSize: number;
@@ -185,6 +189,7 @@ export class StreamRelay {
     this.gateway = options.gateway;
     this.leases = options.leases;
     this.resolver = options.resolver;
+    this.visibility = options.visibility;
     this.allowedOrigins = options.allowedOrigins ?? [];
     this.trustProxy = options.trustProxy === true;
     this.maxSize = options.maxSize ?? 1280;
@@ -299,7 +304,9 @@ export class StreamRelay {
         },
         orderBy: { updatedAt: 'desc' },
       });
-      if (!device) return this.refuse(socket, 404, 'Unknown device');
+      if (!device || (await this.visibility?.deviceHidden(principal, device.udid))) {
+        return this.refuse(socket, 404, 'Unknown device');
+      }
       if (!this.gateway.isConnected(device.nodeId)) return this.refuse(socket, 409, 'Node offline');
 
       this.wss.handleUpgrade(req, socket, head, (ws) => {
@@ -523,7 +530,8 @@ export class StreamRelay {
       if (
         principal.orgId !== viewer.principal.orgId ||
         principal.actor.id !== viewer.principal.actor.id ||
-        !can(principal, 'streams:view')
+        !can(principal, 'streams:view') ||
+        (await this.visibility?.deviceHidden(principal, stream.udid))
       ) {
         this.dropViewer(viewer, VIEWER_CLOSE_FORBIDDEN, 'no longer allowed to view');
         return null;

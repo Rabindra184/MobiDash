@@ -1,5 +1,6 @@
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import { Router } from 'express';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
 import { can } from '../auth/principal';
@@ -20,9 +21,25 @@ const log = createLogger('LabRouter');
  * and `makeMetricsRouter` at `/xenon/api/v1/metrics`: Prometheus text for the caller's
  * organisation. Everything else needs `devices:read`.
  */
-export function makeLabRouter(lab: LabService, alerts: AlertService): Router {
+export function makeLabRouter(
+  lab: LabService,
+  alerts: AlertService,
+  visibility?: TeamVisibility,
+): Router {
   const router = Router();
   const read = requirePermission('devices:read');
+  // What names a device hidden from the caller (team pools, ADR-0038) is left out; counts stay.
+  const hiddenIds = async (req: Request) =>
+    new Set((await visibility?.hiddenDeviceIds(req.principal!)) ?? []);
+  const shownAlerts = async <T extends { subjectType: string; subjectId: string }>(
+    req: Request,
+    list: T[],
+  ) => {
+    const hidden = await hiddenIds(req);
+    return hidden.size
+      ? list.filter((a) => a.subjectType !== 'device' || !hidden.has(a.subjectId))
+      : list;
+  };
 
   const fail = (res: Response, err: unknown, what: string) => {
     if (err instanceof AlertSettingsError) {
@@ -35,7 +52,18 @@ export function makeLabRouter(lab: LabService, alerts: AlertService): Router {
   router.get('/health', read, async (req, res) => {
     try {
       const orgId = req.principal!.orgId;
-      res.json(await lab.health(orgId, await alerts.list(orgId)));
+      const health = await lab.health(orgId, await shownAlerts(req, await alerts.list(orgId)));
+      const hidden = await hiddenIds(req);
+      res.json(
+        hidden.size
+          ? {
+              ...health,
+              attention: health.attention.filter(
+                (a) => a.subjectType !== 'device' || !hidden.has(a.id),
+              ),
+            }
+          : health,
+      );
     } catch (err) {
       fail(res, err, 'lab health');
     }
@@ -43,7 +71,18 @@ export function makeLabRouter(lab: LabService, alerts: AlertService): Router {
 
   router.get('/utilisation', read, async (req, res) => {
     try {
-      res.json(await lab.utilisation(req.principal!.orgId, req.query));
+      const report = await lab.utilisation(req.principal!.orgId, req.query);
+      const hidden = await hiddenIds(req);
+      res.json(
+        hidden.size && report.by === 'device'
+          ? {
+              ...report,
+              items: (report.items as { id: string | null }[]).filter(
+                (i) => !i.id || !hidden.has(i.id),
+              ),
+            }
+          : report,
+      );
     } catch (err) {
       fail(res, err, 'utilisation');
     }
@@ -51,7 +90,9 @@ export function makeLabRouter(lab: LabService, alerts: AlertService): Router {
 
   router.get('/alerts', read, async (req, res) => {
     try {
-      res.json({ alerts: await alerts.list(req.principal!.orgId, req.query) });
+      res.json({
+        alerts: await shownAlerts(req, await alerts.list(req.principal!.orgId, req.query)),
+      });
     } catch (err) {
       fail(res, err, 'alerts');
     }

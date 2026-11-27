@@ -1,3 +1,4 @@
+import { poolAllows } from '../teams/access';
 import { randomUUID } from 'crypto';
 import {
   ConnectionState,
@@ -135,6 +136,11 @@ export interface DeviceCriteria {
   group?: string;
   /** Name of a device pool of the organisation: only its devices. */
   pool?: string;
+  /**
+   * A team id (ADR-0038): on a pool that lists teams, only this team's membership counts for the
+   * creator. Being listed on the pool by name still does.
+   */
+  team?: string | null;
   /** The device's reported capabilities must contain every name; an unknown list never does. */
   capabilities?: string[];
   /** Any one of these devices. */
@@ -230,6 +236,8 @@ export interface ReserveRequest {
   reservedBy: string;
   /** The holder's actor type (`user`, `service_account`, `bootstrap`); a pooled device needs it. */
   reservedByType?: string;
+  /** Only this team counts on a team pool (a key limited to one, ADR-0038). */
+  team?: string | null;
   ttlMs: number;
   note?: string;
 }
@@ -493,9 +501,8 @@ export class LeaseService {
           AND ($12::text IS NULL OR pd.pool_id = (SELECT p.id FROM device_pools p
                                                    WHERE p.organization_id = $5 AND p.name = $12))
           -- A pooled device only ever goes to a member of its pool, whatever else was asked.
-          AND (pd.pool_id IS NULL OR EXISTS (
-                SELECT 1 FROM device_pool_members m
-                 WHERE m.pool_id = pd.pool_id AND m.actor_type = $13 AND m.actor_id = $14))
+          -- Listed on it, or in a team it lists (only the request's team, when it names one).
+          AND (pd.pool_id IS NULL OR ${poolAllows('pd.pool_id', '$13', '$14', '$31')})
           -- Unknown capabilities (an older Node) never match a request that names some.
           AND ($15::text IS NULL OR CASE WHEN pg_input_is_valid(d.reported_capabilities, 'jsonb')
                                          THEN d.reported_capabilities::jsonb @> $15::jsonb
@@ -556,6 +563,7 @@ export class LeaseService {
       request.deviceType ?? null,
       request.host ?? null,
       request.reservedByType ?? 'reservation',
+      request.team ?? null,
     );
   }
 
@@ -666,9 +674,7 @@ export class LeaseService {
               AND NOT EXISTS (
                     SELECT 1 FROM device_pool_devices pd
                      WHERE pd.organization_id = d.organization_id AND pd.udid = d.udid
-                       AND NOT EXISTS (SELECT 1 FROM device_pool_members m
-                                        WHERE m.pool_id = pd.pool_id AND m.actor_type = $4
-                                          AND m.actor_id = $5))
+                       AND NOT ${poolAllows('pd.pool_id', '$4', '$5', '$6')})
               AND NOT EXISTS (SELECT 1 FROM device_leases l
                                WHERE l.device_id = d.id AND l.state = 'ACTIVE')
             LIMIT 1
@@ -680,6 +686,7 @@ export class LeaseService {
           request.organizationId,
           request.reservedByType ?? null,
           request.reservedBy,
+          request.team ?? null,
         );
         const device = candidates[0];
         if (!device) return null;

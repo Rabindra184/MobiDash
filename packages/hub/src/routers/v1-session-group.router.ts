@@ -1,3 +1,4 @@
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import type { ProofBundleService } from '../recordings/ProofBundleService';
 import { MarkError } from '../recordings/RecordingMarks';
 import { Router } from 'express';
@@ -45,8 +46,21 @@ const optionalNumber = (value: unknown): number | undefined =>
 export function makeV1SessionGroupRouter(
   sessions: LeasedSessionService,
   proofBundles?: ProofBundleService,
+  visibility?: TeamVisibility,
 ): Router {
   const router = Router();
+  // A group with a member on a device hidden from the caller is unknown to them (ADR-0038).
+  router.param('groupId', async (req, res, next, groupId: string) => {
+    try {
+      if (visibility && (await visibility.groupHidden(req.principal!, groupId))) {
+        res.status(404).json({ error: 'unknown session group' });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
   const canCreate = requirePermission('sessions:create');
 
   async function mayAct(req: Request, res: Response): Promise<boolean> {

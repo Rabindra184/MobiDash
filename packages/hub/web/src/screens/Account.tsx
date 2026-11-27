@@ -20,6 +20,7 @@ import {
   changePassword,
   createApiKey,
   fetchApiKeys,
+  fetchTeams,
   revokeApiKey,
   useResource,
   type ApiError,
@@ -242,6 +243,12 @@ export function CreateKeyForm({
   const [allScopes, setAllScopes] = useState(true);
   const [scopes, setScopes] = useState<Set<string>>(new Set());
   const [days, setDays] = useState('');
+  const [team, setTeam] = useState('');
+  const { me } = useMe();
+  const allTeams = useResource(fetchTeams, { pollMs: 0 });
+  // Only teams the key's owner is in: the Hub refuses any other.
+  const ownerId = serviceAccountId ?? me.actor.id;
+  const teams = { data: allTeams.data.filter((t) => t.members.some((m) => m.id === ownerId)) };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -262,8 +269,10 @@ export function CreateKeyForm({
           ? { expiresAt: new Date(Date.now() + Number(days) * 86_400_000).toISOString() }
           : {}),
         ...(serviceAccountId ? { serviceAccountId } : {}),
+        ...(team ? { teamId: team } : {}),
       });
       setName('');
+      setTeam('');
       setScopes(new Set());
       setAllScopes(true);
       onCreated(created);
@@ -302,6 +311,18 @@ export function CreateKeyForm({
             ))}
           </select>
         </Field>
+        {teams.data.length > 0 && (
+          <Field label="Team">
+            <select value={team} onChange={(e) => setTeam(e.target.value)} style={fieldStyle}>
+              <option value="">Every team of the owner</option>
+              {teams.data.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Only {t.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Btn
           variant="primary"
           size="lg"

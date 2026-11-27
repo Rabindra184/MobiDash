@@ -28,6 +28,11 @@ export interface Principal {
   platformAdmin: boolean;
   scopes: Permission[] | 'all';
   keyId?: string;
+  /**
+   * Set when the credential is an API key limited to one team (ADR-0038): only that team counts
+   * for what the principal sees and is granted.
+   */
+  teamId?: string;
   sessionId?: string;
   /**
    * When the credential that resolved to this principal stops working (an API key's expiry, a

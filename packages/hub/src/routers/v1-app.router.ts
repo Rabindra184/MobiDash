@@ -54,12 +54,16 @@ export function makeV1AppRouter(apps: AppLibraryService): Router {
       return res.status(400).json({ error: 'limit must be from 1 to 200' });
     }
     try {
-      const items = await apps.list(req.principal!.orgId, {
-        platform,
-        packageId: one(req.query.packageId),
-        limit,
-        after: one(req.query.after),
-      });
+      const items = await apps.list(
+        req.principal!.orgId,
+        {
+          platform,
+          packageId: one(req.query.packageId),
+          limit,
+          after: one(req.query.after),
+        },
+        req.principal!,
+      );
       res.json({ items, next: items.length === (limit ?? 50) ? items[items.length - 1].id : null });
     } catch (err) {
       answerError(res, err, 'listing apps');
@@ -73,6 +77,7 @@ export function makeV1AppRouter(apps: AppLibraryService): Router {
         fileName: body.fileName,
         sizeBytes: body.sizeBytes,
         sha256: typeof body.sha256 === 'string' ? body.sha256 : '',
+        teamId: body.teamId,
       });
       res.set('Cache-Control', 'no-store');
       if (started.status === 'exists')
@@ -98,7 +103,7 @@ export function makeV1AppRouter(apps: AppLibraryService): Router {
 
   router.get('/:appId', canRead, async (req, res) => {
     try {
-      const app = await apps.get(req.principal!.orgId, req.params.appId);
+      const app = await apps.get(req.principal!.orgId, req.params.appId, req.principal!);
       if (!app) return res.status(404).json({ error: 'not_found', message: 'app not found' });
       res.json(app);
     } catch (err) {
@@ -109,7 +114,7 @@ export function makeV1AppRouter(apps: AppLibraryService): Router {
   router.get('/:appId/download', canRead, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      const signed = await apps.downloadUrl(req.principal!.orgId, req.params.appId);
+      const signed = await apps.downloadUrl(req.principal!.orgId, req.params.appId, req.principal!);
       if (!signed) return res.status(404).json({ error: 'not_found', message: 'app not found' });
       res.json({ url: signed.url, expiresAt: signed.expiresAt.toISOString() });
     } catch (err) {
