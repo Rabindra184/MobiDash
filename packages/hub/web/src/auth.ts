@@ -94,6 +94,18 @@ export function errorMessage(status: number, statusText: string, rawBody: string
   return rawBody.trim() || statusText || `HTTP ${status}`;
 }
 
+/**
+ * The message a person should read for a failed response whose body may be
+ * `{ error: <code>, message: <sentence> }` (the v1 webhook routes); else as `errorMessage`.
+ */
+export function failureText(status: number, statusText: string, rawBody: string): string {
+  const body = parseJson(rawBody) as { message?: unknown } | null;
+  if (body && typeof body === 'object' && typeof body.message === 'string' && body.message) {
+    return body.message;
+  }
+  return errorMessage(status, statusText, rawBody);
+}
+
 export function parseJson(raw: string): unknown {
   if (!raw) return null;
   try {

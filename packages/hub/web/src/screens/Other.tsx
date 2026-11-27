@@ -9,7 +9,6 @@ import {
   Tag,
   Btn,
   Input,
-  Toggle,
   Panel,
   Platform,
   Heartbeat,
@@ -26,33 +25,25 @@ import {
   IconChevRight,
   IconExternal,
   IconPlus,
-  IconMore,
   Dialog,
-  Menu,
   Field,
   FieldError,
   controlStyle,
 } from '../primitives';
-import type { StateTone } from '../primitives';
 import {
   fetchDevices,
   fetchNodes,
   fetchBuilds,
-  fetchWebhooks,
   useResource,
   blockDevice,
   unblockDevice,
   fetchDeviceTags,
   setDeviceTags,
-  WEBHOOK_EVENTS,
-  createWebhook,
-  deleteWebhook,
-  testWebhook,
   getApiKey,
   setApiKey,
 } from '../api';
 import { signOut, useMe } from '../LoginGate';
-import type { DashboardBuild, DashboardDevice, DashboardNode, Webhook } from '../types';
+import type { DashboardBuild, DashboardDevice, DashboardNode } from '../types';
 import { connectionState, deviceState } from './RemoteControl';
 import { FilterPill, PageTitle, stickyTh } from './Sessions';
 import type { FilterPillOption } from './Sessions';
@@ -61,6 +52,7 @@ import { BuildRow } from './Overview';
 import { ReserveDialog, runBulk } from './Reservations';
 import { DeviceHistoryDialog } from './DeviceHistory';
 import { DeviceDetailDialog } from './DeviceDetail';
+import { EnrollmentTokens } from './NodeEnrollment';
 import { THERMAL, degradedLabel, warningLabel } from '../health';
 import { formatBytes } from '../format';
 import type { BulkResult } from './Reservations';
@@ -780,6 +772,7 @@ const HostResources = ({ n }: { n: DashboardNode }) => {
 };
 
 export const NodesScreen = () => {
+  const { can } = useMe();
   const { data: nodes, loading, error, refetch } = useResource(fetchNodes);
   const [q, setQ] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -872,7 +865,11 @@ export const NodesScreen = () => {
           <EmptyState
             icon={IconExternal}
             title="No Nodes enrolled"
-            note="Start a Xenon Node with XENON_HUB_URL and XENON_ENROLLMENT_TOKEN to enrol it here."
+            note={
+              can('nodes:enroll')
+                ? 'Create an enrollment token below, then run the Node installer on the machine the phones are plugged into.'
+                : 'An administrator of this organisation enrolls a Node with a single-use enrollment token.'
+            }
           />
         ) : shown.length === 0 ? (
           <EmptyState
@@ -964,6 +961,7 @@ export const NodesScreen = () => {
           </table>
         )}
       </div>
+      <EnrollmentTokens nodes={nodes} />
     </div>
   );
 };
@@ -1249,430 +1247,5 @@ export const BuildsScreen = ({ onOpenBuild }: BuildsScreenProps = {}) => {
         )}
       </div>
     </div>
-  );
-};
-
-/** A delivery count; the state dot only appears once there is something to count. */
-const DeliveryCount = ({
-  n,
-  tone,
-  word,
-}: {
-  n: number | null | undefined;
-  tone: StateTone;
-  word: string;
-}) =>
-  n ? (
-    <Status tone={tone} size="sm">
-      {n} {word}
-    </Status>
-  ) : (
-    <span style={captionText}>
-      {n ?? 0} {word}
-    </span>
-  );
-
-interface WebhookDelivery {
-  ok: boolean;
-  ev: string;
-  url: string;
-  ts: string;
-  dur: number;
-  code: number;
-}
-
-type Notice = { tone: 'ok' | 'error'; text: string } | null;
-
-export const WebhooksScreen = () => {
-  const { data: webhooks, loading, error, refetch } = useResource(fetchWebhooks);
-  const [creating, setCreating] = useState(false);
-  const [deleting, setDeleting] = useState<Webhook | null>(null);
-  const [notice, setNotice] = useState<Notice>(null);
-
-  const sendTest = async (w: Webhook) => {
-    setNotice(null);
-    try {
-      // The list does not return a webhook's type, so the test goes out as a generic payload.
-      await testWebhook(w.url, w.type);
-      setNotice({ tone: 'ok', text: `Test event delivered to ${w.url}` });
-    } catch (err: any) {
-      setNotice({ tone: 'error', text: `Test to ${w.url} failed: ${err?.message ?? 'error'}` });
-    }
-  };
-
-  const totalDeliveries = webhooks.reduce((n, w) => n + (w.ok_24h ?? 0) + (w.fail_24h ?? 0), 0);
-  const deliveries: WebhookDelivery[] = [
-    { ok: true, ev: 'session_stopped', url: 'hooks.slack.com', ts: '2s', dur: 124, code: 200 },
-    { ok: true, ev: 'healing_success', url: 'hooks.slack.com', ts: '14s', dur: 88, code: 200 },
-    { ok: false, ev: 'node_disconnected', url: 'pagerduty', ts: '47s', dur: 5000, code: 504 },
-    { ok: true, ev: 'session_stopped', url: 'hooks.slack.com', ts: '1m', dur: 92, code: 200 },
-    { ok: true, ev: 'build_completed', url: 'ci.acme.corp', ts: '4m', dur: 220, code: 200 },
-  ];
-
-  return (
-    <Page
-      title="Webhooks"
-      subtitle={`${webhooks.length} configured · ${totalDeliveries.toLocaleString()} deliveries in last 24h`}
-    >
-      {error && <ErrorBanner error={error} onRetry={refetch} />}
-      <Panel
-        title="Endpoints"
-        style={sectionStyle}
-        noPad
-        right={
-          <Btn
-            variant="primary"
-            size="sm"
-            icon={<IconPlus size={16} />}
-            onClick={() => {
-              setNotice(null);
-              setCreating(true);
-            }}
-          >
-            New webhook
-          </Btn>
-        }
-      >
-        {notice && (
-          <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--line)' }}>
-            {notice.tone === 'ok' ? (
-              <Status tone="ok" size="sm">
-                {notice.text}
-              </Status>
-            ) : (
-              <FieldError>{notice.text}</FieldError>
-            )}
-          </div>
-        )}
-        {loading && webhooks.length === 0 ? (
-          <div
-            aria-busy="true"
-            aria-label="Loading webhooks"
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
-          >
-            {[0, 1].map((i) => (
-              <Skeleton key={i} height={40} />
-            ))}
-          </div>
-        ) : !loading && webhooks.length === 0 ? (
-          <EmptyState
-            icon={IconPlus}
-            title="No webhooks configured"
-            note="Add a webhook to receive session, device and node events."
-            action={
-              <Btn variant="outline" size="sm" onClick={() => setCreating(true)}>
-                New webhook
-              </Btn>
-            }
-          />
-        ) : (
-          webhooks.map((w, i) => (
-            <div
-              key={w.id}
-              style={{
-                padding: '12px 20px',
-                borderBottom: i === webhooks.length - 1 ? 'none' : '1px solid var(--line)',
-                display: 'grid',
-                gridTemplateColumns: '1fr auto auto auto',
-                gap: 16,
-                alignItems: 'center',
-              }}
-            >
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: 6 }}>
-                  <span
-                    className="mono"
-                    style={{
-                      fontSize: 13,
-                      lineHeight: '20px',
-                      color: 'var(--text-primary)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {w.url}
-                  </span>
-                  <Status tone={w.active ? 'ok' : 'off'} size="sm">
-                    {w.active ? 'Active' : 'Paused'}
-                  </Status>
-                </div>
-                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                  {w.events.map((e) => (
-                    <Tag key={e} style={{ fontFamily: 'var(--font-mono)' }}>
-                      {e}
-                    </Tag>
-                  ))}
-                </div>
-              </div>
-              <div
-                className="tabnum"
-                style={{ display: 'flex', flexDirection: 'column', gap: 2, alignItems: 'flex-end' }}
-              >
-                <DeliveryCount n={w.ok_24h} tone="ok" word="ok" />
-                <DeliveryCount n={w.fail_24h} tone="error" word="failed" />
-              </div>
-              {/* A disabled control shows no tooltip of its own, so the reason sits on the wrapper. */}
-              <span title={NO_PAUSE} style={{ display: 'inline-flex' }}>
-                <Toggle
-                  checked={w.active}
-                  onChange={() => {}}
-                  disabled
-                  title={NO_PAUSE}
-                  label={<span className="sr-only">Active</span>}
-                />
-              </span>
-              <Menu
-                label={`More actions for ${w.url}`}
-                icon={<IconMore size={16} />}
-                items={[
-                  { label: 'Send test', onSelect: () => void sendTest(w) },
-                  {
-                    label: 'Delete',
-                    danger: true,
-                    onSelect: () => {
-                      setNotice(null);
-                      setDeleting(w);
-                    },
-                  },
-                ]}
-              />
-            </div>
-          ))
-        )}
-      </Panel>
-
-      {creating && (
-        <NewWebhookDialog
-          onClose={() => setCreating(false)}
-          onCreated={(url) => {
-            setCreating(false);
-            setNotice({ tone: 'ok', text: `Webhook added for ${url}` });
-            refetch();
-          }}
-        />
-      )}
-      {deleting && (
-        <DeleteWebhookDialog
-          webhook={deleting}
-          onClose={() => setDeleting(null)}
-          onDeleted={() => {
-            setNotice({ tone: 'ok', text: `Webhook for ${deleting.url} deleted` });
-            setDeleting(null);
-            refetch();
-          }}
-        />
-      )}
-
-      <Panel title="Recent deliveries" style={sectionStyle} noPad>
-        <table className="ds-table">
-          <thead>
-            <tr>
-              <th scope="col">Result</th>
-              <th scope="col">Event</th>
-              <th scope="col">Target</th>
-              <th scope="col" className="num">
-                Duration
-              </th>
-              <th scope="col" className="num">
-                When
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {deliveries.map((d, i) => (
-              <tr key={i}>
-                <td>
-                  <Status tone={d.ok ? 'ok' : 'error'} size="sm">
-                    <span className="tabnum">{d.code}</span> {d.ok ? 'Delivered' : 'Failed'}
-                  </Status>
-                </td>
-                <td className="mono primary">{d.ev}</td>
-                <td className="mono">{d.url}</td>
-                <td className="num">{d.dur}ms</td>
-                <td className="num">{d.ts}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Panel>
-    </Page>
-  );
-};
-
-const NO_PAUSE = 'Not available: the Hub has no route to pause or resume a webhook';
-
-const NewWebhookDialog = ({
-  onClose,
-  onCreated,
-}: {
-  onClose: () => void;
-  onCreated: (url: string) => void;
-}) => {
-  const [url, setUrl] = useState('');
-  const [type, setType] = useState<'generic' | 'slack'>('generic');
-  const [events, setEvents] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const validUrl = /^https?:\/\/\S+$/i.test(url.trim());
-  const ready = validUrl && events.size > 0;
-
-  const toggle = (ev: string) => {
-    const next = new Set(events);
-    if (next.has(ev)) next.delete(ev);
-    else next.add(ev);
-    setEvents(next);
-  };
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!ready) return;
-    setBusy(true);
-    setErr(null);
-    try {
-      await createWebhook({ url: url.trim(), type, events: [...events] });
-      onCreated(url.trim());
-    } catch (e2: any) {
-      setErr(e2?.message ?? 'Could not add the webhook');
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Dialog
-      title="New webhook"
-      width={440}
-      onClose={onClose}
-      busy={busy}
-      onSubmit={submit}
-      actions={
-        <>
-          <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
-            Cancel
-          </Btn>
-          <Btn type="submit" variant="primary" size="lg" disabled={busy || !ready}>
-            {busy ? 'Adding…' : 'Add webhook'}
-          </Btn>
-        </>
-      }
-    >
-      <Field
-        label="URL"
-        error={url.trim() && !validUrl ? 'Enter an http:// or https:// URL' : undefined}
-      >
-        <input
-          className="mono"
-          value={url}
-          placeholder="https://hooks.example.com/xenon"
-          onChange={(e) => setUrl(e.target.value)}
-          style={{ ...controlStyle, width: '100%' }}
-        />
-      </Field>
-      <Field label="Payload">
-        <select
-          value={type}
-          onChange={(e) => setType(e.target.value as 'generic' | 'slack')}
-          style={{ ...controlStyle, width: '100%' }}
-        >
-          <option value="generic">Generic JSON</option>
-          <option value="slack">Slack message</option>
-        </select>
-      </Field>
-      <fieldset
-        style={{
-          border: 0,
-          margin: 0,
-          padding: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 6,
-        }}
-      >
-        <legend
-          style={{
-            fontSize: 14,
-            lineHeight: '20px',
-            fontWeight: 500,
-            color: 'var(--text-primary)',
-            marginBottom: 6,
-          }}
-        >
-          Events
-        </legend>
-        {WEBHOOK_EVENTS.map((ev) => (
-          <label
-            key={ev}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              fontSize: 14,
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <input type="checkbox" checked={events.has(ev)} onChange={() => toggle(ev)} />
-            <span className="mono">{ev}</span>
-          </label>
-        ))}
-        {events.size === 0 && <span style={captionText}>Choose at least one event.</span>}
-      </fieldset>
-      {err && <FieldError>{err}</FieldError>}
-    </Dialog>
-  );
-};
-
-const DeleteWebhookDialog = ({
-  webhook,
-  onClose,
-  onDeleted,
-}: {
-  webhook: Webhook;
-  onClose: () => void;
-  onDeleted: () => void;
-}) => {
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const confirm = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      await deleteWebhook(webhook.id);
-      onDeleted();
-    } catch (e: any) {
-      setErr(e?.message ?? 'Delete failed');
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog
-      title="Delete webhook?"
-      onClose={onClose}
-      busy={busy}
-      actions={
-        <>
-          <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
-            Cancel
-          </Btn>
-          <Btn
-            type="button"
-            variant="destructive"
-            size="lg"
-            onClick={() => void confirm()}
-            disabled={busy}
-          >
-            {busy ? 'Deleting…' : 'Delete webhook'}
-          </Btn>
-        </>
-      }
-    >
-      <div style={bodyText}>
-        Events stop going to{' '}
-        <span className="mono" style={{ color: 'var(--text-primary)', wordBreak: 'break-all' }}>
-          {webhook.url}
-        </span>
-        . This cannot be undone.
-      </div>
-      {err && <FieldError>{err}</FieldError>}
-    </Dialog>
   );
 };

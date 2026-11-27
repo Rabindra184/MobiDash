@@ -33,7 +33,6 @@ import type {
   Reservation,
   Session,
   SessionStatus,
-  Webhook,
 } from './types';
 
 const API_BASE = '/xenon/api';
@@ -687,33 +686,6 @@ function adaptBuild(raw: RawBuild): DashboardBuild {
   };
 }
 
-interface RawWebhook {
-  id: string;
-  url: string;
-  type?: string | null;
-  events?: string[] | string | null;
-  active?: boolean | null;
-  ok_24h?: number | null;
-  fail_24h?: number | null;
-}
-
-function adaptWebhook(raw: RawWebhook): Webhook {
-  const events: string[] = Array.isArray(raw.events)
-    ? raw.events
-    : typeof raw.events === 'string'
-      ? ((safeJson(raw.events) as string[] | null) ?? [])
-      : [];
-  return {
-    id: raw.id,
-    url: raw.url,
-    type: raw.type || 'generic',
-    events,
-    active: !!raw.active,
-    ok_24h: raw.ok_24h ?? 0,
-    fail_24h: raw.fail_24h ?? 0,
-  };
-}
-
 function safeJson(v: unknown): unknown {
   if (!v || typeof v !== 'string') return null;
   try {
@@ -826,8 +798,9 @@ export const fetchSessions = (): Promise<Session[]> =>
   apiFetch<RawSession[]>('/dashboard/session').then((r) => r.map(adaptSession));
 export const fetchBuilds = (): Promise<DashboardBuild[]> =>
   apiFetch<RawBuild[]>('/dashboard/build').then((r) => r.map(adaptBuild));
-export const fetchWebhooks = (): Promise<Webhook[]> =>
-  apiFetch<RawWebhook[]>('/webhooks').then((r) => r.map(adaptWebhook));
+/** The organisation's v1 webhooks, for the sidebar count only (the screen reads adminApi). */
+const fetchWebhookList = (): Promise<unknown[]> =>
+  apiFetch<{ webhooks?: unknown[] }>('/v1/webhooks').then((r) => r.webhooks ?? []);
 
 export const fetchReservations = (): Promise<Reservation[]> =>
   apiFetch<{ reservations: RawReservation[] }>('/reservation').then((r) =>
@@ -1215,7 +1188,12 @@ async function countOf<T>(fetcher: () => Promise<T[]>): Promise<number | null> {
 }
 
 /** `enabled` false (no `legacy:access`) skips the instance-wide endpoints, which would only 403. */
-export function useSidebarCounts(pollMs = POLL_INTERVAL_MS, enabled = true): SidebarCounts {
+export function useSidebarCounts(
+  pollMs = POLL_INTERVAL_MS,
+  enabled = true,
+  /** False without `webhooks:manage`: the v1 webhook list would only answer 403. */
+  webhookCount = true,
+): SidebarCounts {
   const [counts, setCounts] = useState<SidebarCounts>(EMPTY_COUNTS);
 
   useEffect(() => {
@@ -1232,7 +1210,7 @@ export function useSidebarCounts(pollMs = POLL_INTERVAL_MS, enabled = true): Sid
         countOf(fetchNodes),
         countOf(fetchReservations),
         countOf(fetchApps),
-        countOf(fetchWebhooks),
+        webhookCount ? countOf(fetchWebhookList) : Promise.resolve(null),
       ]);
       if (!cancelled) setCounts({ sessions, builds, devices, nodes, reservations, apps, webhooks });
     };
@@ -1244,7 +1222,7 @@ export function useSidebarCounts(pollMs = POLL_INTERVAL_MS, enabled = true): Sid
       window.removeEventListener(REFRESH_EVENT, load);
       if (t) clearInterval(t);
     };
-  }, [pollMs, enabled]);
+  }, [pollMs, enabled, webhookCount]);
 
   return counts;
 }
@@ -1286,28 +1264,6 @@ export const setDeviceTags = (udid: string, tags: string[]): Promise<void> =>
   apiFetch(`/devices/${encodeURIComponent(udid)}/tags`, jsonBody('POST', { tags })).then(
     () => undefined,
   );
-
-export const WEBHOOK_EVENTS = [
-  'session.start',
-  'session.end',
-  'session.fail',
-  'device.online',
-  'device.offline',
-  'node.register',
-  'node.dead',
-] as const;
-
-export const createWebhook = (body: {
-  url: string;
-  events: string[];
-  type?: 'generic' | 'slack';
-}): Promise<unknown> => apiFetch('/webhooks', jsonBody('POST', body));
-
-export const deleteWebhook = (id: string): Promise<void> =>
-  apiFetch(`/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => undefined);
-
-export const testWebhook = (url: string, type?: string): Promise<void> =>
-  apiFetch('/webhooks/test', jsonBody('POST', { url, type })).then(() => undefined);
 
 /**
  * Ends a running v1 session and records it as failed. Only its creator (or an organisation admin)

@@ -98,7 +98,8 @@ send a test (status and time only, never the body), list deliveries, queue a fin
   closes as failed (`hub shutting down`) send `session_failed` and `session_stopped`.
 - An event is lost, silently, when its endpoint's backlog is full or the enqueue itself fails;
   `backlog.full` in the API shows the first.
-- No dashboard page, Microsoft Teams or Jira format, and no Node events yet.
+- No Microsoft Teams or Jira format, and no Node events yet. The dashboard's Webhooks page
+  (added 2026-11-27) manages v1 webhooks only; legacy webhooks have no page any more.
 - Webhook URLs and secrets sit in the database in plain text (`security.md`, known gaps).
 
 ## Verified
