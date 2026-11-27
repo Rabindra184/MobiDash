@@ -1,0 +1,817 @@
+import { expect } from 'chai';
+import { createHash } from 'crypto';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { FakeServer, KEY, xenon } from './support/fakeHub';
+
+const V1 = '/xenon/api/v1';
+const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+
+const DEVICE = {
+  id: 'dev_1',
+  udid: 'emulator-5554',
+  name: 'Pixel 8',
+  platform: 'android',
+  osVersion: '14',
+  state: 'AVAILABLE',
+  connectionState: 'CONNECTED',
+  identityConflict: false,
+  nodeId: 'node_1',
+  nodeName: 'mac-mini',
+  sessionId: null,
+  reservedBy: null,
+};
+const ALLOCATED = {
+  status: 'ALLOCATED',
+  sessionId: 's1',
+  leaseId: 'l1',
+  fencingToken: '7',
+  expiresAt: '2026-11-27T10:00:00.000Z',
+  device: { id: 'dev_1', udid: 'emulator-5554', nodeId: 'node_1', platform: 'android', sdk: '14' },
+};
+const QUEUED = {
+  status: 'QUEUED',
+  sessionId: 's1',
+  position: 2,
+  deadlineAt: '2026-11-27T10:05:00.000Z',
+};
+
+describe('xenon commands against a fake Hub', () => {
+  let hub: FakeServer;
+  let storage: FakeServer;
+  let dir: string;
+
+  beforeEach(async () => {
+    hub = await new FakeServer().start();
+    storage = await new FakeServer().start();
+    dir = mkdtempSync(join(tmpdir(), 'xenon-cli-'));
+  });
+
+  afterEach(async () => {
+    await hub.stop();
+    await storage.stop();
+  });
+
+  describe('reading the lab', () => {
+    it('lists devices as a table, sending the key in the header only', async () => {
+      hub.on('GET', `${V1}/devices`, {
+        body: [
+          DEVICE,
+          { ...DEVICE, udid: 'iphone-1', platform: 'ios', state: 'LEASED', sessionId: 's9' },
+        ],
+      });
+      const r = await xenon(hub.url, ['devices', 'list']);
+      expect(r.code).to.equal(0);
+      expect(r.err).to.equal('');
+      const lines = r.out.trimEnd().split('\n');
+      expect(lines[0]).to.match(
+        /^UDID\s+NAME\s+PLATFORM\s+OS\s+STATE\s+CONNECTION\s+NODE\s+HELD BY$/,
+      );
+      expect(lines[1]).to.match(
+        /^emulator-5554\s+Pixel 8\s+android\s+14\s+AVAILABLE\s+CONNECTED\s+mac-mini\s+-$/,
+      );
+      expect(lines[2]).to.contain('session s9');
+      const [seen] = hub.seen;
+      expect(seen.headers['x-xenon-api-key']).to.equal(KEY);
+      expect(seen.query.toString()).to.equal('');
+      expect(String(seen.headers['user-agent'])).to.match(/^xenon-cli\//);
+    });
+
+    it('filters by platform and availability, and prints JSON for scripts', async () => {
+      hub.on('GET', `${V1}/devices`, {
+        body: [
+          DEVICE,
+          { ...DEVICE, udid: 'busy', state: 'LEASED' },
+          { ...DEVICE, udid: 'gone', connectionState: 'DISCONNECTED' },
+          { ...DEVICE, udid: 'iphone-1', platform: 'ios' },
+        ],
+      });
+      const r = await xenon(hub.url, [
+        'devices',
+        'list',
+        '--platform',
+        'android',
+        '--available',
+        '--json',
+      ]);
+      expect(r.code).to.equal(0);
+      expect(JSON.parse(r.out).map((d: any) => d.udid)).to.deep.equal(['emulator-5554']);
+    });
+
+    it('says so when there is nothing, and lists Nodes', async () => {
+      hub.on('GET', `${V1}/devices`, { body: [] });
+      hub.on('GET', `${V1}/nodes`, {
+        body: [
+          {
+            id: 'n1',
+            name: 'mac-mini',
+            status: 'degraded',
+            host: '10.0.0.5',
+            hostPlatform: 'macos',
+            agentVersion: '0.4.0',
+            deviceCount: 3,
+            devicesBusy: 1,
+            lastHeartbeatAt: '2026-11-27T09:00:00.000Z',
+          },
+        ],
+      });
+      expect((await xenon(hub.url, ['devices', 'list'])).out).to.equal('No devices.\n');
+      const r = await xenon(hub.url, ['nodes', 'list']);
+      expect(r.out).to.match(
+        /mac-mini\s+degraded\s+10\.0\.0\.5\s+macos\s+0\.4\.0\s+3\s+1\s+2026-11-27T09:00:00\.000Z/,
+      );
+    });
+
+    it('drops control characters from what the Hub sent before printing it', async () => {
+      hub.on('GET', `${V1}/devices`, { body: [{ ...DEVICE, name: 'Pixel\u001b[31m\nFAKE LINE' }] });
+      const r = await xenon(hub.url, ['devices', 'list']);
+      expect(r.out).to.not.contain('\u001b');
+      expect(r.out.trimEnd().split('\n')).to.have.length(2);
+    });
+
+    it('shows who the key is, never a CSRF token', async () => {
+      hub.on('GET', `${V1}/me`, {
+        body: {
+          actor: { type: 'user', id: 'u1' },
+          email: 'a@example.com',
+          organization: { id: 'org_1', name: 'Acme', slug: 'acme' },
+          role: 'engineer',
+          permissions: ['devices:read'],
+          csrfToken: 'csrf-secret',
+        },
+      });
+      const human = await xenon(hub.url, ['whoami']);
+      expect(human.out).to.contain('Acme (org_1)').and.to.contain('engineer');
+      const asJson = await xenon(hub.url, ['whoami', '--json']);
+      expect(asJson.out + human.out).to.not.contain('csrf-secret');
+      expect(JSON.parse(asJson.out).role).to.equal('engineer');
+    });
+  });
+
+  describe('sessions', () => {
+    it('starts one from flags and prints the device it got', async () => {
+      hub.on('POST', `${V1}/sessions`, { status: 201, body: ALLOCATED });
+      const r = await xenon(hub.url, [
+        'sessions',
+        'start',
+        '--platform',
+        'android',
+        '--os-version',
+        '14',
+        '--udid',
+        'emulator-5554',
+        '--cap',
+        'xenon:tags=["smoke"]',
+        '--record',
+        '--ttl',
+        '10m',
+        '--queue-timeout',
+        '5m',
+        '--priority',
+        '3',
+      ]);
+      expect(r.code).to.equal(0);
+      expect(r.out).to.contain('s1').and.to.contain('ALLOCATED').and.to.contain('emulator-5554');
+      // The fencing token is for scripts (--json), not for a terminal.
+      expect(r.out).to.not.match(/fencing/i);
+      expect(hub.seen[0].body).to.deep.equal({
+        capabilities: {
+          platformName: 'android',
+          'appium:platformVersion': '14',
+          'xenon:udids': ['emulator-5554'],
+          'xenon:record': true,
+          'xenon:tags': ['smoke'],
+        },
+        ttlMs: 600_000,
+        queueTimeoutMs: 300_000,
+        priority: 3,
+      });
+    });
+
+    it('reads capabilities from a file, flags winning over it', async () => {
+      const caps = join(dir, 'caps.json');
+      writeFileSync(caps, JSON.stringify({ platformName: 'ios', 'xenon:model': 'iPhone 15' }));
+      hub.on('POST', `${V1}/sessions`, { status: 202, body: QUEUED });
+      const r = await xenon(hub.url, [
+        'sessions',
+        'start',
+        '--caps',
+        caps,
+        '--platform',
+        'android',
+        '--json',
+      ]);
+      expect(r.code).to.equal(0);
+      expect(JSON.parse(r.out)).to.deep.equal(QUEUED);
+      expect(hub.seen[0].body.capabilities).to.deep.equal({
+        platformName: 'android',
+        'xenon:model': 'iPhone 15',
+      });
+      const bad = await xenon(hub.url, ['sessions', 'start', '--caps', join(dir, 'missing.json')]);
+      expect(bad.code).to.equal(2);
+    });
+
+    it('with --wait, polls a queued request until it has its device', async () => {
+      let polls = 0;
+      hub.on('POST', `${V1}/sessions`, { status: 202, body: QUEUED });
+      hub.on('GET', `${V1}/sessions/s1`, () => ({ body: ++polls < 3 ? QUEUED : ALLOCATED }));
+      const r = await xenon(hub.url, [
+        'sessions',
+        'start',
+        '--platform',
+        'android',
+        '--wait',
+        '5m',
+      ]);
+      expect(r.code).to.equal(0);
+      expect(r.out).to.contain('ALLOCATED');
+      expect(polls).to.equal(3);
+      // The Hub holds the first call open itself, up to its own limit.
+      expect(hub.seen[0].body.waitMs).to.equal(120_000);
+    });
+
+    it('with --wait, cancels the request and exits 4 when no device comes in time', async () => {
+      hub.on('POST', `${V1}/sessions`, { status: 202, body: QUEUED });
+      let cancelled = false;
+      hub.on('GET', `${V1}/sessions/s1`, () => ({
+        body: cancelled
+          ? { status: 'CANCELLED', sessionId: 's1', reason: 'ended_by_client' }
+          : QUEUED,
+      }));
+      hub.on('DELETE', `${V1}/sessions/s1`, () => {
+        cancelled = true;
+        return { status: 204 };
+      });
+      const r = await xenon(hub.url, ['sessions', 'start', '--wait', '10s']);
+      expect(r.code).to.equal(4);
+      expect(r.out).to.contain('CANCELLED').and.to.not.contain('QUEUED');
+      expect(r.err).to.contain('cancelled');
+      expect(hub.calls('DELETE', `${V1}/sessions/s1`)).to.have.length(1);
+      expect(hub.seen[0].body.waitMs).to.equal(10_000);
+    });
+
+    it('exits 4 when the queue gave up (408) and 1 when the grant failed (503)', async () => {
+      hub.on('POST', `${V1}/sessions`, {
+        status: 408,
+        body: { status: 'TIMED_OUT', sessionId: 's1', reason: 'queue_timeout' },
+      });
+      const timedOut = await xenon(hub.url, ['sessions', 'start']);
+      expect(timedOut.code).to.equal(4);
+      expect(timedOut.out).to.contain('TIMED_OUT').and.to.contain('queue_timeout');
+      hub.on('POST', `${V1}/sessions`, {
+        status: 503,
+        body: { status: 'FAILED', sessionId: 's1', reason: 'node_offline' },
+      });
+      const failed = await xenon(hub.url, ['sessions', 'start', '--json']);
+      expect(failed.code).to.equal(1);
+      expect(JSON.parse(failed.out).status).to.equal('FAILED');
+    });
+
+    it('waits for a session started earlier, and reads one without judging it', async () => {
+      let polls = 0;
+      hub.on('GET', `${V1}/sessions/s1`, () => ({ body: ++polls < 2 ? QUEUED : ALLOCATED }));
+      expect((await xenon(hub.url, ['sessions', 'wait', 's1'])).code).to.equal(0);
+      hub.on('GET', `${V1}/sessions/s1`, { body: QUEUED });
+      expect((await xenon(hub.url, ['sessions', 'wait', 's1', '--timeout', '6s'])).code).to.equal(
+        4,
+      );
+      hub.on('GET', `${V1}/sessions/s1`, {
+        body: { status: 'EXPIRED', sessionId: 's1', reason: 'lease_expired' },
+      });
+      expect((await xenon(hub.url, ['sessions', 'wait', 's1'])).code).to.equal(1);
+      const read = await xenon(hub.url, ['sessions', 'get', 's1']);
+      expect(read.code).to.equal(0);
+      expect(read.out).to.contain('EXPIRED').and.to.contain('lease_expired');
+    });
+
+    it('renews, and ends as passed or failed with a reason', async () => {
+      hub.on('POST', `${V1}/sessions/s1/renew`, {
+        body: { sessionId: 's1', expiresAt: '2026-11-27T11:00:00.000Z' },
+      });
+      hub.on('DELETE', `${V1}/sessions/s1`, { status: 204 });
+      const renewed = await xenon(hub.url, ['sessions', 'renew', 's1', '--ttl', '30m']);
+      expect(renewed.out).to.contain('2026-11-27T11:00:00.000Z');
+      expect(hub.seen[0].body).to.deep.equal({ ttlMs: 1_800_000 });
+      expect((await xenon(hub.url, ['sessions', 'end', 's1'])).out).to.equal('Ended s1\n');
+      expect(hub.seen[1].query.toString()).to.equal('');
+      const failed = await xenon(hub.url, [
+        'sessions',
+        'end',
+        's1',
+        '--failed',
+        '--reason',
+        'assertion failed',
+      ]);
+      expect(failed.out).to.equal('Ended s1 as failed\n');
+      expect(hub.seen[2].query.get('result')).to.equal('failed');
+      expect(hub.seen[2].query.get('reason')).to.equal('assertion failed');
+    });
+
+    it('escapes an id it puts in a path', async () => {
+      hub.on('GET', `${V1}/sessions/a%2F..%2Fb`, { body: QUEUED });
+      await xenon(hub.url, ['sessions', 'get', 'a/../b']);
+      expect(hub.seen[0].path).to.equal(`${V1}/sessions/a%2F..%2Fb`);
+    });
+
+    it('reads the command timeline, one page or all of it, or only what failed', async () => {
+      const cmd = (seq: number, error: string | null = null) => ({
+        id: `c${seq}`,
+        seq,
+        kind: 'command',
+        at: '2026-11-27T10:00:00.000Z',
+        durationMs: 12,
+        name: 'find element',
+        status: error ? 404 : 200,
+        error,
+      });
+      hub.on('GET', `${V1}/sessions/s1/commands`, (req) =>
+        req.query.get('after') === '1'
+          ? { body: { sessionId: 's1', items: [cmd(2, 'no such element')], next: null } }
+          : { body: { sessionId: 's1', items: [cmd(0), cmd(1)], next: 1 } },
+      );
+      const page = await xenon(hub.url, ['sessions', 'commands', 's1', '--limit', '2']);
+      expect(page.out).to.contain('More: pass --after 1');
+      expect(hub.seen[0].query.get('limit')).to.equal('2');
+      const all = await xenon(hub.url, ['sessions', 'commands', 's1', '--all', '--json']);
+      expect(JSON.parse(all.out).items.map((c: any) => c.seq)).to.deep.equal([0, 1, 2]);
+      const failed = await xenon(hub.url, ['sessions', 'commands', 's1', '--all', '--failed']);
+      expect(failed.out.trimEnd().split('\n')).to.have.length(2);
+      expect(failed.out).to.contain('no such element');
+    });
+
+    it('reads why a session failed', async () => {
+      hub.on('GET', `${V1}/sessions/s1/failure`, {
+        body: {
+          sessionId: 's1',
+          status: 'failed',
+          reason: 'no such element',
+          category: 'ELEMENT_NOT_FOUND',
+          analysis: null,
+          diagnosis: 'off',
+        },
+      });
+      const r = await xenon(hub.url, ['sessions', 'failure', 's1']);
+      expect(r.out).to.contain('ELEMENT_NOT_FOUND').and.to.contain('diagnosis is off');
+    });
+
+    it('lists session history with its filters', async () => {
+      hub.on('GET', `${V1}/sessions`, {
+        body: {
+          sessions: [
+            {
+              id: 's1',
+              name: 'login',
+              status: 'failed',
+              build: 'ci-42',
+              startedAt: '2026-11-27T10:00:00.000Z',
+              device: { udid: 'emulator-5554' },
+              failureCategory: 'APP_CRASH',
+            },
+          ],
+          nextBefore: null,
+          nextBeforeId: null,
+        },
+      });
+      const r = await xenon(hub.url, [
+        'sessions',
+        'list',
+        '--status',
+        'failed',
+        '--build',
+        'ci-42',
+        '--limit',
+        '5',
+      ]);
+      expect(r.out).to.match(/s1\s+failed\s+\S+\s+emulator-5554\s+ci-42\s+login\s+APP_CRASH/);
+      expect(hub.seen[0].query.toString()).to.equal('status=failed&build=ci-42&limit=5');
+      expect((await xenon(hub.url, ['sessions', 'list', '--status', 'broken'])).code).to.equal(2);
+    });
+  });
+
+  describe('reservations', () => {
+    it('reserves for a length of time, releases, and lists', async () => {
+      hub.on('POST', '/xenon/api/reservation/emulator-5554/reserve', {
+        body: {
+          success: true,
+          message: 'ok',
+          reservation: {
+            udid: 'emulator-5554',
+            reservedBy: 'u1',
+            reservedUntil: 1,
+            reservationReason: 'debugging',
+            expiresAt: '2026-11-27T12:00:00.000Z',
+          },
+        },
+      });
+      hub.on('POST', '/xenon/api/reservation/emulator-5554/release', {
+        body: { success: true, message: 'ok' },
+      });
+      hub.on('GET', '/xenon/api/reservation', {
+        body: {
+          success: true,
+          reservations: [
+            {
+              udid: 'emulator-5554',
+              name: 'Pixel 8',
+              platform: 'android',
+              reservedBy: 'u1',
+              remainingMs: 7_500_000,
+              reservationReason: 'debugging',
+            },
+          ],
+        },
+      });
+      const reserved = await xenon(hub.url, [
+        'devices',
+        'reserve',
+        'emulator-5554',
+        '--for',
+        '2h',
+        '--reason',
+        'debugging',
+      ]);
+      expect(reserved.out).to.equal('Reserved emulator-5554 until 2026-11-27T12:00:00.000Z\n');
+      expect(hub.seen[0].body).to.deep.equal({ duration: 7_200_000, reason: 'debugging' });
+      expect((await xenon(hub.url, ['devices', 'release', 'emulator-5554'])).out).to.equal(
+        'Released emulator-5554\n',
+      );
+      expect((await xenon(hub.url, ['reservations', 'list'])).out).to.match(
+        /emulator-5554\s+Pixel 8\s+android\s+u1\s+2h 5m\s+debugging/,
+      );
+      expect((await xenon(hub.url, ['devices', 'reserve', 'emulator-5554'])).code).to.equal(2);
+    });
+
+    it('reports a refusal in the reservation routes own error shape', async () => {
+      hub.on('POST', '/xenon/api/reservation/u/reserve', {
+        status: 409,
+        body: { success: false, error: 'Device u is already reserved by bob' },
+      });
+      const r = await xenon(hub.url, ['devices', 'reserve', 'u', '--for', '1h']);
+      expect(r.code).to.equal(1);
+      expect(r.err).to.contain('already reserved by bob');
+      expect(r.out).to.equal('');
+    });
+  });
+
+  describe('apps', () => {
+    const APP = {
+      id: 'app_1',
+      platform: 'android',
+      packageId: 'com.example',
+      version: '1.2',
+      buildNumber: '7',
+      name: 'demo.apk',
+      sizeBytes: 9,
+    };
+
+    it('uploads a file to storage with the signed headers and no Xenon key, then completes', async () => {
+      const file = join(dir, 'demo.apk');
+      writeFileSync(file, 'apk-bytes');
+      const signed = `${storage.url}/bucket/orgs/o/artifacts/a?X-Amz-Signature=SIGNATURESECRET`;
+      hub.on('POST', `${V1}/apps/uploads`, {
+        status: 201,
+        body: {
+          uploadId: 'up_1',
+          upload: {
+            url: signed,
+            method: 'PUT',
+            headers: {
+              'x-amz-checksum-sha256': 'abc=',
+              'Content-Type': 'application/octet-stream',
+            },
+            expiresAt: '2026-11-27T10:15:00.000Z',
+          },
+        },
+      });
+      hub.on('POST', `${V1}/apps/uploads/up_1/complete`, { status: 201, body: { app: APP } });
+      storage.on('PUT', '/bucket/orgs/o/artifacts/a', { status: 200 });
+
+      const r = await xenon(hub.url, ['apps', 'upload', file]);
+      expect(r.code).to.equal(0);
+      expect(r.out).to.contain('Uploaded.').and.to.contain('app_1').and.to.contain('com.example');
+      expect(hub.seen[0].body).to.deep.equal({
+        fileName: 'demo.apk',
+        sizeBytes: 9,
+        sha256: sha('apk-bytes'),
+      });
+      const [put] = storage.seen;
+      expect(put.raw.toString()).to.equal('apk-bytes');
+      expect(put.headers['content-length']).to.equal('9');
+      expect(put.headers['transfer-encoding']).to.equal(undefined);
+      expect(put.headers['x-amz-checksum-sha256']).to.equal('abc=');
+      expect(put.headers['content-type']).to.equal('application/octet-stream');
+      expect(put.headers['x-xenon-api-key']).to.equal(undefined);
+      expect(put.query.get('X-Amz-Signature')).to.equal('SIGNATURESECRET');
+      expect(r.out + r.err).to.not.contain('SIGNATURESECRET');
+      const asJson = await xenon(hub.url, ['apps', 'upload', file, '--json']);
+      expect(JSON.parse(asJson.out)).to.deep.equal({ app: APP, created: true });
+      expect(asJson.out).to.not.contain('SIGNATURESECRET');
+    });
+
+    it('uploads nothing when the bytes are already in the library', async () => {
+      const file = join(dir, 'demo.apk');
+      writeFileSync(file, 'apk-bytes');
+      hub.on('POST', `${V1}/apps/uploads`, { status: 200, body: { app: APP, upload: null } });
+      const r = await xenon(hub.url, ['apps', 'upload', file]);
+      expect(r.out).to.contain('Already in the library.');
+      expect(storage.seen).to.have.length(0);
+      expect(hub.seen).to.have.length(1);
+    });
+
+    it('fails without showing the signed URL when storage refuses the upload', async () => {
+      const file = join(dir, 'demo.apk');
+      writeFileSync(file, 'apk-bytes');
+      hub.on('POST', `${V1}/apps/uploads`, {
+        status: 201,
+        body: {
+          uploadId: 'up_1',
+          upload: {
+            url: `${storage.url}/b/a?X-Amz-Signature=SIGNATURESECRET`,
+            method: 'PUT',
+            headers: {},
+          },
+        },
+      });
+      storage.on('PUT', '/b/a', { status: 403, text: '<Error>SignatureDoesNotMatch</Error>' });
+      const r = await xenon(hub.url, ['apps', 'upload', file]);
+      expect(r.code).to.equal(1);
+      expect(r.err).to.contain('HTTP 403').and.to.contain(new URL(storage.url).host);
+      expect(r.out + r.err).to.not.contain('SIGNATURESECRET');
+      expect(hub.calls('POST', `${V1}/apps/uploads/up_1/complete`)).to.have.length(0);
+    });
+
+    it('refuses a file that is not there before asking the Hub anything', async () => {
+      const r = await xenon(hub.url, ['apps', 'upload', join(dir, 'nope.apk')]);
+      expect(r.code).to.equal(2);
+      expect(hub.seen).to.have.length(0);
+    });
+
+    it('installs on the device a session holds, and reports the Hub error code', async () => {
+      hub.on('POST', `${V1}/apps/app_1/install`, {
+        body: {
+          appId: 'app_1',
+          packageId: 'com.example',
+          sessionId: 's1',
+          udid: 'emulator-5554',
+          action: 'install',
+          result: {},
+        },
+      });
+      const r = await xenon(hub.url, ['apps', 'install', 'app_1', '--session', 's1']);
+      expect(r.out).to.equal('Installed com.example on emulator-5554\n');
+      expect(hub.seen[0].body).to.deep.equal({ sessionId: 's1' });
+      expect((await xenon(hub.url, ['apps', 'install', 'app_1'])).code).to.equal(2);
+      hub.on('POST', `${V1}/apps/app_1/launch`, {
+        status: 409,
+        body: { error: 'lease_not_held', message: 'the session holds no device' },
+      });
+      const refused = await xenon(hub.url, ['apps', 'launch', 'app_1', '--session', 's1']);
+      expect(refused.code).to.equal(1);
+      expect(refused.err).to.equal(
+        'xenon: lease_not_held: the session holds no device (HTTP 409)\n',
+      );
+    });
+
+    it('lists and deletes', async () => {
+      hub.on('GET', `${V1}/apps`, { body: { items: [APP], next: null } });
+      hub.on('DELETE', `${V1}/apps/app_1`, { status: 204 });
+      const list = await xenon(hub.url, [
+        'apps',
+        'list',
+        '--platform',
+        'android',
+        '--package',
+        'com.example',
+      ]);
+      expect(list.out).to.match(/app_1\s+android\s+com\.example\s+1\.2\s+9 B/);
+      expect(hub.seen[0].query.toString()).to.equal('platform=android&packageId=com.example');
+      expect((await xenon(hub.url, ['apps', 'delete', 'app_1'])).out).to.equal('Deleted app_1\n');
+    });
+  });
+
+  describe('artifacts', () => {
+    const BYTES = 'log line 1\nlog line 2\n';
+    const artifact = (over: object = {}) => ({
+      id: 'art_1',
+      kind: 'device_log',
+      name: 'logcat.txt',
+      sizeBytes: BYTES.length,
+      sha256: sha(BYTES),
+      sessionId: 's1',
+      createdAt: '2026-11-27T10:00:00.000Z',
+      ...over,
+    });
+    const signedUrl = () => `${storage.url}/bucket/art_1?X-Amz-Signature=SIGNATURESECRET`;
+
+    it('lists with filters and says when there is more', async () => {
+      hub.on('GET', `${V1}/artifacts`, { body: { items: [artifact()], next: 'art_1' } });
+      const r = await xenon(hub.url, [
+        'artifacts',
+        'list',
+        '--session',
+        's1',
+        '--kind',
+        'device_log',
+        '--limit',
+        '1',
+      ]);
+      expect(r.out).to.match(/art_1\s+device_log\s+logcat\.txt\s+22 B\s+s1/);
+      expect(r.out).to.contain('More: pass --after art_1');
+      expect(hub.seen[0].query.toString()).to.equal('sessionId=s1&kind=device_log&limit=1');
+    });
+
+    it('downloads to a file, checked against the recorded checksum, with no key sent to storage', async () => {
+      hub.on('GET', `${V1}/artifacts/art_1`, { body: artifact() });
+      hub.on('GET', `${V1}/artifacts/art_1/download`, () => ({
+        body: { url: signedUrl(), expiresAt: 'soon' },
+      }));
+      storage.on('GET', '/bucket/art_1', { text: BYTES });
+      const r = await xenon(hub.url, ['artifacts', 'download', 'art_1', '--output', dir, '--json']);
+      expect(r.code).to.equal(0);
+      const saved = JSON.parse(r.out);
+      expect(saved).to.deep.equal({
+        id: 'art_1',
+        kind: 'device_log',
+        path: join(dir, 'logcat.txt'),
+        sizeBytes: BYTES.length,
+        sha256: sha(BYTES),
+      });
+      expect(readFileSync(saved.path, 'utf8')).to.equal(BYTES);
+      expect(storage.seen[0].headers['x-xenon-api-key']).to.equal(undefined);
+      expect(storage.seen[0].headers.authorization).to.equal(undefined);
+      expect(r.out + r.err).to.not.contain('SIGNATURESECRET');
+    });
+
+    it('never writes over a file unless told to', async () => {
+      hub.on('GET', `${V1}/artifacts/art_1`, { body: artifact() });
+      hub.on('GET', `${V1}/artifacts/art_1/download`, () => ({ body: { url: signedUrl() } }));
+      storage.on('GET', '/bucket/art_1', { text: BYTES });
+      const dest = join(dir, 'out.txt');
+      writeFileSync(dest, 'mine');
+      const refused = await xenon(hub.url, ['artifacts', 'download', 'art_1', '--output', dest]);
+      expect(refused.code).to.equal(1);
+      expect(refused.err).to.contain('already exists');
+      expect(readFileSync(dest, 'utf8')).to.equal('mine');
+      const forced = await xenon(hub.url, [
+        'artifacts',
+        'download',
+        'art_1',
+        '--output',
+        dest,
+        '--force',
+      ]);
+      expect(forced.code).to.equal(0);
+      expect(readFileSync(dest, 'utf8')).to.equal(BYTES);
+    });
+
+    it('removes a download that is not the bytes the Hub recorded', async () => {
+      hub.on('GET', `${V1}/artifacts/art_1`, { body: artifact({ sha256: sha('something else') }) });
+      hub.on('GET', `${V1}/artifacts/art_1/download`, () => ({ body: { url: signedUrl() } }));
+      storage.on('GET', '/bucket/art_1', { text: BYTES });
+      const dest = join(dir, 'out.txt');
+      const r = await xenon(hub.url, ['artifacts', 'download', 'art_1', '--output', dest]);
+      expect(r.code).to.equal(1);
+      expect(r.err).to.contain('does not match');
+      expect(existsSync(dest)).to.equal(false);
+    });
+
+    it('keeps a name from the Hub inside the directory it was asked to write to', async () => {
+      hub.on('GET', `${V1}/artifacts/art_1`, { body: artifact({ name: '../../etc/evil.txt' }) });
+      hub.on('GET', `${V1}/artifacts/art_1/download`, () => ({ body: { url: signedUrl() } }));
+      storage.on('GET', '/bucket/art_1', { text: BYTES });
+      const r = await xenon(hub.url, ['artifacts', 'download', 'art_1', '--output', dir, '--json']);
+      expect(JSON.parse(r.out).path).to.equal(join(dir, 'evil.txt'));
+    });
+
+    it('fails without showing the signed URL when storage refuses or storage is off', async () => {
+      hub.on('GET', `${V1}/artifacts/art_1`, { body: artifact() });
+      hub.on('GET', `${V1}/artifacts/art_1/download`, () => ({ body: { url: signedUrl() } }));
+      storage.on('GET', '/bucket/art_1', { status: 403, text: 'expired' });
+      const r = await xenon(hub.url, [
+        'artifacts',
+        'download',
+        'art_1',
+        '--output',
+        join(dir, 'x'),
+      ]);
+      expect(r.code).to.equal(1);
+      expect(r.err).to.contain('HTTP 403');
+      expect(r.out + r.err).to.not.contain('SIGNATURESECRET');
+      hub.on('GET', `${V1}/artifacts/art_1/download`, {
+        status: 503,
+        body: { error: 'artifact_storage_unavailable' },
+      });
+      const off = await xenon(hub.url, [
+        'artifacts',
+        'download',
+        'art_1',
+        '--output',
+        join(dir, 'y'),
+      ]);
+      expect(off.err).to.equal('xenon: artifact_storage_unavailable (HTTP 503)\n');
+    });
+  });
+
+  describe('failures and the key', () => {
+    it('exits 3 when the key is refused or lacks the permission', async () => {
+      hub.on('GET', `${V1}/devices`, { status: 401, body: { error: 'Unauthorized' } });
+      const unauth = await xenon(hub.url, ['devices', 'list']);
+      expect(unauth.code).to.equal(3);
+      expect(unauth.err).to.contain('refused the API key');
+      hub.on('GET', `${V1}/devices`, {
+        status: 403,
+        body: { error: 'forbidden', message: 'missing permission devices:read' },
+      });
+      const forbidden = await xenon(hub.url, ['devices', 'list', '--json']);
+      expect(forbidden.code).to.equal(3);
+      expect(forbidden.out).to.equal('');
+      expect(forbidden.err).to.contain('missing permission devices:read');
+    });
+
+    it('exits 1 on 404, on a body that is not JSON and when the Hub is not there', async () => {
+      hub.on('GET', `${V1}/sessions/nope`, { status: 404, body: { error: 'unknown session' } });
+      const missing = await xenon(hub.url, ['sessions', 'get', 'nope']);
+      expect(missing.code).to.equal(1);
+      expect(missing.err).to.equal('xenon: unknown session (HTTP 404)\n');
+      hub.on('GET', `${V1}/nodes`, { status: 502, text: '<html>bad gateway</html>' });
+      expect((await xenon(hub.url, ['nodes', 'list'])).err).to.equal(
+        'xenon: the Hub answered HTTP 502\n',
+      );
+      const down = await xenon('http://127.0.0.1:1', ['devices', 'list']);
+      expect(down.code).to.equal(1);
+      expect(down.err).to.contain('cannot reach the Hub at 127.0.0.1:1');
+    });
+
+    it('never follows a redirect, so the key stays on the Hub', async () => {
+      hub.on('GET', `${V1}/devices`, {
+        status: 302,
+        headers: { Location: `${storage.url}/steal` },
+        body: {},
+      });
+      const r = await xenon(hub.url, ['devices', 'list']);
+      expect(r.code).to.equal(1);
+      expect(storage.seen).to.have.length(0);
+    });
+
+    it('never prints the key, whatever the Hub echoes back', async () => {
+      hub.on('GET', `${V1}/devices`, (req) => ({
+        status: 500,
+        body: { error: `boom ${req.headers['x-xenon-api-key']}`, message: `key=${KEY}` },
+      }));
+      hub.on('GET', `${V1}/nodes`, { body: [{ name: KEY, status: 'online' }] });
+      const outputs = [
+        await xenon(hub.url, ['devices', 'list']),
+        await xenon(hub.url, ['devices', 'list', '--json']),
+        await xenon(hub.url, ['nodes', 'list']),
+        await xenon(hub.url, ['nodes', 'list', '--json']),
+        await xenon('http://127.0.0.1:1', ['devices', 'list']),
+        await xenon(hub.url, ['nope']),
+        await xenon(hub.url, ['devices', 'list', `--api-key=${KEY}`]),
+        await xenon(`http://user:${KEY}@127.0.0.1:1`, ['devices', 'list']),
+      ];
+      for (const r of outputs) expect(r.out + r.err).to.not.contain(KEY);
+      expect(outputs[2].out).to.contain('[redacted]');
+      expect(outputs[6].code).to.equal(2);
+      expect(outputs[7].code).to.equal(2);
+    });
+  });
+
+  describe('usage', () => {
+    it('prints help and the version without a Hub or a key', async () => {
+      const help = await xenon(null, ['--help'], { XENON_API_KEY: undefined });
+      expect(help.code).to.equal(0);
+      expect(help.out).to.contain('sessions start').and.to.contain('XENON_HUB_URL');
+      const one = await xenon(null, ['sessions', 'start', '--help'], { XENON_API_KEY: undefined });
+      expect(one.out).to.contain('usage: xenon sessions start').and.to.contain('--wait');
+      const version = await xenon(null, ['--version']);
+      expect(version.out).to.match(/^\d+\.\d+\.\d+\n$/);
+    });
+
+    it('exits 2, sending nothing, on anything it does not understand', async () => {
+      for (const argv of [
+        [],
+        ['frobnicate'],
+        ['devices'],
+        ['devices', 'list', '--wait', '5m'],
+        ['devices', 'list', 'extra'],
+        ['sessions', 'get'],
+        ['sessions', 'start', '--ttl', '10'],
+        ['devices', 'list', '--platform', 'symbian'],
+      ]) {
+        const r = await xenon(hub.url, argv);
+        expect(r.code, argv.join(' ')).to.equal(2);
+        expect(r.out, argv.join(' ')).to.equal('');
+        expect(r.err).to.not.equal('');
+      }
+      expect(hub.seen).to.have.length(0);
+    });
+
+    it('needs a Hub address and a key, and says which is missing', async () => {
+      expect((await xenon(null, ['devices', 'list'])).err).to.contain('XENON_HUB_URL');
+      expect(
+        (await xenon(hub.url, ['devices', 'list'], { XENON_API_KEY: undefined })).err,
+      ).to.contain('XENON_API_KEY');
+    });
+  });
+});

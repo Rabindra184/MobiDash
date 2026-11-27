@@ -17,6 +17,7 @@ change.
 | `packages/core`           | Shared TypeScript: Prisma schema and migrations, device state machine, protocol v1 types                 |
 | `packages/hub`            | Hub: REST, WebSocket gateways, leases, queue, stream relay, WebDriver endpoint, dashboard (`web/`)       |
 | `packages/node`           | Legacy TypeScript Node agent and the `xenon-orchestrator` Appium plugin                                  |
+| `packages/cli`            | `xenon` command-line client and the OpenAPI document of `/xenon/api/v1` (`docs/cli.md`)                  |
 | `crates/xenon-node`       | Rust Node agent (the device agent going forward); see its README                                         |
 | `crates/xenon-proto`      | Rust protocol v1 types                                                                                   |
 | `proto/node-v1`           | Protocol v1 JSON Schema and shared fixtures — the source of truth for Hub↔Node                           |
@@ -206,6 +207,16 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `org_default`), so old installs keep working. A new `/xenon/api/v1` route must get a row in
   `test/integration/isolation-matrix.pg.spec.ts` (its guard fails otherwise) and stay covered by
   `test/auth/route-inventory.spec.ts`.
+- **OpenAPI and the `xenon` CLI** (XEN-139, `packages/cli`, `docs/cli.md`):
+  `packages/cli/openapi/xenon-v1.yaml` describes every `/xenon/api/v1` route and the reservation
+  routes, with each operation's permissions in `x-xenon-permissions`; it is a file, not served by
+  the Hub. `packages/hub/test/openapi/openapi-routes.spec.ts` walks a real Hub's routes (no
+  database) and fails on a route without an operation or the reverse. The CLI calls only
+  operations listed in `OPERATIONS` (`src/client.ts`), each checked against the document. Its key
+  comes from `XENON_API_KEY` or a 0600 key file, never the command line or the Hub address, goes
+  only to the Hub's origin (no redirects, never to object storage), and neither it nor a signed
+  URL is printed. The Hub's `admin` command stays separate: it works on the database, before any
+  key exists.
 - **Artifacts** (ADR-0012, `packages/hub/src/artifacts/`): rows in `artifacts`, bytes in one
   S3/MinIO bucket under `orgs/<organization_id>/artifacts/<id>`. A Node asks for an upload over
   `/ws/nodes` (`artifact.upload_request`), PUTs to the presigned URL (size, checksum and SSE are
@@ -264,6 +275,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 
 ## How to work
 
+- **Route changes:** a `/xenon/api/v1` route added, renamed or removed changes
+  `packages/cli/openapi/xenon-v1.yaml` in the same change, written from the router and the types
+  it answers with (`pnpm --filter @xenon/hub exec mocha test/openapi/openapi-routes.spec.ts`).
 - **Protocol changes:** edit `proto/node-v1/protocol.schema.json`, run
   `pnpm --filter @xenon/core proto:gen`, update the Rust types in `crates/xenon-proto`, add a
   fixture to `proto/node-v1/fixtures/`. Never edit `v1.generated.ts` by hand (a core test fails if

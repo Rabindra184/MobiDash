@@ -1,0 +1,148 @@
+# The `xenon` command-line client
+
+`xenon` is a client for a Xenon Hub's REST API: it lists devices and Nodes, starts, waits for
+and ends sessions, reserves devices, uploads and installs apps, and reads what a session left
+behind. It is built on the Hub's OpenAPI document, `packages/cli/openapi/xenon-v1.yaml`.
+
+It needs Node.js 18 or newer and an API key (`xk_...`) of the organisation you work in. An org
+admin creates one on the dashboard's API keys page or with `POST /xenon/api/v1/api-keys`; an
+engineer's key is enough for everything below.
+
+## Install
+
+The package is not published yet; build it from this repository:
+
+```bash
+pnpm install
+pnpm --filter @xenon/cli build
+node packages/cli/dist/cli.js --help
+```
+
+To have `xenon` on your `PATH`:
+
+```bash
+npm install --global ./packages/cli
+```
+
+## Configure
+
+| What        | Where it comes from                                                                |
+| ----------- | ---------------------------------------------------------------------------------- |
+| Hub address | `--hub <url>`, else `XENON_HUB_URL`. Scheme and host only, e.g. `https://hub.corp` |
+| API key     | `--api-key-file <path>` or `XENON_API_KEY_FILE`, else `XENON_API_KEY`              |
+
+```bash
+export XENON_HUB_URL=https://hub.example.com
+export XENON_API_KEY=xk_...
+xenon whoami
+```
+
+The key is never accepted on the command line (other users of the machine can read it there)
+and never in the Hub address; `--api-key` and an address with a user, password, query or path
+are refused. A key file must be readable by you alone (`chmod 600`), or it is refused. The key
+is sent only to the Hub, in the `X-Xenon-API-Key` header: redirects are not followed, uploads and
+downloads go to object storage without it, and nothing the CLI prints contains the key or a
+signed storage URL. Over plain `http://` to another machine the CLI warns on every run.
+
+## Commands
+
+Every command takes `--json` (print the Hub's answer as JSON instead of a table) and `--help`.
+Lengths of time are written with a unit: `90s`, `10m`, `2h`.
+
+| Command                                                                   | What it does                                              |
+| ------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `xenon whoami`                                                            | Who the key is, its organisation, role and permissions    |
+| `xenon devices list [--platform android\|ios] [--available]`              | Devices, their state and who holds them                   |
+| `xenon nodes list`                                                        | Nodes and whether they are online, degraded or offline    |
+| `xenon devices reserve <udid> --for 2h [--reason <text>]`                 | Reserve a device for yourself, or extend your reservation |
+| `xenon devices release <udid>`                                            | Release a reservation                                     |
+| `xenon reservations list`                                                 | Active reservations                                       |
+| `xenon sessions start [selectors] [--wait 5m]`                            | Ask for a device                                          |
+| `xenon sessions wait <id> [--timeout 10m]`                                | Wait for a queued request to get its device               |
+| `xenon sessions get <id>`                                                 | Where a session stands                                    |
+| `xenon sessions list [--status failed] [--build <name>]`                  | Past and running sessions, newest first                   |
+| `xenon sessions renew <id> [--ttl 10m]`                                   | Extend the lease                                          |
+| `xenon sessions end <id> [--failed] [--reason <text>]`                    | End a session, or cancel a queued request                 |
+| `xenon sessions commands <id> [--all] [--failed]`                         | The command timeline of an Appium session                 |
+| `xenon sessions failure <id>`                                             | Why a session failed: category and likely cause           |
+| `xenon apps list [--platform ios] [--package <id>]`                       | The app library                                           |
+| `xenon apps upload <file.apk\|file.ipa>`                                  | Upload an app (nothing is sent if it is already there)    |
+| `xenon apps install\|uninstall\|launch\|terminate <appId> --session <id>` | Act on the device a session holds                         |
+| `xenon apps delete <appId>`                                               | Remove an app and its file                                |
+| `xenon artifacts list [--session <id>] [--kind video]`                    | Screenshots, videos, logs                                 |
+| `xenon artifacts download <id> [--output <path>] [--force]`               | Save an artifact, checked against its recorded checksum   |
+
+### Choosing a device for `sessions start`
+
+- `--platform android|ios`, `--os-version 14`, `--udid <udid>` (repeat for "any of these").
+- `--cap key=value` for any other capability, repeated. A value that is JSON is taken as JSON:
+  `--cap xenon:record=true`, `--cap 'xenon:tags=["smoke"]'`, `--cap xenon:pool=release`.
+- `--caps file.json` for a whole capabilities object; flags win over the file.
+- `--ttl 10m` (lease length; renew before it runs out), `--queue-timeout 5m` (how long the Hub
+  keeps the request queued), `--priority 5`.
+- `--wait 5m`: stay until the device is granted. If none is granted in that time the CLI cancels
+  the queued request, so no device is granted later to nobody, and exits 4.
+
+Without `--wait` a request that has to queue prints `QUEUED` and exits 0; follow it with
+`xenon sessions wait <id>`. A lease runs out unless it is renewed: a job longer than `--ttl`
+must call `xenon sessions renew`.
+
+## Exit codes
+
+| Code | Meaning                                                                                  |
+| ---- | ---------------------------------------------------------------------------------------- |
+| 0    | Done                                                                                     |
+| 1    | The Hub refused, the session failed, a file did not verify, or the Hub was not reachable |
+| 2    | Bad arguments or configuration; nothing was sent                                         |
+| 3    | The key was refused (401) or lacks the permission (403)                                  |
+| 4    | No device in the time allowed (`--wait`, `sessions wait`, or the Hub's queue timeout)    |
+
+Results go to standard output, everything else (errors, warnings) to standard error, so
+`--json` output can be piped as it is.
+
+## A CI job
+
+```bash
+set -euo pipefail
+APP=$(xenon apps upload build/app-debug.apk --json | jq -r .app.id)
+SESSION=$(xenon sessions start --platform android --ttl 30m --wait 10m --json | jq -r .sessionId)
+trap 'xenon sessions end "$SESSION" ${FAILED:+--failed --reason "$FAILED"}' EXIT
+
+xenon apps install "$APP" --session "$SESSION"
+if ! ./run-tests.sh "$SESSION"; then
+  FAILED="tests failed"
+  xenon sessions commands "$SESSION" --all --failed
+fi
+for id in $(xenon artifacts list --session "$SESSION" --json | jq -r '.items[].id'); do
+  xenon artifacts download "$id" --output artifacts/
+done
+```
+
+Artifacts of a session (its video and device log) are complete only after the session ends.
+
+## What it does not do
+
+- Run tests. Appium tests connect to the Hub's `/wd/hub` themselves; submitting test files
+  needs the native test format (XEN-121).
+- Administer the Hub. Creating the first key or user, and reset links, stay with the Hub's own
+  admin command (`node packages/hub/dist/index.js admin ...`, see `AGENTS.md`): it works on the
+  database directly, which is what makes it usable before any API key exists and when nobody
+  can sign in. `xenon` only ever talks to the API with a key.
+- Everything else in the API (pools, webhooks, lab health, session groups, SDK leases): described
+  in the OpenAPI document, not yet wrapped in commands.
+
+## The OpenAPI document
+
+`packages/cli/openapi/xenon-v1.yaml` is OpenAPI 3.1 and describes every route under
+`/xenon/api/v1`, plus the reservation routes at `/xenon/api/reservation`: parameters, bodies,
+answers, errors, the credential schemes (API key header or bearer; session cookie with
+`X-Xenon-CSRF` on writes) and, in `x-xenon-permissions` on each operation, the permissions it
+needs (an empty list: any member of the organisation). It is a file in the repository; the Hub
+does not serve it.
+
+It is kept true by tests, not by hand:
+
+- `packages/hub/test/openapi/openapi-routes.spec.ts` builds a Hub and compares its real routes
+  with the document, both ways. **A new, renamed or removed v1 route fails `pnpm test` until the
+  document is changed with it.**
+- `packages/cli/test/spec.spec.ts` checks that every operation the CLI calls is in the document.

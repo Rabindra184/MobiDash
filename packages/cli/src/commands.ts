@@ -1,0 +1,765 @@
+import { promises as fsp, statSync } from 'fs';
+import path from 'path';
+import {
+  UsageError,
+  parseCapability,
+  parseDuration,
+  parseInteger,
+  type FlagKind,
+  type ParsedArgs,
+} from './args';
+import { ApiError, downloadFile, fingerprint, putFile, type HubClient } from './client';
+import { bytes, clean, fields, json, span, table, type Io } from './output';
+
+/** What the process exits with. Scripts branch on these, so they are part of the contract. */
+export const EXIT = {
+  ok: 0,
+  /** The Hub refused, the session failed, or the Hub could not be reached. */
+  failed: 1,
+  /** Bad arguments or configuration; nothing was sent. */
+  usage: 2,
+  /** The key was refused (401) or lacks the permission (403). */
+  auth: 3,
+  /** No device in the time allowed. */
+  timeout: 4,
+} as const;
+
+export interface Context {
+  client: HubClient;
+  args: ParsedArgs;
+  io: Io;
+  json: boolean;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+export interface Command {
+  /** One or two words, e.g. `sessions start`. */
+  name: string;
+  /** Positionals and options, as shown in help. */
+  synopsis: string;
+  summary: string;
+  flags: Record<string, FlagKind>;
+  run(ctx: Context): Promise<number>;
+}
+
+/** How long a session's call may be held open by the Hub (its own limit). */
+const MAX_SERVER_WAIT_MS = 120_000;
+const POLL_MS = 2_000;
+
+function positional(ctx: Context, index: number, what: string): string {
+  const value = ctx.args.positionals[index];
+  if (!value) throw new UsageError(`missing ${what}`);
+  if (ctx.args.positionals.length > index + 1) {
+    throw new UsageError(`unexpected argument ${ctx.args.positionals[index + 1]}`);
+  }
+  return value;
+}
+
+function noPositionals(ctx: Context): void {
+  if (ctx.args.positionals.length > 0) {
+    throw new UsageError(`unexpected argument ${ctx.args.positionals[0]}`);
+  }
+}
+
+function emit(ctx: Context, value: unknown, human: () => string): void {
+  ctx.io.out(ctx.json ? json(value) : human());
+}
+
+// ── identity ────────────────────────────────────────────────────────────────────────────────
+
+const whoami: Command = {
+  name: 'whoami',
+  synopsis: '',
+  summary: 'Show who the key is, its organisation and role',
+  flags: {},
+  async run(ctx) {
+    noPositionals(ctx);
+    const { body } = await ctx.client.call('getMe');
+    // A cookie session's CSRF token has no business in a terminal; a key never gets one.
+    const { csrfToken: _csrfToken, ...me } = body ?? {};
+    emit(ctx, me, () =>
+      fields([
+        ['Actor', `${clean(me.actor?.type)} ${clean(me.actor?.id)}`],
+        ['Email', me.email],
+        ['Organisation', `${clean(me.organization?.name)} (${clean(me.organization?.id)})`],
+        ['Role', me.role],
+        ['Permissions', Array.isArray(me.permissions) ? me.permissions.join(', ') : null],
+      ]),
+    );
+    return EXIT.ok;
+  },
+};
+
+// ── devices and Nodes ───────────────────────────────────────────────────────────────────────
+
+function heldBy(d: any): string {
+  if (d.sessionId) return `session ${d.sessionId}`;
+  if (d.reservedBy) return `reserved by ${d.reservedBy}`;
+  return '-';
+}
+
+const devicesList: Command = {
+  name: 'devices list',
+  synopsis: '[--platform android|ios] [--available]',
+  summary: 'List devices and who holds them',
+  flags: { platform: 'string', available: 'boolean' },
+  async run(ctx) {
+    noPositionals(ctx);
+    const platform = ctx.args.strings.platform?.toLowerCase();
+    if (platform !== undefined && platform !== 'android' && platform !== 'ios') {
+      throw new UsageError('--platform must be android or ios');
+    }
+    const { body } = await ctx.client.call('listDevices');
+    let devices: any[] = Array.isArray(body) ? body : [];
+    if (platform) devices = devices.filter((d) => String(d.platform).toLowerCase() === platform);
+    if (ctx.args.booleans.available) {
+      devices = devices.filter(
+        (d) => d.connectionState === 'CONNECTED' && d.state === 'AVAILABLE' && !d.identityConflict,
+      );
+    }
+    emit(ctx, devices, () =>
+      table(
+        ['UDID', 'NAME', 'PLATFORM', 'OS', 'STATE', 'CONNECTION', 'NODE', 'HELD BY'],
+        devices.map((d) => [
+          d.udid,
+          d.name,
+          d.platform,
+          d.osVersion,
+          d.state,
+          d.connectionState,
+          d.nodeName ?? d.nodeId,
+          heldBy(d),
+        ]),
+        'No devices.',
+      ),
+    );
+    return EXIT.ok;
+  },
+};
+
+const nodesList: Command = {
+  name: 'nodes list',
+  synopsis: '',
+  summary: 'List Nodes and their status',
+  flags: {},
+  async run(ctx) {
+    noPositionals(ctx);
+    const { body } = await ctx.client.call('listNodes');
+    const nodes: any[] = Array.isArray(body) ? body : [];
+    emit(ctx, nodes, () =>
+      table(
+        ['NAME', 'STATUS', 'HOST', 'PLATFORM', 'VERSION', 'DEVICES', 'BUSY', 'LAST HEARTBEAT'],
+        nodes.map((n) => [
+          n.name,
+          n.status,
+          n.host,
+          n.hostPlatform,
+          n.agentVersion,
+          n.deviceCount,
+          n.devicesBusy,
+          n.lastHeartbeatAt,
+        ]),
+        'No Nodes.',
+      ),
+    );
+    return EXIT.ok;
+  },
+};
+
+// ── reservations ────────────────────────────────────────────────────────────────────────────
+
+const devicesReserve: Command = {
+  name: 'devices reserve',
+  synopsis: '<udid> --for <2h> [--reason <text>]',
+  summary: 'Reserve a device for yourself, or extend your reservation',
+  flags: { for: 'string', reason: 'string' },
+  async run(ctx) {
+    const udid = positional(ctx, 0, 'the device udid');
+    if (!ctx.args.strings.for) throw new UsageError('--for <length> is required, e.g. --for 2h');
+    const duration = parseDuration(ctx.args.strings.for, '--for');
+    const { body } = await ctx.client.call('reserveDevice', {
+      path: { udid },
+      body: { duration, ...(ctx.args.strings.reason && { reason: ctx.args.strings.reason }) },
+    });
+    const r = body?.reservation ?? {};
+    emit(ctx, r, () => `Reserved ${clean(r.udid ?? udid)} until ${clean(r.expiresAt)}\n`);
+    return EXIT.ok;
+  },
+};
+
+const devicesRelease: Command = {
+  name: 'devices release',
+  synopsis: '<udid>',
+  summary: 'Release a reservation',
+  flags: {},
+  async run(ctx) {
+    const udid = positional(ctx, 0, 'the device udid');
+    await ctx.client.call('releaseDevice', { path: { udid } });
+    emit(ctx, { udid, released: true }, () => `Released ${clean(udid)}\n`);
+    return EXIT.ok;
+  },
+};
+
+const reservationsList: Command = {
+  name: 'reservations list',
+  synopsis: '',
+  summary: 'List active reservations',
+  flags: {},
+  async run(ctx) {
+    noPositionals(ctx);
+    const { body } = await ctx.client.call('listReservations');
+    const rows: any[] = Array.isArray(body?.reservations) ? body.reservations : [];
+    emit(ctx, rows, () =>
+      table(
+        ['UDID', 'NAME', 'PLATFORM', 'RESERVED BY', 'LEFT', 'REASON'],
+        rows.map((r) => [
+          r.udid,
+          r.name,
+          r.platform,
+          r.reservedBy,
+          span(Number(r.remainingMs)),
+          r.reservationReason,
+        ]),
+        'No reservations.',
+      ),
+    );
+    return EXIT.ok;
+  },
+};
+
+// ── sessions ────────────────────────────────────────────────────────────────────────────────
+
+function outcomeText(o: any): string {
+  if (o?.status === 'ALLOCATED') {
+    const d = o.device ?? {};
+    return fields([
+      ['Session', o.sessionId],
+      ['Status', o.status],
+      ['Device', `${clean(d.udid)} (${clean(d.platform)} ${clean(d.sdk)})`],
+      ['Lease until', o.expiresAt],
+      ...(o.recording
+        ? ([['Recording', o.recording.reason ?? o.recording.state]] as [string, unknown][])
+        : []),
+    ]);
+  }
+  if (o?.status === 'QUEUED') {
+    return fields([
+      ['Session', o.sessionId],
+      ['Status', o.status],
+      ['Ahead of it', o.position],
+      ['Gives up at', o.deadlineAt],
+    ]);
+  }
+  return fields([
+    ['Session', o?.sessionId],
+    ['Status', o?.status],
+    ['Reason', o?.reason],
+  ]);
+}
+
+/** The exit code of a command whose point is to end up holding a device. */
+function outcomeExit(o: any, waited: boolean): number {
+  if (o?.status === 'ALLOCATED') return EXIT.ok;
+  if (o?.status === 'QUEUED') return waited ? EXIT.timeout : EXIT.ok;
+  if (o?.status === 'TIMED_OUT') return EXIT.timeout;
+  return EXIT.failed;
+}
+
+/** Polls a queued session until it is no longer queued or `deadline` passes. */
+async function follow(ctx: Context, sessionId: string, deadline: number): Promise<any> {
+  for (;;) {
+    const { body } = await ctx.client.call('getSession', { path: { sessionId } });
+    if (body?.status !== 'QUEUED') return body;
+    const left = deadline - ctx.now();
+    if (left <= 0) return body;
+    await ctx.sleep(Math.min(POLL_MS, left));
+  }
+}
+
+async function readCapabilities(ctx: Context): Promise<Record<string, unknown>> {
+  let capabilities: Record<string, unknown> = {};
+  const file = ctx.args.strings.caps;
+  if (file) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await fsp.readFile(file, 'utf8'));
+    } catch {
+      throw new UsageError(`--caps ${file} is not a readable JSON file`);
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new UsageError(`--caps ${file} must hold a JSON object of capabilities`);
+    }
+    capabilities = { ...(parsed as Record<string, unknown>) };
+  }
+  const { platform, 'os-version': osVersion } = ctx.args.strings;
+  if (platform) capabilities.platformName = platform;
+  if (osVersion) capabilities['appium:platformVersion'] = osVersion;
+  if (ctx.args.lists.udid?.length) capabilities['xenon:udids'] = ctx.args.lists.udid;
+  if (ctx.args.booleans.record) capabilities['xenon:record'] = true;
+  for (const entry of ctx.args.lists.cap ?? []) {
+    const [key, value] = parseCapability(entry);
+    capabilities[key] = value;
+  }
+  return capabilities;
+}
+
+const sessionsStart: Command = {
+  name: 'sessions start',
+  synopsis:
+    '[--platform <name>] [--os-version <v>] [--udid <udid>]... [--cap key=value]... ' +
+    '[--caps <file.json>] [--record] [--ttl <10m>] [--queue-timeout <5m>] [--priority <n>] ' +
+    '[--wait <5m>]',
+  summary: 'Ask for a device; with --wait, stay until it is granted',
+  flags: {
+    platform: 'string',
+    'os-version': 'string',
+    udid: 'list',
+    cap: 'list',
+    caps: 'string',
+    record: 'boolean',
+    ttl: 'string',
+    'queue-timeout': 'string',
+    priority: 'string',
+    wait: 'string',
+  },
+  async run(ctx) {
+    noPositionals(ctx);
+    const s = ctx.args.strings;
+    const capabilities = await readCapabilities(ctx);
+    const waitMs = s.wait === undefined ? undefined : parseDuration(s.wait, '--wait');
+    const body: Record<string, unknown> = { capabilities };
+    if (s.ttl !== undefined) body.ttlMs = parseDuration(s.ttl, '--ttl');
+    if (s['queue-timeout'] !== undefined) {
+      body.queueTimeoutMs = parseDuration(s['queue-timeout'], '--queue-timeout');
+    }
+    if (s.priority !== undefined) {
+      body.priority = parseInteger(s.priority, '--priority', Number.MIN_SAFE_INTEGER);
+    }
+    const started = ctx.now();
+    const serverWait = waitMs === undefined ? undefined : Math.min(waitMs, MAX_SERVER_WAIT_MS);
+    if (serverWait !== undefined) body.waitMs = serverWait;
+    // 408 (gave up in the queue) and 503 (the grant failed) carry an outcome like any other.
+    let { body: outcome } = await ctx.client.call('createSession', {
+      body,
+      accept: [408, 503],
+      timeoutMs: (serverWait ?? 0) + 60_000,
+    });
+    if (waitMs !== undefined && outcome?.status === 'QUEUED') {
+      outcome = await follow(ctx, outcome.sessionId, started + waitMs);
+      if (outcome?.status === 'QUEUED') {
+        // Nobody is waiting for it any more: a device granted later would sit unused until its
+        // lease ran out.
+        await ctx.client.call('endSession', { path: { sessionId: outcome.sessionId } });
+        ctx.io.err(`xenon: no device within ${s.wait}; the queued request was cancelled\n`);
+        // What it is now, not the QUEUED it was a moment ago.
+        const { body: settled } = await ctx.client.call('getSession', {
+          path: { sessionId: outcome.sessionId },
+        });
+        emit(ctx, settled, () => outcomeText(settled));
+        return EXIT.timeout;
+      }
+    }
+    emit(ctx, outcome, () => outcomeText(outcome));
+    return outcomeExit(outcome, false);
+  },
+};
+
+const sessionsWait: Command = {
+  name: 'sessions wait',
+  synopsis: '<sessionId> [--timeout <10m>]',
+  summary: 'Wait for a queued session to get its device',
+  flags: { timeout: 'string' },
+  async run(ctx) {
+    const sessionId = positional(ctx, 0, 'the session id');
+    const timeout = parseDuration(ctx.args.strings.timeout ?? '10m', '--timeout');
+    const outcome = await follow(ctx, sessionId, ctx.now() + timeout);
+    emit(ctx, outcome, () => outcomeText(outcome));
+    return outcomeExit(outcome, true);
+  },
+};
+
+const sessionsGet: Command = {
+  name: 'sessions get',
+  synopsis: '<sessionId>',
+  summary: 'Read where a session stands',
+  flags: {},
+  async run(ctx) {
+    const sessionId = positional(ctx, 0, 'the session id');
+    const { body } = await ctx.client.call('getSession', { path: { sessionId } });
+    emit(ctx, body, () => outcomeText(body));
+    return EXIT.ok;
+  },
+};
+
+const sessionsList: Command = {
+  name: 'sessions list',
+  synopsis: '[--status passed|failed|running|other] [--build <name>] [--limit <n>]',
+  summary: 'List past and running sessions, newest first',
+  flags: { status: 'string', build: 'string', limit: 'string' },
+  async run(ctx) {
+    noPositionals(ctx);
+    const s = ctx.args.strings;
+    if (s.status && !['passed', 'failed', 'running', 'other'].includes(s.status)) {
+      throw new UsageError('--status must be passed, failed, running or other');
+    }
+    const { body } = await ctx.client.call('listSessions', {
+      query: {
+        status: s.status,
+        build: s.build,
+        limit: s.limit === undefined ? undefined : parseInteger(s.limit, '--limit', 1),
+      },
+    });
+    const rows: any[] = Array.isArray(body?.sessions) ? body.sessions : [];
+    emit(ctx, body, () =>
+      table(
+        ['SESSION', 'STATUS', 'STARTED', 'DEVICE', 'BUILD', 'NAME', 'FAILURE'],
+        rows.map((r) => [
+          r.id,
+          r.status,
+          r.startedAt,
+          r.device?.udid,
+          r.build,
+          r.name,
+          r.failureCategory ?? r.failureReason,
+        ]),
+        'No sessions.',
+      ),
+    );
+    return EXIT.ok;
+  },
+};
+
+const sessionsRenew: Command = {
+  name: 'sessions renew',
+  synopsis: '<sessionId> [--ttl <10m>]',
+  summary: "Extend a session's lease",
+  flags: { ttl: 'string' },
+  async run(ctx) {
+    const sessionId = positional(ctx, 0, 'the session id');
+    const ttl = ctx.args.strings.ttl;
+    const { body } = await ctx.client.call('renewSession', {
+      path: { sessionId },
+      body: ttl === undefined ? {} : { ttlMs: parseDuration(ttl, '--ttl') },
+    });
+    emit(ctx, body, () => `Session ${clean(sessionId)} leased until ${clean(body?.expiresAt)}\n`);
+    return EXIT.ok;
+  },
+};
+
+const sessionsEnd: Command = {
+  name: 'sessions end',
+  synopsis: '<sessionId> [--failed] [--reason <text>]',
+  summary: 'End a session or cancel a queued request',
+  flags: { failed: 'boolean', reason: 'string' },
+  async run(ctx) {
+    const sessionId = positional(ctx, 0, 'the session id');
+    const failed = ctx.args.booleans.failed === true;
+    await ctx.client.call('endSession', {
+      path: { sessionId },
+      query: { result: failed ? 'failed' : undefined, reason: ctx.args.strings.reason },
+    });
+    emit(
+      ctx,
+      { sessionId, ended: true, result: failed ? 'failed' : 'success' },
+      () => `Ended ${clean(sessionId)}${failed ? ' as failed' : ''}\n`,
+    );
+    return EXIT.ok;
+  },
+};
+
+const isFailedCommand = (c: any) =>
+  Boolean(c?.error) || (typeof c?.status === 'number' && c.status >= 400);
+
+const sessionsCommands: Command = {
+  name: 'sessions commands',
+  synopsis: '<sessionId> [--after <seq>] [--limit <n>] [--all] [--failed]',
+  summary: "Read a session's command timeline",
+  flags: { after: 'string', limit: 'string', all: 'boolean', failed: 'boolean' },
+  async run(ctx) {
+    const sessionId = positional(ctx, 0, 'the session id');
+    const s = ctx.args.strings;
+    let after = s.after === undefined ? undefined : parseInteger(s.after, '--after', -1);
+    const limit = s.limit === undefined ? undefined : parseInteger(s.limit, '--limit', 1);
+    let items: any[] = [];
+    let next: number | null = null;
+    for (;;) {
+      const { body } = await ctx.client.call('listSessionCommands', {
+        path: { sessionId },
+        query: { after, limit },
+      });
+      items = items.concat(Array.isArray(body?.items) ? body.items : []);
+      next = typeof body?.next === 'number' ? body.next : null;
+      if (!ctx.args.booleans.all || next === null) break;
+      after = next;
+    }
+    if (ctx.args.booleans.failed) items = items.filter(isFailedCommand);
+    emit(ctx, { sessionId, items, next }, () => {
+      const text = table(
+        ['SEQ', 'AT', 'MS', 'KIND', 'STATUS', 'NAME', 'ERROR'],
+        items.map((c) => [c.seq, c.at, c.durationMs, c.kind, c.status, c.name, c.error]),
+        'No commands.',
+      );
+      return next === null ? text : `${text}More: pass --after ${next}, or --all\n`;
+    });
+    return EXIT.ok;
+  },
+};
+
+const sessionsFailure: Command = {
+  name: 'sessions failure',
+  synopsis: '<sessionId>',
+  summary: 'Read why a session failed',
+  flags: {},
+  async run(ctx) {
+    const sessionId = positional(ctx, 0, 'the session id');
+    const { body } = await ctx.client.call('getSessionFailure', { path: { sessionId } });
+    emit(ctx, body, () =>
+      fields([
+        ['Session', body?.sessionId],
+        ['Status', body?.status],
+        ['Reason', body?.reason],
+        ['Category', body?.category],
+        [
+          'Likely cause',
+          body?.analysis ?? (body?.diagnosis === 'off' ? 'diagnosis is off on this Hub' : null),
+        ],
+      ]),
+    );
+    return EXIT.ok;
+  },
+};
+
+// ── apps ────────────────────────────────────────────────────────────────────────────────────
+
+const appText = (a: any) =>
+  fields([
+    ['App', a?.id],
+    ['Package', a?.packageId],
+    ['Platform', a?.platform],
+    ['Version', a?.buildNumber ? `${clean(a.version)} (${clean(a.buildNumber)})` : a?.version],
+    ['File', a?.name],
+    ['Size', bytes(a?.sizeBytes)],
+  ]);
+
+const appsList: Command = {
+  name: 'apps list',
+  synopsis: '[--platform android|ios] [--package <id>] [--limit <n>]',
+  summary: 'List the app library',
+  flags: { platform: 'string', package: 'string', limit: 'string' },
+  async run(ctx) {
+    noPositionals(ctx);
+    const s = ctx.args.strings;
+    const { body } = await ctx.client.call('listApps', {
+      query: {
+        platform: s.platform,
+        packageId: s.package,
+        limit: s.limit === undefined ? undefined : parseInteger(s.limit, '--limit', 1),
+      },
+    });
+    const items: any[] = Array.isArray(body?.items) ? body.items : [];
+    emit(ctx, body, () =>
+      table(
+        ['APP', 'PLATFORM', 'PACKAGE', 'VERSION', 'SIZE', 'UPLOADED'],
+        items.map((a) => [
+          a.id,
+          a.platform,
+          a.packageId,
+          a.version,
+          bytes(a.sizeBytes),
+          a.createdAt,
+        ]),
+        'No apps.',
+      ),
+    );
+    return EXIT.ok;
+  },
+};
+
+const appsUpload: Command = {
+  name: 'apps upload',
+  synopsis: '<file.apk|file.ipa>',
+  summary: 'Upload an app to the library',
+  flags: {},
+  async run(ctx) {
+    const file = positional(ctx, 0, 'the app file');
+    let isFile = false;
+    try {
+      isFile = statSync(file).isFile();
+    } catch {
+      isFile = false;
+    }
+    if (!isFile) throw new UsageError(`${file} is not a readable file`);
+    const { sizeBytes, sha256 } = await fingerprint(file);
+    const { body: started } = await ctx.client.call('startAppUpload', {
+      body: { fileName: path.basename(file), sizeBytes, sha256 },
+    });
+    let app = started?.app;
+    let created = false;
+    if (!app) {
+      // `started.upload.url` is a bearer secret: it goes to putFile and nowhere else.
+      await putFile(started.upload, file, sizeBytes);
+      const done = await ctx.client.call('completeAppUpload', {
+        path: { uploadId: started.uploadId },
+        timeoutMs: 5 * 60_000,
+      });
+      app = done.body?.app;
+      created = done.status === 201;
+    }
+    emit(
+      ctx,
+      { app, created },
+      () => (created ? 'Uploaded.\n' : 'Already in the library.\n') + appText(app),
+    );
+    return EXIT.ok;
+  },
+};
+
+const APP_ACTIONS = {
+  install: ['installApp', 'Installed', 16 * 60_000],
+  uninstall: ['uninstallApp', 'Uninstalled', 3 * 60_000],
+  launch: ['launchApp', 'Launched', 2 * 60_000],
+  terminate: ['terminateApp', 'Terminated', 2 * 60_000],
+} as const;
+
+const appAction = (action: keyof typeof APP_ACTIONS): Command => ({
+  name: `apps ${action}`,
+  synopsis: '<appId> --session <sessionId>',
+  summary: `${action[0].toUpperCase()}${action.slice(1)} an app on the device a session holds`,
+  flags: { session: 'string' },
+  async run(ctx) {
+    const appId = positional(ctx, 0, 'the app id');
+    const sessionId = ctx.args.strings.session;
+    if (!sessionId) throw new UsageError('--session <sessionId> is required');
+    const [operation, done, timeoutMs] = APP_ACTIONS[action];
+    // The Hub waits for the Node (an install can take minutes), so this call does too.
+    const { body } = await ctx.client.call(operation, {
+      path: { appId },
+      body: { sessionId },
+      timeoutMs,
+    });
+    emit(ctx, body, () => `${done} ${clean(body?.packageId ?? appId)} on ${clean(body?.udid)}\n`);
+    return EXIT.ok;
+  },
+});
+
+const appsDelete: Command = {
+  name: 'apps delete',
+  synopsis: '<appId>',
+  summary: 'Remove an app and its file from the library',
+  flags: {},
+  async run(ctx) {
+    const appId = positional(ctx, 0, 'the app id');
+    await ctx.client.call('deleteApp', { path: { appId } });
+    emit(ctx, { appId, deleted: true }, () => `Deleted ${clean(appId)}\n`);
+    return EXIT.ok;
+  },
+};
+
+// ── artifacts ───────────────────────────────────────────────────────────────────────────────
+
+const artifactsList: Command = {
+  name: 'artifacts list',
+  synopsis: '[--session <id>] [--device <id>] [--kind <kind>] [--limit <n>] [--after <id>]',
+  summary: 'List artifacts (screenshots, videos, logs)',
+  flags: { session: 'string', device: 'string', kind: 'string', limit: 'string', after: 'string' },
+  async run(ctx) {
+    noPositionals(ctx);
+    const s = ctx.args.strings;
+    const { body } = await ctx.client.call('listArtifacts', {
+      query: {
+        sessionId: s.session,
+        deviceId: s.device,
+        kind: s.kind,
+        limit: s.limit === undefined ? undefined : parseInteger(s.limit, '--limit', 1),
+        after: s.after,
+      },
+    });
+    const items: any[] = Array.isArray(body?.items) ? body.items : [];
+    emit(ctx, body, () => {
+      const text = table(
+        ['ARTIFACT', 'KIND', 'NAME', 'SIZE', 'SESSION', 'CREATED'],
+        items.map((a) => [a.id, a.kind, a.name, bytes(a.sizeBytes), a.sessionId, a.createdAt]),
+        'No artifacts.',
+      );
+      return body?.next ? `${text}More: pass --after ${clean(body.next)}\n` : text;
+    });
+    return EXIT.ok;
+  },
+};
+
+/** A file name from the Hub, made safe to create here: no directories, no dot names. */
+export function safeFileName(name: unknown, fallback: string): string {
+  const base = typeof name === 'string' ? name.split(/[\\/]/).pop()! : '';
+  // eslint-disable-next-line no-control-regex
+  const cleaned = base.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+  if (cleaned === '' || cleaned === '.' || cleaned === '..') {
+    return fallback.replace(/[^A-Za-z0-9._-]/g, '_') || 'artifact';
+  }
+  return cleaned;
+}
+
+const artifactsDownload: Command = {
+  name: 'artifacts download',
+  synopsis: '<artifactId> [--output <path>] [--force]',
+  summary: 'Download an artifact to a file',
+  flags: { output: 'string', force: 'boolean' },
+  async run(ctx) {
+    const artifactId = positional(ctx, 0, 'the artifact id');
+    const { body: artifact } = await ctx.client.call('getArtifact', { path: { artifactId } });
+    const name = safeFileName(artifact?.name, artifactId);
+    let dest = ctx.args.strings.output ?? name;
+    try {
+      if (statSync(dest).isDirectory()) dest = path.join(dest, name);
+    } catch {
+      // Not there yet: it is the file to create.
+    }
+    const { body: signed } = await ctx.client.call('getArtifactDownload', {
+      path: { artifactId },
+    });
+    // `signed.url` is a bearer secret: it goes to downloadFile and nowhere else.
+    const saved = await downloadFile(
+      signed?.url,
+      dest,
+      { sizeBytes: artifact?.sizeBytes, sha256: artifact?.sha256 },
+      ctx.args.booleans.force === true,
+    );
+    emit(
+      ctx,
+      { id: artifactId, kind: artifact?.kind ?? null, path: dest, ...saved },
+      () => `Saved ${clean(dest)} (${bytes(saved.sizeBytes)})\n`,
+    );
+    return EXIT.ok;
+  },
+};
+
+export const COMMANDS: Command[] = [
+  whoami,
+  devicesList,
+  devicesReserve,
+  devicesRelease,
+  reservationsList,
+  nodesList,
+  sessionsStart,
+  sessionsWait,
+  sessionsGet,
+  sessionsList,
+  sessionsRenew,
+  sessionsEnd,
+  sessionsCommands,
+  sessionsFailure,
+  appsList,
+  appsUpload,
+  appAction('install'),
+  appAction('uninstall'),
+  appAction('launch'),
+  appAction('terminate'),
+  appsDelete,
+  artifactsList,
+  artifactsDownload,
+];
+
+/** The exit code for a failure talking to the Hub. */
+export function exitFor(err: ApiError): number {
+  return err.status === 401 || err.status === 403 ? EXIT.auth : EXIT.failed;
+}

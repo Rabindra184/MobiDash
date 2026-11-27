@@ -383,7 +383,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | ------- | --------------------------------- | --- | ------ | --------------------------------------------------------------------------------- |
 | INT-001 | REST APIs                         | P0  | ✅     | `api-contracts.md`                                                                |
 | INT-002 | Webhooks                          | P0  | ✅     | v1: signed, retried, outbox (ADR-0028); dashboard page ⬜                         |
-| INT-003 | CLI                               | P0  | ⬜     |                                                                                   |
+| INT-003 | CLI                               | P0  | 🟡     | `xenon` over the v1 API (`docs/cli.md`); test submission ⬜ (XEN-121)             |
 | INT-004 | GitHub Actions                    | P1  | ⬜     |                                                                                   |
 | INT-005 | Jenkins                           | P1  | ⬜     |                                                                                   |
 | INT-006 | GitLab CI                         | P1  | ⬜     |                                                                                   |
@@ -395,7 +395,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | INT-012 | TypeScript SDK                    | P1  | ⬜     |                                                                                   |
 | INT-013 | Java / Kotlin SDK                 | P1  | ⬜     |                                                                                   |
 | INT-014 | Python SDK                        | P2  | ⬜     |                                                                                   |
-| INT-015 | OpenAPI documentation             | P0  | ⬜     |                                                                                   |
+| INT-015 | OpenAPI documentation             | P0  | 🟡     | `packages/cli/openapi/xenon-v1.yaml`, checked against the routes; not Hub-served  |
 | INT-016 | Build-to-execution traceability   | P1  | ⬜     |                                                                                   |
 | INT-017 | Private-network testing tunnel    | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜                                          |
 | INT-018 | MCP server for AI agents          | P1  | 🟡     | `/xenon/mcp` with API keys (ADR-0030); OAuth sign-in ⬜                           |
