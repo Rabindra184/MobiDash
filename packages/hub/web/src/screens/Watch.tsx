@@ -22,6 +22,10 @@ export function WatchScreen({ token }: { token: string }) {
   const failures = useRef(0);
   const [retryIn, setRetryIn] = useState<number | null>(null);
   const [refused, setRefused] = useState(false);
+  // A link whose minter lost access is refused before the socket opens (1006, not 4401): after a
+  // few in a row with no picture, stop trying on our own and leave it to "Reconnect now".
+  const refusedUpgrades = useRef(0);
+  const [auto, setAuto] = useState(true);
   const supported = decoderSupported();
   const expired = !!claims && Date.now() >= claims.exp;
 
@@ -32,6 +36,7 @@ export function WatchScreen({ token }: { token: string }) {
       if (msg.type === 'status') setState(msg.state === 'streaming' ? 'streaming' : 'starting');
       else if (msg.type === 'meta') {
         failures.current = 0;
+        refusedUpgrades.current = 0;
         setState('streaming');
       } else if (msg.type === 'error') setMessage(msg.message ?? null);
       else if (msg.type === 'ended') {
@@ -52,6 +57,8 @@ export function WatchScreen({ token }: { token: string }) {
         setRefused(true);
         setMessage('This link has expired or is no longer valid. Ask for a new one.');
       } else if (e.code === 1006) {
+        refusedUpgrades.current += 1;
+        if (refusedUpgrades.current >= 3) setAuto(false);
         setMessage(
           'Could not open the screen: the link may have expired, or the device is offline. Try again or ask for a new link.',
         );
@@ -68,7 +75,7 @@ export function WatchScreen({ token }: { token: string }) {
   // A dropped screen opens again after a back-off, paused while the tab is hidden; never once the
   // link has expired or the Hub refused it.
   useEffect(() => {
-    if ((state !== 'ended' && state !== 'error') || refused || !claims) {
+    if ((state !== 'ended' && state !== 'error') || refused || !auto || !claims) {
       setRetryIn(null);
       return;
     }
@@ -94,7 +101,7 @@ export function WatchScreen({ token }: { token: string }) {
     }, 1000);
     return () => clearInterval(tick);
     // `claims` is derived from `token`.
-  }, [state, refused, token]);
+  }, [state, refused, auto, token]);
 
   const until = claims
     ? new Date(claims.exp).toLocaleString(undefined, {
@@ -185,7 +192,9 @@ export function WatchScreen({ token }: { token: string }) {
                       className="tabnum"
                       style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}
                     >
-                      Reconnecting in {retryIn} s
+                      {/* The ticking number would be read out every second in the live region. */}
+                      <span aria-hidden="true">Reconnecting in {retryIn} s</span>
+                      <span className="sr-only">Reconnecting automatically</span>
                     </span>
                   )}
                   <Btn
@@ -194,6 +203,8 @@ export function WatchScreen({ token }: { token: string }) {
                     size="md"
                     onClick={() => {
                       failures.current = 0;
+                      refusedUpgrades.current = 0;
+                      setAuto(true);
                       setAttempt((n) => n + 1);
                     }}
                   >

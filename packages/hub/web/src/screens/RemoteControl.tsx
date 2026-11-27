@@ -675,7 +675,9 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
                       className="tabnum"
                       style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}
                     >
-                      Reconnecting in {retryIn} s
+                      {/* The ticking number would be read out every second in the live region. */}
+                      <span aria-hidden="true">Reconnecting in {retryIn} s</span>
+                      <span className="sr-only">Reconnecting automatically</span>
                     </span>
                   )}
                   <Btn type="button" variant="secondary" size="md" onClick={reconnectNow}>

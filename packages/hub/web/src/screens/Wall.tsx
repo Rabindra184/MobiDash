@@ -224,9 +224,16 @@ function LiveScreen({ udid, name }: { udid: string; name: string }) {
       if (closed || retry) return;
       setFailed(why);
       setShown(false);
-      const delay = reconnectDelayMs(failures.current);
       failures.current += 1;
-      retry = setTimeout(() => !closed && setAttempt((n) => n + 1), delay);
+      // Waits out the back-off, then any time the tab is hidden, before trying again.
+      const wait = (ms: number) => {
+        retry = setTimeout(() => {
+          if (closed) return;
+          if (document.visibilityState === 'hidden') wait(1_000);
+          else setAttempt((n) => n + 1);
+        }, ms);
+      };
+      wait(reconnectDelayMs(failures.current - 1));
     };
     openScreen(udid, null).then(
       (socket) => {
