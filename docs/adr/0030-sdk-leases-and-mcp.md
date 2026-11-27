@@ -165,7 +165,12 @@ answers `{ script, value }`. `sessionId` is the Appium session's id, the one app
 - **Capture commands.** `getRequests` and `exportHar` answer the session's traffic to whoever may
   run commands on it, exactly as over `/wd/hub`; the stored HAR artifact still needs
   `devices:control` (ADR-0034). The tool neither widens nor narrows that.
+- **One Hub process.** The endpoint is stateless, but an Appium session lives in the memory of the
+  Hub process that opened it, so this tool, like the session's own `/wd/hub` commands, must reach
+  that process; on another it answers `not_found`.
 - A Hub without the v1 automation path does not serve the tool.
+- The mount moved after `/wd/hub` to take the automation service, so a failure to set up anything
+  before it now leaves `/xenon/mcp` unmounted as well.
 
 **The recording tools refuse.** `xenon_start_recording {udids}` and `xenon_stop_recording
 {groupId}` are served with the plugin's arguments, to whoever holds `sessions:create`, and always

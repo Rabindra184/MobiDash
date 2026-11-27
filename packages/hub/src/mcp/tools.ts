@@ -668,7 +668,7 @@ const stopRecording: McpTool = {
     'Not supported on this lab: always answers the error unsupported, since ' +
     'xenon_start_recording starts nothing. A session recorded with "xenon:record": true stops ' +
     'recording when the session ends; its proof bundle is then at ' +
-    'POST /xenon/api/v1/sessions/<X-Xenon-Session-Id>/proof-bundle with your API key. ' +
+    "POST /xenon/api/v1/sessions/<the lab's session id>/proof-bundle with your API key. " +
     'Params (read and ignored): groupId.',
   params: z.object({
     authToken: AUTH_TOKEN,
@@ -680,7 +680,8 @@ const stopRecording: McpTool = {
       'unsupported',
       `${NO_ON_DEMAND_RECORDING} Such a recording stops when its session ends; the proof ` +
         'bundle is then at POST /xenon/api/v1/sessions/<session id>/proof-bundle, where the ' +
-        "session id is the lab's (the X-Xenon-Session-Id header), sent with your API key.",
+        "session id is the lab's, not Appium's: the id of the session in GET " +
+        '/xenon/api/v1/sessions (also the X-Xenon-Session-Id header), sent with your API key.',
     );
   },
 };
