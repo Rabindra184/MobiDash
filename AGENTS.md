@@ -46,7 +46,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   when `XENON_NODE_TOKEN` or the Node TLS listener is set. A Node enrolls once with a single-use
   organisation token (`xne_…`, `NodeEnrollment.ts`, `POST /xenon/api/v1/node-enrollment-tokens`) and
   joins that organisation, or with the legacy shared `XENON_NODE_TOKEN` into `org_default`; it gets
-  its own credential. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`)
+  its own credential. Admins issue, list and revoke tokens on the dashboard's Nodes page
+  (`web/src/screens/NodeEnrollment.tsx`), which shows a token once and never in a command. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`)
   and network tunnels (`/ws/nodes/net/:id`, ADR-0025) and live device logs (`/ws/nodes/logs/:id`,
   ADR-0029) are further Node-opened channels. With
   `XENON_NODE_TLS_PORT/_CERT/_KEY` all five are served only
@@ -84,6 +85,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`xwd1.`, `/wd/hub` only, re-resolved from the minting key) in `remoteServerUrl`, the one
   credential the Hub writes into a URL (signed with `XENON_STREAM_TOKEN_SECRET`: unset, it ends at
   a restart). Only an MCP call takes a heartbeat-free lease; session intake drops `leaseToken`.
+  `xenon_execute_script` runs only the scripts the Hub answers itself (`XENON_SCRIPT_KINDS` in
+  `pluginCompat.ts`, one list with `/wd/hub`) through `AutomationService.command`, never one that
+  would reach Appium; the two recording tools always answer `unsupported` (recording is
+  `xenon:record` at a session's start, never on demand).
 - **Self-healing and Selector Health** (ADR-0031, `packages/hub/src/healing/`): the Hub, not the
   Node, heals a root `find element` that answers `no such element` on `/wd/hub`, only from a
   fingerprint the same locator learnt earlier (per organisation and app), and answers with
@@ -257,7 +262,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   update an endpoint row from a producer (it would lock it inside lease transactions).
   `WebhookWorker` sends (claim, commit, then POST), signed; `outbound.ts` checks the address
   actually connected to. The plugin's event and field names are a contract: add, never rename.
-  The legacy `/xenon/api/webhooks` and `EventBus` dispatcher are separate.
+  The legacy `/xenon/api/webhooks` and `EventBus` dispatcher are separate. The dashboard's
+  Webhooks page (`web/src/screens/Webhooks.tsx`) manages v1 only, takes event names from
+  `GET /events`, and never sends the redacted address back in a PATCH (`web/src/webhookModel.ts`).
 - **Audit** (ADR-0014, `packages/hub/src/audit/`): services call `audit.record(...)` (or the
   `audited(...)` helper) next to the change they make, never routers; the actor and address come
   from the request's `AsyncLocalStorage` context (`audit/context.ts`), set on `/xenon/api` and

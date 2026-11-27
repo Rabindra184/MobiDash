@@ -3,7 +3,8 @@ import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
 import { SessionsPage, BuildsPage } from './screens/History';
 import { SessionDetailScreen } from './screens/SessionDetail';
-import { DevicesScreen, NodesScreen, WebhooksScreen, SettingsScreen } from './screens/Other';
+import { DevicesScreen, NodesScreen, SettingsScreen } from './screens/Other';
+import { WebhooksScreen } from './screens/Webhooks';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
 import { RecordingsScreen } from './screens/Recordings';
@@ -70,14 +71,11 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   audit: ['Xenon', 'Audit log'],
 };
 
-/** Screens that read instance-wide (legacy) Hub routes: only a platform administrator sees them. */
-const LEGACY_ROUTES: ReadonlySet<RouteKey> = new Set([
-  'overview',
-  'devices',
-  'nodes',
-  'apps',
-  'webhooks',
-]);
+/**
+ * Screens that read instance-wide (legacy) Hub routes: only a platform administrator sees them.
+ * Nodes and Webhooks read organisation-scoped v1 routes, so they are not among them.
+ */
+const LEGACY_ROUTES: ReadonlySet<RouteKey> = new Set(['overview', 'devices', 'apps']);
 
 export function App() {
   const { can } = useMe();
@@ -109,7 +107,7 @@ export function App() {
   const [tweaksOpen, setTweaksOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Instance-wide counts and sessions would only 403 without `legacy:access`.
-  const counts = useSidebarCounts(undefined, legacy);
+  const counts = useSidebarCounts(undefined, legacy, can('webhooks:manage'));
 
   // Sessions used to compute live active/queue in Topbar.
   const { data: sessions } = useResource(fetchSessions, { enabled: legacy });

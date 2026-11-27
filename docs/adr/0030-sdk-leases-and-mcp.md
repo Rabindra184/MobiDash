@@ -135,9 +135,59 @@ own is refused before the credential is read. Tool calls run in the caller's aud
 - `xenon_release_device`
 - `xenon_extend_device`
 - `xenon_session_capabilities`
+- `xenon_execute_script`
+- `xenon_start_recording` and `xenon_stop_recording`, which always refuse (below)
 
 They keep the plugin's names, arguments, answers and codes. A caller sees only the tools its
 permissions allow, and `initialize`'s instructions name only those.
+
+**`xenon_execute_script`** (2026-11-27) takes the plugin's `{ script, args?, sessionId }` and
+answers `{ script, value }`. `sessionId` is the Appium session's id, the one appium-mcp holds, not
+`X-Xenon-Session-Id`. It needs `sessions:create`, as a `/wd/hub` command does.
+
+- **Only what the Hub answers itself.** The script must be one of the Hub's own execute commands,
+  named alone after `xe:` or `xenon:` (`XENON_SCRIPT_KINDS` in `automation/pluginCompat.ts`, the
+  one list `/wd/hub` reads too): the plugin's session-detail commands, network profile and capture
+  commands (ADR-0027, ADR-0032, ADR-0034), and the Hub's `step`, `status` and `bookmark`. Anything
+  else is `bad_request` before a session is looked up, and nothing is sent to the phone: over
+  `/wd/hub` an unmatched script goes on to Appium, where `xe: document.title` in a webview is
+  JavaScript. The plugin's vision and autowait commands (`smartTap`, `omniClick`,
+  `setAutowaitProperties`, …) are not built here, so they are refused the same way, not forwarded.
+- **The session's own command.** The tool calls `AutomationService.command` with
+  `POST /execute/sync`, as the caller. Ownership (`auth/sessionOwnership.ts`), the lease renewal,
+  the command timeline and each command's answer are therefore `/wd/hub`'s, with no second copy.
+- **Errors.** An unknown session, another organisation's and a colleague's all answer `not_found`
+  with the same message, as in the plugin (`/wd/hub` answers a colleague 403; an agent has no use
+  for the difference, and an id cannot be probed). A role that acts on others' sessions may run
+  commands on them, as on `/wd/hub`. A command's own WebDriver error is answered with its code and
+  message. A command that saves nothing answers `{ recorded: false, message }` as a value, as it
+  does to a test.
+- **Capture commands.** `getRequests` and `exportHar` answer the session's traffic to whoever may
+  run commands on it, exactly as over `/wd/hub`; the stored HAR artifact still needs
+  `devices:control` (ADR-0034). The tool neither widens nor narrows that.
+- **One Hub process.** The endpoint is stateless, but an Appium session lives in the memory of the
+  Hub process that opened it, so this tool, like the session's own `/wd/hub` commands, must reach
+  that process; on another it answers `not_found`.
+- A Hub without the v1 automation path does not serve the tool.
+- The mount moved after `/wd/hub` to take the automation service, so a failure to set up anything
+  before it now leaves `/xenon/mcp` unmounted as well.
+
+**The recording tools refuse.** `xenon_start_recording {udids}` and `xenon_stop_recording
+{groupId}` are served with the plugin's arguments, to whoever holds `sessions:create`, and always
+answer the tool error `unsupported`. The plugin's tools record phones on demand, outside any
+session, as a recording group. Here:
+
+- a recording is started by the Node with the session's lease (`lease.grant` `recording`,
+  ADR-0018) and at no other time, so nothing can start one for a phone that is not being leased,
+  or in the middle of a session, without a protocol and Node change;
+- marks, bookmarks and proof bundles attach to sessions, and on-demand recording was decided
+  against (ADR-0037), so there is no recording group for `groupId` to name.
+
+The refusal says what to do instead: pass `"xenon:record": true` in the capabilities given to
+`xenon_session_capabilities`; the recording ends with the session, and its proof bundle is
+`POST /xenon/api/v1/sessions/:id/proof-bundle`. They are listed rather than left out so a prompt
+written for the plugin gets that answer instead of an unknown tool. Nothing is started, stored or
+sent to a Node.
 
 **The WebDriver token.** `xenon_session_capabilities` answers a `remoteServerUrl` whose Basic
 password is a WebDriver token, `xwd1.<payload>.<signature>`:
@@ -170,5 +220,26 @@ never goes in the URL.
 - Not built:
   - OAuth sign-in for agents (INT-018 stays partial): no `resource_metadata` challenge is sent;
   - the plugin's self-healing and selector tools (XEN-186): since built, ADR-0031;
-  - recording tools;
-  - `xenon_execute_script`.
+  - recording on demand: the two recording tools answer `unsupported` (above);
+  - the plugin's vision and autowait commands through `xenon_execute_script`.
+
+## Real-device run (`xenon_execute_script` and the recording tools, 2026-11-27)
+
+Scratch Hub and Postgres with the Rust Node (built from `main` the day before; the change is in
+the Hub only) on one Mac, every app on the phone kept by cleanup, no artifact storage. A Galaxy S9+
+(SM-G965F, Android 10), UiAutomator2 session opened with `xenon_session_capabilities`' URL and
+capabilities, then the tools over `/xenon/mcp` with the bootstrap key:
+
+- `setSessionName`, `addTag`, `debug`, `xenon: step`, `xenon: bookmark`, `getNetworkProfile`,
+  `setNetworkProfile` (3G, then Normal) and `xenon: status` answered as they do over `/wd/hub`;
+  the name, tag and verdict were on the ended session and each entry on its timeline.
+- `xenon: step {screenshot: true}` and `captureEvidence` said the Hub has no artifact storage,
+  as a value; `getMocks` on a session that captures nothing was `invalid argument`.
+- `mobile: shell`, `xe:smartTap` and `xe: document.title` were `bad_request`; the timeline shows
+  no command for them, and Appium went on answering the session's own commands in between.
+- Both recording tools answered `unsupported`.
+- After the session's end the tool answered `not_found`.
+
+Not verified on a device: a screenshot kept by `step` or `captureEvidence` through the tool (no
+artifact storage in that run), the capture commands on a capturing session, an iPhone, and a
+session created by appium-mcp itself rather than by a script using the same URL and capabilities.

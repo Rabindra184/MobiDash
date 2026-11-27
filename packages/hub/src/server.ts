@@ -651,32 +651,6 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         app.use('/xenon/api/v1/sdk', sdkRouter);
         // The plugin's own path, for its SDKs and Xenon Studio.
         app.use('/xenon/api/sdk', sdkRouter);
-        // The lab's tools for AI agents (ADR-0030); outside /xenon/api, with its own sign-in. Its own
-        // try: a failure to load it must not leave /wd/hub and the v1 routes below unmounted.
-        try {
-          const { makeMcpRouter } = await import('./mcp/McpEndpoint');
-          const { makeMcpTools } = await import('./mcp/tools');
-          app.use(
-            '/xenon/mcp',
-            makeMcpRouter({
-              resolver,
-              audit,
-              hubVersion: HUB_VERSION,
-              publicUrl: config.publicUrl,
-              allowedOrigins: config.allowedOrigins,
-              tools: makeMcpTools({
-                db,
-                sdkLeases,
-                healing: selectorHealth,
-                tokens: streamTokens,
-                bootstrapKeySet: !!config.apiKey,
-                hubVersion: HUB_VERSION,
-              }),
-            }),
-          );
-        } catch (err: any) {
-          log.warn('MCP endpoint not mounted: ' + err.message);
-        }
       }
       // A cleaned device is free again: serve whoever is waiting for one.
       cleanup.on('cleaned', () => {
@@ -785,6 +759,35 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
+      // The lab's tools for AI agents (ADR-0030); outside /xenon/api, with its own sign-in. Its own
+      // try: a failure to load it must not leave /wd/hub and the v1 routes below unmounted.
+      // After /wd/hub: xenon_execute_script runs its commands through the same service.
+      try {
+        const { makeMcpRouter } = await import('./mcp/McpEndpoint');
+        const { makeMcpTools } = await import('./mcp/tools');
+        const { HUB_VERSION } = await import('./version');
+        app.use(
+          '/xenon/mcp',
+          makeMcpRouter({
+            resolver,
+            audit,
+            hubVersion: HUB_VERSION,
+            publicUrl: config.publicUrl,
+            allowedOrigins: config.allowedOrigins,
+            tools: makeMcpTools({
+              db,
+              sdkLeases,
+              healing: selectorHealth,
+              automation,
+              tokens: streamTokens,
+              bootstrapKeySet: !!config.apiKey,
+              hubVersion: HUB_VERSION,
+            }),
+          }),
+        );
+      } catch (err: any) {
+        log.warn('MCP endpoint not mounted: ' + err.message);
+      }
       app.use(
         '/xenon/api/v1/devices',
         makeV1DeviceRouter(db, gateway, relay, { sets: deviceSets, audit, visibility }),

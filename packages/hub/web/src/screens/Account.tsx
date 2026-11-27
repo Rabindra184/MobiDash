@@ -113,7 +113,7 @@ export const formArea: CSSProperties = {
 };
 
 /** Copies `text`; falls back to selecting it when the clipboard API is unavailable (plain HTTP). */
-function CopyButton({ text, targetId }: { text: string; targetId: string }) {
+export function CopyButton({ text, targetId }: { text: string; targetId: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {

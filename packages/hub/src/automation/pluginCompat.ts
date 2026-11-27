@@ -215,26 +215,38 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   return { capabilities: caps, refusals, ignored };
 }
 
-export type XenonScriptKind =
-  | 'addMock'
-  | 'removeMock'
-  | 'clearMocks'
-  | 'getMocks'
-  | 'getRequests'
-  | 'exportHar'
-  | 'step'
-  | 'bookmark'
-  | 'status'
-  | 'setSessionStatus'
-  | 'setSessionName'
-  | 'addTag'
-  | 'debug'
-  | 'captureEvidence'
-  | 'setNetworkProfile'
-  | 'getNetworkProfile';
+/**
+ * Every execute command the Hub answers itself, under `xenon:` or `xe:`. One list: `/wd/hub`
+ * and the MCP tool (`mcp/tools.ts`) both read it, so neither answers a name the other does not.
+ */
+export const XENON_SCRIPT_KINDS = [
+  'step',
+  'bookmark',
+  'status',
+  'setSessionStatus',
+  'setSessionName',
+  'addTag',
+  'debug',
+  'captureEvidence',
+  'setNetworkProfile',
+  'getNetworkProfile',
+  'addMock',
+  'removeMock',
+  'clearMocks',
+  'getMocks',
+  'getRequests',
+  'exportHar',
+] as const;
 
-const SCRIPT =
-  /^\s*(?:xenon|xe):\s*(step|bookmark|status|setSessionStatus|setSessionName|addTag|debug|captureEvidence|setNetworkProfile|getNetworkProfile|addMock|removeMock|clearMocks|getMocks|getRequests|exportHar)\s*$/;
+export type XenonScriptKind = (typeof XENON_SCRIPT_KINDS)[number];
+
+const SCRIPT = new RegExp(`^\\s*(?:xenon|xe):\\s*(${XENON_SCRIPT_KINDS.join('|')})\\s*$`);
+
+/** The Hub's own command a script string names, alone after its prefix; null for any other. */
+export function xenonScriptKind(script: unknown): XenonScriptKind | null {
+  const match = typeof script === 'string' ? SCRIPT.exec(script) : null;
+  return match ? (match[1] as XenonScriptKind) : null;
+}
 
 /**
  * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, and the
@@ -250,9 +262,9 @@ export function xenonScript(
   } catch {
     return null;
   }
-  const match = typeof parsed?.script === 'string' ? SCRIPT.exec(parsed.script) : null;
-  if (!match) return null;
-  return { kind: match[1] as XenonScriptKind, args: Array.isArray(parsed.args) ? parsed.args : [] };
+  const kind = xenonScriptKind(parsed?.script);
+  if (!kind) return null;
+  return { kind, args: Array.isArray(parsed.args) ? parsed.args : [] };
 }
 
 /**
