@@ -263,6 +263,17 @@ export const login = (email: string, password: string): Promise<LoginResult> =>
     quietUnauthorized: true,
   });
 
+/** What the sign-in page may offer (public). */
+export const fetchAuthOptions = (): Promise<{ passwordResetByEmail: boolean }> =>
+  apiFetch<{ passwordResetByEmail: boolean }>('/v1/auth/options', { quietUnauthorized: true });
+
+/** Ask for a reset link by email; the answer is the same whether the address has an account. */
+export const forgotPassword = (email: string): Promise<{ message: string }> =>
+  apiFetch<{ message: string }>('/v1/auth/forgot-password', {
+    ...jsonBody('POST', { email }),
+    quietUnauthorized: true,
+  });
+
 export const logout = (): Promise<void> =>
   apiFetch<void>('/v1/auth/logout', { method: 'POST', quietUnauthorized: true });
 
@@ -380,8 +391,15 @@ export interface Member {
   lastLoginAt: string | null;
 }
 
+/**
+ * A one-time link: handed back to the admin, or (when the Hub emails links) sent to the person,
+ * in which case there is no `url` here at all.
+ */
 export interface OneTimeLink {
-  url: string;
+  url?: string;
+  /** True when the Hub emailed the link to `to`. */
+  sent?: boolean;
+  to?: string;
   expiresAt: string;
 }
 
@@ -565,6 +583,7 @@ interface RawV1Device {
   thermalStatus?: string | null;
   model?: string | null;
   manufacturer?: string | null;
+  deviceType?: 'real' | 'emulator' | 'simulator';
   health?: DeviceHealth | null;
   healthReportedAt?: string | null;
   healthWarnings?: string[];
@@ -627,6 +646,7 @@ function adaptV1Device(raw: RawV1Device): DashboardDevice {
     reserved_until: raw.reservedUntil ?? null,
     model: raw.model ?? null,
     manufacturer: raw.manufacturer ?? null,
+    device_type: raw.deviceType ?? 'real',
     health: raw.health ?? null,
     health_reported_at: raw.healthReportedAt ?? null,
     // A sample from before the device went away is history, not a current problem.

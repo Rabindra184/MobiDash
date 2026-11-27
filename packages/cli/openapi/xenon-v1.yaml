@@ -75,6 +75,8 @@ tags:
     description: Heartbeat-kept leases of one to eight devices, as the Xenon plugin's SDK uses them
   - name: Pools
     description: Sets of devices only listed people and service accounts may use
+  - name: Teams
+    description: Sets of people and service accounts; a pool that lists a team gives it the pool's devices (ADR-0038)
   - name: Groups
     description: Named sets of devices a session can ask for
   - name: Network tunnels
@@ -2601,6 +2603,175 @@ paths:
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
 
+  # ── Teams (v1-team.router.ts, ADR-0038)
+  /xenon/api/v1/teams:
+    get:
+      operationId: listTeams
+      tags: [Teams]
+      summary: List the teams the caller may see
+      description: Every team for an org admin; otherwise the teams the caller is in (only the key's team for a key limited to one). By name.
+      x-xenon-permissions: ['devices:read']
+      responses:
+        '200':
+          description: The teams
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TeamList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createTeam
+      tags: [Teams]
+      summary: Create a team
+      description: |
+        A team restricts nothing by itself: a pool that lists it grants its devices to the team's
+        members and hides them from everyone else below org admin. 400 `invalid_request` or
+        `unknown_member` (with `members`); 409 `name_taken`. Audited.
+      x-xenon-permissions: ['members:manage']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TeamCreate' }
+      responses:
+        '201':
+          description: The team
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Team' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/teams/{id}:
+    get:
+      operationId: getTeam
+      tags: [Teams]
+      summary: Read one team
+      description: Another organisation's team, or one the caller may not see, is 404.
+      x-xenon-permissions: ['devices:read']
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The team
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Team' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateTeam
+      tags: [Teams]
+      summary: Rename or redescribe a team
+      description: 400 `invalid_request`; 409 `name_taken`. Audited.
+      x-xenon-permissions: ['members:manage']
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TeamUpdate' }
+      responses:
+        '200':
+          description: The team
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Team' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+    delete:
+      operationId: deleteTeam
+      tags: [Teams]
+      summary: Delete a team
+      description: 409 `team_in_use` (with `pools`, `apps`, `keys`) while a pool lists it, an app belongs to it or a usable key is limited to it. Audited.
+      x-xenon-permissions: ['members:manage']
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/teams/{id}/members:
+    post:
+      operationId: addTeamMember
+      tags: [Teams]
+      summary: Add a member to a team
+      description: A user or service account of the organisation (400 `unknown_member` otherwise). Adding one twice changes nothing. Audited.
+      x-xenon-permissions: ['members:manage']
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TeamMember' }
+      responses:
+        '200':
+          description: The team
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Team' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/teams/{id}/members/{type}/{actorId}:
+    delete:
+      operationId: removeTeamMember
+      tags: [Teams]
+      summary: Remove a member from a team
+      description: Removing someone who is not a member changes nothing. Audited.
+      x-xenon-permissions: ['members:manage']
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - {
+            name: type,
+            in: path,
+            required: true,
+            schema: { type: string, enum: [user, service_account] },
+          }
+        - { name: actorId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The team
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Team' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
   # ── Groups (v1-device-set.router.ts with kind 'group', ADR-0020)
   /xenon/api/v1/groups:
     get:
@@ -3266,6 +3437,66 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+      security: []
+
+  /xenon/api/v1/auth/options:
+    get:
+      operationId: getAuthOptions
+      tags: [Auth]
+      summary: What the sign-in page may offer
+      description: |
+        `passwordResetByEmail` is true when the Hub emails reset links (`XENON_SMTP_URL` and
+        `XENON_PUBLIC_URL` both set), so the sign-in page offers "Forgot your password?".
+      x-xenon-permissions: []
+      x-xenon-open: true
+      responses:
+        '200':
+          description: The sign-in options
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [passwordResetByEmail]
+                properties:
+                  passwordResetByEmail: { type: boolean }
+      security: []
+
+  /xenon/api/v1/auth/forgot-password:
+    post:
+      operationId: forgotPassword
+      tags: [Auth]
+      summary: Ask for a password-reset link by email
+      description: |
+        Emails a one-hour reset link to the account with this address, if there is an active one
+        that signs in with a password. The answer is `202` with the same body whether or not
+        there is, and comes before anything is looked up. `503 reset_by_email_unavailable` when
+        the Hub does not email links; `429` with `Retry-After` past a few requests per address or
+        per email.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, maxLength: 320, description: Must contain `@` }
+      responses:
+        '202':
+          description: Accepted; a link is on its way if the address has an account
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message]
+                properties:
+                  ok: { type: boolean, const: true }
+                  message: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Unavailable' }
       security: []
 
   /xenon/api/v1/auth/logout:
@@ -5561,7 +5792,7 @@ components:
       type: object
       required: [type, id]
       properties:
-        type: { type: string, enum: [user, service_account, bootstrap] }
+        type: { type: string, enum: [user, service_account, bootstrap, team] }
         id: { type: string, minLength: 1 }
     DeviceSet:
       type: object
@@ -5595,6 +5826,50 @@ components:
         groups:
           type: array
           items: { $ref: '#/components/schemas/DeviceSet' }
+    TeamMember:
+      type: object
+      required: [type, id]
+      properties:
+        type: { type: string, enum: [user, service_account] }
+        id: { type: string, minLength: 1 }
+    Team:
+      type: object
+      required: [id, name, description, members, pools, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        members:
+          type: array
+          items: { $ref: '#/components/schemas/TeamMember' }
+        pools:
+          type: array
+          items: { type: string }
+          description: Names of the pools that list the team
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    TeamList:
+      type: object
+      required: [teams]
+      properties:
+        teams:
+          type: array
+          items: { $ref: '#/components/schemas/Team' }
+    TeamCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { $ref: '#/components/schemas/DeviceSetName' }
+        description: { $ref: '#/components/schemas/DeviceSetDescription' }
+        members:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/TeamMember' }
+    TeamUpdate:
+      type: object
+      properties:
+        name: { $ref: '#/components/schemas/DeviceSetName' }
+        description: { $ref: '#/components/schemas/DeviceSetDescription' }
     DeviceSetName:
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
@@ -6292,6 +6567,9 @@ components:
       required: [name, scopes]
       properties:
         name: { type: string, minLength: 1, description: Trimmed }
+        teamId:
+          type: [string, 'null']
+          description: Limit the key to this team (id or name), which its owner must be in (ADR-0038)
         scopes:
           description: '`all`, or a non-empty list of permissions (duplicates are dropped)'
           oneOf:
@@ -6357,16 +6635,25 @@ components:
       properties:
         email: { type: string, description: Must contain `@` }
         role: { $ref: '#/components/schemas/AuthMembershipRole' }
+        deliver:
+          type: string
+          enum: [link]
+          description: Hand the link back even when the Hub emails links (XEN-188)
 
     AuthLink:
       type: object
-      required: [url, expiresAt]
+      description: |
+        The link itself, or, when the Hub emails links (XEN-188) and `deliver: "link"` was not
+        asked for, `sent: true` and the address it went to, with no `url`.
+      required: [expiresAt]
       properties:
         url:
           type: string
           description: |
             `<base>/xenon/#/invite/<token>` or `<base>/xenon/#/reset/<token>`. Secret: the token
             after `#` is the credential
+        sent: { type: boolean, description: The link was emailed to `to` }
+        to: { type: string }
         expiresAt: { type: string, format: date-time }
 
     AuthServiceAccount:

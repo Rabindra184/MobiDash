@@ -2345,6 +2345,32 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           ).expect(404);
         },
       },
+      {
+        method: 'get',
+        path: `${V1}/auth/options`,
+        kind: 'not-tenant-scoped',
+        why: 'says whether the sign-in page offers an emailed reset; the same for everyone',
+        check: async () => {
+          const res = await call('get', `${V1}/auth/options`, {}).expect(200);
+          // This Hub has no SMTP: no self-service reset.
+          expect(res.body).to.deep.equal({ passwordResetByEmail: false });
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/forgot-password`,
+        kind: 'not-tenant-scoped',
+        why: 'asks for a reset link by email address; answers the same for any address',
+        check: async () => {
+          const res = await call(
+            'post',
+            `${V1}/auth/forgot-password`,
+            {},
+            { email: 'x@example.com' },
+          );
+          expect([res.status, res.body.error]).to.deep.equal([503, 'reset_by_email_unavailable']);
+        },
+      },
     ];
 
     /**

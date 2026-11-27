@@ -95,6 +95,9 @@ const UNAUTHENTICATED = new Set([
   'POST /xenon/api/v1/auth/token',
   'POST /xenon/api/v1/auth/accept-invite',
   'POST /xenon/api/v1/auth/reset-password',
+  // Public by design: the sign-in page asks before anyone signs in (XEN-188).
+  'GET /xenon/api/v1/auth/options',
+  'POST /xenon/api/v1/auth/forgot-password',
 ]);
 const isUnauthenticated = (p: Probe) => UNAUTHENTICATED.has(`${p.method.toUpperCase()} ${p.path}`);
 
@@ -177,6 +180,8 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const open = probes.filter(isUnauthenticated).map((p) => `${p.method} ${p.path}`);
       expect(open).to.deep.equal([
         'post /xenon/api/v1/auth/login',
+        'get /xenon/api/v1/auth/options',
+        'post /xenon/api/v1/auth/forgot-password',
         'post /xenon/api/v1/auth/token',
         'post /xenon/api/v1/auth/accept-invite',
         'post /xenon/api/v1/auth/reset-password',

@@ -1,6 +1,6 @@
 /**
  * A device screen over the Hub's viewer WebSocket: H.264 frames decoded with WebCodecs onto a
- * canvas, and the relay's JSON messages (`status`, `meta`, `error`, `ended`) handed to the caller.
+ * canvas (or, for an iOS simulator, JPEG images drawn as they come), and the relay's JSON messages (`status`, `meta`, `error`, `ended`) handed to the caller.
  * Shared by the remote-control screen and the share-link watch page.
  */
 
@@ -10,6 +10,8 @@ export interface ScreenMessage {
   control?: boolean;
   width?: number;
   height?: number;
+  /** `jpeg` for an iOS simulator's picture (one image per frame); `h264` otherwise. */
+  codec?: 'h264' | 'jpeg';
   message?: string;
   reason?: string;
 }
@@ -50,6 +52,24 @@ export function decodeScreen(
   let config: Uint8Array | null = null;
   let needKey = true;
   let shown = 0;
+  let codec: 'h264' | 'jpeg' = 'h264';
+  // JPEG frames are drawn in order; one still decoding makes later ones wait their turn.
+  let drawing: Promise<void> = Promise.resolve();
+  const drawJpeg = (data: Uint8Array) => {
+    const blob = new Blob([data as BlobPart], { type: 'image/jpeg' });
+    drawing = drawing
+      .then(() => createImageBitmap(blob))
+      .then((bitmap) => {
+        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+        }
+        ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        shown++;
+      })
+      .catch(() => undefined);
+  };
 
   const resetDecoder = () => {
     if (decoder && decoder.state !== 'closed') decoder.close();
@@ -73,7 +93,9 @@ export function decodeScreen(
   ws.onmessage = (event) => {
     if (typeof event.data === 'string') {
       try {
-        onMessage(JSON.parse(event.data));
+        const message: ScreenMessage = JSON.parse(event.data);
+        if (message.type === 'meta') codec = message.codec === 'jpeg' ? 'jpeg' : 'h264';
+        onMessage(message);
       } catch {
         /* not ours */
       }
@@ -83,6 +105,10 @@ export function decodeScreen(
     const flags = bytes[0];
     const pts = Number(new DataView(event.data).getBigUint64(1));
     const data = bytes.subarray(9);
+    if (codec === 'jpeg') {
+      drawJpeg(data.slice());
+      return;
+    }
     if (flags & 1) {
       config = data.slice();
       resetDecoder();

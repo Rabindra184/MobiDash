@@ -383,7 +383,15 @@ export class StreamRelay {
     }
     if (viewer.ws.readyState !== WebSocket.OPEN) return;
     // Nothing is awaited from here on, so no frame can be broadcast in between.
-    if (stream.meta) send({ type: 'meta', width: stream.meta.width, height: stream.meta.height });
+    if (stream.meta) {
+      send({
+        type: 'meta',
+        width: stream.meta.width,
+        height: stream.meta.height,
+        // jpeg: an iOS simulator's picture, one whole image per frame (docs/adr/0039).
+        codec: stream.meta.codec ?? 'h264',
+      });
+    }
     for (const frame of stream.gop) viewer.ws.send(frame);
     viewer.primed = true;
   }
@@ -743,7 +751,12 @@ export class StreamRelay {
             stream.resolveReady();
             this.broadcast(
               stream,
-              JSON.stringify({ type: 'meta', width: meta.width, height: meta.height }),
+              JSON.stringify({
+                type: 'meta',
+                width: meta.width,
+                height: meta.height,
+                codec: meta.codec ?? 'h264',
+              }),
             );
           }
         } catch {

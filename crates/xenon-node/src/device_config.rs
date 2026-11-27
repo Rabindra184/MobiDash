@@ -273,12 +273,55 @@ pub fn capability(name: &str) -> &'static str {
 }
 
 /// Settings of `request` the device lacks, by name.
-pub fn unsupported(request: &Request, platform: Platform, features: Features) -> Vec<&'static str> {
+pub fn unsupported(
+    request: &Request,
+    platform: Platform,
+    udid: &str,
+    features: Features,
+) -> Vec<&'static str> {
     request
         .names()
         .into_iter()
-        .filter(|name| !capabilities::supports(platform, features, capability(name)))
+        .filter(|name| !capabilities::supports_on(platform, udid, features, capability(name)))
         .collect()
+}
+
+/// `device.configure` on a simulator (docs/adr/0039): appearance and location through simctl.
+/// The appearance before the first change is kept for cleanup to put back; a simulated
+/// location is always cleared by cleanup.
+async fn simulator_configure(
+    udid: &str,
+    request: &Request,
+    applied: &mut Vec<&'static str>,
+) -> Result<(), Failure> {
+    use crate::simulator;
+    let failed = |e: anyhow::Error| fail("configure_failed", format!("{e:#}"));
+    for name in request.names() {
+        match name {
+            "appearance" => {
+                let before = simulator::appearance(udid).await.map_err(failed)?;
+                simulator::remember_appearance(udid, before);
+                let mode = if request.dark.unwrap() {
+                    "dark"
+                } else {
+                    "light"
+                };
+                simulator::set_appearance(udid, mode)
+                    .await
+                    .map_err(failed)?;
+            }
+            "location" => match request.location.unwrap() {
+                Some(at) => simulator::set_location(udid, at.latitude, at.longitude)
+                    .await
+                    .map_err(failed)?,
+                None => simulator::clear_location(udid).await.map_err(failed)?,
+            },
+            // Refused up front by the capability table.
+            other => return Err(fail("unsupported", format!("{other} on a simulator"))),
+        }
+        applied.push(name);
+    }
+    Ok(())
 }
 
 /// A failure with the code the Hub maps to a status.
@@ -741,7 +784,7 @@ impl DeviceConfig {
             Ok(r) => r,
             Err(e) => return CommandResult::error(id, "invalid_params", e),
         };
-        let missing = unsupported(&request, platform, self.features);
+        let missing = unsupported(&request, platform, udid, self.features);
         if !missing.is_empty() {
             return CommandResult::error(
                 id,
@@ -761,6 +804,9 @@ impl DeviceConfig {
         }
         let mut applied = Vec::new();
         let outcome = match platform {
+            Platform::Ios if crate::simulator::is_simulator(udid) => {
+                simulator_configure(udid, &request, &mut applied).await
+            }
             Platform::Android => self.android(udid, &request, &mut applied).await,
             Platform::Ios => self.ios(udid, &request, busy, &mut applied).await,
         };
@@ -995,16 +1041,19 @@ pub(crate) mod tests {
         .unwrap();
         let none = Features::default();
         assert_eq!(
-            unsupported(&request, Platform::Ios, none),
+            unsupported(&request, Platform::Ios, "x", none),
             ["time_zone", "font_scale"]
         );
         // Android sets the locale through the settings app, which needs its APK.
-        assert_eq!(unsupported(&request, Platform::Android, none), ["locale"]);
+        assert_eq!(
+            unsupported(&request, Platform::Android, "x", none),
+            ["locale"]
+        );
         let with_apk = Features {
             android_settings: true,
             ..none
         };
-        assert!(unsupported(&request, Platform::Android, with_apk).is_empty());
+        assert!(unsupported(&request, Platform::Android, "x", with_apk).is_empty());
     }
 
     #[test]

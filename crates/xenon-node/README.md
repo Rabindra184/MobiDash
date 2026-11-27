@@ -119,6 +119,12 @@ default capability `appium:webDriverAgentUrl`. Without the variable iOS sessions
 Appium's own WebDriverAgent launch spawns `xcodebuild` detached, beyond the reach of the process
 watchdog, and on iOS 27 a runner launched by bundle id does not start (ADR-0006).
 
+iOS simulators (ADR-0039) are offered only when `XENON_IOS_SIMULATORS` names them: `all`, or
+simulator names and udids separated by commas. Everything on a simulator goes through
+`xcrun simctl`. Its Appium sessions let XCUITest build WebDriverAgent, once per simulator, under
+`~/Library/Developer/Xcode/DerivedData/XenonWDA-<udid>`, so the first session takes a minute or
+more. Its screen shows only while a session runs on it.
+
 ## Private-network tunnels (ADR-0025)
 
 An Appium session with `xenon:networkTunnel` reaches hosts on the tester's own network through the

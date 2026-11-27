@@ -149,6 +149,8 @@ export function makeV1DeviceRouter(
           viewers: streaming.get(d.id) ?? 0,
           model: d.model ?? null,
           manufacturer: d.manufacturer ?? null,
+          // real, emulator or simulator, as the Node reported it (docs/adr/0039).
+          deviceType: d.deviceType ?? 'real',
           tags: parseTags(d.tags),
           metadata: d.metadata ?? {},
           pool: sets.get(d.udid)?.pool ?? null,

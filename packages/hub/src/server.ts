@@ -42,6 +42,7 @@ import {
 } from './routers/auth.router';
 import { makeIdentityRouter } from './routers/identity.router';
 import { makeStreamTokenRouter } from './routers/stream-token.router';
+import { LinkMailer } from './auth/LinkMailer';
 import { makeV1TeamRouter } from './routers/v1-team.router';
 import { TeamService } from './teams/TeamService';
 import { TeamVisibility } from './teams/TeamVisibility';
@@ -193,6 +194,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     audit,
   });
   (server as any).userTokens = userTokens;
+  // Invitation and reset links by email, only with SMTP and the public address both set.
+  const linkMailer = new LinkMailer({
+    smtpUrl: config.smtpUrl,
+    from: config.smtpFrom,
+    publicUrl: config.publicUrl,
+  });
   const loginLimiter = config.loginLimiter ?? new LoginRateLimiter();
   const authDeps = {
     db: lazyDb,
@@ -216,6 +223,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       tokens: userTokens,
       accountLimiter: loginLimiter,
       limiter: config.tokenLimiter,
+      mailer: linkMailer,
     }),
   );
   // Mounted on the whole prefix before any router and outside every try block, so a lazily
@@ -240,6 +248,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       users: userService,
       tokens: userTokens,
       keys: apiKeys,
+      mailer: linkMailer,
     }),
   );
   // The audit trail: read and export only (audit:read), never change.

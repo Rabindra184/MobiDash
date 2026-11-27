@@ -196,6 +196,12 @@ export const DeviceDetailDialog = ({ device: d, onClose }: DeviceDetailDialogPro
           </Row>
           <Row label="System">
             {os} {d.version}
+            {d.device_type && d.device_type !== 'real' && (
+              <span style={caption}>
+                {' · '}
+                {d.device_type === 'simulator' ? 'Simulator' : 'Emulator'}
+              </span>
+            )}
           </Row>
           <Row label="Node">{d.node_host ?? <span style={faint}>None</span>}</Row>
           <Row label="UDID">

@@ -20,6 +20,7 @@ import {
 } from '../auth/UserService';
 import type { UserSessionService } from '../auth/UserSessionService';
 import { requestOrigin, type UserTokenService } from '../auth/UserTokenService';
+import type { LinkMailer } from '../auth/LinkMailer';
 import { organizationsOf } from './auth.router';
 
 const log = createLogger('IdentityRouter');
@@ -31,6 +32,8 @@ export interface IdentityRouterDeps {
   users: UserService;
   tokens: UserTokenService;
   keys: ApiKeyService;
+  /** Emails invitation and reset links when configured, instead of handing them back. */
+  mailer?: LinkMailer;
 }
 
 function wrap(handler: (req: Request, res: Response) => Promise<void>): RequestHandler {
@@ -131,7 +134,9 @@ export function makeIdentityRouter({
   users,
   tokens,
   keys,
+  mailer,
 }: IdentityRouterDeps): Router {
+  const deps = { mailer };
   const router = Router();
   const membersManage = requirePermission('members:manage');
 
@@ -438,6 +443,14 @@ export function makeIdentityRouter({
         const link = await tokens.createInvite(p.orgId, email, role, p.actor.id, {
           baseUrl: requestOrigin(req),
         });
+        // Emailed to the person when the Hub can (unless the admin asks for the link itself);
+        // the link is then not shown to the admin at all.
+        if (deps.mailer?.enabled && req.body?.deliver !== 'link') {
+          const org = await db.organization.findUnique({ where: { id: p.orgId } });
+          await deps.mailer.sendInvite(email.trim(), org?.name ?? 'Xenon', link);
+          res.json({ sent: true, to: email.trim(), expiresAt: link.expiresAt });
+          return;
+        }
         res.json(link);
       } catch (err) {
         if (/already a member/.test((err as Error)?.message ?? '')) {
@@ -544,7 +557,13 @@ export function makeIdentityRouter({
       const held = new Set<Permission>(user.platformAdmin ? ALL_PERMISSIONS : []);
       for (const m of memberships) for (const perm of ROLE_PERMISSIONS[m.role]) held.add(perm);
       if (refuseTargetBeyondCaller(p, held, res)) return;
-      res.json(await tokens.createReset(userId, { baseUrl: requestOrigin(req) }));
+      const link = await tokens.createReset(userId, { baseUrl: requestOrigin(req) });
+      if (deps.mailer?.enabled && req.body?.deliver !== 'link') {
+        await deps.mailer.sendReset(user.email, link);
+        res.json({ sent: true, to: user.email, expiresAt: link.expiresAt });
+        return;
+      }
+      res.json(link);
     }),
   );
 

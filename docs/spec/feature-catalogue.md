@@ -406,7 +406,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | Id      | Feature                          | Pri | Status | Notes                                                                                                                                                                                                 |
 | ------- | -------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | IAM-001 | Organisations                    | P0  | 🟡     | platform admins create organisations (API); all v1 data scoped; Nodes join `org_default` and move only by database update (XEN-066); no rename/delete                                                 |
-| IAM-002 | Users                            | P0  | ✅     | local email/password accounts, invites and reset links (no email sent), CLI `create-user`; no disable-user route yet                                                                                  |
+| IAM-002 | Users                            | P0  | ✅     | local email/password accounts, invites and reset links (emailed with SMTP), CLI `create-user`; no disable-user route yet                                                                              |
 | IAM-003 | RBAC                             | P0  | ✅     | viewer / engineer / org admin / platform admin, enforced in the Hub (routes, leases, streams, automation); fixed roles (custom: IAM-015)                                                              |
 | IAM-004 | Project permissions              | P1  | 🟡     | teams built (ADR-0038); projects not built: the plugin's are unused                                                                                                                                   |
 | IAM-005 | Device-group permissions         | P1  | ✅     | teams on pools: a pool that lists a team grants its devices to the team and hides them from others (ADR-0038)                                                                                         |
@@ -528,12 +528,12 @@ feature users have today without a port planned.
 | INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027                                |
 | SCH-008, MLT-001          | SDK leases: several phones leased with a heartbeat, sessions run on a lease   | `services/lease`, `app/routers/sdk-leases.ts`    | built: ADR-0030                                |
 | SCH-003                   | Device filters `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`, `iPadOnly`   | `XenonCapabilityManager`                         | built: ADR-0020 selectors                      |
-| DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | adb emulators: built                           |
+| DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | simulators: ADR-0039; cloud: won't build       |
 | EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                 |
 | CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                      |
 | OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | legacy path only                               |
 | SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        |                                                |
-| IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | reset links by CLI only                        |
+| IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | built: SMTP, forgot-password (XEN-188)         |
 | —                         | Xenon Control, the macOS app that installs and runs a server                  | `mac-app`                                        | Node installer: ADR-0021                       |
 
 Features neither the plugin nor Xenon has today are the ⬜ rows without a plugin module above, among
@@ -545,18 +545,18 @@ mobile browser testing is a later expansion (product boundaries below).
 
 ## Product boundaries
 
-| Area                               | Decision                                               |
-| ---------------------------------- | ------------------------------------------------------ |
-| Native Android and iOS app testing | core                                                   |
-| Real-device manual testing         | core                                                   |
-| Native automation engine           | core                                                   |
-| Distributed device farm            | core                                                   |
-| Multi-device testing               | core differentiator                                    |
-| Mobile browser testing             | later expansion                                        |
-| Desktop browser testing            | separate product decision                              |
-| Apple TV, Android TV, OTT          | later expansion                                        |
-| Simulators and emulators           | later expansion (Android emulators already discovered) |
-| AI test generation                 | later expansion                                        |
+| Area                               | Decision                                             |
+| ---------------------------------- | ---------------------------------------------------- |
+| Native Android and iOS app testing | core                                                 |
+| Real-device manual testing         | core                                                 |
+| Native automation engine           | core                                                 |
+| Distributed device farm            | core                                                 |
+| Multi-device testing               | core differentiator                                  |
+| Mobile browser testing             | later expansion                                      |
+| Desktop browser testing            | separate product decision                            |
+| Apple TV, Android TV, OTT          | later expansion                                      |
+| Simulators and emulators           | iOS simulators opt-in per Node (ADR-0039); emulators |
+| AI test generation                 | later expansion                                      |
 
 ## Summary
 

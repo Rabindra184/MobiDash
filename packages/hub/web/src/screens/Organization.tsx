@@ -192,13 +192,22 @@ function MembersPanel({ selfId }: { selfId: string }) {
       noPad
     >
       <div style={formArea}>
-        {link && (
+        {link && link.link.url && (
           <RevealOnce
             title={link.title}
             value={link.link.url}
             note={linkNote(link.link, link.what)}
             onDone={() => setLink(null)}
           />
+        )}
+        {link && link.link.sent && (
+          <div style={{ fontSize: 14, color: 'var(--text-secondary)' }}>
+            {link.title}: emailed to {link.link.to}. It works once and expires{' '}
+            {fmtDate(link.link.expiresAt)}.{' '}
+            <Btn type="button" variant="ghost" size="sm" onClick={() => setLink(null)}>
+              Dismiss
+            </Btn>
+          </div>
         )}
         <form
           onSubmit={invite}

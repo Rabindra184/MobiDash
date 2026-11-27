@@ -29,6 +29,9 @@ pub struct Config {
     /// xctestrun of the WebDriverAgent that iOS WebDriver sessions run on (native/ios-wda);
     /// without it the Node refuses iOS sessions.
     pub ios_wda_xctestrun: Option<PathBuf>,
+    /// `XENON_IOS_SIMULATORS`: the iOS simulators this Node offers (`all`, or names and udids);
+    /// none when unset (docs/adr/0039).
+    pub ios_simulators: Option<crate::simulator::Selection>,
     /// Shell command that renews an iOS runner's provisioning profile
     /// (`native/ios-renew-runner.sh`); without it the Node only warns when one runs out.
     pub ios_renew_command: Option<String>,
@@ -100,6 +103,9 @@ impl Config {
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(8200),
             ios_wda_xctestrun: path_var("XENON_IOS_WDA_XCTESTRUN"),
+            ios_simulators: std::env::var("XENON_IOS_SIMULATORS")
+                .ok()
+                .and_then(|v| crate::simulator::Selection::parse(&v)),
             ios_renew_command: std::env::var("XENON_IOS_RENEW_COMMAND")
                 .ok()
                 .filter(|c| !c.trim().is_empty()),

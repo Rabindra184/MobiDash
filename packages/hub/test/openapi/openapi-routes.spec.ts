@@ -28,6 +28,8 @@ const OPEN = [
   'POST /xenon/api/v1/auth/token',
   'POST /xenon/api/v1/auth/accept-invite',
   'POST /xenon/api/v1/auth/reset-password',
+  'GET /xenon/api/v1/auth/options',
+  'POST /xenon/api/v1/auth/forgot-password',
 ];
 
 const config: HubConfig = {
