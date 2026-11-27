@@ -71,7 +71,7 @@ than a WebSocket, so it goes through the normal authentication.
   organisation with viewers, every second, and none without.
 - **Who sees what:**
   - Each viewer gets only its organisation's events.
-  - Through `HiddenDevices`, it gets only what it may see: team pools (ADR-0038) wire in when merged,
+  - Through `HiddenDevices`, it gets only what it may see: team pools (ADR-0038) through `TeamVisibility`,
     and a viewer's own sessions always show.
 - **Ending:** the credential is resolved again every 10 s, so a revoked key, an ended sign-in or a
   lost permission ends the stream. A viewer that cannot keep up (1 MiB queued) is dropped.

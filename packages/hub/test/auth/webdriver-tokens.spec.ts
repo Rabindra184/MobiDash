@@ -109,6 +109,17 @@ describe('WebDriver tokens', () => {
     }
   });
 
+  it("keeps the minting key's team limit (ADR-0038)", async () => {
+    keyHolder = engineer({ teamId: 'team-1' });
+    const { token } = mint();
+    const p = (await resolver.resolve({ kind: 'webdriver_token', token }))!;
+    expect(p.teamId).to.equal('team-1');
+    keyHolder = engineer();
+    expect((await resolver.resolve({ kind: 'webdriver_token', token }))!.teamId).to.equal(
+      undefined,
+    );
+  });
+
   it('is refused at once when its key is revoked, moved or loses the right to start sessions', async () => {
     const { token } = mint();
     const resolve = () => resolver.resolve({ kind: 'webdriver_token', token });

@@ -37,7 +37,7 @@ yet. An inventory never writes it.
   `xenon:pool` limits a request to that pool's devices; without it a member may still get a pooled
   device, after every free unpooled one.
 - There is no bypass: an organisation admin or the bootstrap key who wants a pool's devices adds
-  themselves to it. Group permissions (IAM-005) are XEN-150; pools shared across organisations
+  themselves to it. Group permissions (IAM-005) are XEN-150, built as teams on pools (ADR-0038); pools shared across organisations
   (SEC-012) are XEN-152.
 - Membership is keyed by the device's udid within the organisation, not by the device row's `id`:
   a device that comes back under another host gets a new row (`(udid, host)` is the key), and must

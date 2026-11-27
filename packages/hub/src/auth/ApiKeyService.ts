@@ -20,6 +20,8 @@ export interface ApiKeyRecord {
   revokedAt: Date | null;
   lastUsedAt: Date | null;
   createdAt: Date;
+  /** The one team the key is limited to (ADR-0038), or null. */
+  teamId: string | null;
 }
 
 export interface CreateApiKeyInput {
@@ -28,6 +30,8 @@ export interface CreateApiKeyInput {
   name: string;
   scopes: Permission[] | 'all';
   expiresAt?: Date;
+  /** Limit the key to this team; the caller has checked the owner is in it. */
+  teamId?: string | null;
 }
 
 /** Stored in `api_keys.scopes` for a key created with scopes 'all' (the column is a plain array). */
@@ -57,6 +61,7 @@ function toRecord(row: any): ApiKeyRecord {
     revokedAt: row.revokedAt ?? null,
     lastUsedAt: row.lastUsedAt ?? null,
     createdAt: row.createdAt,
+    teamId: row.teamId ?? null,
   };
 }
 
@@ -104,6 +109,7 @@ export class ApiKeyService implements KeyVerifier {
             scopes,
             name: input.name,
             expiresAt: input.expiresAt ?? null,
+            teamId: input.teamId ?? null,
           },
         });
         await this.options.audit?.record({
@@ -116,6 +122,7 @@ export class ApiKeyService implements KeyVerifier {
             ownerId: input.owner.id,
             scopes: input.scopes === 'all' ? 'all' : input.scopes.join(' '),
             expiresAt: input.expiresAt ? input.expiresAt.toISOString() : null,
+            teamId: input.teamId ?? null,
           },
         });
         return { key, record: toRecord(row) };
@@ -158,6 +165,7 @@ export class ApiKeyService implements KeyVerifier {
       platformAdmin: owner.platformAdmin,
       scopes: toScopes(row.scopes),
       keyId: row.id,
+      ...(row.teamId ? { teamId: row.teamId } : {}),
       ...(row.expiresAt ? { credentialExpiresAt: row.expiresAt.getTime() } : {}),
       via: 'key',
     };

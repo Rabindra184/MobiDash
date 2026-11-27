@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { createLogger, DeviceState } from '@xenon/core';
 import type { Principal } from '../auth/principal';
+import { TeamVisibility } from '../teams/TeamVisibility';
 import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';
 import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf, SYSTEM_ACTOR } from '../audit/context';
@@ -67,6 +68,11 @@ export interface LeaseFilters {
   minSDK?: string;
   maxSDK?: string;
   deviceName?: string;
+  /**
+   * Set by the Hub, never read from a request: the team of a key limited to one (ADR-0038), so
+   * only that team counts when the lease is served, also after a restart.
+   */
+  team?: string;
 }
 
 export interface CreateLeaseInput {
@@ -84,7 +90,8 @@ export interface CreateLeaseContext {
   agent?: boolean;
 }
 
-type LeasePrincipal = Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'keyId'>>;
+type LeasePrincipal = Pick<Principal, 'orgId' | 'actor'> &
+  Partial<Pick<Principal, 'keyId' | 'teamId'>>;
 
 interface Row {
   id: string;
@@ -274,6 +281,7 @@ export function criteriaOf(
     ...(filters.tags && { tags: filters.tags }),
     ...(filters.excludeTags && { excludeTags: filters.excludeTags }),
     ...(filters.deviceName && { deviceName: filters.deviceName }),
+    ...(filters.team && { team: filters.team }),
     ...((filters.platformVersion || filters.minSDK) && {
       minVersion: higher(filters.platformVersion, filters.minSDK),
     }),
@@ -340,7 +348,8 @@ export class SdkLeaseService {
     input: CreateLeaseInput,
     context: CreateLeaseContext = {},
   ): Promise<LeaseAnswer> {
-    const members = this.readMembers(input);
+    const keyTeam = principal.teamId;
+    const members = this.readMembers(input).map((f) => (keyTeam ? { ...f, team: keyTeam } : f));
     const waitMs = integer(input.waitMs, 'waitMs', 0);
     if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > MAX_WAIT_MS) {
       throw bad(`waitMs must be an integer from 0 to ${MAX_WAIT_MS}`);
@@ -823,8 +832,14 @@ export class SdkLeaseService {
     );
   }
 
-  /** The organisation's live leases, newest first, for a member to see who holds what. */
-  async list(orgId: string): Promise<LeaseSummary[]> {
+  /**
+   * The organisation's live leases, newest first, for a member to see who holds what. With a
+   * `viewer`, someone else's lease on a device hidden from them is left out (ADR-0038).
+   */
+  async list(orgId: string, viewer?: Principal): Promise<LeaseSummary[]> {
+    const hidden = viewer
+      ? await new TeamVisibility(this.db).hiddenUdids(viewer)
+      : new Set<string>();
     const rows: Row[] = await this.db.$queryRawUnsafe(
       `SELECT ${ROW} FROM sdk_leases
         WHERE organization_id = $1 AND state <> 'ENDED'
@@ -836,6 +851,9 @@ export class SdkLeaseService {
       const row = await this.settle(r);
       if (row.state === 'ENDED') continue;
       const devices = row.state === 'GRANTED' ? await this.devicesOf(row) : ([] as LeasedDevice[]);
+      const theirs =
+        viewer && row.createdByType === viewer.actor.type && row.createdById === viewer.actor.id;
+      if (!theirs && devices.some((d) => hidden.has(d.udid))) continue;
       out.push({
         leaseId: row.id,
         state: row.state === 'GRANTED' ? 'granted' : 'waiting',

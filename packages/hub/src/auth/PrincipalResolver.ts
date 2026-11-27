@@ -165,6 +165,8 @@ export class PrincipalResolver {
       platformAdmin: minter.platformAdmin,
       scopes,
       ...(minter.keyId ? { keyId: minter.keyId } : {}),
+      // A key limited to a team stays limited through what it mints (ADR-0038).
+      ...(minter.teamId ? { teamId: minter.teamId } : {}),
       ...(minter.sessionId ? { sessionId: minter.sessionId } : {}),
       credentialExpiresAt: claims.exp,
       via: 'webdriver_token',
@@ -249,6 +251,8 @@ export class PrincipalResolver {
       // View only: the narrowing every downstream check (`can`) applies.
       scopes: claims.tgt === 'screen' ? ['streams:view'] : ['streams:view', 'legacy:access'],
       ...(minter.keyId ? { keyId: minter.keyId } : {}),
+      // A key limited to a team stays limited through what it mints (ADR-0038).
+      ...(minter.teamId ? { teamId: minter.teamId } : {}),
       ...(minter.sessionId ? { sessionId: minter.sessionId } : {}),
       via: 'stream_token',
       stream: {

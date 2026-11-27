@@ -1,3 +1,4 @@
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import { randomUUID } from 'crypto';
 import { capabilitiesReader, deviceSupports } from '../device/capabilities';
 import { createLogger } from '@xenon/core';
@@ -52,12 +53,16 @@ export interface AppView {
   signing: AppSigning | null;
   createdBy: { type: string; id: string };
   createdAt: string;
+  /** The team whose members may see and install it (ADR-0038); null: the whole organisation. */
+  teamId: string | null;
 }
 
 export interface UploadSpec {
   fileName: string;
   sizeBytes: number;
   sha256: string;
+  /** The team the app is for, by id or name; a key limited to a team always uploads to it. */
+  teamId?: unknown;
 }
 
 export type StartUpload =
@@ -95,6 +100,8 @@ export interface AppLibraryOptions {
   /** Largest upload accepted, in bytes (XENON_ARTIFACT_MAX_BYTES). */
   maxBytes: number;
   audit?: AuditSink;
+  /** Team pools (ADR-0038): a team's app is seen only by its members and org admins. */
+  visibility?: Pick<TeamVisibility, 'visibleTeamIds'>;
   /** The v1 device path; without it, device actions answer 503. */
   devices?: {
     leases: Pick<LeaseService, 'findActiveByOwner'>;
@@ -114,6 +121,7 @@ export class AppLibraryService {
   private readonly artifacts: ArtifactService;
   private readonly maxBytes: number;
   private readonly audit: AuditSink;
+  private readonly visibility?: AppLibraryOptions['visibility'];
   private devices: AppLibraryOptions['devices'];
 
   constructor(options: AppLibraryOptions) {
@@ -121,6 +129,7 @@ export class AppLibraryService {
     this.artifacts = options.artifacts;
     this.maxBytes = options.maxBytes;
     this.audit = options.audit ?? NO_AUDIT;
+    this.visibility = options.visibility;
     this.devices = options.devices;
   }
 
@@ -134,9 +143,13 @@ export class AppLibraryService {
   async list(
     orgId: string,
     filter: { platform?: string; packageId?: string; limit?: number; after?: string } = {},
+    viewer?: Principal,
   ): Promise<AppView[]> {
     const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200);
-    const where: Record<string, unknown> = { organizationId: orgId };
+    const where: Record<string, unknown> = {
+      organizationId: orgId,
+      ...(await this.teamWhere(viewer)),
+    };
     if (filter.platform) where.platform = filter.platform;
     if (filter.packageId) where.packageId = filter.packageId;
     if (filter.after) {
@@ -159,8 +172,8 @@ export class AppLibraryService {
     return rows.map(view);
   }
 
-  async get(orgId: string, appId: string): Promise<AppView | null> {
-    const row = await this.find(orgId, appId);
+  async get(orgId: string, appId: string, viewer?: Principal): Promise<AppView | null> {
+    const row = await this.find(orgId, appId, viewer);
     return row ? view(row) : null;
   }
 
@@ -182,8 +195,9 @@ export class AppLibraryService {
     if (typeof spec.fileName !== 'string' || !/\.(apk|ipa)$/i.test(spec.fileName.trim())) {
       throw new AppLibraryError(400, 'invalid_request', 'fileName must end in .apk or .ipa');
     }
+    const teamId = await this.uploadTeam(p, spec.teamId);
     const existing = await this.db.libraryApp.findFirst({
-      where: { organizationId: p.orgId, sha256 },
+      where: { organizationId: p.orgId, sha256, teamId },
     });
     if (existing) return { status: 'exists', app: view(existing) };
     try {
@@ -197,6 +211,8 @@ export class AppLibraryService {
         size: spec.sizeBytes,
         sha256,
       });
+      // The team is settled here, once: the completion takes it from the row, not its own body.
+      if (teamId) await this.db.artifact.update({ where: { id: row.id }, data: { teamId } });
       return { status: 'upload', uploadId: row.id, upload };
     } catch (err) {
       throw storageError(err);
@@ -214,7 +230,11 @@ export class AppLibraryService {
     const row = await this.db.artifact.findFirst({
       where: { id: uploadId, organizationId: p.orgId, kind: 'app', nodeId: null },
     });
-    if (!row) throw new AppLibraryError(404, 'not_found', 'upload not found');
+    // Another team's upload is as unknown as one that does not exist.
+    if (!row || (await this.teamHidden(p, row.teamId))) {
+      throw new AppLibraryError(404, 'not_found', 'upload not found');
+    }
+    const teamId: string | null = row.teamId ?? null;
     const already = await this.db.libraryApp.findFirst({ where: { artifactId: row.id } });
     if (already) return { app: view(already), created: false };
 
@@ -278,6 +298,7 @@ export class AppLibraryService {
           sha256: row.sha256,
           createdByType: p.actor.type,
           createdById: p.actor.id,
+          teamId,
         },
       });
       await record('success', {
@@ -286,18 +307,32 @@ export class AppLibraryService {
           platform: identity.platform,
           packageId: identity.packageId,
           version: identity.version,
+          teamId,
           sizeBytes: Number(row.sizeBytes),
           signing:
             signing.platform === 'android' ? signing.schemes.join(',') : signing.profile.kind,
         },
       });
+      // Shared apps (no team) have no unique index (nulls are distinct): of two completed at once,
+      // the first stays and the later one gives its row and file back.
+      if (teamId === null) {
+        const first = await this.db.libraryApp.findFirst({
+          where: { organizationId: p.orgId, sha256: row.sha256, teamId: null },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        });
+        if (first && first.id !== app.id) {
+          await this.db.libraryApp.delete({ where: { id: app.id } });
+          await this.discardArtifact(row);
+          return { app: view(first), created: false };
+        }
+      }
       log.info(`app ${identity.packageId} (${identity.platform}) added to ${p.orgId}'s library`);
       return { app: view(app), created: true };
     } catch (err: any) {
       if (err?.code !== 'P2002') throw err;
       // The same bytes were completed twice at once, or under two uploads: keep the first.
       const first = await this.db.libraryApp.findFirst({
-        where: { organizationId: p.orgId, sha256: row.sha256 },
+        where: { organizationId: p.orgId, sha256: row.sha256, teamId },
       });
       if (!first) throw err;
       if (first.artifactId !== row.id) await this.discardArtifact(row);
@@ -307,7 +342,7 @@ export class AppLibraryService {
 
   /** Remove an app from the library and its file from storage. Audited as `app.delete`. */
   async delete(p: Principal, appId: string): Promise<boolean> {
-    const app = await this.find(p.orgId, appId);
+    const app = await this.find(p.orgId, appId, p);
     if (!app) return false;
     const artifact = await this.db.artifact.findUnique({ where: { id: app.artifactId } });
     await this.db.$transaction([
@@ -328,8 +363,9 @@ export class AppLibraryService {
   async downloadUrl(
     orgId: string,
     appId: string,
+    viewer?: Principal,
   ): Promise<{ url: string; expiresAt: Date } | null> {
-    const app = await this.find(orgId, appId);
+    const app = await this.find(orgId, appId, viewer);
     if (!app) return null;
     const artifact = await this.db.artifact.findFirst({
       where: { id: app.artifactId, organizationId: orgId, status: 'AVAILABLE' },
@@ -359,7 +395,7 @@ export class AppLibraryService {
     if (!this.devices) {
       throw new AppLibraryError(503, 'devices_unavailable', 'the Node protocol v1 path is off');
     }
-    const app = await this.find(p.orgId, appId);
+    const app = await this.find(p.orgId, appId, p);
     if (!app) throw new AppLibraryError(404, 'not_found', 'app not found');
     const creator = await this.devices.creatorOf(sessionId, p.orgId);
     if (!creator) throw new AppLibraryError(404, 'unknown_session', 'unknown session');
@@ -458,8 +494,52 @@ export class AppLibraryService {
     return { app: view(app), deviceId: device.id, udid: device.udid, result };
   }
 
-  private find(orgId: string, appId: string): Promise<any | null> {
-    return this.db.libraryApp.findFirst({ where: { id: appId, organizationId: orgId } });
+  /** Another team's app, for someone not in it, is as unknown as one that does not exist. */
+  private async find(orgId: string, appId: string, viewer?: Principal): Promise<any | null> {
+    return this.db.libraryApp.findFirst({
+      where: { id: appId, organizationId: orgId, ...(await this.teamWhere(viewer)) },
+    });
+  }
+
+  private async teamHidden(viewer: Principal, teamId: string | null): Promise<boolean> {
+    if (!teamId || !this.visibility) return false;
+    const teams = await this.visibility.visibleTeamIds(viewer);
+    return teams !== null && !teams.includes(teamId);
+  }
+
+  /** The apps `viewer` may see: shared ones and their teams' (no condition for an org admin). */
+  private async teamWhere(viewer?: Principal): Promise<Record<string, unknown>> {
+    if (!viewer || !this.visibility) return {};
+    const teams = await this.visibility.visibleTeamIds(viewer);
+    if (teams === null) return {};
+    // Under AND: a listing's cursor writes its own OR.
+    return { AND: [{ OR: [{ teamId: null }, { teamId: { in: teams } }] }] };
+  }
+
+  /**
+   * The team an upload is for: the key's team for a key limited to one, else the one asked for
+   * (by id or name), which the uploader must be in unless they are an org admin; else none.
+   */
+  private async uploadTeam(p: Principal, ref: unknown): Promise<string | null> {
+    if (ref === undefined || ref === null || ref === '') {
+      return p.teamId ?? null;
+    }
+    if (typeof ref !== 'string') {
+      throw new AppLibraryError(400, 'invalid_request', 'teamId must be a team id or name');
+    }
+    const team = await this.db.team.findFirst({
+      where: { organizationId: p.orgId, OR: [{ id: ref }, { name: ref }] },
+      select: { id: true },
+    });
+    if (!team) throw new AppLibraryError(400, 'unknown_team', `unknown team: ${ref}`);
+    if (p.teamId && team.id !== p.teamId) {
+      throw new AppLibraryError(403, 'forbidden', 'this API key is limited to another team');
+    }
+    const teams = (await this.visibility?.visibleTeamIds(p)) ?? null;
+    if (teams !== null && !teams.includes(team.id)) {
+      throw new AppLibraryError(403, 'forbidden', 'you are not a member of that team');
+    }
+    return team.id;
   }
 
   private async discardArtifact(row: any): Promise<void> {
@@ -513,5 +593,6 @@ function view(row: any): AppView {
     signing: row.signing ?? null,
     createdBy: { type: row.createdByType, id: row.createdById },
     createdAt: row.createdAt.toISOString(),
+    teamId: row.teamId ?? null,
   };
 }

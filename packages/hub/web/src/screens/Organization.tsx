@@ -1,4 +1,5 @@
-// Organisation (org admins): members with invite and reset links, service accounts, all keys.
+// Organisation (org admins): members with invite and reset links, service accounts, teams, all
+// keys.
 // Panels show only when the caller holds the permission; the Hub enforces it regardless.
 
 import { useState } from 'react';
@@ -16,8 +17,13 @@ import {
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import {
+  addTeamMember,
   changeMemberRole,
   createServiceAccount,
+  createTeam,
+  deleteTeam,
+  fetchTeams,
+  removeTeamMember,
   fetchApiKeys,
   fetchMembers,
   fetchServiceAccounts,
@@ -31,6 +37,8 @@ import {
   type Member,
   type OneTimeLink,
   type ServiceAccount,
+  type Team,
+  type TeamMemberRef,
 } from '../api';
 import { useMe } from '../LoginGate';
 import { roleLabel } from '../shell';
@@ -114,10 +122,11 @@ export const OrganizationScreen = () => {
   return (
     <Page
       title="Organisation"
-      subtitle={`Members, service accounts and API keys of ${me.organization?.name ?? 'this organisation'}`}
+      subtitle={`Members, service accounts, teams and API keys of ${me.organization?.name ?? 'this organisation'}`}
     >
       {members && <MembersPanel selfId={me.actor.id} />}
       {members && <ServiceAccountsPanel canKeys={allKeys} />}
+      {members && <TeamsPanel />}
       {allKeys && <AllKeysPanel />}
     </Page>
   );
@@ -474,6 +483,225 @@ function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
                 </td>
               </tr>
             ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
+  );
+}
+
+// ───────── Teams (ADR-0038) ─────────
+/**
+ * Teams own devices through pools: a pool that lists a team gives its devices to the team's
+ * members and hides them from everyone else below org admin. Pools are edited over the API.
+ */
+function TeamsPanel() {
+  const teams = useResource(fetchTeams, { pollMs: 0 });
+  const people = useResource(fetchMembers, { pollMs: 0 });
+  const accounts = useResource(fetchServiceAccounts, { pollMs: 0 });
+  const [name, setName] = useState('');
+  const [adding, setAdding] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
+
+  const nameOf = (m: TeamMemberRef): string => {
+    if (m.type === 'user') {
+      const p = people.data.find((x) => x.id === m.id);
+      return p ? (p.name ?? p.email) : 'Unknown person';
+    }
+    return accounts.data.find((x) => x.id === m.id)?.name ?? 'Unknown service account';
+  };
+  const everyone: { key: string; ref: TeamMemberRef; label: string }[] = [
+    ...people.data.map((p) => ({
+      key: `user:${p.id}`,
+      ref: { type: 'user' as const, id: p.id },
+      label: p.name ? `${p.name} (${p.email})` : p.email,
+    })),
+    ...accounts.data.map((a) => ({
+      key: `service_account:${a.id}`,
+      ref: { type: 'service_account' as const, id: a.id },
+      label: `${a.name} (service account)`,
+    })),
+  ];
+
+  const run = async (id: string, fn: () => Promise<void>) => {
+    setBusy(id);
+    setActionErr(null);
+    try {
+      await fn();
+      teams.refetch();
+    } catch (err) {
+      setActionErr(errText(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const create = (e: FormEvent) => {
+    e.preventDefault();
+    const n = name.trim();
+    if (!n) return;
+    void run('create', async () => {
+      await createTeam({ name: n });
+      setName('');
+    });
+  };
+
+  const add = (t: Team) => {
+    const pick = everyone.find((x) => x.key === adding[t.id]);
+    if (!pick) return;
+    void run(t.id, async () => {
+      await addTeamMember(t.id, pick.ref);
+      setAdding((a) => ({ ...a, [t.id]: '' }));
+    });
+  };
+
+  const remove = (t: Team, m: TeamMemberRef) =>
+    void run(t.id, () => removeTeamMember(t.id, m).then(() => undefined));
+
+  const drop = (t: Team) => {
+    if (!window.confirm(`Delete team ${t.name}?`)) return;
+    void run(t.id, () => deleteTeam(t.id));
+  };
+
+  return (
+    <Panel
+      title="Teams"
+      subtitle={
+        teams.loading
+          ? 'Loading…'
+          : 'A pool that lists a team gives its devices to the team and hides them from others'
+      }
+      style={sectionStyle}
+      noPad
+    >
+      <div style={formArea}>
+        <form
+          onSubmit={create}
+          style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}
+        >
+          <Labeled label="New team">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. payments"
+              style={{ ...fieldStyle, width: 280 }}
+            />
+          </Labeled>
+          <Btn
+            variant="primary"
+            size="lg"
+            icon={<IconPlus size={16} />}
+            disabled={busy === 'create' || !name.trim()}
+          >
+            Create
+          </Btn>
+        </form>
+        {actionErr && <FieldError>{actionErr}</FieldError>}
+      </div>
+      {teams.error ? (
+        <LoadError error={teams.error} />
+      ) : teams.data.length === 0 ? (
+        <div style={{ padding: 20, fontSize: 14, color: 'var(--text-muted)' }}>No teams yet.</div>
+      ) : (
+        <table className="ds-table">
+          <thead>
+            <tr>
+              <th scope="col">Team</th>
+              <th scope="col">Members</th>
+              <th scope="col">Pools</th>
+              <th scope="col" style={{ width: 320 }}>
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {teams.data.map((t) => {
+              const outside = everyone.filter(
+                (x) => !t.members.some((m) => m.type === x.ref.type && m.id === x.ref.id),
+              );
+              return (
+                <tr key={t.id}>
+                  <td className="primary">{t.name}</td>
+                  <td>
+                    {t.members.length === 0 ? (
+                      <span style={{ color: 'var(--text-muted)' }}>No members</span>
+                    ) : (
+                      <ul
+                        style={{
+                          listStyle: 'none',
+                          margin: 0,
+                          padding: 0,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                        }}
+                      >
+                        {t.members.map((m) => (
+                          <li
+                            key={`${m.type}:${m.id}`}
+                            style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                          >
+                            <span>{nameOf(m)}</span>
+                            <Btn
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              icon={<IconX size={14} />}
+                              title={`Remove ${nameOf(m)} from ${t.name}`}
+                              disabled={busy === t.id}
+                              onClick={() => remove(t, m)}
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </td>
+                  <td>
+                    {t.pools.length ? (
+                      <span className="mono">{t.pools.join(', ')}</span>
+                    ) : (
+                      <span style={{ color: 'var(--text-muted)' }}>None</span>
+                    )}
+                  </td>
+                  <td className="actions">
+                    <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+                      <select
+                        aria-label={`Add a member to ${t.name}`}
+                        value={adding[t.id] ?? ''}
+                        onChange={(e) => setAdding((a) => ({ ...a, [t.id]: e.target.value }))}
+                        style={{ ...compactFieldStyle, maxWidth: 180 }}
+                      >
+                        <option value="">Add member…</option>
+                        {outside.map((x) => (
+                          <option key={x.key} value={x.key}>
+                            {x.label}
+                          </option>
+                        ))}
+                      </select>
+                      <Btn
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={busy === t.id || !adding[t.id]}
+                        onClick={() => add(t)}
+                      >
+                        Add
+                      </Btn>
+                      <Btn
+                        type="button"
+                        variant="danger"
+                        size="sm"
+                        disabled={busy === t.id}
+                        onClick={() => drop(t)}
+                      >
+                        Delete
+                      </Btn>
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}

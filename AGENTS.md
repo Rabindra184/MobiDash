@@ -146,7 +146,18 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   ever granted. Pool and group membership is keyed by `(organization_id, udid)`, not `Device.id`.
   Selectors (`xenon:model`, `xenon:manufacturer`, `xenon:group`, `xenon:pool`,
   `xenon:capabilities`, `xenon:tags`, `xenon:udids`, `xenon:minVersion`, `xenon:maxVersion`,
-  `xenon:node`, `xenon:nodeHost`, `xenon:deviceClass`) are read once by `device/selection.ts`.
+  `xenon:node`, `xenon:nodeHost`, `xenon:deviceClass`, `xenon:team`) are read once by
+  `device/selection.ts`.
+- **Teams** (ADR-0038, `packages/hub/src/teams/`): sets of users and service accounts at
+  `/xenon/api/v1/teams`. A pool member may be a team (`{ type: 'team' }`); the one pool rule is
+  `poolAllows` (`teams/access.ts`), used by leases, reservations, `xenon:pool` and visibility. A
+  pool that lists a team hides its devices, and what ran on them (sessions, artifacts, heals,
+  leases, lab items), from everyone it does not let in below org admin, as 404: `TeamVisibility`,
+  read per request, checked once per route family (`router.param` on `sessionId` and `groupId`).
+  A session's creator always sees their own. `xenon:team` (the plugin's `xe:options.team`) and a
+  key limited to a team (`api_keys.team_id`, `Principal.teamId`) make only that team count; the
+  request is stored with the team's id. Library apps may belong to a team. A new surface that
+  names a device must ask `TeamVisibility` too.
 - **Maintenance**: `POST /xenon/api/devices/:udid/block` → `MAINTENANCE` (`DeviceAdminService`), 409
   while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count
   against the device.

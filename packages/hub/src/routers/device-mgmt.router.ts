@@ -1,5 +1,6 @@
 // packages/hub/src/routers/device-mgmt.router.ts
 import { Router, Request, Response } from 'express';
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import { DeviceBlockManager } from '../reservation/DeviceBlockManager';
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
@@ -15,7 +16,10 @@ function statusFor(err: any): number {
   return 500;
 }
 
-export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router {
+export function createDeviceMgmtRouter(
+  blockManager: DeviceBlockManager,
+  visibility?: TeamVisibility,
+): Router {
   const router = Router();
   // Changes need `devices:maintain`; reading tags needs `devices:read`. Guarded per route, not
   // with router.use: other routers share the /xenon/api/devices prefix.
@@ -93,6 +97,10 @@ export function createDeviceMgmtRouter(blockManager: DeviceBlockManager): Router
     requirePermission('devices:read'),
     async (req: Request, res: Response) => {
       try {
+        // A device hidden from the caller (team pools, ADR-0038) is not found.
+        if (await visibility?.deviceHidden(req.principal!, req.params.udid)) {
+          throw new Error(`Device not found: ${req.params.udid}`);
+        }
         const tags = await blockManager.getTags(req.principal!.orgId, req.params.udid);
         res.json({ success: true, tags });
       } catch (err: any) {

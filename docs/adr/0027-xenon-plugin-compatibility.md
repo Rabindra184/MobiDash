@@ -25,7 +25,7 @@ Each plugin capability has one of three outcomes:
 | Outcome    | When                                                                      | Capabilities                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Translated | the Hub has the feature under its own name                                | build, name → `xenon:build`, `xenon:name`; `record_video` → `xenon:record`; `screenshot_on_failure` → `xenon:failureScreenshots`; `save_device_logs` → `xenon:deviceLogs`; `appium:tags`, `udids`, `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`, `iPadOnly` (ADR-0020 selectors), `appium:deviceAvailabilityTimeout`; `xe:options.leaseId`, `leaseMember` → `xenon:lease`, `xenon:leaseMember` (ADR-0030) |
-| Ignored    | leaving it out changes nothing a test can observe; logged at info         | `screenshot_on_every_command`, `maskInput` (typing is never kept), `healingTiers` 3 to 5 (OCR, Visual AI, LLM; tiers 1 and 2 turn the Hub's self-healing on or off, ADR-0031), team, `isolation_profile`, `appium:deviceRetryInterval`                                                                                                                                                                        |
+| Ignored    | leaving it out changes nothing a test can observe; logged at info         | `screenshot_on_every_command`, `maskInput` (typing is never kept), `healingTiers` 3 to 5 (OCR, Visual AI, LLM; tiers 1 and 2 turn the Hub's self-healing on or off, ADR-0031), `isolation_profile`, `appium:deviceRetryInterval`                                                                                                                                                                              |
 | Refused    | running without it gives a result the test did not ask for; 400, no lease | an unknown `network_profile` (ADR-0032), a capture the Hub refuses (ADR-0034); `interceptor` is translated since ADR-0034                                                                                                                                                                                                                                                                                     |
 
 - Settings are read in the plugin's order: `xe:`, `appium:`, no prefix, then inside `xe:options`
@@ -59,7 +59,8 @@ As in the plugin they never fail a test: each answers `{ recorded: true }` or
   feature to port, listed in `feature-catalogue.md` under "Prior art". When one lands, its refusal
   becomes a translation in this module.
 - A verdict set with `setSessionStatus` is written when the session ends, not at once.
-- Plugin teams map to pools by hand; a team id in the capabilities selects nothing.
+- Plugin teams are teams on pools (ADR-0038, 2026-11-27): `xe:options.team`, `teamId` and the flat
+  spellings are translated to `xenon:team`, an options field first, as in the plugin.
 
 ## Not verified
 

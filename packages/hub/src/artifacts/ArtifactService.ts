@@ -76,6 +76,9 @@ export interface ListFilter {
   after?: string;
   /** Kinds the caller may not read: left out (`RESTRICTED_KINDS`). */
   hidden?: readonly string[];
+  /** Left out: artifacts of these devices, and these artifacts (team pools, ADR-0038). */
+  excludeDeviceIds?: readonly string[];
+  excludeIds?: readonly string[];
 }
 
 export class ArtifactStorageUnavailable extends Error {
@@ -314,6 +317,14 @@ export class ArtifactService {
     if (filter.sessionId) where.sessionId = filter.sessionId;
     if (filter.deviceId) where.deviceId = filter.deviceId;
     if (filter.kind) where.kind = filter.kind;
+    const excluded: Record<string, unknown>[] = [];
+    if (filter.excludeDeviceIds?.length) {
+      excluded.push({
+        OR: [{ deviceId: null }, { deviceId: { notIn: [...filter.excludeDeviceIds] } }],
+      });
+    }
+    if (filter.excludeIds?.length) excluded.push({ id: { notIn: [...filter.excludeIds] } });
+    if (excluded.length) where.AND = excluded;
     if (filter.hidden?.length) {
       where.kind =
         filter.kind && !filter.hidden.includes(filter.kind)

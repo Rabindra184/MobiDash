@@ -37,7 +37,7 @@ export type LiveEvent =
       failureReason: string | null;
     };
 
-/** What a viewer may not see: udids hidden from it (team pools, ADR-0038, once it is merged). */
+/** What a viewer may not see: udids hidden from it by team pools (ADR-0038, `TeamVisibility`). */
 export interface HiddenDevices {
   hiddenUdids(p: Principal): Promise<Set<string>>;
 }

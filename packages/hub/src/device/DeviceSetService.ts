@@ -1,4 +1,5 @@
 import { audited, NO_AUDIT, type AuditSink } from '../audit/AuditService';
+import { poolAllows } from '../teams/access';
 import {
   PoolAccessError,
   SelectorError,
@@ -15,7 +16,8 @@ import {
 export type DeviceSetKind = 'pool' | 'group';
 
 export interface PoolMember {
-  type: 'user' | 'service_account' | 'bootstrap';
+  /** `team`: every member of that team of the organisation (ADR-0038). */
+  type: 'user' | 'service_account' | 'bootstrap' | 'team';
   id: string;
 }
 
@@ -54,7 +56,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_DEVICES = 1000;
 const MAX_MEMBERS = 500;
 const MAX_DESCRIPTION = 500;
-const MEMBER_TYPES = new Set(['user', 'service_account', 'bootstrap']);
+const MEMBER_TYPES = new Set(['user', 'service_account', 'bootstrap', 'team']);
 
 const invalid = (message: string) => new DeviceSetError(400, 'invalid_request', message);
 
@@ -103,7 +105,7 @@ function parseMembers(value: unknown): PoolMember[] {
       typeof (m as any).id !== 'string' ||
       (m as any).id === ''
     ) {
-      throw invalid('each member must be { type: user | service_account | bootstrap, id }');
+      throw invalid('each member must be { type: user | service_account | bootstrap | team, id }');
     }
     const member = { type: (m as any).type, id: (m as any).id } as PoolMember;
     seen.set(`${member.type}:${member.id}`, member);
@@ -313,12 +315,17 @@ export class DeviceSetService implements SelectionCheck {
     return out;
   }
 
-  /** SelectionCheck: the named group and pool exist, and the creator is on the pool. */
+  /**
+   * SelectionCheck: the named group, pool and team exist, and the creator may use them. A key
+   * limited to a team (`keyTeam`) is held to that team: naming another is refused. Returns the
+   * team's id, which the request is then stored with.
+   */
   async check(
     orgId: string,
     creator: { type: string; id: string },
     selectors: DeviceSelectors,
-  ): Promise<void> {
+    keyTeam?: string | null,
+  ): Promise<{ teamId?: string }> {
     if (selectors.group !== undefined) {
       const group = await this.db.deviceGroup.findFirst({
         where: { organizationId: orgId, name: selectors.group },
@@ -326,16 +333,42 @@ export class DeviceSetService implements SelectionCheck {
       });
       if (!group) throw new SelectorError(`unknown device group: ${selectors.group}`);
     }
+    let teamId: string | undefined;
+    const teamRef = selectors.team ?? keyTeam ?? undefined;
+    if (teamRef !== undefined) {
+      const team = await this.db.team.findFirst({
+        where: { organizationId: orgId, OR: [{ id: teamRef }, { name: teamRef }] },
+        select: { id: true, name: true },
+      });
+      if (!team) throw new SelectorError(`unknown team: ${teamRef}`);
+      if (keyTeam && team.id !== keyTeam) {
+        throw new PoolAccessError('this API key is limited to another team');
+      }
+      const member = await this.db.teamMember.findFirst({
+        where: { teamId: team.id, actorType: creator.type, actorId: creator.id },
+        select: { teamId: true },
+      });
+      if (!member) throw new PoolAccessError(`you are not a member of team ${team.name}`);
+      teamId = team.id;
+    }
     if (selectors.pool !== undefined) {
       const pool = await this.db.devicePool.findFirst({
         where: { organizationId: orgId, name: selectors.pool },
-        select: { id: true, members: { where: { actorType: creator.type, actorId: creator.id } } },
+        select: { id: true },
       });
       if (!pool) throw new SelectorError(`unknown device pool: ${selectors.pool}`);
-      if (pool.members.length === 0) {
+      const [allowed] = await this.db.$queryRawUnsafe(
+        `SELECT ${poolAllows('$1', '$2', '$3', '$4')} AS ok`,
+        pool.id,
+        creator.type,
+        creator.id,
+        teamId ?? null,
+      );
+      if (!allowed?.ok) {
         throw new PoolAccessError(`you are not a member of device pool ${selectors.pool}`);
       }
     }
+    return teamId ? { teamId } : {};
   }
 
   private async writeDevices(
@@ -425,6 +458,15 @@ export class DeviceSetService implements SelectionCheck {
       });
       const found = new Set(rows.map((r: any) => r.id));
       missing.push(...accounts.filter((a) => !found.has(a)).map((a) => `service_account:${a}`));
+    }
+    const teams = ids('team');
+    if (teams.length) {
+      const rows = await this.db.team.findMany({
+        where: { organizationId: orgId, id: { in: teams } },
+        select: { id: true },
+      });
+      const found = new Set(rows.map((r: any) => r.id));
+      missing.push(...teams.filter((t) => !found.has(t)).map((t) => `team:${t}`));
     }
     missing.push(
       ...ids('bootstrap')
