@@ -68,27 +68,56 @@ function walk(stack: any[], prefix: string, routes: WalkedRoute[], mounts: Set<s
   }
 }
 
-/** Every route of the app whose path starts with one of `prefixes`, and every mount point. */
+/**
+ * Whether a top-level layer can serve a path under `prefix`. A mount is judged by its path; one
+ * whose path cannot be read (parameters, a regexp) is tried against the prefix itself, and
+ * throws if it matches, so nothing under a prefix is ever left out unread.
+ */
+function concerns(layer: any, prefix: string): boolean {
+  if (layer.route) {
+    const paths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
+    if (paths.every((p: unknown) => typeof p === 'string')) {
+      return paths.some((p: string) => p === prefix || p.startsWith(`${prefix}/`));
+    }
+    if (layer.regexp?.test(prefix) || layer.regexp?.test(`${prefix}/x`)) {
+      throw new Error(`regexp route under ${prefix}`);
+    }
+    return false;
+  }
+  let mount: string;
+  try {
+    mount = mountPath(layer);
+  } catch (err) {
+    if (layer.regexp?.test(prefix) || layer.regexp?.test(`${prefix}/x`)) throw err;
+    return false;
+  }
+  return (
+    mount === prefix ||
+    mount.startsWith(`${prefix}/`) ||
+    prefix.startsWith(`${mount}/`) ||
+    mount === ''
+  );
+}
+
+/**
+ * Every route of the app whose path starts with one of `prefixes`, and every mount point.
+ * Anything mounted where it could serve a path under a prefix must be readable: a mount with
+ * parameters or a regexp route there throws rather than being left out of the comparison.
+ */
 export function walkRoutes(
   app: any,
   prefixes: string[],
 ): { routes: WalkedRoute[]; mounts: Set<string> } {
   const routes: WalkedRoute[] = [];
   const mounts = new Set<string>();
-  // Routers outside the prefixes may use shapes the walk does not read (the dashboard's static
-  // files, say); only what is under a prefix has to be understood.
-  const top = app._router.stack.filter((layer: any) => {
-    if (layer.route || !layer.handle?.stack) return false;
-    try {
-      const p = mountPath(layer);
-      return prefixes.some((prefix) => p.startsWith(prefix) || prefix.startsWith(p));
-    } catch {
-      return false;
-    }
-  });
+  const under = (p: string) =>
+    prefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`));
+  // Routers elsewhere may use shapes the walk does not read (the dashboard's static files, say);
+  // only what can serve a path under a prefix has to be understood.
+  const top = app._router.stack.filter(
+    (layer: any) =>
+      (layer.route || layer.handle?.stack) && prefixes.some((prefix) => concerns(layer, prefix)),
+  );
   walk(top, '', routes, mounts);
-  return {
-    routes: routes.filter((r) => prefixes.some((p) => r.path === p || r.path.startsWith(`${p}/`))),
-    mounts,
-  };
+  return { routes: routes.filter((r) => under(r.path)), mounts };
 }

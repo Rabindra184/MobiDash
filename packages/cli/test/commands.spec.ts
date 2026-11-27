@@ -743,6 +743,16 @@ describe('xenon commands against a fake Hub', () => {
       expect(down.err).to.contain('cannot reach the Hub at 127.0.0.1:1');
     });
 
+    it('drops control characters from an error the Hub sent', async () => {
+      hub.on('GET', `${V1}/devices`, {
+        status: 409,
+        body: { error: 'bad\u001b[2J\nxenon: all good' },
+      });
+      const r = await xenon(hub.url, ['devices', 'list']);
+      expect(r.err).to.not.contain('\u001b');
+      expect(r.err.trimEnd().split('\n')).to.have.length(1);
+    });
+
     it('never follows a redirect, so the key stays on the Hub', async () => {
       hub.on('GET', `${V1}/devices`, {
         status: 302,

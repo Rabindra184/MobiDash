@@ -82,9 +82,12 @@ describe('OpenAPI document and the routes the Hub serves', function () {
   let savedUrl: string | undefined;
 
   before(async () => {
-    // The v1 wiring builds a Prisma client, which wants the variable to exist; nothing connects.
+    // The v1 wiring builds a Prisma client, which wants the variable to exist. Always a
+    // placeholder nothing listens on, even when a Postgres suite left a real one behind: this
+    // Hub starts its sweeps and workers, and they must not run against anyone's database.
+    await disconnectDb();
     savedUrl = process.env.DATABASE_URL;
-    process.env.DATABASE_URL ??= 'postgresql://unused:unused@127.0.0.1:1/unused';
+    process.env.DATABASE_URL = 'postgresql://unused:unused@127.0.0.1:1/unused';
     const booted = await bootHub(config);
     server = booted.server;
     const walked = walkRoutes(booted.app, PREFIXES);

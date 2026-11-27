@@ -17,6 +17,9 @@ info:
     **Who may call what.** Every request resolves to one principal: an organisation, an actor
     (user or service account), a role and scopes. Each operation lists the permissions it needs
     in `x-xenon-permissions`; an empty list means any signed-in member of the organisation.
+    The list is what every call needs. Where a route takes one of two permissions, or needs
+    another for some requests only (API keys, stream tokens), or is bound to whoever created the
+    session, the operation's description says so.
     Roles grant permissions as follows, and an API key's scopes can only narrow them:
 
     | Role | Permissions |
@@ -36,9 +39,6 @@ info:
     Hub that accepts Nodes (`XENON_NODE_TOKEN` or the Node TLS listener); artifacts and the app
     library need a database, and their uploads and downloads need object storage
     (`XENON_S3_BUCKET`). A route whose part is not configured answers 404 (not mounted) or 503.
-  license:
-    name: Proprietary
-    identifier: LicenseRef-Proprietary
 servers:
   - url: '{hub}'
     description: Your Hub
@@ -3914,7 +3914,10 @@ components:
     BearerKey:
       type: http
       scheme: bearer
-      description: 'The same API key as `Authorization: Bearer <key>`.'
+      description: |
+        The same API key as `Authorization: Bearer <key>`. HTTP Basic with the key as the
+        password is accepted too (WebDriver clients write `http://xenon:<key>@hub`), but a key in
+        a URL you build ends up in logs: prefer a header.
     SessionCookie:
       type: apiKey
       in: cookie

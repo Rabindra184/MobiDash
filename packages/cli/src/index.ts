@@ -4,7 +4,7 @@ import { GLOBAL_FLAGS, UsageError, parseArgs, type FlagKind } from './args';
 import { ApiError, HubClient } from './client';
 import { COMMANDS, EXIT, exitFor, type Command } from './commands';
 import { resolveConfig } from './config';
-import type { Io } from './output';
+import { clean, type Io } from './output';
 
 export { EXIT, COMMANDS } from './commands';
 export { OPERATIONS, ApiError, HubClient } from './client';
@@ -124,7 +124,8 @@ export async function run(argv: string[], runtime: Runtime): Promise<number> {
       return EXIT.usage;
     }
     if (err instanceof ApiError) {
-      io.err(`xenon: ${err.message}\n`);
+      // The message may quote the Hub: no control characters reach the terminal.
+      io.err(`xenon: ${clean(err.message)}\n`);
       return exitFor(err);
     }
     io.err(`xenon: ${(err as Error)?.message ?? 'unexpected failure'}\n`);

@@ -5,8 +5,8 @@ and ends sessions, reserves devices, uploads and installs apps, and reads what a
 behind. It is built on the Hub's OpenAPI document, `packages/cli/openapi/xenon-v1.yaml`.
 
 It needs Node.js 18 or newer and an API key (`xk_...`) of the organisation you work in. An org
-admin creates one on the dashboard's API keys page or with `POST /xenon/api/v1/api-keys`; an
-engineer's key is enough for everything below.
+admin or engineer creates one on the dashboard's Account page or with
+`POST /xenon/api/v1/api-keys`; an engineer's key is enough for everything below.
 
 ## Install
 
@@ -103,22 +103,30 @@ Results go to standard output, everything else (errors, warnings) to standard er
 ## A CI job
 
 ```bash
-set -euo pipefail
-APP=$(xenon apps upload build/app-debug.apk --json | jq -r .app.id)
-SESSION=$(xenon sessions start --platform android --ttl 30m --wait 10m --json | jq -r .sessionId)
-trap 'xenon sessions end "$SESSION" ${FAILED:+--failed --reason "$FAILED"}' EXIT
+set -uo pipefail
+APP=$(xenon apps upload build/app-debug.apk --json | jq -r .app.id) || exit 1
+SESSION=$(xenon sessions start --platform android --ttl 30m --wait 10m --json | jq -r .sessionId) || exit 1
 
-xenon apps install "$APP" --session "$SESSION"
-if ! ./run-tests.sh "$SESSION"; then
-  FAILED="tests failed"
+STATUS=0
+xenon apps install "$APP" --session "$SESSION" && ./run-tests.sh "$SESSION" || STATUS=$?
+
+if [ "$STATUS" -eq 0 ]; then
+  xenon sessions end "$SESSION"
+else
   xenon sessions commands "$SESSION" --all --failed
+  xenon sessions end "$SESSION" --failed --reason "tests failed"
 fi
+
+# The session's video and device log are complete only once it has ended.
+mkdir -p artifacts
 for id in $(xenon artifacts list --session "$SESSION" --json | jq -r '.items[].id'); do
   xenon artifacts download "$id" --output artifacts/
 done
+exit "$STATUS"
 ```
 
-Artifacts of a session (its video and device log) are complete only after the session ends.
+A Node uploads a session's video and device log after the session ends, so they can take a few
+seconds to appear in the list.
 
 ## What it does not do
 

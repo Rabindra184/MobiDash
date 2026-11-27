@@ -68,6 +68,8 @@ export interface CallResult<T = any> {
 }
 
 const DEFAULT_TIMEOUT_MS = 60_000;
+/** Object storage silent this long is taken as gone, so a stalled store cannot hang a CI job. */
+const STORAGE_IDLE_MS = 120_000;
 
 export class HubClient {
   constructor(
@@ -207,6 +209,10 @@ export async function putFile(
       res.on('error', () => fail('the connection broke'));
     });
     req.on('error', (err: any) => fail(err?.code ?? 'the connection broke'));
+    req.setTimeout(STORAGE_IDLE_MS, () => {
+      fail('no answer from storage');
+      req.destroy();
+    });
     const file = createReadStream(path);
     file.on('error', () => {
       req.destroy();
@@ -214,6 +220,20 @@ export async function putFile(
     });
     file.pipe(req);
   });
+}
+
+/** Aborts when `touch` has not been called for `ms`. */
+function idleAbort(ms: number): { signal: AbortSignal; touch(): void; stop(): void } {
+  const controller = new AbortController();
+  let timer = setTimeout(() => controller.abort(), ms);
+  return {
+    signal: controller.signal,
+    touch() {
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), ms);
+    },
+    stop: () => clearTimeout(timer),
+  };
 }
 
 /**
@@ -227,14 +247,17 @@ export async function downloadFile(
   overwrite: boolean,
 ): Promise<{ sizeBytes: number; sha256: string }> {
   const url = parseSignedUrl(rawUrl);
+  const idle = idleAbort(STORAGE_IDLE_MS);
   let res: Response;
   try {
     // No headers at all: the signature is the credential, and the Hub's key is not for storage.
-    res = await fetch(url, { redirect: 'error' });
+    res = await fetch(url, { redirect: 'error', signal: idle.signal });
   } catch {
+    idle.stop();
     throw new ApiError(0, null, `downloading from ${storageHost(url)} failed`);
   }
   if (!res.ok || !res.body) {
+    idle.stop();
     throw new ApiError(0, null, `downloading from ${storageHost(url)} failed: HTTP ${res.status}`);
   }
   const hash = createHash('sha256');
@@ -245,6 +268,7 @@ export async function downloadFile(
       Readable.fromWeb(res.body as any),
       async function* (source) {
         for await (const chunk of source) {
+          idle.touch();
           hash.update(chunk as Buffer);
           sizeBytes += (chunk as Buffer).length;
           yield chunk;
@@ -253,12 +277,14 @@ export async function downloadFile(
       out,
     );
   } catch (err: any) {
+    idle.stop();
     if (err?.code === 'EEXIST') {
       throw new ApiError(0, null, `${dest} already exists; pass --force to replace it`);
     }
     await fsp.rm(dest, { force: true });
     throw new ApiError(0, null, `writing ${dest} failed: ${err?.code ?? 'the download broke'}`);
   }
+  idle.stop();
   const sha256 = hash.digest('hex');
   const wrongSize = expected.sizeBytes !== undefined && expected.sizeBytes !== sizeBytes;
   const wrongHash =
