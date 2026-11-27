@@ -1,0 +1,33 @@
+{
+  "name": "@xenon/cli",
+  "version": "0.1.0",
+  "description": "xenon: command-line client for a Xenon Hub, and the OpenAPI description of its v1 API",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "xenon": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "openapi"
+  ],
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "test": "mocha",
+    "lint": "eslint src --ext .ts",
+    "clean": "rm -rf dist"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "@types/chai": "^4.3.0",
+    "@types/mocha": "^10.0.0",
+    "@types/node": "^20.0.0",
+    "chai": "^4.4.0",
+    "mocha": "^10.4.0",
+    "ts-node": "^10.9.0",
+    "typescript": "^5.5.4",
+    "yaml": "^2.8.3"
+  }
+}
