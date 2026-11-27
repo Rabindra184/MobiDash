@@ -114,5 +114,6 @@ organisation's name is recorded in that organisation. Tokens are named by id, ne
 - The Rust Node gains rustls (ring provider only, no aws-lc-rs) and rcgen. `wss://` now works at
   all (it did not before: tokio-tungstenite had no TLS feature).
 - Not done: certificate rotation without re-enrollment; a route to revoke a Node or its pin (today:
-  re-enroll the name, or a database update); keeping the Node key in the OS keychain; a dashboard
-  page for enrollment tokens (API only). An unused token is not swept; it simply expires.
+  re-enroll the name, or a database update); keeping the Node key in the OS keychain. An unused
+  token is not swept; it simply expires. Tokens are issued, listed and revoked on the dashboard's
+  Nodes page (added 2026-11-27).

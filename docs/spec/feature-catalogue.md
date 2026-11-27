@@ -45,7 +45,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | Id      | Feature                           | Pri | Status | Notes                                          |
 | ------- | --------------------------------- | --- | ------ | ---------------------------------------------- |
 | NOD-001 | Installable Node agent            | P0  | 🟡     | `install-node.sh` (ADR-0021); real reboot ⬜   |
-| NOD-002 | Secure registration               | P0  | ✅     | enrollment token → per-Node credential         |
+| NOD-002 | Secure registration               | P0  | ✅     | token (API, dashboard) → per-Node credential   |
 | NOD-003 | mTLS authentication               | P0  | ✅     | pinned self-signed Node certificates, ADR-0016 |
 | NOD-004 | Discovery on each Node            | P0  | ✅     |                                                |
 | NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health sampled (ADR-0023)      |
@@ -382,7 +382,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | Id      | Feature                           | Pri | Status | Notes                                                                             |
 | ------- | --------------------------------- | --- | ------ | --------------------------------------------------------------------------------- |
 | INT-001 | REST APIs                         | P0  | ✅     | `api-contracts.md`                                                                |
-| INT-002 | Webhooks                          | P0  | ✅     | v1: signed, retried, outbox (ADR-0028); dashboard page ⬜                         |
+| INT-002 | Webhooks                          | P0  | ✅     | v1: signed, retried, outbox (ADR-0028); dashboard page                            |
 | INT-003 | CLI                               | P0  | 🟡     | `xenon` over the v1 API (`docs/cli.md`); test submission ⬜ (XEN-121)             |
 | INT-004 | GitHub Actions                    | P1  | ⬜     |                                                                                   |
 | INT-005 | Jenkins                           | P1  | ⬜     |                                                                                   |
