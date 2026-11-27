@@ -1179,6 +1179,25 @@ export const fetchSessionArtifacts = (
  * A network capture's HAR, read through the Hub (docs/adr/0034): the store's signed URLs are not
  * readable from a page. Needs `devices:control`; 413 over 50 MiB.
  */
+/** A device log's end as the Hub reads it: the text, the whole log's size, and where it starts. */
+export interface DeviceLogTail {
+  text: string;
+  size: number;
+  from: number;
+}
+
+export async function fetchDeviceLog(id: string): Promise<DeviceLogTail> {
+  const res = await hubFetch(`/v1/artifacts/${encodeURIComponent(id)}/log`, {
+    headers: { Accept: 'text/plain' },
+  });
+  if (!res.ok) throw await failureOf(res);
+  return {
+    text: await res.text(),
+    size: Number(res.headers.get('X-Xenon-Log-Size') ?? 0),
+    from: Number(res.headers.get('X-Xenon-Log-From') ?? 0),
+  };
+}
+
 export const fetchHar = (id: string): Promise<unknown> =>
   apiFetch<unknown>(`/v1/artifacts/${encodeURIComponent(id)}/har`);
 

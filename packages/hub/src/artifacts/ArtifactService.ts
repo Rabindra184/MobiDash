@@ -395,6 +395,28 @@ export class ArtifactService {
     return this.store.open(row.objectKey);
   }
 
+  /**
+   * The last `maxBytes` of an artifact of `kind` (a device log's end is where a failure is), with
+   * its whole size and where the returned bytes start; null when the caller may not read it, it
+   * is another kind, or there is none.
+   */
+  async readTail(
+    organizationId: string,
+    id: string,
+    kind: string,
+    maxBytes: number,
+    hidden: readonly string[],
+  ): Promise<{ bytes: Buffer; size: number; from: number; row: ArtifactView } | null> {
+    const row = await this.find(organizationId, id);
+    if (!row || hidden.includes(row.kind) || row.kind !== kind) return null;
+    if (!this.store) throw new ArtifactStorageUnavailable();
+    const size = Number(row.sizeBytes);
+    const from = Math.max(0, size - maxBytes);
+    const bytes =
+      size > from ? await this.store.readRange(row.objectKey, from, size - from) : Buffer.alloc(0);
+    return { bytes, size, from, row: view(row) };
+  }
+
   private find(organizationId: string, id: string): Promise<any | null> {
     return this.db.artifact.findFirst({ where: { id, organizationId, status: 'AVAILABLE' } });
   }

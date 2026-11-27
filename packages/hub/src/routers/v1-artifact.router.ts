@@ -20,6 +20,19 @@ const one = (v: unknown): string | undefined => (typeof v === 'string' && v !== 
  * be shown; a larger one is still there through `/download`.
  */
 export const HAR_MAX_BYTES = 50 * 1024 * 1024;
+/** How much of a device log's end `/log` returns: enough for the minutes before a failure. */
+export const LOG_TAIL_BYTES = 2 * 1024 * 1024;
+
+/**
+ * The end of a log read from byte `from` on, starting at a whole line: unless the read began at
+ * the start, everything up to the first newline (a partial line, maybe a split character) goes.
+ */
+export function cutAtLine(bytes: Buffer, from: number): { text: string; from: number } {
+  if (from === 0) return { text: bytes.toString('utf8'), from };
+  const nl = bytes.indexOf(0x0a);
+  if (nl < 0) return { text: bytes.toString('utf8'), from };
+  return { text: bytes.subarray(nl + 1).toString('utf8'), from: from + nl + 1 };
+}
 
 /** A network capture needs `devices:control` to read (docs/adr/0034). */
 const hiddenFor = hiddenKindsFor;
@@ -27,9 +40,10 @@ const hiddenFor = hiddenKindsFor;
 /**
  * Artifacts of the caller's organisation (docs/adr/0012-artifact-storage.md). Mounted at
  * /xenon/api/v1/artifacts. Another organisation's artifact is 404, like an unknown id. Bytes are
- * served here for one kind only: `/har` streams a network capture (at most `HAR_MAX_BYTES`) so the
- * dashboard can show it, since a browser may not read the store's signed URLs (no CORS). Every
- * other artifact is fetched through `/download`, a short-lived signed URL to the object store.
+ * served here for two kinds only, so the dashboard can show them, since a browser may not read the
+ * store's signed URLs (no CORS): `/har` streams a network capture (at most `HAR_MAX_BYTES`) and
+ * `/log` returns a device log's last `LOG_TAIL_BYTES`. Every other artifact is fetched through
+ * `/download`, a short-lived signed URL to the object store.
  */
 export function makeV1ArtifactRouter(
   artifacts: ArtifactService,
@@ -155,6 +169,40 @@ export function makeV1ArtifactRouter(
         return res.status(503).json({ error: 'artifact_storage_unavailable' });
       }
       log.error(`reading a capture failed: ${err?.message ?? err}`);
+      if (!res.headersSent) res.status(502).json({ error: 'artifact_store_unreachable' });
+    }
+  });
+
+  // A device log's end as text, through the Hub (docs/adr/0026), for the dashboard's log viewer.
+  // `artifacts:read` like the log's download; another kind, or one the caller may not see,
+  // answers 404 as an unknown id does. `X-Xenon-Log-Size` is the whole log and
+  // `X-Xenon-Log-From` where the returned text starts in it (0: nothing was left out).
+  router.get('/:artifactId/log', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const p = req.principal!;
+    try {
+      const seen = await artifacts.get(p.orgId, req.params.artifactId, hiddenFor(p));
+      if (!seen || seen.kind !== 'device_log' || (await visibility?.artifactHidden(p, seen))) {
+        return res.status(404).json({ error: 'artifact not found' });
+      }
+      const tail = await artifacts.readTail(
+        p.orgId,
+        req.params.artifactId,
+        'device_log',
+        LOG_TAIL_BYTES,
+        hiddenFor(p),
+      );
+      if (!tail) return res.status(404).json({ error: 'artifact not found' });
+      const { text, from } = cutAtLine(tail.bytes, tail.from);
+      res.set('X-Xenon-Log-Size', String(tail.size));
+      res.set('X-Xenon-Log-From', String(from));
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.type('text/plain; charset=utf-8').send(text);
+    } catch (err: any) {
+      if (err instanceof ArtifactStorageUnavailable) {
+        return res.status(503).json({ error: 'artifact_storage_unavailable' });
+      }
+      log.error(`reading a device log failed: ${err?.message ?? err}`);
       if (!res.headersSent) res.status(502).json({ error: 'artifact_store_unreachable' });
     }
   });

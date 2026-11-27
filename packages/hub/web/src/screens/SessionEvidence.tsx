@@ -2,7 +2,7 @@
 // screenshots taken when a command failed or a step asked for one, the device's log and, when it
 // was recorded, the video.
 
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Btn,
@@ -18,10 +18,11 @@ import {
 import { sectionStyle } from './Account';
 import { artifactDownloadUrl, fetchSessionArtifacts, fetchSessionTimeline } from '../api';
 import type { SessionArtifact, TimelineEntry, V1Session } from '../types';
-import { relTime } from '../format';
+import { formatDur, relTime } from '../format';
 import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
 import { BugReportButtons, SessionFailure } from './SessionFailure';
+import { DeviceLogViewer } from './DeviceLogViewer';
 
 const POLL_MS = 3_000;
 
@@ -117,18 +118,244 @@ function Shot({ id, label }: { id: string; label: string }) {
   );
 }
 
+/** One figure at the top of a session: what it is, and a line under it. */
+function Tile({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
+  return (
+    <div
+      className="rounded-card border border-line bg-raised px-4 py-3 min-w-0"
+      style={{ display: 'flex', flexDirection: 'column', gap: 2 }}
+    >
+      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{label}</span>
+      <span
+        className="tabnum"
+        style={{ fontSize: 20, lineHeight: '28px', fontWeight: 600, color: 'var(--text-primary)' }}
+      >
+        {value}
+      </span>
+      {note && (
+        <span
+          style={{
+            fontSize: 12,
+            color: 'var(--text-muted)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {note}
+        </span>
+      )}
+    </div>
+  );
+}
+
+const RESULT: Record<string, { tone: 'ok' | 'error' | 'busy' | 'off'; label: string }> = {
+  success: { tone: 'ok', label: 'Passed' },
+  passed: { tone: 'ok', label: 'Passed' },
+  failed: { tone: 'error', label: 'Failed' },
+  running: { tone: 'busy', label: 'Running' },
+};
+
+/** The session at a glance, as the plugin's: result, commands, heals, and the slowest command. */
+function SummaryTiles({
+  session,
+  entries,
+}: {
+  session: V1Session;
+  entries: TimelineEntry[] | null;
+}) {
+  const commands = (entries ?? []).filter((e) => e.kind === 'command');
+  const failedCount = commands.filter(failed).length;
+  const heals = (entries ?? []).filter((e) => e.kind === 'heal').length;
+  const slowest = commands.reduce<TimelineEntry | null>(
+    (a, e) => (!a || e.durationMs > a.durationMs ? e : a),
+    null,
+  );
+  const result = RESULT[session.status] ?? { tone: 'off' as const, label: 'Ended' };
+  const took =
+    session.endedAt !== null ? formatDur(session.endedAt - session.startedAt) : 'still running';
+  return (
+    <div
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+        gap: 12,
+      }}
+    >
+      <Tile
+        label="Result"
+        value={
+          <Status tone={result.tone} style={{ fontSize: 20, lineHeight: '28px' }}>
+            {result.label}
+          </Status>
+        }
+        note={took}
+      />
+      <Tile
+        label="Commands"
+        value={entries ? commands.length : '—'}
+        note={entries ? (failedCount ? `${failedCount} failed` : 'None failed') : undefined}
+      />
+      <Tile
+        label="Self-healing"
+        value={entries ? heals : '—'}
+        note={
+          entries
+            ? heals
+              ? 'Locators rescued; see Selector health'
+              : 'No locator needed healing'
+            : undefined
+        }
+      />
+      <Tile
+        label="Slowest command"
+        value={slowest ? `${slowest.durationMs.toLocaleString()} ms` : '—'}
+        note={slowest ? slowest.name : entries ? 'No commands' : undefined}
+      />
+    </div>
+  );
+}
+
+/** Every screenshot of the session, failure shots and steps alike, newest last. */
+function ScreenshotGallery({ shots }: { shots: SessionArtifact[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const opened = shots.find((s) => s.id === open);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {shots.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            aria-pressed={open === s.id}
+            onClick={() => setOpen(open === s.id ? null : s.id)}
+            title={s.name}
+            className={`rounded-control border p-1 text-left transition-colors duration-150 ease-out ${
+              open === s.id ? 'border-ink bg-inset' : 'border-line hover:border-line-strong'
+            }`}
+            style={{ width: 104 }}
+          >
+            <Thumb id={s.id} label={s.name} />
+            <span
+              className="mono"
+              style={{
+                display: 'block',
+                fontSize: 11,
+                lineHeight: '14px',
+                marginTop: 4,
+                color: 'var(--text-muted)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {s.name}
+            </span>
+          </button>
+        ))}
+      </div>
+      {opened && <Shot id={opened.id} label={opened.name} />}
+    </div>
+  );
+}
+
+/** A small preview of a screenshot, from the same short-lived link as the full one. */
+function Thumb({ id, label }: { id: string; label: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    artifactDownloadUrl(id)
+      .then((url) => live && setSrc(url))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  return src ? (
+    <img
+      src={src}
+      alt={label}
+      loading="lazy"
+      style={{
+        display: 'block',
+        width: 94,
+        height: 168,
+        objectFit: 'contain',
+        background: 'var(--surface-inset)',
+        borderRadius: 4,
+      }}
+    />
+  ) : (
+    <Skeleton height={168} />
+  );
+}
+
+/** What the session was: identifiers to quote in a ticket, never its capabilities. */
+function Details({
+  session,
+}: {
+  session: V1Session & { build?: string | null; version?: string };
+}) {
+  const rows: [string, ReactNode][] = [
+    [
+      'Session ID',
+      <span className="mono" style={{ userSelect: 'all' }}>
+        {session.id}
+      </span>,
+    ],
+    ['Build', session.build ?? '—'],
+    ['Device', session.deviceName ?? '—'],
+    [
+      'Device UDID',
+      <span className="mono" style={{ userSelect: 'all' }}>
+        {session.udid}
+      </span>,
+    ],
+    [
+      'Platform',
+      `${session.platform === 'ios' ? 'iOS' : 'Android'}${session.version ? ` ${session.version}` : ''}`,
+    ],
+    ['Started', new Date(session.startedAt).toLocaleString()],
+    [
+      'Ended',
+      session.endedAt !== null ? new Date(session.endedAt).toLocaleString() : 'Still running',
+    ],
+  ];
+  return (
+    <dl
+      style={{
+        display: 'grid',
+        gridTemplateColumns: 'minmax(110px, max-content) 1fr',
+        columnGap: 16,
+        rowGap: 6,
+        margin: 0,
+        fontSize: 13,
+      }}
+    >
+      {rows.map(([k, v]) => (
+        <Fragment key={k}>
+          <dt style={{ color: 'var(--text-muted)' }}>{k}</dt>
+          <dd style={{ margin: 0, color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>{v}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
 export function SessionEvidence({
   session,
   onClose,
   recording,
 }: {
-  session: V1Session;
+  session: V1Session & { build?: string | null; version?: string };
   onClose: () => void;
   /** The recording player, when the session was recorded. */
   recording?: ReactNode;
 }) {
   const [entries, setEntries] = useState<TimelineEntry[] | null>(null);
   const [logs, setLogs] = useState<SessionArtifact[] | null>(null);
+  const [shots, setShots] = useState<SessionArtifact[] | null>(null);
+  const [openLog, setOpenLog] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [onlyFailures, setOnlyFailures] = useState(false);
   const [openShot, setOpenShot] = useState<string | null>(null);
@@ -145,11 +372,13 @@ export function SessionEvidence({
           throw err;
         }),
         fetchSessionArtifacts(session.id, 'device_log'),
+        fetchSessionArtifacts(session.id, 'screenshot'),
       ])
-        .then(([timeline, deviceLogs]) => {
+        .then(([timeline, deviceLogs, screenshots]) => {
           if (!live) return;
           setEntries(timeline);
           setLogs(deviceLogs);
+          setShots(screenshots);
           setFailure(null);
         })
         .catch((err) => live && setFailure(err?.message ?? 'Could not load the timeline'));
@@ -168,6 +397,14 @@ export function SessionEvidence({
     [entries, onlyFailures],
   );
   const failures = (entries ?? []).filter((e) => e.kind === 'command' && failed(e)).length;
+  const firstFailed = (entries ?? []).find((e) => e.kind === 'command' && failed(e));
+  // A log viewer opens on its own, once, when there is one log; Hide then keeps it shut.
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (autoOpened.current || !logs || logs.length !== 1) return;
+    autoOpened.current = true;
+    setOpenLog(logs[0].id);
+  }, [logs]);
 
   const download = (id: string) =>
     artifactDownloadUrl(id)
@@ -190,7 +427,13 @@ export function SessionEvidence({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {failure && <FieldError>{failure}</FieldError>}
 
-        <SessionFailure sessionId={session.id} failed={session.status === 'failed'} />
+        <SummaryTiles session={session} entries={entries} />
+
+        <SessionFailure
+          sessionId={session.id}
+          failed={session.status === 'failed'}
+          firstFailed={firstFailed}
+        />
 
         <section aria-label="Command timeline">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -326,6 +569,19 @@ export function SessionEvidence({
           )}
         </section>
 
+        <section aria-label="Screenshots">
+          {sectionHead('Screenshots', shots && shots.length > 0 ? `${shots.length}` : undefined)}
+          {shots === null && !failure && <Skeleton height={20} />}
+          {shots !== null && shots.length === 0 && (
+            <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
+              {running
+                ? 'A screenshot is taken when a command fails or a step asks for one.'
+                : 'None: no command failed and no step asked for one.'}
+            </p>
+          )}
+          {shots !== null && shots.length > 0 && <ScreenshotGallery shots={shots} />}
+        </section>
+
         <section aria-label="Device logs">
           {sectionHead('Device log')}
           {logs === null && !failure && <Skeleton height={20} />}
@@ -347,6 +603,15 @@ export function SessionEvidence({
                   <Btn
                     variant="outline"
                     size="sm"
+                    active={openLog === l.id}
+                    aria-expanded={openLog === l.id}
+                    onClick={() => setOpenLog(openLog === l.id ? null : l.id)}
+                  >
+                    {openLog === l.id ? 'Hide' : 'View'}
+                  </Btn>
+                  <Btn
+                    variant="outline"
+                    size="sm"
                     icon={<IconDownload size={16} />}
                     onClick={() => void download(l.id)}
                   >
@@ -354,6 +619,9 @@ export function SessionEvidence({
                   </Btn>
                 </div>
               ))}
+              {openLog && (
+                <DeviceLogViewer key={openLog} artifactId={openLog} failedAt={firstFailed?.at} />
+              )}
             </div>
           )}
         </section>
@@ -370,6 +638,11 @@ export function SessionEvidence({
             {recording}
           </section>
         )}
+
+        <section aria-label="Details">
+          {sectionHead('Details')}
+          <Details session={session} />
+        </section>
       </div>
     </Panel>
   );

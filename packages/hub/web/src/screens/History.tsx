@@ -449,7 +449,8 @@ function ExportButtons({
     }
   };
   return (
-    <>
+    // One item in the toolbar, so CSV and JSON wrap together, never one without the other.
+    <span style={{ display: 'inline-flex', gap: 4, flex: 'none' }}>
       <Btn
         variant="secondary"
         size="md"
@@ -462,7 +463,7 @@ function ExportButtons({
       <Btn variant="ghost" size="md" disabled={busy} onClick={() => run('json')}>
         JSON
       </Btn>
-    </>
+    </span>
   );
 }
 
@@ -598,7 +599,7 @@ export function SessionsPage({
             placeholder="Search name, device, failure"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ flex: '1 1 220px', maxWidth: 320 }}
+            style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
           />
           <span style={{ flex: 1 }} />
           <ExportButtons filter={filter} onMessage={setMessage} />
@@ -675,7 +676,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
             placeholder="Search builds"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ flex: '1 1 220px', maxWidth: 320 }}
+            style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
           />
         </div>
         {error && <LoadError error={error} />}

@@ -2,9 +2,9 @@
 // the likely cause when the Hub has a provider, and the bug report.
 
 import { useEffect, useState } from 'react';
-import { Btn, FieldError, IconDownload, Skeleton, Status } from '../primitives';
+import { Btn, FieldError, IconCopy, IconDownload, Skeleton, Status } from '../primitives';
 import { downloadBugReport, fetchSessionFailure } from '../api';
-import type { SessionFailure as Failure } from '../types';
+import type { SessionFailure as Failure, TimelineEntry } from '../types';
 import { sectionHead } from './SessionEvidence';
 
 interface Runbook {
@@ -107,9 +107,42 @@ const RUNBOOKS: Record<string, Runbook> = {
 export const categoryLabel = (c: string | null | undefined) =>
   c ? (RUNBOOKS[c]?.label ?? RUNBOOKS.UNKNOWN!.label) : null;
 
-export function SessionFailure({ sessionId, failed }: { sessionId: string; failed: boolean }) {
+/** The first failed command in one line: what was asked, and what came back. */
+const commandLine = (e: TimelineEntry) =>
+  [e.name, e.detail, `→ ${e.status ?? '—'}`, e.error].filter(Boolean).join(' ') +
+  (e.message ? `: ${e.message}` : '');
+
+/** Everything above as plain text, to paste into a ticket or a chat. */
+function failureText(
+  sessionId: string,
+  data: Failure,
+  label: string | null,
+  firstFailed?: TimelineEntry,
+): string {
+  return [
+    `Session ${sessionId} failed${label ? `: ${label}` : ''}`,
+    data.reason && `Reason: ${data.reason}`,
+    firstFailed && `First failed command: ${commandLine(firstFailed)}`,
+    firstFailed && `Command id: ${firstFailed.id}`,
+    data.analysis && `Likely cause (AI, check against the evidence): ${data.analysis}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function SessionFailure({
+  sessionId,
+  failed,
+  firstFailed,
+}: {
+  sessionId: string;
+  failed: boolean;
+  /** From the command timeline, when it has loaded. */
+  firstFailed?: TimelineEntry;
+}) {
   const [data, setData] = useState<Failure | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!failed) return;
@@ -141,9 +174,32 @@ export function SessionFailure({ sessionId, failed }: { sessionId: string; faile
 
   if (!failed) return null;
   const runbook = data?.category ? (RUNBOOKS[data.category] ?? RUNBOOKS.UNKNOWN!) : null;
+  const copy = () => {
+    if (!data) return;
+    void navigator.clipboard
+      ?.writeText(failureText(sessionId, data, runbook?.label ?? null, firstFailed))
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2_000);
+      })
+      .catch(() => setFailure('Could not copy: the browser did not allow it'));
+  };
   return (
     <section aria-label="Why it failed">
-      {sectionHead('Why it failed')}
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between' }}>
+        {sectionHead('Why it failed')}
+        {data && (
+          <Btn
+            variant="ghost"
+            size="sm"
+            icon={<IconCopy size={14} />}
+            onClick={copy}
+            title="Copy the category, reason, first failed command and likely cause as text"
+          >
+            {copied ? 'Copied' : 'Copy'}
+          </Btn>
+        )}
+      </div>
       {failure && <FieldError>{failure}</FieldError>}
       {!data && !failure && <Skeleton height={20} />}
       {data && (
@@ -158,6 +214,24 @@ export function SessionFailure({ sessionId, failed }: { sessionId: string; faile
               </span>
             )}
           </div>
+          {firstFailed && (
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 13, margin: '4px 0' }}>
+                First failed command
+              </div>
+              <p
+                className="mono"
+                style={{
+                  margin: 0,
+                  fontSize: 12,
+                  overflowWrap: 'anywhere',
+                  whiteSpace: 'pre-wrap',
+                }}
+              >
+                {commandLine(firstFailed)}
+              </p>
+            </div>
+          )}
           {runbook && (
             <div>
               <p style={{ margin: '0 0 4px' }}>{runbook.means}</p>
@@ -186,6 +260,14 @@ export function SessionFailure({ sessionId, failed }: { sessionId: string; faile
                 From an AI model; check it against the evidence below.
               </p>
             </div>
+          )}
+          {data.diagnosis === 'off' && (
+            <p style={{ margin: '4px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
+              AI analysis is off on this Hub. An administrator turns it on with{' '}
+              <span className="mono">XENON_AI_PROVIDER=anthropic</span> and an API key; it then
+              sends each failure&apos;s reason and command names, with secrets removed, and adds a
+              likely cause here.
+            </p>
           )}
         </div>
       )}

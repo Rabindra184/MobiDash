@@ -320,6 +320,38 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
       }
     });
 
+    it('serves a device log through the Hub to anyone who may read it, and no other kind', async () => {
+      const log = Buffer.from('2026-11-27 18:55:41.804 +0000  1  1 E crash: boom\nsecond line\n');
+      const id = await upload(nodeA, log, {
+        kind: 'device_log',
+        content_type: 'text/plain',
+        name: 'logcat.txt',
+      });
+
+      // A viewer may read device logs (no devices:control needed, unlike a network capture).
+      const viewerOfA = { 'X-Xenon-API-Key': await keyOf(ORG_A, 'viewer') };
+      const res = await request(server).get(`${V1}/artifacts/${id}/log`).set(viewerOfA).expect(200);
+      expect(res.headers['cache-control']).to.equal('no-store');
+      expect(res.headers['content-type']).to.match(/^text\/plain/);
+      expect(res.headers['x-content-type-options']).to.equal('nosniff');
+      expect(res.headers['x-xenon-log-size']).to.equal(String(log.length));
+      expect(res.headers['x-xenon-log-from']).to.equal('0');
+      expect(res.text).to.equal(log.toString('utf8'));
+
+      // Another kind, another organisation and an unknown id answer the same 404.
+      const missing = await request(server).get(`${V1}/artifacts/${randomUUID()}/log`).set(asA);
+      expect(missing.status).to.equal(404);
+      const screenshot = await upload(nodeA, Buffer.from(`png ${randomUUID()}`));
+      for (const [who, artifact] of [
+        [asB, id],
+        [asA, screenshot],
+      ] as const) {
+        const refused = await request(server).get(`${V1}/artifacts/${artifact}/log`).set(who);
+        expect(refused.status).to.equal(404);
+        expect(refused.body).to.deep.equal(missing.body);
+      }
+    });
+
     it('the store refuses an upload without encryption, of other content, or of another size', async () => {
       const body = Buffer.from('exactly these bytes');
       const granted = await nodeA.requestUpload({

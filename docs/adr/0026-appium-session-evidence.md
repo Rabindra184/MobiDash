@@ -204,11 +204,43 @@ button that does not exist) twice in a row, a step with a screenshot, `xenon: st
 - Step screenshots and verdicts sent from a real client library (Java, Python); the run used raw
   W3C calls, which is what those libraries send for `executeScript`.
 
+## Later: reading the evidence on the page (2026-11-28)
+
+Compared with the plugin dashboard's session view, the session page added:
+
+- **Summary tiles:** result and length, commands and how many failed, self-heals, and the slowest
+  command.
+- **Why it failed:**
+  - the first failed command in one line (request, status, error, message);
+  - a Copy button that puts the category, reason, that command, its id and the likely cause into
+    one text for a ticket;
+  - a note naming what turns AI analysis on when the Hub has it off (ADR-0036).
+- **Screenshots:** a gallery of every screenshot of the session, failures and steps alike.
+- **Device log on the page:**
+  - read through `GET /xenon/api/v1/artifacts/:id/log`, which returns a `device_log`'s last 2 MiB
+    as text, cut at a line start (`X-Xenon-Log-Size`, `X-Xenon-Log-From`);
+  - `artifacts:read` like the download; any other kind answers 404 as an unknown id;
+  - a search, a level filter (all, warnings and errors, errors), and on Android "Near the
+    failure": the lines from 10 s before the first failed command to 5 s after it, by logcat's
+    UTC time;
+  - the whole log is still the download.
+- **Details:** the session id, build, device, UDID, platform and times. Never its capabilities,
+  which may carry secrets.
+
+Checked on a Galaxy S9 through a review Hub: a session failing a find left its timeline, failure
+screenshot, video, metrics, a stored logcat (572 KB, 3,756 lines, 209 errors), a bug report and
+a likely cause. The likely cause came from a local stand-in for the provider, not from Claude.
+
+That run also found that the device log is sometimes empty. When the grant's
+`adb logcat -c` is still running (slow, then failing) as the session's log reader starts, the
+reader writes nothing, and the Node drops the empty file without a word. It happened in 2 of 4
+sessions. Fixing it in the Node is separate work.
+
 ## Not in this change
 
 - Native-runtime executions (XEN-122) and their timeline.
-- Live, filtered log viewing (catalogue: "live, filtered device logs per session"). Logs are files
-  to download once the session ends.
+- Live, filtered log viewing while the session runs (catalogue: "live, filtered device logs per
+  session"). The page shows the stored log once the session ends.
 - iOS crash reports and sysdiagnose (DBG-006 beyond the syslog).
 - Screenshots before every command (DBG-003 "every step"). Steps get one only when they ask for it.
 - The legacy session view (`SessionDetail.tsx`), which reads legacy routes.

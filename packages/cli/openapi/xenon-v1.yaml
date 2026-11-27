@@ -569,6 +569,41 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /xenon/api/v1/artifacts/{artifactId}/log:
+    get:
+      operationId: getArtifactLog
+      tags: [Artifacts]
+      summary: Read the end of a device log through the Hub
+      description: |
+        A `device_log` artifact's last 2 MiB as text (docs/adr/0026), cut at a line start, so the
+        dashboard can show it (a browser may not read the store's signed URLs). Any other kind,
+        and a log the caller may not read, answers 404 as an unknown id does. The whole log is
+        `/download`.
+      x-xenon-permissions: ['artifacts:read']
+      parameters:
+        - { name: artifactId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The log's end
+          headers:
+            X-Xenon-Log-Size:
+              description: The whole log's size in bytes
+              schema: { type: integer }
+            X-Xenon-Log-From:
+              description: Where the returned text starts in the log (0 when nothing was left out)
+              schema: { type: integer }
+          content:
+            text/plain:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '502':
+          description: Object storage did not answer (`artifact_store_unreachable`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /xenon/api/v1/apps:
     get:
       operationId: listApps

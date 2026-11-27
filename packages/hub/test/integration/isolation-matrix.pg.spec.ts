@@ -1819,6 +1819,23 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(res.body.error).to.equal('artifact_store_unreachable');
         },
       },
+      {
+        method: 'get',
+        path: `${V1}/artifacts/:artifactId/log`,
+        kind: 'by-id',
+        check: async () => {
+          const a = await artifactOf(ORG_A);
+          await db.artifact.update({
+            where: { id: a.id },
+            data: { kind: 'device_log', contentType: 'text/plain' },
+          });
+          await expectHiddenFromB('get', (x) => `${V1}/artifacts/${x}/log`, a.id);
+          // A is let through to the store, which nobody listens on in the matrix: 502, not 404.
+          const res = await call('get', `${V1}/artifacts/${a.id}/log`, asA);
+          expect(res.status, JSON.stringify(res.body)).to.equal(502);
+          expect(res.body.error).to.equal('artifact_store_unreachable');
+        },
+      },
 
       // ── app library (XEN-111) ───
       {

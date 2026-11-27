@@ -221,8 +221,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   is passed through untouched from then on. Upstreams go through the session's tunnel, or from
   the Node to public addresses only (the webhook guard, ported). Credential headers are redacted
   at capture. The HAR is a `network_capture` artifact readable with `devices:control` only; the
-  dashboard reads it through `/xenon/api/v1/artifacts/:id/har`, the one artifact route that
-  serves bytes (50 MiB at most).
+  dashboard reads it through `/xenon/api/v1/artifacts/:id/har` (50 MiB at most). The only
+  other artifact route that serves bytes is `/log`: a `device_log`'s last 2 MiB as text, cut at a
+  line, for the session page's log viewer (`web/src/screens/DeviceLogViewer.tsx`).
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
   wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub. Tests may
