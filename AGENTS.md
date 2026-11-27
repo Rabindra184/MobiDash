@@ -105,7 +105,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   tesseract.js in the Hub with the vendored data in `packages/hub/vendor/` (SHA-256 checked,
   never downloaded). Anything that sends a screenshot to Claude needs `XENON_AI_PROVIDER`, a key
   and `XENON_AI_SCREENSHOTS=send`; `xenon:aiVision: false` withholds a session. Each AI call is
-  audited (`session.ai_vision`).
+  audited (`session.ai_vision`). The dashboard's live inspector (ADR-0042, Remote control,
+  `web/src/screens/Inspector.tsx`) starts its own Appium session through `/wd/hub` with the
+  viewer's sign-in and checks locators with `verify-locator`.
 - **Network profiles** (ADR-0032, `automation/networkProfiles.ts`,
   `crates/xenon-node/src/network_profile.rs`): `xenon:networkProfile` (the plugin's
   `xe:networkProfile`) delays every forwarded `/wd/hub` command by the profile's latency;
