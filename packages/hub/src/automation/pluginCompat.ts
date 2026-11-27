@@ -258,6 +258,51 @@ export function xenonScriptKind(script: unknown): XenonScriptKind | null {
 }
 
 /**
+ * The plugin's AI and OCR commands, which this lab has not built (XEN-186): as `xe:`/`xenon:`
+ * scripts and as the plugin's own routes. They are refused by name (ADR-0027: never passed to
+ * Appium, which answers a bare "Method is not implemented").
+ */
+const NOT_BUILT_SCRIPTS = ['smartTap', 'omniClick', 'uiInventory', 'uiScanExport'];
+const NOT_BUILT_ROUTES: Record<string, string> = {
+  '/xenon/smart-tap': 'smartTap',
+  '/xenon/omni-click': 'omniClick',
+  '/xenon/ui-inventory': 'uiInventory',
+  '/xenon/ui-scan-export': 'uiScanExport',
+  '/plugin/ai-appium-lens/aiClick': 'smartTap',
+  '/plugin/ai-appium-lens/fetchUIElementsMetadataJson': 'uiInventory',
+  '/xenon/analyze': 'analyze',
+  '/xenon/assert': 'assert',
+  '/xenon/omni-scan': 'omniScan',
+  '/xenon/test-locator': 'testLocator',
+  '/xenon/verify-locator': 'verifyLocator',
+};
+const NOT_BUILT_SCRIPT = new RegExp(`^\\s*(?:xenon|xe):\\s*(${NOT_BUILT_SCRIPTS.join('|')})\\s*$`);
+
+/**
+ * Why a command of the plugin is refused here, or null when it is not one of those: the
+ * session-relative path (`/execute/sync`, `/xenon/smart-tap`) and its body.
+ */
+export function notBuiltPluginCommand(
+  method: string,
+  rest: string,
+  body: string | undefined,
+): string | null {
+  if (method !== 'POST') return null;
+  let name: string | undefined = NOT_BUILT_ROUTES[rest];
+  if (!name && rest === '/execute/sync' && body) {
+    try {
+      const script = JSON.parse(body)?.script;
+      name = typeof script === 'string' ? NOT_BUILT_SCRIPT.exec(script)?.[1] : undefined;
+    } catch {
+      return null;
+    }
+  }
+  if (!name) return null;
+  const what = NOT_BUILT_ROUTES[rest] ? `The plugin's ${rest} (${name})` : `xe:${name}`;
+  return `${what} is not available on this lab: the plugin's AI and OCR commands are not built yet (XEN-186)`;
+}
+
+/**
  * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, and the
  * plugin's session-detail commands. Null for anything else, which goes to Appium.
  */

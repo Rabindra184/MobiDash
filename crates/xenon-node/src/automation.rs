@@ -59,6 +59,10 @@ struct Running {
     metrics: Option<crate::metrics::Sampler>,
 }
 
+/// The Android app each device's session runs, stopped when the session ends: (adb, package).
+static APPS_TO_STOP: std::sync::LazyLock<Mutex<HashMap<String, (String, String)>>> =
+    std::sync::LazyLock::new(Default::default);
+
 /// A session id as a file name.
 fn safe(id: &str) -> String {
     id.chars()
@@ -151,6 +155,25 @@ impl Sessions {
                 }
                 // Appium first: during its grace period it can still delete its WDA session.
                 running.appium.stop().await;
+                // Then the session's app, so a later `noReset` session starts it in front
+                // instead of finding it running behind the home screen.
+                let app = APPS_TO_STOP.lock().unwrap().remove(&device);
+                if let Some((adb, pkg)) = app {
+                    let stopped = tokio::time::timeout(
+                        Duration::from_secs(10),
+                        Process::new(&adb)
+                            .args(["-s", &device, "shell", "am", "force-stop", &pkg])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .kill_on_drop(true)
+                            .status(),
+                    )
+                    .await;
+                    if !matches!(stopped, Ok(Ok(s)) if s.success()) {
+                        warn!(device, app = pkg, "could not stop the session's app");
+                    }
+                }
                 if let Some(wda) = running.wda {
                     wda.stop().await;
                 }
@@ -395,6 +418,27 @@ impl Automation {
             Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
         };
         let evidence = EvidenceRequest::from_params(&command.params);
+        // The Android app the session runs, stopped when it ends (only a plain package name).
+        let app_package = command
+            .params
+            .get("app_package")
+            .and_then(Value::as_str)
+            .filter(|p| !ios && crate::metrics::valid_package(p));
+        {
+            let mut apps = APPS_TO_STOP.lock().unwrap();
+            match app_package {
+                Some(pkg) => {
+                    let adb = self.evidence.as_ref().map(|e| e.adb.clone());
+                    apps.insert(
+                        command.device_udid.clone(),
+                        (adb.unwrap_or_else(|| "adb".into()), pkg.to_string()),
+                    );
+                }
+                None => {
+                    apps.remove(&command.device_udid);
+                }
+            }
+        }
         match self
             .clone()
             .run(

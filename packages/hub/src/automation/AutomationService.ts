@@ -47,6 +47,7 @@ import {
   pluginVerdict,
   translatePluginCapabilities,
   xenonScript,
+  notBuiltPluginCommand,
   type XenonScriptKind,
 } from './pluginCompat';
 import {
@@ -91,7 +92,13 @@ import {
   type CaptureParams,
   type CaptureScript,
 } from './networkCapture';
-import { metricsFor } from '../session/SessionMetricsService';
+import { JAVA_PACKAGE, metricsFor } from '../session/SessionMetricsService';
+
+/** `appium:appPackage` when it is a plain Java package name; nothing else reaches the shell. */
+function sessionAppPackage(requested: Record<string, unknown>): string | undefined {
+  const pkg = requested['appium:appPackage'];
+  return typeof pkg === 'string' && pkg.length <= 255 && JAVA_PACKAGE.test(pkg) ? pkg : undefined;
+}
 
 /** Listed by a Node that samples sessions' CPU and memory (docs/adr/0035). */
 const SESSION_METRICS_CAPABILITY = 'session.metrics';
@@ -699,6 +706,10 @@ export class AutomationService {
           evidence: evidenceFor(requested),
           // Only to a Node that sends session.metrics back (ADR-0035): an older one ignores it.
           ...(metrics ? { metrics } : {}),
+          // The Android app the session runs, stopped by the Node when the session ends, so a
+          // later `noReset` session does not find it running behind the home screen and leave
+          // it there. An older Node ignores it.
+          ...(sessionAppPackage(requested) ? { app_package: sessionAppPackage(requested) } : {}),
           ...(capture ? { capture } : {}),
           ...(channel && network && tunnel
             ? {
@@ -919,6 +930,26 @@ export class AutomationService {
     if (method === 'POST' && rest === '/execute/sync') {
       const script = xenonScript(body);
       if (script) return this.mark(session, script, startedAt, correlation);
+    }
+    // The plugin's AI and OCR commands are refused by name, never handed to Appium (ADR-0027).
+    const notBuilt = notBuiltPluginCommand(method, rest, body);
+    if (notBuilt) {
+      const reply = webdriverError(500, 'unsupported operation', notBuilt);
+      const { name, detail } = describeCommand(method, rest, body);
+      this.record(session.timeline, {
+        kind: 'command',
+        method,
+        path: rest,
+        name,
+        detail,
+        status: reply.status,
+        error: 'unsupported operation',
+        message: notBuilt,
+        startedAt,
+        durationMs: Date.now() - startedAt.getTime(),
+        ...correlation,
+      });
+      return reply;
     }
     const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
     // The profile's latency, before the command reaches the device, as in the plugin.

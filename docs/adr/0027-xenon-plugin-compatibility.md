@@ -40,6 +40,14 @@ Each plugin capability has one of three outcomes:
 - A switch the client does not send keeps the Hub's default. The plugin records video unless told
   not to; the Hub records only when asked (ADR-0018), and that stays.
 
+- The plugin's AI and OCR commands (`xe:smartTap`, `xe:omniClick`, `xe:uiInventory`,
+  `xe:uiScanExport`, and its `/xenon/smart-tap`, `/omni-click`, `/ui-inventory`, `/ui-scan-export`,
+  `/analyze`, `/assert`, `/omni-scan`, `/test-locator` and `/verify-locator` routes) are refused by
+  name with `unsupported operation`, never passed to Appium, whose bare "Method is not
+  implemented" says nothing (2026-11-27, found running a plugin suite; built later in XEN-186).
+- A suite that sent no credential to the plugin adds its key to the Hub URL
+  (`http://xenon:<key>@hub/wd/hub`, Basic): capabilities never authenticate.
+
 Execute commands, under `xenon:` or `xe:`, answered by the Hub and never forwarded:
 
 | Command            | Effect                                                                  |

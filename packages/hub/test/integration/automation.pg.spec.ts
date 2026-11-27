@@ -217,6 +217,36 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       }
     });
 
+    it("names the session's Android app to the Node, so it is stopped when the session ends", async () => {
+      await start();
+      const caps = (pkg: string) => ({
+        capabilities: { alwaysMatch: { platformName: 'Android', 'appium:appPackage': pkg } },
+      });
+      const first = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(caps('com.android.settings'))
+        .expect(200);
+      expect(commandsOf('automation.start')[0].params.app_package).to.equal('com.android.settings');
+      await wd()
+        .delete(`/wd/hub/session/${first.body.value.sessionId}`)
+        .set('Authorization', BASIC)
+        .expect(200);
+      // Anything but a plain package name never reaches the device's shell.
+      for (let i = 0; i < 50 && (await stateOf('pixel')) !== DeviceState.AVAILABLE; i++)
+        await sleep(50);
+      const second = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send(caps('com.x;reboot'))
+        .expect(200);
+      expect(commandsOf('automation.start')[1].params).to.not.have.property('app_package');
+      await wd()
+        .delete(`/wd/hub/session/${second.body.value.sessionId}`)
+        .set('Authorization', BASIC)
+        .expect(200);
+    });
+
     it("follows the device log of a WebDriver session, by the session's Xenon id", async () => {
       await start({}, [
         'lease.grant',
