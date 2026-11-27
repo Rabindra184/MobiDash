@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactNode, RefObject } from 'react';
+import { Circle, MoveUpRight, Pencil, Square, Undo2 } from 'lucide-react';
 import {
   Btn,
   EmptyState,
@@ -101,11 +102,32 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
   const ink = useRef<Stroke[]>([]);
   const [inkCount, setInkCount] = useState(0);
   const [mode, setMode] = useState<'interact' | 'annotate'>('interact');
+  const [tool, setTool] = useState<Tool>('rect');
   const recorder = useGridRecorder(gridRef, ink);
   const clearInk = () => {
     ink.current = [];
     setInkCount(0);
   };
+  const undoInk = () => {
+    ink.current.pop();
+    setInkCount(ink.current.length);
+  };
+
+  // While annotating, ⌘Z or Ctrl+Z takes back the last drawing.
+  useEffect(() => {
+    if (mode !== 'annotate') return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.key.toLowerCase() !== 'z') return;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if (ink.current.length === 0) return;
+      e.preventDefault();
+      ink.current.pop();
+      setInkCount(ink.current.length);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode]);
 
   // M marks the moment while recording, wherever focus is but a text field.
   const { state: recState, mark } = recorder;
@@ -227,10 +249,47 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
             </button>
           ))}
         </div>
+        {mode === 'annotate' && (
+          <div
+            role="group"
+            aria-label="Shape"
+            className="inline-flex items-center gap-0.5 p-0.5 rounded-control border border-line bg-inset"
+          >
+            {TOOLS.map(({ key, label, icon: Ic, hint }) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={tool === key}
+                onClick={() => setTool(key)}
+                title={hint}
+                className={`h-7 px-2 rounded inline-flex items-center gap-1.5 text-[13px] transition-colors duration-150 ease-out ${
+                  tool === key
+                    ? 'bg-raised text-ink font-medium'
+                    : 'text-text-secondary hover:text-ink'
+                }`}
+                style={tool === key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+              >
+                <Ic size={14} aria-hidden="true" />
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         {inkCount > 0 && (
-          <Btn variant="ghost" size="sm" onClick={clearInk} title="Remove every drawing">
-            Clear drawings
-          </Btn>
+          <>
+            <Btn
+              variant="ghost"
+              size="sm"
+              icon={<Undo2 size={14} aria-hidden="true" />}
+              onClick={undoInk}
+              title="Take back the last drawing (⌘Z or Ctrl+Z)"
+            >
+              Undo
+            </Btn>
+            <Btn variant="ghost" size="sm" onClick={clearInk} title="Remove every drawing">
+              Clear drawings
+            </Btn>
+          </>
         )}
         <div className="ml-auto flex items-center gap-2 flex-wrap">
           <RecordControls recorder={recorder} canRecord={shown.length > 0} />
@@ -317,6 +376,7 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
             </div>
             <InkLayer
               active={mode === 'annotate'}
+              tool={tool}
               ink={ink}
               version={inkCount}
               onStroke={() => setInkCount(ink.current.length)}
@@ -498,7 +558,20 @@ function Tile({
 // ───────── Annotations ─────────
 
 /** One freehand line, its points in fractions (0..1) of the grid's width and height. */
+type Tool = 'pen' | 'rect' | 'ellipse' | 'arrow';
+const TOOLS: { key: Tool; label: string; icon: typeof Pencil; hint: string }[] = [
+  { key: 'pen', label: 'Draw', icon: Pencil, hint: 'Draw freehand' },
+  { key: 'rect', label: 'Rectangle', icon: Square, hint: 'Drag a rectangle around something' },
+  { key: 'ellipse', label: 'Circle', icon: Circle, hint: 'Drag a circle or oval around something' },
+  { key: 'arrow', label: 'Arrow', icon: MoveUpRight, hint: 'Drag from the tail to the point' },
+];
+
+/**
+ * One drawing, its points in fractions (0..1) of the grid's width and height: every point of a
+ * freehand line, or the two corners a shape was dragged between (an arrow: tail, then head).
+ */
 interface Stroke {
+  tool: Tool;
   points: [number, number][];
 }
 interface Mark {
@@ -527,14 +600,44 @@ function paintStrokes(
   ctx.lineWidth = width;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+  const X = (px: number) => x + px * w;
+  const Y = (py: number) => y + py * h;
   for (const s of strokes) {
     if (s.points.length === 0) continue;
     ctx.beginPath();
-    s.points.forEach(([px, py], i) =>
-      i === 0 ? ctx.moveTo(x + px * w, y + py * h) : ctx.lineTo(x + px * w, y + py * h),
-    );
-    // A tap is a dot.
-    if (s.points.length === 1) ctx.lineTo(x + s.points[0][0] * w + 0.1, y + s.points[0][1] * h);
+    if (s.tool === 'pen' || s.points.length === 1) {
+      s.points.forEach(([px, py], i) =>
+        i === 0 ? ctx.moveTo(X(px), Y(py)) : ctx.lineTo(X(px), Y(py)),
+      );
+      // A tap is a dot.
+      if (s.points.length === 1) ctx.lineTo(X(s.points[0][0]) + 0.1, Y(s.points[0][1]));
+    } else {
+      const [[ax, ay], [bx, by]] = [s.points[0], s.points[s.points.length - 1]];
+      const [x0, y0, x1, y1] = [X(ax), Y(ay), X(bx), Y(by)];
+      if (s.tool === 'rect') {
+        ctx.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+      } else if (s.tool === 'ellipse') {
+        ctx.ellipse(
+          (x0 + x1) / 2,
+          (y0 + y1) / 2,
+          Math.abs(x1 - x0) / 2,
+          Math.abs(y1 - y0) / 2,
+          0,
+          0,
+          Math.PI * 2,
+        );
+      } else {
+        // Arrow: the shaft, then two barbs at the head.
+        const angle = Math.atan2(y1 - y0, x1 - x0);
+        const head = Math.max(10, width * 4);
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        for (const turn of [-Math.PI / 7, Math.PI / 7]) {
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x1 - head * Math.cos(angle + turn), y1 - head * Math.sin(angle + turn));
+        }
+      }
+    }
     ctx.stroke();
   }
   ctx.restore();
@@ -546,11 +649,13 @@ function paintStrokes(
  */
 function InkLayer({
   active,
+  tool,
   ink,
   version,
   onStroke,
 }: {
   active: boolean;
+  tool: Tool;
   ink: RefObject<Stroke[]>;
   version: number;
   onStroke: () => void;
@@ -611,18 +716,31 @@ function InkLayer({
       onPointerDown={(e) => {
         if (!active) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        drawing.current = { points: [at(e)] };
+        const p = at(e);
+        // A shape is its two corners: the second follows the pointer until it is let go.
+        drawing.current = { tool, points: tool === 'pen' ? [p] : [p, p] };
         ink.current?.push(drawing.current);
         repaint();
       }}
       onPointerMove={(e) => {
         if (!drawing.current) return;
-        drawing.current.points.push(at(e));
+        if (drawing.current.tool === 'pen') drawing.current.points.push(at(e));
+        else drawing.current.points[1] = at(e);
         repaint();
       }}
       onPointerUp={() => {
-        if (!drawing.current) return;
+        const done = drawing.current;
+        if (!done) return;
         drawing.current = null;
+        // A shape clicked without a drag has no size: it is dropped, not left as a dot.
+        if (done.tool !== 'pen') {
+          const [[ax, ay], [bx, by]] = done.points;
+          const b = ref.current?.getBoundingClientRect();
+          if (b && Math.hypot((bx - ax) * b.width, (by - ay) * b.height) < 4) {
+            ink.current?.splice(ink.current.indexOf(done), 1);
+            repaint();
+          }
+        }
         onStroke();
       }}
       onPointerCancel={() => {
