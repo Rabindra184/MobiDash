@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import {
+  notBuiltPluginCommand,
   pluginText,
   pluginVerdict,
   translatePluginCapabilities,
@@ -204,6 +205,26 @@ describe('Capabilities written for the Xenon plugin', () => {
 });
 
 describe('Execute commands written for the Xenon plugin', () => {
+  it("refuses the plugin's AI and OCR commands by name instead of passing them to Appium", () => {
+    const script = (s: string) => JSON.stringify({ script: s, args: [{}] });
+    expect(notBuiltPluginCommand('POST', '/execute/sync', script('xe:smartTap'))).to.match(
+      /^xe:smartTap is not available on this lab/,
+    );
+    expect(notBuiltPluginCommand('POST', '/execute/sync', script('xenon: uiInventory'))).to.match(
+      /XEN-186/,
+    );
+    expect(notBuiltPluginCommand('POST', '/xenon/smart-tap', '{}')).to.match(
+      /smart-tap \(smartTap\)/,
+    );
+    expect(notBuiltPluginCommand('POST', '/xenon/verify-locator', '{}')).to.match(/verifyLocator/);
+    // What the Hub does run, Appium's own scripts and other methods pass.
+    expect(
+      notBuiltPluginCommand('POST', '/execute/sync', script('xenon: setSessionStatus')),
+    ).to.equal(null);
+    expect(notBuiltPluginCommand('POST', '/execute/sync', script('mobile: scroll'))).to.equal(null);
+    expect(notBuiltPluginCommand('GET', '/xenon/smart-tap', undefined)).to.equal(null);
+  });
+
   it('recognises the session-detail commands under xenon: and xe:', () => {
     for (const kind of [
       'setSessionStatus',

@@ -435,3 +435,16 @@ Not covered by this run:
   round, a Node that dies mid-cleanup. `device-cleanup.pg.spec.ts` covers failure and unplug against
   `FakeNode`; nothing was unplugged or made to fail in this run.
 - Stopping a running Appium session as the first cleanup step.
+
+## Addendum, 2026-11-27: the session's app is stopped
+
+Found running a suite written for the Xenon plugin: cleanup pressed Home but left the session's
+app running behind it, and a later session with `noReset` then found it "already running" and
+did not bring it to the front. Now:
+
+- the Hub names an Android session's `appium:appPackage` in `automation.start` (`app_package`,
+  a plain package name only), and the Node force-stops that app when the Appium session ends;
+- cleanup also stops the app in front before pressing Home, unless it is a home screen, the
+  system UI or the farm's own helpers.
+
+Stopping an app clears nothing: `XENON_CLEANUP_KEEP` decides data, as before.

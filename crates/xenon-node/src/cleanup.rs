@@ -77,6 +77,29 @@ pub fn is_kept(id: &str, extra: &[String]) -> bool {
         })
 }
 
+/// The package of the focused window in `dumpsys window`:
+/// `mCurrentFocus=Window{63b5ce6 u0 com.android.settings/com.android.settings.Settings}`.
+pub fn parse_focused_package(output: &str) -> Option<String> {
+    let line = output.lines().find(|l| l.contains("mCurrentFocus="))?;
+    let inside = line.split_once('{')?.1.split_once('}')?.0;
+    let component = inside.split_whitespace().last()?;
+    let package = component.split('/').next()?;
+    let valid = !package.is_empty()
+        && package.contains('.')
+        && package
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+    valid.then(|| package.to_string())
+}
+
+/// Whether cleanup may stop the focused app: not a home screen, the system UI or the farm's own
+/// helpers.
+fn stoppable(package: &str) -> bool {
+    !package.contains("launcher")
+        && !package.starts_with("com.android.systemui")
+        && !BUILTIN_KEEP_PREFIXES.iter().any(|p| package.starts_with(p))
+}
+
 /// `pm list packages` output: one `package:<name>` per line.
 pub fn parse_pm_packages(output: &str) -> BTreeSet<String> {
     output
@@ -1624,13 +1647,38 @@ impl Cleaner {
         // Back to the home screen.
         match platform {
             Platform::Android => {
+                // The app the session left in front is stopped first: left running behind the
+                // home screen, the next session's `noReset` start finds it "already running" and
+                // does not bring it forward.
+                let focus = tool(
+                    &self.adb,
+                    &["-s", udid, "shell", "dumpsys", "window"],
+                    STEP_TIMEOUT,
+                )
+                .await
+                .ok()
+                .and_then(|out| parse_focused_package(&out));
+                let stopped = match focus {
+                    Some(app) if stoppable(&app) => {
+                        tool(
+                            &self.adb,
+                            &["-s", udid, "shell", "am", "force-stop", &app],
+                            STEP_TIMEOUT,
+                        )
+                        .await?;
+                        Some(app)
+                    }
+                    _ => None,
+                };
                 tool(
                     &self.adb,
                     &["-s", udid, "shell", "input", "keyevent", "KEYCODE_HOME"],
                     STEP_TIMEOUT,
                 )
                 .await?;
-                report.steps.push(done("home", None));
+                report
+                    .steps
+                    .push(done("home", stopped.map(|app| format!("{app} stopped"))));
             }
             // Through a stream's runner or the one started above; not worth starting one for.
             Platform::Ios => report.steps.push(match runners.running.clone() {
@@ -1724,6 +1772,21 @@ fn object(value: Value) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_focused_app_and_never_stops_a_home_screen() {
+        let settings = "  mCurrentFocus=Window{63b5ce6 u0 com.android.settings/com.android.settings.Settings}\n";
+        assert_eq!(
+            parse_focused_package(settings).as_deref(),
+            Some("com.android.settings")
+        );
+        let home = "mCurrentFocus=Window{1 u0 com.sec.android.app.launcher/com.sec.android.app.launcher.activities.LauncherActivity}";
+        assert!(!stoppable(&parse_focused_package(home).unwrap()));
+        assert!(!stoppable("io.appium.settings"));
+        assert!(stoppable("com.example.shop"));
+        assert_eq!(parse_focused_package("mCurrentFocus=null"), None);
+        assert_eq!(parse_focused_package("nothing here"), None);
+    }
 
     fn set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|s| s.to_string()).collect()
