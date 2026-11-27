@@ -45,7 +45,7 @@ interface Tweaks {
 }
 
 const TWEAK_DEFAULTS: Tweaks = {
-  density: 'comfortable',
+  density: 'balanced',
   sidebarCollapsed: false,
 };
 
@@ -90,8 +90,10 @@ export function App() {
       const saved = localStorage.getItem('xenon.tweaks');
       if (!saved) return TWEAK_DEFAULTS;
       // Older builds stored a theme (now the operating system's), a mock fleet state and a live
-      // switch that only the removed mock session view read.
-      const { theme: _theme, fleetState: _fleetState, live: _live, ...rest } = JSON.parse(saved);
+      // switch that only the removed mock session view read. Before version 2 every browser saved
+      // the old "Roomy" default without anyone choosing it, so that density is not carried over.
+      const { theme: _theme, fleetState: _fleetState, live: _live, v, ...rest } = JSON.parse(saved);
+      if (v !== 2) delete rest.density;
       return { ...TWEAK_DEFAULTS, ...rest };
     } catch {
       return TWEAK_DEFAULTS;
@@ -155,7 +157,7 @@ export function App() {
     localStorage.setItem('xenon.route', route);
   }, [route]);
   useEffect(() => {
-    localStorage.setItem('xenon.tweaks', JSON.stringify(tweaks));
+    localStorage.setItem('xenon.tweaks', JSON.stringify({ ...tweaks, v: 2 }));
   }, [tweaks]);
 
   const breadcrumbs: readonly string[] = BREADCRUMBS[route];

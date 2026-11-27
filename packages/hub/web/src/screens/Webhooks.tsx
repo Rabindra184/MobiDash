@@ -201,7 +201,7 @@ export const WebhooksScreen = () => {
           <div
             aria-busy="true"
             aria-label="Loading webhooks"
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
           >
             {[0, 1].map((i) => (
               <Skeleton key={i} height={40} />
@@ -892,7 +892,7 @@ function DeliveriesPanel({
         <div
           aria-busy="true"
           aria-label="Loading deliveries"
-          style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
         >
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} height={20} />

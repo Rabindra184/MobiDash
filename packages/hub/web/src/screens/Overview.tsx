@@ -40,7 +40,7 @@ interface OverviewScreenProps {
 }
 
 /** Panel and rail section heading: subhead role, 16/24 600. */
-const HEADING = 'm-0 text-[16px] leading-6 font-semibold tracking-[-0.32px] text-ink';
+const HEADING = 'm-0 text-[14px] leading-5 font-semibold tracking-[-0.14px] text-ink';
 /** Sentence-case group label inside a panel: 12/16 500 muted. */
 const GROUP_LABEL = 'text-xs leading-4 font-medium text-text-muted';
 
@@ -181,13 +181,13 @@ export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
     // narrower, it follows the page in one scroll.
     <div className="flex flex-col xl:flex-row flex-1 min-h-0 overflow-y-auto xl:overflow-hidden">
       <div className="xl:flex-1 flex flex-col min-w-0">
-        <div className="flex-1 p-4 md:p-6 space-y-6 xl:overflow-y-auto">
+        <div className="flex-1 p-4 md:p-6 space-y-4 xl:overflow-y-auto">
           <h1 className="m-0 text-[24px] leading-8 font-semibold tracking-[-0.96px] text-ink">
             Overview
           </h1>
 
           {/* KPI row */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             {kpis.map((k, i) => (
               <KpiCard key={k.label} {...k} loading={initialLoading} index={i} />
             ))}
@@ -201,7 +201,7 @@ export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
             byPlatform={byPlatform}
           />
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <SessionDurationPanel sessions={sessions} />
             <NodesListPanel
               nodes={nodes}
@@ -240,7 +240,7 @@ export interface KpiCardProps {
 
 /** A label, a plain number and a caption on a raised card. No color, no animation. */
 export const KpiCard = ({ label, value, unit, sub, loading }: KpiCardProps) => (
-  <div className="bg-raised border border-line rounded-card p-5 min-h-[108px] flex flex-col">
+  <div className="bg-raised border border-line rounded-card p-4 min-h-[92px] flex flex-col">
     <div className="text-sm leading-5 font-medium text-text-secondary">{label}</div>
     <div aria-live="polite" aria-atomic="true" className="flex items-baseline gap-1 mt-2 min-h-8">
       {loading ? (
@@ -906,7 +906,7 @@ const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
   const items: ActivityItem[] = events.map(eventToActivity);
   return (
     <aside className="xl:w-[300px] flex-none border-t xl:border-t-0 xl:border-l border-line bg-raised flex flex-col xl:overflow-y-auto">
-      <section className="p-5 border-b border-line">
+      <section className="p-4 border-b border-line">
         <h2 className={HEADING}>Health alerts</h2>
         <p className="m-0 mt-0.5 mb-4 text-xs leading-4 text-text-muted">
           {alerts.length === 0 ? 'All systems healthy' : `${alerts.length} active`}
@@ -927,7 +927,7 @@ const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
         )}
       </section>
 
-      <section className="p-5 flex-1 min-h-0 flex flex-col">
+      <section className="p-4 flex-1 min-h-0 flex flex-col">
         <div className="flex items-center justify-between">
           <h2 className={HEADING}>Activity</h2>
           <SocketState connected={connected} />

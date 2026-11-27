@@ -410,10 +410,10 @@ const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
   destructive: 'bg-state-error text-on-primary border border-state-error hover:bg-state-error/85',
 };
 
-// 32px controls (sm is the tighter-padded variant for table rows); 36px in forms.
+// 28px in table rows and toolbars (sm), 32px elsewhere (md), 36px in forms (lg).
 const BTN_SIZE: Record<NonNullable<BtnProps['size']>, string> = {
-  sm: 'h-8 px-2.5 text-sm',
-  md: 'h-8 px-3 text-sm',
+  sm: 'h-7 px-2.5 text-[13px]',
+  md: 'h-8 px-3 text-[13px]',
   lg: 'h-9 px-4 text-sm',
 };
 
@@ -586,10 +586,10 @@ export const Panel = ({
   >
     {(title || right) && (
       // The right-hand controls wrap under the title when the panel is too narrow for both.
-      <header className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-line flex-none">
+      <header className="flex flex-wrap items-center gap-3 px-4 py-2.5 border-b border-line flex-none">
         <div className="flex-1 min-w-[min(100%,12rem)]">
           {title && (
-            <h2 className="m-0 text-[16px] leading-6 font-semibold tracking-[-0.32px] text-ink">
+            <h2 className="m-0 text-[14px] leading-5 font-semibold tracking-[-0.14px] text-ink">
               {title}
             </h2>
           )}
@@ -598,7 +598,7 @@ export const Panel = ({
         {right}
       </header>
     )}
-    <div className={noPad ? 'flex-1 min-h-0' : 'flex-1 min-h-0 p-5'} style={bodyStyle}>
+    <div className={noPad ? 'flex-1 min-h-0' : 'flex-1 min-h-0 p-4'} style={bodyStyle}>
       {children}
     </div>
   </section>
@@ -809,31 +809,54 @@ export interface EmptyStateProps {
   note?: string;
   action?: ReactNode;
   compact?: boolean;
+  /**
+   * One left-aligned line inside a panel, for an empty list that is good news ("Nothing needs
+   * attention"): no icon, the note beside the title.
+   */
+  inline?: boolean;
 }
 
 /** What is missing, in one sentence, and the one action that fixes it. */
-export const EmptyState = ({ icon: Ic, title, note, action, compact }: EmptyStateProps) => (
-  <div
-    role="status"
-    style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      gap: compact ? 8 : 12,
-      padding: compact ? '24px 16px' : '40px 24px',
-      color: 'var(--text-muted)',
-    }}
-  >
-    {Ic && <Ic size={20} />}
-    <div style={{ textAlign: 'center', maxWidth: 400 }}>
-      <div style={{ fontSize: 14, color: 'var(--text-primary)', fontWeight: 500 }}>{title}</div>
-      {note && (
-        <div style={{ fontSize: 14, color: 'var(--text-secondary)', marginTop: 4 }}>{note}</div>
-      )}
+export const EmptyState = ({ icon: Ic, title, note, action, compact, inline }: EmptyStateProps) =>
+  inline ? (
+    <div
+      role="status"
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'baseline',
+        gap: '4px 8px',
+        padding: '12px 16px',
+        fontSize: 13,
+        lineHeight: '20px',
+      }}
+    >
+      <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{title}</span>
+      {note && <span style={{ color: 'var(--text-muted)' }}>{note}</span>}
+      {action}
     </div>
-    {action}
-  </div>
-);
+  ) : (
+    <div
+      role="status"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: compact ? 8 : 12,
+        padding: compact ? '16px' : '32px 24px',
+        color: 'var(--text-muted)',
+      }}
+    >
+      {Ic && <Ic size={20} />}
+      <div style={{ textAlign: 'center', maxWidth: 400 }}>
+        <div style={{ fontSize: 14, color: 'var(--text-primary)', fontWeight: 500 }}>{title}</div>
+        {note && (
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>{note}</div>
+        )}
+      </div>
+      {action}
+    </div>
+  );
 
 /**
  * Shown where a screen reads an instance-wide (legacy) Hub route, which answers 403

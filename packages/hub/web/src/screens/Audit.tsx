@@ -1,9 +1,9 @@
 // Audit log (ADR-0014): the organisation's append-only record of who did what. Read-only.
 import { useCallback, useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   Btn,
   EmptyState,
-  Field,
   FieldError,
   Panel,
   Skeleton,
@@ -125,6 +125,8 @@ const dayStart = (day: string, nextDay = false): string | undefined => {
 
 const detailText = (r: AuditRecord): string => {
   const parts: string[] = [];
+  // The key a person acted through lives here, not under Actor, so every row keeps one line.
+  if (r.actor.keyId) parts.push(`via key ${r.actor.keyId.slice(0, 8)}…`);
   if (r.reason) parts.push(r.reason);
   for (const [k, v] of Object.entries(r.detail ?? {})) {
     // A value the reason already says (the permission of a denial) is not repeated.
@@ -135,12 +137,58 @@ const detailText = (r: AuditRecord): string => {
   return parts.join(' · ');
 };
 
-/** An identifier in mono; a UUID shows its first 8 characters, the whole id on hover. */
-const Mono = ({ children }: { children: string }) => (
-  <span className="mono" title={children} style={{ color: 'var(--text-secondary)' }}>
-    {UUID.test(children) ? `${children.slice(0, 8)}…` : children}
+/** A filter control with its label beside it: one 32px row for the whole bar. */
+const InlineFilter = ({ label, children }: { label: string; children: ReactNode }) => (
+  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{label}</span>
+    {children}
+  </label>
+);
+const filterStyle = { ...fieldStyle, height: 32, padding: '0 8px', fontSize: 13 };
+
+/** An identifier cut to 8 characters on one line (a UUID's first block); the whole of it is the tooltip. */
+const Short = ({ children }: { children: string }) => (
+  <span className="mono" title={children}>
+    {children.length > 10 ? `${children.slice(0, 8)}…` : children}
   </span>
 );
+
+/** An IPv4 address whole (its last digits matter); only a long IPv6 one is cut. */
+const Address = ({ ip }: { ip: string }) =>
+  ip.length <= 15 ? <span className="mono">{ip}</span> : <Short>{ip}</Short>;
+
+/** Details on one line; "More" opens the rest, by click or keyboard (not hover alone). */
+function Detail({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  if (!text) return <>—</>;
+  // The column is only as wide as the table leaves it, so anything past a short phrase may be cut.
+  const long = text.length > 30;
+  return (
+    <span style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+      <span
+        title={open ? undefined : text}
+        style={
+          open
+            ? { overflowWrap: 'anywhere' }
+            : { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }
+        }
+      >
+        {text}
+      </span>
+      {long && (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          className="hover:underline"
+          style={{ color: 'var(--text-primary)', flex: 'none', fontSize: 12 }}
+        >
+          {open ? 'Less' : 'More'}
+        </button>
+      )}
+    </span>
+  );
+}
 
 export const AuditScreen = () => {
   const [action, setAction] = useState('');
@@ -262,15 +310,15 @@ export const AuditScreen = () => {
           aria-label="Filter audit records"
           style={{
             display: 'flex',
-            gap: 12,
-            alignItems: 'flex-end',
+            gap: 8,
+            alignItems: 'center',
             flexWrap: 'wrap',
-            padding: 20,
+            padding: '10px 16px',
             borderBottom: '1px solid var(--line)',
           }}
         >
-          <Field label="Action">
-            <select value={action} onChange={(e) => setAction(e.target.value)} style={fieldStyle}>
+          <InlineFilter label="Action">
+            <select value={action} onChange={(e) => setAction(e.target.value)} style={filterStyle}>
               <option value="">All actions</option>
               {ACTION_GROUPS.map(([group, items]) => (
                 <optgroup key={group} label={group}>
@@ -282,45 +330,45 @@ export const AuditScreen = () => {
                 </optgroup>
               ))}
             </select>
-          </Field>
-          <Field label="Outcome">
+          </InlineFilter>
+          <InlineFilter label="Outcome">
             <select
               value={outcome}
               onChange={(e) => setOutcome(e.target.value as typeof outcome)}
-              style={fieldStyle}
+              style={filterStyle}
             >
               <option value="">Any</option>
               <option value="success">Succeeded</option>
               <option value="failure">Refused or failed</option>
             </select>
-          </Field>
-          <Field label="Actor id">
+          </InlineFilter>
+          <InlineFilter label="Actor">
             <input
               value={actorId}
               onChange={(e) => setActorId(e.target.value)}
               placeholder="user or service account id"
               className="mono"
-              style={{ ...fieldStyle, width: 260 }}
+              style={{ ...filterStyle, width: 220 }}
             />
-          </Field>
-          <Field label="From">
+          </InlineFilter>
+          <InlineFilter label="From">
             <input
               type="date"
               value={from}
               onChange={(e) => setFrom(e.target.value)}
-              style={fieldStyle}
+              style={filterStyle}
             />
-          </Field>
-          <Field label="To">
+          </InlineFilter>
+          <InlineFilter label="To">
             <input
               type="date"
               value={to}
               onChange={(e) => setTo(e.target.value)}
-              style={fieldStyle}
+              style={filterStyle}
             />
-          </Field>
+          </InlineFilter>
           {filtered && (
-            <Btn variant="ghost" size="lg" onClick={clear}>
+            <Btn variant="ghost" size="sm" onClick={clear}>
               Clear filters
             </Btn>
           )}
@@ -339,7 +387,7 @@ export const AuditScreen = () => {
           <div
             aria-busy="true"
             aria-label="Loading audit records"
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
           >
             {[0, 1, 2, 3].map((i) => (
               <Skeleton key={i} height={20} />
@@ -382,7 +430,7 @@ function AuditTable({
       <table className="ds-table">
         <thead>
           <tr>
-            <th scope="col" style={{ width: 170 }}>
+            <th scope="col" style={{ width: 150 }}>
               Time
             </th>
             <th scope="col">Action</th>
@@ -390,14 +438,17 @@ function AuditTable({
             <th scope="col">Target</th>
             <th scope="col">Outcome</th>
             <th scope="col">Address</th>
-            <th scope="col">Details</th>
+            {/* Details takes the width that is left (at least 120px), cut with "More". */}
+            <th scope="col" style={{ width: '100%', minWidth: 120 }}>
+              Details
+            </th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.id}>
               <td style={{ whiteSpace: 'nowrap' }}>
-                <span className="mono tabnum" title={r.occurredAt}>
+                <span className="mono tabnum" title={r.occurredAt} style={{ fontSize: 12 }}>
                   {fmtTime(r.occurredAt)}
                 </span>
               </td>
@@ -406,10 +457,10 @@ function AuditTable({
                   {ACTION_LABEL[r.action] ?? r.action}
                 </span>
               </td>
-              <td>
-                <div>{actorKind(r.actor).label}</div>
+              <td style={{ whiteSpace: 'nowrap' }}>
+                {actorKind(r.actor).label}
                 {actorKind(r.actor).showId && (
-                  <div style={{ fontSize: 12, lineHeight: '16px' }}>
+                  <span style={{ fontSize: 12, marginLeft: 6 }}>
                     <button
                       type="button"
                       onClick={() => onActor(r.actor.id)}
@@ -417,25 +468,19 @@ function AuditTable({
                       className="hover:underline"
                       style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer' }}
                     >
-                      <Mono>{r.actor.id}</Mono>
+                      <Short>{r.actor.id}</Short>
                     </button>
-                    {r.actor.keyId && (
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {' '}
-                        via key <Mono>{r.actor.keyId}</Mono>
-                      </span>
-                    )}
-                  </div>
+                  </span>
                 )}
               </td>
               <td>
                 {r.target ? (
-                  <>
-                    <div>{r.target.type.replace('_', ' ')}</div>
-                    <div style={{ fontSize: 12, lineHeight: '16px' }}>
-                      <Mono>{r.target.id}</Mono>
-                    </div>
-                  </>
+                  <span style={{ whiteSpace: 'nowrap' }}>
+                    {r.target.type.replace('_', ' ')}{' '}
+                    <span style={{ fontSize: 12 }}>
+                      <Short>{r.target.id}</Short>
+                    </span>
+                  </span>
                 ) : (
                   '—'
                 )}
@@ -451,9 +496,19 @@ function AuditTable({
                   </Status>
                 )}
               </td>
-              <td style={{ whiteSpace: 'nowrap' }}>{r.ip ? <Mono>{r.ip}</Mono> : '—'}</td>
-              <td style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-secondary)' }}>
-                {detailText(r) || '—'}
+              <td style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
+                {r.ip ? <Address ip={r.ip.replace(/^::ffff:/, '')} /> : '—'}
+              </td>
+              <td
+                style={{
+                  fontSize: 12,
+                  lineHeight: '16px',
+                  color: 'var(--text-secondary)',
+                  maxWidth: 0,
+                  minWidth: 120,
+                }}
+              >
+                <Detail text={detailText(r)} />
               </td>
             </tr>
           ))}

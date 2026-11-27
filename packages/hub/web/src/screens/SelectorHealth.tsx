@@ -238,7 +238,7 @@ export const SelectorHealthScreen = () => {
           </div>
         )}
         {loading && !list && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}>
             {[0, 1, 2].map((i) => (
               <Skeleton key={i} height={20} />
             ))}

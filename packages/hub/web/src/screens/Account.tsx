@@ -60,11 +60,11 @@ export function Page({
     <div style={{ flex: 1, overflow: 'auto' }}>
       <div
         style={{
-          maxWidth: 1200,
+          maxWidth: 1280,
           padding: 24,
           display: 'flex',
           flexDirection: 'column',
-          gap: 24,
+          gap: 16,
         }}
       >
         <h1
@@ -105,7 +105,7 @@ export const sectionStyle: CSSProperties = { flex: 'none' };
 
 /** The form area at the top of a panel, above its table. */
 export const formArea: CSSProperties = {
-  padding: 20,
+  padding: 16,
   borderBottom: '1px solid var(--line)',
   display: 'flex',
   flexDirection: 'column',
@@ -407,7 +407,7 @@ export function KeyTable({
 
   if (keys.length === 0) {
     return (
-      <div style={{ padding: 20, fontSize: 14, color: 'var(--text-muted)' }}>No API keys yet.</div>
+      <div style={{ padding: 16, fontSize: 13, color: 'var(--text-muted)' }}>No API keys yet.</div>
     );
   }
   return (

@@ -126,7 +126,7 @@ export const LabScreen = () => {
           <EmptyState
             title="Nothing needs attention"
             note="Offline Nodes, quarantined or unplugged devices and stuck cleanups show here."
-            compact
+            inline
           />
         )}
         {health && health.attention.length > 0 && (
@@ -164,7 +164,7 @@ export const LabScreen = () => {
           </div>
         )}
         {!health && !error && (
-          <div style={{ padding: 20 }}>
+          <div style={{ padding: 16 }}>
             <Skeleton height={20} />
           </div>
         )}
@@ -175,7 +175,7 @@ export const LabScreen = () => {
           <EmptyState
             title="No open alerts"
             note="Alerts open by the thresholds below and are sent to your webhooks as lab_alert."
-            compact
+            inline
           />
         )}
         {health && health.alerts.length > 0 && (
@@ -268,7 +268,7 @@ function UtilisationPanel() {
         </div>
       )}
       {!rows && !error && (
-        <div style={{ padding: 20 }}>
+        <div style={{ padding: 16 }}>
           <Skeleton height={20} />
         </div>
       )}
