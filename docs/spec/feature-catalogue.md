@@ -106,7 +106,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-014 | Stream access permissions         | P0  | ✅     | per role (`streams:view`, `devices:control`); no key in any URL, browsers use view-only signed tokens (ADR-0015)                 |
 | STR-015 | Shareable time-limited viewing    | P1  | ✅     | share links, 1 min–24 h, view only, end when the minter loses access (ADR-0015)                                                  |
 | STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                                  |
-| STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                                                  |
+| STR-017 | Several screens in one view       | P1  | 🟡     | wall view (`#/wall`): every device, live screens view only; no input per tile                                                    |
 | STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                                  |
 | STR-019 | Recording marks and proof bundle  | P2  | 🟡     | session recordings: marks, bookmarks, proof bundle (ADR-0037); burned-in marks, on-demand recording ⬜                           |
 
@@ -121,7 +121,7 @@ engine or WDA screenshots.
 | CTRL-002 | Swipe and scroll                 | P0  | ✅     | iOS sent on release                                                                                             |
 | CTRL-003 | Long press                       | P1  | ✅     |                                                                                                                 |
 | CTRL-004 | Text input                       | P1  | ✅     |                                                                                                                 |
-| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace                                                                                    |
+| CTRL-005 | Keyboard interaction             | P1  | 🟡     | characters, Enter, Backspace; Android volume and power keys                                                     |
 | CTRL-006 | Home, back, app switch           | P1  | ✅     | iOS has no Back                                                                                                 |
 | CTRL-007 | Rotation                         | P1  | ⬜     |                                                                                                                 |
 | CTRL-008 | Read-only viewing                | P0  | ✅     |                                                                                                                 |
@@ -141,7 +141,7 @@ engine or WDA screenshots.
 | AUT-002 | Native iOS adapter               | P0  | 🟡     | `native/ios-agent` (Swift XCTest); ADR-0010                                                                               |
 | AUT-003 | Native Android adapter           | P0  | 🟡     | `native/android-agent` (Kotlin, UiAutomator); ADR-0010                                                                    |
 | AUT-004 | Own command protocol             | P0  | 🟡     | agent command protocol (JSON lines); Hub↔Node automation channel ⬜                                                       |
-| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector on Remote control: tree, picking, live-checked locators, actions, a recorder to Java (ADR-0042) |
+| AUT-005 | Element discovery and inspection | P0  | 🟡     | live inspector (ADR-0042): tree, picking, checked locators, Java recorder; copy as Java/Python/WebdriverIO     |
 | AUT-006 | Accessibility locators           | P0  | 🟡     | accessibility id on both platforms                                                                                        |
 | AUT-007 | Resource-id / native selectors   | P0  | 🟡     | Android resource id; iOS identifier                                                                                       |
 | AUT-008 | Text and predicate locators      | P1  | 🟡     | exact and contains text; predicate ⬜                                                                                     |
@@ -286,7 +286,7 @@ and wired headset-jack loopback is untested.
 | DBG-006 | iOS diagnostic logs                 | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                            |
 | DBG-007 | Crash detection                     | P1  | ⬜     |
 | DBG-008 | ANR detection                       | P1  | ⬜     |
-| DBG-009 | Network request/response inspection | P1  | 🟡     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); live dashboard view ⬜                                                    |
+| DBG-009 | Network request/response inspection | P1  | 🟡     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence; live ⬜                                        |
 | DBG-010 | HAR export                          | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                |
 | DBG-011 | Request timing                      | P1  | ⬜     |
 | DBG-012 | Console and app logs                | P1  | ⬜     |
