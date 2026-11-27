@@ -4,7 +4,7 @@
    fetching. The pure rules live in auth.ts.
 
    Shape adapters normalise backend responses to the flatter shape the
-   screens expect (see mockdata.ts for the canonical shape). */
+   screens expect (see types.ts). */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 

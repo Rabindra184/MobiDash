@@ -2,7 +2,6 @@ import { useCallback, useState, useEffect } from 'react';
 import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
 import { SessionsPage, BuildsPage } from './screens/History';
-import { SessionDetailScreen } from './screens/SessionDetail';
 import { DevicesScreen, NodesScreen, SettingsScreen } from './screens/Other';
 import { WebhooksScreen } from './screens/Webhooks';
 import { ReservationsScreen } from './screens/Reservations';
@@ -18,7 +17,7 @@ import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
-import type { DashboardBuild, Session, Density } from './types';
+import type { DashboardBuild, Density } from './types';
 
 type RouteKey =
   | 'overview'
@@ -41,13 +40,11 @@ type RouteKey =
 interface Tweaks {
   density: Density;
   sidebarCollapsed: boolean;
-  live: boolean;
 }
 
 const TWEAK_DEFAULTS: Tweaks = {
   density: 'comfortable',
   sidebarCollapsed: false,
-  live: true,
 };
 
 const BREADCRUMBS: Record<RouteKey, [string, string]> = {
@@ -83,11 +80,6 @@ export function App() {
     if (saved && saved in BREADCRUMBS && (legacy || !LEGACY_ROUTES.has(saved))) return saved;
     return legacy ? 'overview' : 'remote';
   });
-  const [selectedSession, setSelectedSession] = useState<Session | null>(null);
-  // Seeds the Sessions filters when another screen opens it; any other navigation clears it.
-  const [sessionsFilter, setSessionsFilter] = useState<{ q?: string; build?: string } | null>(null);
-  // Remounts the Sessions screen when a new seed arrives while it is already showing.
-  const [sessionsKey, setSessionsKey] = useState(0);
   // The build the Builds screen opens on, when another screen sends the user there.
   const [buildOpen, setBuildOpen] = useState<string | null>(null);
   const [buildsKey, setBuildsKey] = useState(0);
@@ -95,8 +87,9 @@ export function App() {
     try {
       const saved = localStorage.getItem('xenon.tweaks');
       if (!saved) return TWEAK_DEFAULTS;
-      // Older builds stored a theme (now the operating system's) and a mock fleet state.
-      const { theme: _theme, fleetState: _fleetState, ...rest } = JSON.parse(saved);
+      // Older builds stored a theme (now the operating system's), a mock fleet state and a live
+      // switch that only the removed mock session view read.
+      const { theme: _theme, fleetState: _fleetState, live: _live, ...rest } = JSON.parse(saved);
       return { ...TWEAK_DEFAULTS, ...rest };
     } catch {
       return TWEAK_DEFAULTS;
@@ -134,25 +127,14 @@ export function App() {
     localStorage.setItem('xenon.tweaks', JSON.stringify(tweaks));
   }, [tweaks]);
 
-  const breadcrumbs: readonly string[] = selectedSession
-    ? ['Xenon', 'Sessions', selectedSession.title]
-    : BREADCRUMBS[route];
+  const breadcrumbs: readonly string[] = BREADCRUMBS[route];
 
   const goTo = (r: RouteKey) => {
-    setSelectedSession(null);
-    setSessionsFilter(null);
     setBuildOpen(null);
     setRoute(r);
   };
 
-  const openSessions = (filter: { q?: string; build?: string }) => {
-    setSelectedSession(null);
-    setSessionsFilter(filter);
-    setSessionsKey((k) => k + 1);
-    setRoute('sessions');
-  };
   const openBuildByName = (name: string) => {
-    setSelectedSession(null);
     setBuildOpen(name);
     setBuildsKey((k) => k + 1);
     setRoute('builds');
@@ -161,30 +143,16 @@ export function App() {
   const openBuild = (b: DashboardBuild) => openBuildByName(b.name || b.id);
 
   const screen =
-    !selectedSession && !legacy && LEGACY_ROUTES.has(route) ? (
+    !legacy && LEGACY_ROUTES.has(route) ? (
       <div style={{ flex: 1, overflow: 'auto', display: 'grid', placeItems: 'center' }}>
         <NeedsPlatformAdmin />
       </div>
-    ) : selectedSession ? (
-      <SessionDetailScreen
-        session={selectedSession}
-        onBack={() => setSelectedSession(null)}
-        live={tweaks.live}
-        onNav={(k) => goTo(k as RouteKey)}
-        onOpenSessions={openSessions}
-      />
     ) : (
       (
         {
           overview: <OverviewScreen onNav={(k) => goTo(k as RouteKey)} onOpenBuild={openBuild} />,
           lab: <LabScreen />,
-          sessions: (
-            <SessionsPage
-              key={sessionsKey}
-              initialFilter={sessionsFilter ?? undefined}
-              onOpenBuild={openBuildByName}
-            />
-          ),
+          sessions: <SessionsPage onOpenBuild={openBuildByName} />,
           builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
           healing: <SelectorHealthScreen />,
           recordings: <RecordingsScreen />,
@@ -222,16 +190,6 @@ export function App() {
           onOpenTweaks={() => setTweaksOpen((o) => !o)}
           tweaksAvailable
           onOpenPalette={() => setPaletteOpen(true)}
-          onBreadcrumb={(i) => {
-            // [0]=Xenon, [1]=Sessions/Overview/..., [2]=session title (detail view)
-            if (i === 1) {
-              if (selectedSession) {
-                // Back to the list as it was, with any seeded filter kept.
-                setSelectedSession(null);
-                setRoute('sessions');
-              }
-            }
-          }}
           active={legacy ? activeCount : undefined}
           queue={legacy ? queueCount : undefined}
           onOpenNav={() => setNavOpen(true)}

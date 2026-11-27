@@ -33,7 +33,7 @@ import {
   Menu,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { STATE_COLOR, Status, StatusDot, Btn, Kbd, Toggle } from './primitives';
+import { STATE_COLOR, Status, StatusDot, Btn, Kbd } from './primitives';
 import { getApiKey, refreshAll, setApiKey } from './api';
 import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
@@ -530,7 +530,6 @@ function Count({ label, value }: { label: string; value: number }) {
 export interface Tweaks {
   density: Density;
   sidebarCollapsed: boolean;
-  live: boolean;
 }
 
 export interface TweaksPanelProps {
@@ -599,9 +598,6 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
             ]}
             onChange={(v) => setState({ ...state, sidebarCollapsed: v === 'collapsed' })}
           />
-        </TweakRow>
-        <TweakRow label="Live updates">
-          <Toggle checked={state.live} onChange={(v) => setState({ ...state, live: v })} />
         </TweakRow>
         {mode === 'key' && (
           // Only under key sign-in: a cookie session keeps no secret in this browser.
