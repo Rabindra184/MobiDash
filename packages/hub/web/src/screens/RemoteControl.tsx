@@ -12,6 +12,7 @@ import {
   Platform as PlatformBadge,
   Status,
 } from '../primitives';
+import { Tv } from 'lucide-react';
 import type { StateTone } from '../primitives';
 import {
   artifactDownloadUrl,
@@ -101,6 +102,19 @@ export const RemoteControlScreen = () => {
       <Panel
         title="Devices"
         subtitle={`${devices.filter(viewable).length} of ${devices.length} can be viewed`}
+        right={
+          <Btn
+            variant="secondary"
+            size="sm"
+            icon={<Tv size={16} />}
+            onClick={() => {
+              window.location.hash = '#/wall';
+            }}
+            title="Every device on one screen, for a lab display"
+          >
+            Wall view
+          </Btn>
+        }
         noPad
       >
         {devices.length === 0 ? (

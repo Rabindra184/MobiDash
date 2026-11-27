@@ -160,8 +160,13 @@ parallax or pulsing indicators.
 
 ## Presentation mode
 
-A wall view for lab screens (from InsightDeck): hides the sidebar and top bar, enlarges device
-tiles or charts to fill the screen, keeps the status dots and words. Planned; not built yet.
+A wall view for lab screens (from InsightDeck), built in `screens/Wall.tsx` and opened at
+`#/wall` (so a lab display can keep it as a bookmark), from the command palette ("Wall view") or
+from Remote control. It hides the sidebar and top bar and shows every device of the organisation as
+a tile sized to fill the screen, with one status dot and word per tile and a count per state at the
+top. Tiles keep a stable order (by name) so nothing moves while someone reads from across the room.
+"Live screens" adds each reachable device's screen; it is off by default because every live tile
+makes its Node start a stream. Escape or Exit leaves it.
 
 ## Accessibility
 

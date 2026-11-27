@@ -13,6 +13,7 @@ import { OrganizationScreen } from './screens/Organization';
 import { AuditScreen } from './screens/Audit';
 import { SelectorHealthScreen } from './screens/SelectorHealth';
 import { LabScreen } from './screens/Lab';
+import { WallScreen } from './screens/Wall';
 import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
@@ -97,6 +98,21 @@ export function App() {
   });
   const [tweaksOpen, setTweaksOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // Presentation mode: the wall view at `#/wall`, so a lab screen can keep it as a bookmark.
+  const [wall, setWall] = useState(() => window.location.hash === '#/wall');
+  useEffect(() => {
+    const onHash = () => setWall(window.location.hash === '#/wall');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  const openWall = useCallback(() => {
+    window.location.hash = '#/wall';
+  }, []);
+  const closeWall = useCallback(() => {
+    // Drop the hash without a reload or an extra history entry.
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+    setWall(false);
+  }, []);
   // The navigation drawer below 1024px.
   const [navOpen, setNavOpen] = useState(false);
   const closeNav = useCallback(() => setNavOpen(false), []);
@@ -170,6 +186,8 @@ export function App() {
       )[route]
     );
 
+  if (wall) return <WallScreen onExit={closeWall} />;
+
   return (
     <div
       data-density={tweaks.density}
@@ -201,7 +219,7 @@ export function App() {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        onJump={(k) => goTo(k as RouteKey)}
+        onJump={(k) => (k === 'wall' ? openWall() : goTo(k as RouteKey))}
       />
       <TweaksPanel
         open={tweaksOpen}

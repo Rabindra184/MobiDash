@@ -2,8 +2,16 @@
 // Jumps between routes; filters by label. Esc/click-outside closes.
 
 import { useEffect, useRef, useState } from 'react';
+import { Tv } from 'lucide-react';
 import { GROUP_LABEL, ROUTES } from './shell';
+import type { Route } from './shell';
 import { useFocusTrap } from './primitives';
+
+/** The routes, plus places that are not in the sidebar: the wall view (presentation mode). */
+const ENTRIES: readonly Route[] = [
+  ...ROUTES,
+  { key: 'wall', label: 'Wall view', icon: Tv, group: 'fleet' },
+];
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -26,7 +34,7 @@ export function CommandPalette({ open, onClose, onJump }: CommandPaletteProps) {
     return () => clearTimeout(t);
   }, [open]);
 
-  const filtered = ROUTES.filter((r) => r.label.toLowerCase().includes(q.toLowerCase()));
+  const filtered = ENTRIES.filter((r) => r.label.toLowerCase().includes(q.toLowerCase()));
 
   useEffect(() => {
     if (!open) return;
