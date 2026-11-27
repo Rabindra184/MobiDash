@@ -1,3 +1,5 @@
+import type { ProofBundleService } from '../recordings/ProofBundleService';
+import { MarkError } from '../recordings/RecordingMarks';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { requirePermission } from '../auth/middleware';
@@ -40,7 +42,10 @@ const optionalNumber = (value: unknown): number | undefined =>
  * ending one there renews or ends the whole group. Permissions and creator binding are those of
  * the session routes.
  */
-export function makeV1SessionGroupRouter(sessions: LeasedSessionService): Router {
+export function makeV1SessionGroupRouter(
+  sessions: LeasedSessionService,
+  proofBundles?: ProofBundleService,
+): Router {
   const router = Router();
   const canCreate = requirePermission('sessions:create');
 
@@ -94,6 +99,25 @@ export function makeV1SessionGroupRouter(sessions: LeasedSessionService): Router
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
+  });
+
+  // The members' recordings on one clock, for the side-by-side view (docs/adr/0037).
+  const canWatch = requirePermission('artifacts:read');
+  router.get('/:groupId/recordings', canWatch, async (req, res) => {
+    if (!proofBundles) return res.status(503).json({ error: 'recordings_unavailable' });
+    try {
+      const view = await proofBundles.readGroup(req.principal!.orgId, req.params.groupId);
+      if (!view) return res.status(404).json({ error: 'unknown session group' });
+      res.json(view);
+    } catch (err: any) {
+      if (err instanceof MarkError) return res.status(err.status).json({ error: err.code });
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/:groupId/proof-bundle', canWatch, async (req, res) => {
+    if (!proofBundles) return res.status(503).json({ error: 'proof_bundles_unavailable' });
+    await proofBundles.serve(req, res, { groupId: req.params.groupId });
   });
 
   router.post('/:groupId/renew', canCreate, async (req, res) => {

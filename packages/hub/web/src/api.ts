@@ -1013,6 +1013,64 @@ export async function downloadBugReport(
   setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
+// ───────── Recording marks, bookmarks and proof bundles (docs/adr/0037) ─────────
+
+export const fetchSessionRecording = (
+  sessionId: string,
+): Promise<import('./types').RecordingView> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/recording`);
+
+export const fetchGroupRecordings = (
+  groupId: string,
+): Promise<{ groupId: string; members: (import('./types').RecordingView & { role: string })[] }> =>
+  apiFetch(`/v1/session-groups/${encodeURIComponent(groupId)}/recordings`);
+
+export const addRecordingMark = (
+  sessionId: string,
+  mark: Omit<import('./types').RecordingMark, 'id' | 'endAt' | 'createdBy'>,
+): Promise<import('./types').RecordingMark> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/marks`, jsonBody('POST', mark));
+
+export const clearRecordingMarks = (sessionId: string, at: string): Promise<{ cleared: number }> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/marks/clear`, jsonBody('POST', { at }));
+
+export const addRecordingBookmark = (
+  sessionId: string,
+  bookmark: { at: string; label: string; note?: string },
+): Promise<import('./types').RecordingBookmark> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/bookmarks`, jsonBody('POST', bookmark));
+
+export const removeRecordingItem = (
+  sessionId: string,
+  what: 'marks' | 'bookmarks',
+  id: string,
+): Promise<void> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/${what}/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+
+/** Build and save a proof bundle of a session or a session group. */
+export async function downloadProofBundle(
+  target: { sessionId: string } | { groupId: string },
+): Promise<void> {
+  const path =
+    'groupId' in target
+      ? `/v1/session-groups/${encodeURIComponent(target.groupId)}/proof-bundle`
+      : `/v1/sessions/${encodeURIComponent(target.sessionId)}/proof-bundle`;
+  const res = await hubFetch(path, { method: 'POST' });
+  if (!res.ok) throw await failureOf(res);
+  const name =
+    /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? 'proof.zip';
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
 /** A session's recording files, oldest first: one per part. */
 export const fetchSessionRecordings = (sessionId: string): Promise<RecordingFile[]> =>
   apiFetch<{ items: { id: string; name: string | null; sizeBytes: number | string }[] }>(

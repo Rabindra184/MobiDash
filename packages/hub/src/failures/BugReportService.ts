@@ -7,23 +7,19 @@
  * warning, never fetched. No capabilities, no command bodies (the timeline never has them), and
  * no video cut: the Hub has no ffmpeg, so a slice names the recording and where the window is.
  */
-import archiver from 'archiver';
 import type { Writable } from 'stream';
-import { createLogger } from '@xenon/core';
+import { writeZip, ZipSlots, type ZipEntry } from '../artifacts/zipStream';
 import type { AuditSink } from '../audit/AuditService';
 import type { ArtifactService, ArtifactView } from '../artifacts/ArtifactService';
 import type { CommandTimeline, TimelineView } from '../automation/CommandTimeline';
 import type { SessionMetricsService } from '../session/SessionMetricsService';
 import type { FailureAnalysis, FailureView } from './FailureAnalysis';
 
-const log = createLogger('BugReport');
-
 export const DEFAULT_WINDOW_SEC = 60;
 export const MIN_WINDOW_SEC = 5;
 export const MAX_WINDOW_SEC = 600;
 /** Bytes of artifacts one report carries; what does not fit is named in `warnings`. */
 export const MAX_REPORT_BYTES = 512 * 1024 * 1024;
-const MAX_CONCURRENT = 2;
 const SCREENSHOTS_MAX = 50;
 
 export type BugReportMode = 'slice' | 'full';
@@ -50,6 +46,7 @@ export interface BugReportRequest {
 /** What a stream of the report needs before the first byte is sent. */
 export interface PreparedReport {
   fileName: string;
+  entries: ZipEntry[];
   /** Writes the ZIP; resolves when it is finished or the client went away. */
   write(out: Writable): Promise<void>;
 }
@@ -88,7 +85,8 @@ export class BugReportService {
   private readonly failures: FailureAnalysis | null;
   private readonly audit: AuditSink | null;
   private readonly hubVersion: string;
-  private running = 0;
+  /** Reports being streamed; taken by the caller while one is written. */
+  readonly slots = new ZipSlots(2);
 
   constructor(opts: {
     db: any;
@@ -119,9 +117,6 @@ export class BugReportService {
       : null;
     // A legacy session, or another organisation's: as unknown.
     if (!session) throw new BugReportError(404, 'not_found', 'unknown session');
-    if (this.running >= MAX_CONCURRENT) {
-      throw new BugReportError(429, 'busy', 'bug reports are being built; retry shortly');
-    }
 
     const start: Date = session.startTime;
     const end: Date = session.endTime ?? new Date();
@@ -322,12 +317,22 @@ export class BugReportService {
 
     const stamp = manifest.generatedAt.replace(/[:.]/g, '-');
     const artifacts = this.artifacts;
-    this.running++;
-    let released = false;
-    const release = () => {
-      if (!released) this.running--;
-      released = true;
-    };
+    const entries: ZipEntry[] = [
+      { name: 'manifest.json', text: JSON.stringify(manifest, null, 2) },
+      { name: 'README.md', text: readme },
+      { name: 'commands.json', text: JSON.stringify(commands, null, 2) },
+      { name: 'commands.txt', text: commandsText },
+      ...(samples.length
+        ? [{ name: 'metrics.json', text: JSON.stringify({ ...metrics, samples }, null, 2) }]
+        : []),
+      ...(failure?.analysis ? [{ name: 'ai-summary.txt', text: failure.analysis }] : []),
+      ...take.map((t) => ({
+        name: t.path,
+        open: () => artifacts!.open(req.orgId, t.artifact.id, req.hidden),
+        // A recording or a screenshot is compressed already.
+        store: t.path.startsWith('recording/') || t.path.startsWith('screenshots/'),
+      })),
+    ];
     await this.audit?.record({
       orgId: req.orgId,
       action: 'session.bug_report',
@@ -342,42 +347,8 @@ export class BugReportService {
 
     return {
       fileName: `bugreport-${session.id}-${stamp}.zip`,
-      write: async (out: Writable) => {
-        const zip = archiver('zip', { zlib: { level: 6 } });
-        let gone = false;
-        out.on('close', () => {
-          gone = true;
-          zip.abort();
-        });
-        const done = new Promise<void>((resolve) => {
-          out.on('close', resolve);
-          out.on('finish', resolve);
-          zip.on('error', (err) => {
-            log.warn(`bug report for ${session.id} failed: ${err.message}`);
-            resolve();
-          });
-        });
-        zip.pipe(out);
-        try {
-          zip.append(JSON.stringify(manifest, null, 2), { name: 'manifest.json' });
-          zip.append(readme, { name: 'README.md' });
-          zip.append(JSON.stringify(commands, null, 2), { name: 'commands.json' });
-          zip.append(commandsText, { name: 'commands.txt' });
-          if (samples.length) {
-            zip.append(JSON.stringify({ ...metrics, samples }, null, 2), { name: 'metrics.json' });
-          }
-          if (failure?.analysis) zip.append(failure.analysis, { name: 'ai-summary.txt' });
-          for (const t of take) {
-            if (gone) break;
-            const stream = await artifacts!.open(req.orgId, t.artifact.id, req.hidden);
-            if (stream) zip.append(stream as any, { name: t.path });
-          }
-          if (!gone) await zip.finalize();
-          await done;
-        } finally {
-          release();
-        }
-      },
+      entries,
+      write: (out: Writable) => writeZip(out, entries),
     };
   }
 }

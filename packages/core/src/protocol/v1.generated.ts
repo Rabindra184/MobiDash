@@ -366,6 +366,14 @@ export interface ArtifactUploadRequestPayload {
    */
   sha256: string;
   /**
+   * For a video: the Node's clock, epoch ms, when its first frame was captured (docs/adr/0037). The Hub shifts it by its own clock minus sent_at.
+   */
+  media_started_at?: number;
+  /**
+   * The Node's clock, epoch ms, when this request was sent; set on every attempt.
+   */
+  sent_at?: number;
+  /**
    * Display file name; never part of the storage key.
    */
   name?: string;
@@ -1662,6 +1670,16 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
               "description": "Lowercase hex SHA-256 of the content; the store verifies it.",
               "type": "string",
               "pattern": "^[0-9a-f]{64}$"
+            },
+            "media_started_at": {
+              "description": "For a video: the Node's clock, epoch ms, when its first frame was captured (docs/adr/0037). The Hub shifts it by its own clock minus sent_at.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "sent_at": {
+              "description": "The Node's clock, epoch ms, when this request was sent; set on every attempt.",
+              "type": "integer",
+              "minimum": 0
             },
             "name": {
               "description": "Display file name; never part of the storage key.",

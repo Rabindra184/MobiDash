@@ -46,6 +46,8 @@ pub struct UploadSpec {
     /// Display name; the Hub keeps the last path segment only.
     pub name: Option<String>,
     pub path: PathBuf,
+    /// A video's first frame, this Node's clock, epoch ms (docs/adr/0037).
+    pub media_started_at: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -283,6 +285,14 @@ impl Uploads {
             size_bytes: size,
             sha256: sha256.to_string(),
             name: spec.name.clone(),
+            // Only a time the Hub can correct: stamped at every attempt, never at finalise.
+            media_started_at: spec.media_started_at,
+            sent_at: spec.media_started_at.map(|_| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0)
+            }),
         };
         let granted = accepted(
             self.exchange(&spec.request_id, Body::ArtifactUploadRequest(request))
@@ -540,6 +550,7 @@ mod tests {
             content_type: "image/png".into(),
             name: Some("shot.png".into()),
             path: path.to_path_buf(),
+            media_started_at: None,
         }
     }
 

@@ -113,6 +113,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   redacted reasons and command names only; a key alone turns nothing on. `GET .../failure` and
   `POST .../bug-report?mode=full|slice` (a ZIP, `artifacts:read`; the HAR needs
   `devices:control`, via `hiddenKindsFor`; never capabilities).
+- **Recording marks and proof bundles** (ADR-0037, `packages/hub/src/recordings/`): everything
+  on the Hub's clock. A recording part starts at its first frame (`artifact.upload_request`
+  `media_started_at` + `sent_at`, stored as `artifacts.media_started_at`; an older Node's part is
+  `approximate`). Marks (0..1 shapes, `recording_marks`) and bookmarks (`recording_bookmarks`,
+  also `xenon: bookmark` from tests) per session; `GET .../recording`, a session group's
+  recordings side by side, and proof-bundle ZIPs through `artifacts/zipStream.ts` (shared with
+  bug reports). Nothing is burned into video.
 - **Lab operations** (ADR-0033, `packages/hub/src/lab/`): `/xenon/api/v1/lab/health`,
   `/utilisation`, `/alerts`, `/alert-settings` and Prometheus text at `/xenon/api/v1/metrics`,
   per organisation, from what Postgres already holds (`device_events`, `nodes`,

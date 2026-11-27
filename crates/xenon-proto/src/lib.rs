@@ -515,6 +515,12 @@ pub struct ArtifactUploadRequest {
     pub sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A video's first frame, Node clock, epoch ms (docs/adr/0037).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_started_at: Option<u64>,
+    /// When this request was sent, Node clock, epoch ms: the Hub corrects the time above by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
 }
 
 /// Node reports that its PUT succeeded; the Hub verifies the object and answers again.

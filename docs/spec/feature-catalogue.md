@@ -108,7 +108,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                                  |
 | STR-017 | Several screens in one view       | P1  | ⬜     |                                                                                                                                  |
 | STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                                  |
-| STR-019 | Recording marks and proof bundle  | P2  | ⬜     | port: plugin `src/services/recording`                                                                                            |
+| STR-019 | Recording marks and proof bundle  | P2  | 🟡     | session recordings: marks, bookmarks, proof bundle (ADR-0037); burned-in marks, on-demand recording ⬜                           |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.
@@ -320,7 +320,7 @@ cleanup), every event carrying execution, device, session and trace ids, is a co
 | MLT-007 | Cross-device event sync               | P1  | 🟡     |
 | MLT-008 | Group failure handling                | P1  | 🟡     |
 | MLT-009 | Group reporting                       | P1  | 🟡     |
-| MLT-010 | Synchronised recordings and timelines | P2  | ⬜     |
+| MLT-010 | Synchronised recordings and timelines | P2  | 🟡     |
 | MLT-011 | Caller / receiver testing             | P1  | ⬜     |
 | MLT-012 | Messaging and collaboration scenarios | P1  | ⬜     |
 | MLT-013 | Multi-device video conference         | P2  | ⬜     |

@@ -719,6 +719,23 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         diagnoser,
       });
       sessionHistory.onFailed = (id) => failures.submit(id);
+      // Marks, bookmarks and proof bundles of recordings (ADR-0037).
+      const { RecordingMarks } = await import('./recordings/RecordingMarks');
+      const { ProofBundleService } = await import('./recordings/ProofBundleService');
+      const recordingMarks = new RecordingMarks({ db, audit });
+      const proofBundles = new ProofBundleService({
+        marks: recordingMarks,
+        artifacts: artifactService ?? null,
+        timeline,
+        audit,
+        hubVersion: (await import('./version')).HUB_VERSION,
+        groupMembers: async (orgId, groupId) => {
+          const group = await sessions.getGroup(groupId, orgId);
+          return group
+            ? group.members.map((m) => ({ sessionId: m.sessionId, role: m.role }))
+            : null;
+        },
+      });
       const { BugReportService } = await import('./failures/BugReportService');
       const bugReports = new BugReportService({
         db,
@@ -755,6 +772,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         history: sessionHistory,
         healing,
         audit,
+        marks: recordingMarks,
       });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
@@ -839,10 +857,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
           metrics: sessionMetrics,
           failures,
           bugReports,
+          marks: recordingMarks,
+          proofBundles,
         }),
       );
       app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs));
-      app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions));
+      app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions, proofBundles));
       // v1 webhooks (ADR-0028): events are queued by the changes they report (the device-event
       // trigger, SessionHistory); this worker sends them.
       const { WebhookEndpointService } = await import('./webhooks/v1/WebhookEndpointService');

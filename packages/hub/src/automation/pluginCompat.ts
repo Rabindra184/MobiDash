@@ -209,6 +209,7 @@ export type XenonScriptKind =
   | 'getRequests'
   | 'exportHar'
   | 'step'
+  | 'bookmark'
   | 'status'
   | 'setSessionStatus'
   | 'setSessionName'
@@ -219,7 +220,7 @@ export type XenonScriptKind =
   | 'getNetworkProfile';
 
 const SCRIPT =
-  /^\s*(?:xenon|xe):\s*(step|status|setSessionStatus|setSessionName|addTag|debug|captureEvidence|setNetworkProfile|getNetworkProfile|addMock|removeMock|clearMocks|getMocks|getRequests|exportHar)\s*$/;
+  /^\s*(?:xenon|xe):\s*(step|bookmark|status|setSessionStatus|setSessionName|addTag|debug|captureEvidence|setNetworkProfile|getNetworkProfile|addMock|removeMock|clearMocks|getMocks|getRequests|exportHar)\s*$/;
 
 /**
  * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, and the

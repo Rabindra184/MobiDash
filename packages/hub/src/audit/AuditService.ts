@@ -78,7 +78,10 @@ export type AuditAction =
   | 'permission.denied'
   | 'audit.export'
   | 'session.bug_report'
-  | 'session.ai_diagnosis';
+  | 'session.ai_diagnosis'
+  | 'session.mark_remove'
+  | 'session.bookmark_remove'
+  | 'session.proof_bundle';
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.sign_in',
@@ -155,6 +158,9 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'audit.export',
   'session.bug_report',
   'session.ai_diagnosis',
+  'session.mark_remove',
+  'session.bookmark_remove',
+  'session.proof_bundle',
 ];
 
 export type AuditOutcome = 'success' | 'failure';

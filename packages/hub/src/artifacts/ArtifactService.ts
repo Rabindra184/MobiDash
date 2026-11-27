@@ -63,6 +63,8 @@ export interface ArtifactView {
   createdAt: string;
   completedAt: string | null;
   expiresAt: string | null;
+  /** A video's first frame on the Hub's clock (docs/adr/0037); null when the Node did not say. */
+  mediaStartedAt: string | null;
 }
 
 export interface ListFilter {
@@ -410,6 +412,7 @@ export class ArtifactService {
           nodeRequestId: req.request_id,
           createdByType: 'node',
           createdById: nodeId,
+          mediaStartedAt: mediaStartOf(req),
         },
       });
     } catch (err: any) {
@@ -472,5 +475,21 @@ function view(row: any): ArtifactView {
     createdAt: row.createdAt.toISOString(),
     completedAt: row.completedAt?.toISOString() ?? null,
     expiresAt: row.expiresAt?.toISOString() ?? null,
+    mediaStartedAt: row.mediaStartedAt?.toISOString() ?? null,
   };
+}
+
+/**
+ * A video's first frame moved onto the Hub's clock: the Node's time plus how far its clock is
+ * behind ours when it sent the request. Only with both times, and only for a plausible result.
+ */
+export function mediaStartOf(
+  req: { media_started_at?: number; sent_at?: number },
+  now = Date.now(),
+): Date | null {
+  if (req.media_started_at === undefined || req.sent_at === undefined) return null;
+  if (req.media_started_at > req.sent_at) return null;
+  const at = req.media_started_at + (now - req.sent_at);
+  // A recording lasts at most a day before its upload is given up.
+  return at <= now && now - at <= 2 * 86_400_000 ? new Date(at) : null;
 }

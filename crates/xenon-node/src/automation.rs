@@ -97,6 +97,7 @@ async fn upload_har(
         content_type: "application/json".into(),
         name: Some("network.har".into()),
         path: path.clone(),
+        media_started_at: None,
     };
     match uploads.upload(&spec).await {
         Ok(artifact) => info!(

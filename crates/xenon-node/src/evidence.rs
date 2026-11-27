@@ -206,6 +206,7 @@ impl FailureShots {
                 content_type: "image/png".into(),
                 name: Some(format!("failure-{request_id}.png")),
                 path: path.clone(),
+                media_started_at: None,
             };
             match me.uploads.upload(&spec).await {
                 Ok(artifact) => info!(
@@ -436,6 +437,7 @@ impl LogCapture {
             content_type: "text/plain; charset=utf-8".into(),
             name: Some(self.name.clone()),
             path: self.path.clone(),
+            media_started_at: None,
         })
     }
 }
