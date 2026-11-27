@@ -266,20 +266,30 @@ fn ca_params() -> CertificateParams {
 
 impl CaptureCa {
     /// Load the CA key from `<state>.capture-ca.key`, or make one. The certificate is rebuilt
-    /// from fixed parameters and the key, so it is the same certificate every start.
+    /// from fixed parameters and the key every start: the same subject and key, so a phone that
+    /// trusts it keeps trusting it (only the signature bytes differ).
     pub fn load_or_create(state_path: &Path) -> Result<Arc<Self>> {
         let key_path = state_path.with_extension("capture-ca.key");
         let ca_key = match std::fs::read_to_string(&key_path) {
             Ok(pem) => KeyPair::from_pem(&pem).context("reading the capture CA key")?,
             Err(_) => {
                 let key = KeyPair::generate().context("making the capture CA key")?;
+                // A fresh state path's directory may not exist yet: the CA is made before the
+                // Node enrols and writes its state, and without the directory capture stayed off
+                // until the next start.
+                if let Some(dir) = key_path.parent() {
+                    std::fs::create_dir_all(dir).context("making the state directory")?;
+                }
                 let tmp = key_path.with_extension("key.tmp");
-                std::fs::write(&tmp, key.serialize_pem())?;
+                // 0600 from the first byte: the private key is never readable by others.
+                let mut file = std::fs::OpenOptions::new();
+                file.write(true).create(true).truncate(true);
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    file.mode(0o600);
                 }
+                std::io::Write::write_all(&mut file.open(&tmp)?, key.serialize_pem().as_bytes())?;
                 std::fs::rename(&tmp, &key_path)?;
                 key
             }
@@ -364,6 +374,9 @@ pub struct Entry {
     pub mock_id: Option<String>,
     pub modified: bool,
     pub passthrough: bool,
+    /// A pass-through connection still carrying bytes: recorded when it opens, so a capture read
+    /// before it closes (at a session's end, say) still shows it; sizes and time come at the close.
+    pub open: bool,
     pub failure: Option<Failure>,
 }
 
@@ -459,9 +472,19 @@ impl Entry {
                 "text": String::from_utf8_lossy(body),
             });
         }
+        // Why an exchange has no decrypted content, in words a HAR viewer shows.
+        let comment = match (&self.failure, self.open) {
+            (Some(f), _) => f.reason.clone(),
+            (None, true) if self.passthrough => {
+                "passed through without decryption; still open when the capture was read".into()
+            }
+            (None, false) if self.passthrough => "passed through without decryption".into(),
+            _ => String::new(),
+        };
         json!({
             "startedDateTime": self.started_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "time": self.duration_ms,
+            "comment": comment,
             "request": request,
             "response": {
                 "status": self.status.unwrap_or(0),
@@ -480,17 +503,25 @@ impl Entry {
             "_modified": self.modified,
             "_mockId": self.mock_id,
             "_passthrough": self.passthrough,
+            "_failure": self.failure.as_ref().map(|f| f.kind),
         })
     }
 }
 
-/// HAR 1.2 of `entries`, failed ones left out as the plugin does.
+/// A failure the HAR keeps: a host whose client refused the capture certificate is passed through
+/// from then on, and a HAR without it would hide that the phone talked to it at all.
+fn kept_in_har(e: &Entry) -> bool {
+    e.failure.as_ref().is_none_or(|f| f.kind == "not_decrypted")
+}
+
+/// HAR 1.2 of `entries`. Failed exchanges are left out as the plugin does, except a host that
+/// refused the capture certificate, kept as a CONNECT with status 0 and the reason as `comment`.
 pub fn har_of(entries: &[Entry], session: &str) -> Value {
     json!({
         "log": {
             "version": "1.2",
             "creator": { "name": "Xenon", "version": env!("CARGO_PKG_VERSION"), "comment": format!("session={session}") },
-            "entries": entries.iter().filter(|e| e.failure.is_none()).map(Entry::har).collect::<Vec<_>>(),
+            "entries": entries.iter().filter(|e| kept_in_har(e)).map(Entry::har).collect::<Vec<_>>(),
         }
     })
 }
@@ -771,6 +802,14 @@ impl Capture {
         entries.push_back(entry);
     }
 
+    /// Changes a recorded entry in place; nothing when it has been dropped from the buffer.
+    fn update(&self, id: &str, change: impl FnOnce(&mut Entry)) {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(e) = entries.iter_mut().rev().find(|e| e.id == id) {
+            change(e);
+        }
+    }
+
     fn new_entry(&self, method: &str, url: &str, host: &str) -> Entry {
         Entry {
             id: format!(
@@ -794,6 +833,7 @@ impl Capture {
             mock_id: None,
             modified: false,
             passthrough: false,
+            open: false,
             failure: None,
         }
     }
@@ -1213,7 +1253,9 @@ impl Capture {
                         .lock()
                         .unwrap()
                         .insert(host.to_ascii_lowercase());
-                    let entry = me.new_entry("CONNECT", &format!("https://{host}:{port}"), &host);
+                    let mut entry =
+                        me.new_entry("CONNECT", &format!("https://{host}:{port}"), &host);
+                    entry.passthrough = true;
                     me.fail(entry, Instant::now(), "not_decrypted", format!(
                         "the phone did not accept the capture certificate ({e}); passed through from now on"
                     ));
@@ -1237,13 +1279,21 @@ impl Capture {
         entry.passthrough = true;
         match upstream.dial(host, port).await {
             Ok(mut remote) => {
+                // Recorded now, completed at the close: a connection still open when the session
+                // ends (a browser's keep-alive) would otherwise never appear.
+                let id = entry.id.clone();
+                entry.open = true;
+                self.push(entry);
                 let (up, down) = tokio::io::copy_bidirectional(&mut phone, &mut remote)
                     .await
                     .unwrap_or((0, 0));
-                entry.request_size = up;
-                entry.response_size = down;
-                entry.duration_ms = started.elapsed().as_millis() as u64;
-                self.push(entry);
+                let ms = started.elapsed().as_millis() as u64;
+                self.update(&id, |e| {
+                    e.request_size = up;
+                    e.response_size = down;
+                    e.duration_ms = ms;
+                    e.open = false;
+                });
             }
             Err(f) => self.fail(entry, started, f.kind, f.reason),
         }
@@ -1465,9 +1515,27 @@ mod tests {
             }),
             ..empty("GET", "http://10.0.0.1/")
         };
-        let har = har_of(&[ok, failed], "s1");
+        let refused = Entry {
+            passthrough: true,
+            failure: Some(Failure {
+                kind: "not_decrypted",
+                reason: "the phone did not accept the capture certificate".into(),
+            }),
+            ..empty("CONNECT", "https://pinned.test:443")
+        };
+        let har = har_of(&[ok, failed, refused], "s1");
         let entries = har["log"]["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 1);
+        // A refused address is left out as the plugin does; a host passed through is kept.
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1]["request"]["method"], "CONNECT");
+        assert_eq!(entries[1]["response"]["status"], 0);
+        assert_eq!(entries[1]["_passthrough"], true);
+        assert_eq!(entries[1]["_failure"], "not_decrypted");
+        assert!(entries[1]["comment"]
+            .as_str()
+            .unwrap()
+            .contains("did not accept the capture certificate"));
+        assert_eq!(entries[0]["comment"], "");
         assert_eq!(har["log"]["version"], "1.2");
         assert_eq!(entries[0]["request"]["queryString"][0]["name"], "q");
         assert_eq!(entries[0]["response"]["content"]["text"], "{\"a\":1}");
@@ -1493,8 +1561,28 @@ mod tests {
             mock_id: None,
             modified: false,
             passthrough: false,
+            open: false,
             failure: None,
         }
+    }
+
+    #[test]
+    fn makes_its_ca_on_a_fresh_state_path_with_a_private_key() {
+        let base = std::env::temp_dir().join(format!("xenon-ca-{}", std::process::id()));
+        let state = base.join("not-yet").join("node.json");
+        let ca = CaptureCa::load_or_create(&state).expect("a missing directory is made");
+        let key = state.with_extension("capture-ca.key");
+        assert!(key.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // The same key on the next start (an ECDSA signature differs each time it is made).
+        let again = CaptureCa::load_or_create(&state).unwrap();
+        assert_eq!(ca.ca_key.public_key_raw(), again.ca_key.public_key_raw());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -1751,7 +1839,14 @@ mod proxy_tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let refused = &capture.entries()[0];
         assert_eq!(refused.failure.as_ref().unwrap().kind, "not_decrypted");
-        // From now on that host is passed through, and the app works end to end.
+        // The refusal is in the HAR, not only in getRequests: the host is not invisible.
+        let har = capture.har();
+        let first = &har["log"]["entries"][0];
+        assert_eq!(first["request"]["method"], "CONNECT");
+        assert_eq!(first["_failure"], "not_decrypted");
+
+        // From now on that host is passed through, and the app works end to end; the closed
+        // connection carries its sizes.
         let ok = pinned()
             .get(format!("https://localhost:{up}/b"))
             .send()
@@ -1759,10 +1854,56 @@ mod proxy_tests {
             .unwrap();
         assert_eq!(ok.status(), 200);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(capture
+        let done = capture
             .entries()
-            .iter()
-            .any(|e| e.passthrough && e.failure.is_none()));
+            .into_iter()
+            .find(|e| e.passthrough && e.failure.is_none())
+            .unwrap();
+        assert!(!done.open && done.request_size > 0 && done.response_size > 0);
+
+        // A tunnel still open when the capture is read (a browser's keep-alive at a session's
+        // end) is in it already, marked open; its close fills in the time.
+        let mut tunnel = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        tunnel
+            .write_all(
+                format!("CONNECT localhost:{up} HTTP/1.1\r\nHost: localhost:{up}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut reply = [0u8; 64];
+        let n = tunnel.read(&mut reply).await.unwrap();
+        assert!(String::from_utf8_lossy(&reply[..n]).starts_with("HTTP/1.1 200"));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let open = capture
+            .entries()
+            .into_iter()
+            .rev()
+            .find(|e| e.passthrough && e.failure.is_none())
+            .unwrap();
+        assert!(
+            open.open,
+            "an open pass-through tunnel is recorded before it closes"
+        );
+        let har = capture.har();
+        let last = har["log"]["entries"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert!(last["comment"].as_str().unwrap().contains("still open"));
+        drop(tunnel);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let closed = capture
+            .entries()
+            .into_iter()
+            .find(|e| e.id == open.id)
+            .unwrap();
+        assert!(!closed.open);
+        assert!(closed.duration_ms >= 150);
     }
 
     #[tokio::test]
