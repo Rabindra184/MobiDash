@@ -34,7 +34,9 @@ describe('Network capture rows (har.ts)', () => {
       requestBody: '{"user":"a"}',
       responseBody: '{"ok":true}',
     });
-    expect(row!.requestHeaders).to.deep.equal([{ name: 'Content-Type', value: 'application/json' }]);
+    expect(row!.requestHeaders).to.deep.equal([
+      { name: 'Content-Type', value: 'application/json' },
+    ]);
   });
 
   it('gives no rows for something that is not a HAR, and skips junk entries', () => {
@@ -72,5 +74,31 @@ describe('Network capture rows (har.ts)', () => {
     expect(harMatches(rows[1]!, 'login 404')).to.equal(true);
     expect(harMatches(rows[1]!, 'login 500')).to.equal(false);
     expect(harMatches(rows[0]!, '')).to.equal(true);
+  });
+
+  it('reads the Node pass-through marks: a working tunnel is not a failure, a refusal is', () => {
+    const [tunnel, refused] = harRows({
+      log: {
+        entries: [
+          {
+            request: { method: 'CONNECT', url: 'https://example.com:443' },
+            response: { status: 0, content: {} },
+            comment: 'passed through without decryption',
+            _passthrough: true,
+            _failure: null,
+          },
+          {
+            request: { method: 'CONNECT', url: 'https://pinned.test:443' },
+            response: { status: 0, content: {} },
+            _passthrough: true,
+            _failure: 'not_decrypted',
+          },
+        ],
+      },
+    });
+    expect(tunnel).to.include({ passthrough: true, failure: null });
+    expect(harFailed(tunnel!)).to.equal(false);
+    expect(refused).to.include({ passthrough: true, failure: 'not_decrypted' });
+    expect(harFailed(refused!)).to.equal(true);
   });
 });

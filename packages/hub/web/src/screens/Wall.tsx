@@ -204,7 +204,7 @@ function WallTile({ device, live }: { device: FarmDevice; live: boolean }) {
 }
 
 /** One device's screen, view only, while the tile is on the wall. */
-function LiveScreen({ udid, name }: { udid: string; name: string }) {
+export function LiveScreen({ udid, name }: { udid: string; name: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [shown, setShown] = useState(false);

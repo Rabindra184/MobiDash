@@ -99,7 +99,11 @@ export const RemoteControlScreen = () => {
   const [selected, setSelected] = useState<string | null>(
     () => localStorage.getItem('xenon.remote.udid') || null,
   );
-  const device = devices.find((d) => d.udid === selected) ?? null;
+  // One udid can be on two Nodes (an old row left behind when a phone moved): the reachable one.
+  const device =
+    devices.find((d) => d.udid === selected && viewable(d)) ??
+    devices.find((d) => d.udid === selected) ??
+    null;
 
   useEffect(() => {
     if (selected) localStorage.setItem('xenon.remote.udid', selected);

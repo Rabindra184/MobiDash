@@ -183,7 +183,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
   only for the session holding the lease. Browser elements that cannot send headers use signed,
   view-only stream tokens (`POST /xenon/api/v1/stream-tokens`, ADR-0015), also behind share links
-  (`/xenon/#/watch/<token>`). Device list: `GET /xenon/api/v1/devices`, one device's state history
+  (`/xenon/#/watch/<token>`). Live devices (`web/src/screens/LiveGrid.tsx`) shows chosen devices'
+  streams in a grid, view only; its Record composes the tiles into a video in the browser and never
+  uploads it. Device list: `GET /xenon/api/v1/devices`, one device's state history
   `GET /xenon/api/v1/devices/:id/history`; Node list:
   `GET /xenon/api/v1/nodes` (the dashboard's Devices, Nodes and Overview read both).
 - **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes

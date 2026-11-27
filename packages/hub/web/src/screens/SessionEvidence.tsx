@@ -187,7 +187,7 @@ export function SessionEvidence({
         </Btn>
       }
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {failure && <FieldError>{failure}</FieldError>}
 
         <SessionFailure sessionId={session.id} failed={session.status === 'failed'} />

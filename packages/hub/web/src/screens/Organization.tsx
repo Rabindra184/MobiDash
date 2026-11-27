@@ -432,7 +432,7 @@ function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
       {error ? (
         <LoadError error={error} />
       ) : data.length === 0 ? (
-        <div style={{ padding: 20, fontSize: 14, color: 'var(--text-muted)' }}>
+        <div style={{ padding: 16, fontSize: 13, color: 'var(--text-muted)' }}>
           No service accounts yet.
         </div>
       ) : (
@@ -611,7 +611,7 @@ function TeamsPanel() {
       {teams.error ? (
         <LoadError error={teams.error} />
       ) : teams.data.length === 0 ? (
-        <div style={{ padding: 20, fontSize: 14, color: 'var(--text-muted)' }}>No teams yet.</div>
+        <div style={{ padding: 16, fontSize: 13, color: 'var(--text-muted)' }}>No teams yet.</div>
       ) : (
         <table className="ds-table">
           <thead>

@@ -76,19 +76,26 @@ from Google Fonts (`Geist:wght@400..600`, `Geist+Mono:wght@400..600`); fall back
 | `display` | 32 / 40     | 600    | -1.28px  | one page-defining number or statement |
 | `title`   | 24 / 32     | 600    | -0.96px  | page title                            |
 | `heading` | 20 / 28     | 600    | -0.4px   | section heading                       |
-| `subhead` | 16 / 24     | 600    | -0.32px  | card or panel heading                 |
-| `body`    | 14 / 20     | 400    | 0        | default text, table cells             |
+| `subhead` | 14 / 20     | 600    | -0.14px  | card or panel heading                 |
+| `body`    | 14 / 20     | 400    | 0        | default text                          |
+| `dense`   | 13 / 20     | 400    | 0        | table cells, navigation, buttons      |
 | `label`   | 14 / 20     | 500    | -0.28px  | control labels, emphasised names      |
 | `caption` | 12 / 16     | 400    | 0        | metadata, chart captions, helper text |
 | `mono`    | 13 / 20     | 400    | 0        | identifiers, logs, code               |
+
+The dashboard is a data-dense operations tool (2026-11-27, measured against the plugin dashboard):
+tables, navigation and controls use `dense`, panel headings `subhead` at 14px.
 
 Weights are 400, 500 and 600 only. Numbers that line up (tables, stats, counters) use
 `font-variant-numeric: tabular-nums`.
 
 ### Space, radius, depth
 
-- Spacing steps of 4px: 4, 8, 12, 16, 24, 32, 40, 64. Within a group 8–16, between groups 24–32,
-  between page sections 40–64.
+- Spacing steps of 4px: 4, 8, 12, 16, 24, 32, 40, 64. Within a group 8–12, between cards 12,
+  between page sections 16, page gutter 24 (16 on phones). Panels: header 10px by 16px, body 16px.
+- Table rows: 32px by default ("Med" in Tweaks); 28px ("Dense") and 40px ("Roomy") on request.
+- Sidebar 216px (56px as icons). Content up to 1280px wide.
+- Empty lists that are good news ("Nothing needs attention") take one line, not a block.
 - Radius: 6px controls and inputs, 12px cards and panels, full circle for avatars and status dots.
 - Depth: a 1px `--line` border first. Menus, popovers and dialogs add one soft layered shadow
   (`0 2px 2px rgb(0 0 0 / 4%), 0 8px 16px -4px rgb(0 0 0 / 8%)`; in dark mode, a lighter border
@@ -98,7 +105,8 @@ Weights are 400, 500 and 600 only. Numbers that line up (tables, stats, counters
 
 - **Buttons.** Primary: ink fill, `--on-primary` text. Secondary: `--surface-raised` with a `--line`
   border. Destructive: `--state-error` text on a raised button; a filled red button only inside the
-  confirming dialog. Height 32px (36px in forms), 6px radius, label weight 500.
+  confirming dialog. Height 28px in tables and toolbars, 32px elsewhere, 36px in forms; 6px radius,
+  label weight 500.
 - **Inputs.** Raised surface, 1px line, 6px radius, visible label above, helper or error below in
   caption size. Errors use `--state-error` text and an icon, and keep the entered value.
 - **Status.** Dot (8px circle in the state color) followed by the state word. Never color alone.

@@ -10,6 +10,7 @@ import {
   Hammer,
   Smartphone,
   MonitorSmartphone,
+  LayoutGrid,
   Server,
   CalendarClock,
   Box,
@@ -62,6 +63,7 @@ export const ROUTES: readonly Route[] = [
   { key: 'recordings', label: 'Runs', icon: Video, group: 'monitor' },
   { key: 'devices', label: 'Devices', icon: Smartphone, group: 'fleet' },
   { key: 'remote', label: 'Remote control', icon: MonitorSmartphone, group: 'fleet' },
+  { key: 'live', label: 'Live devices', icon: LayoutGrid, group: 'fleet' },
   { key: 'nodes', label: 'Nodes', icon: Server, group: 'fleet' },
   { key: 'reservations', label: 'Reservations', icon: CalendarClock, group: 'fleet' },
   { key: 'apps', label: 'Apps', icon: Box, group: 'assets' },
@@ -112,7 +114,7 @@ export interface SidebarProps {
 }
 
 const navItem = (active: boolean) =>
-  `w-full flex items-center gap-2.5 h-8 px-2.5 rounded-control text-sm transition-colors duration-150 ease-out ${
+  `w-full flex items-center gap-2.5 h-8 px-2.5 rounded-control text-[13px] transition-colors duration-150 ease-out ${
     active ? 'bg-inset text-ink font-medium' : 'text-text-secondary hover:text-ink hover:bg-inset'
   }`;
 
@@ -173,7 +175,7 @@ export const Sidebar = ({
           <SidebarFooter collapsed />
         </aside>
       ) : (
-        <aside className="hidden lg:flex w-[240px] flex-none bg-canvas border-r border-line flex-col z-20">
+        <aside className="hidden lg:flex w-[216px] flex-none bg-canvas border-r border-line flex-col z-20">
           <SidebarBrand
             action={
               <button
@@ -236,7 +238,7 @@ interface SidebarNavProps {
 }
 
 const SidebarNav = ({ visible, route, setRoute, counts }: SidebarNavProps) => (
-  <nav aria-label="Main" className="flex-1 py-4 px-3 space-y-6 overflow-y-auto">
+  <nav aria-label="Main" className="flex-1 py-3 px-2.5 space-y-4 overflow-y-auto">
     {['monitor', 'fleet', 'assets'].map((g) => (
       <div key={g}>
         <div className="px-2.5 mb-1 text-xs leading-4 font-medium text-text-muted">

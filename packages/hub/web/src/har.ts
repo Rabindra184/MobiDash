@@ -32,6 +32,10 @@ export interface HarRow {
   responseBody: string | null;
   /** The capture's own note, such as a TLS pass-through or an upstream error. */
   comment: string | null;
+  /** Passed through without decryption (ADR-0034): a CONNECT whose content was never seen. */
+  passthrough: boolean;
+  /** Why the Node recorded it as failed, such as `not_decrypted`; null when it did not. */
+  failure: string | null;
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -81,12 +85,19 @@ export function harRows(har: unknown): HarRow[] {
         // A base64 body is binary: its text would be noise, so it is left out.
         responseBody: content.encoding === 'base64' ? null : str(content.text) || null,
         comment: str(e.comment) || null,
+        passthrough: e._passthrough === true,
+        failure: str(e._failure) || null,
       };
     });
 }
 
-/** A failed exchange: no response, or a 4xx or 5xx status. */
-export const harFailed = (r: HarRow): boolean => r.status === 0 || r.status >= 400;
+/**
+ * A failed exchange: one the Node recorded as failed, a 4xx or 5xx status, or no response. A
+ * pass-through tunnel has status 0 by nature (its content is never seen), so that alone is not a
+ * failure.
+ */
+export const harFailed = (r: HarRow): boolean =>
+  r.failure !== null || r.status >= 400 || (r.status === 0 && !r.passthrough);
 
 /** Whether every word of `query` appears in the row's method, URL, status or type. */
 export function harMatches(r: HarRow, query: string): boolean {

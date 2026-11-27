@@ -2,10 +2,12 @@
 
 import { useState, useMemo } from 'react';
 import type { ComponentType, FormEvent } from 'react';
+import type { StateTone } from '../primitives';
 
 import {
   Status,
   StatusBadge,
+  CountChips,
   Tag,
   IconX,
   Btn,
@@ -68,8 +70,38 @@ const SORT_OPTIONS: FilterPillOption[] = [
   ['battery', 'Battery'],
 ];
 const STATUS_ORDER: string[] = ['free', 'busy', 'reserved', 'blocked', 'offline'];
+const STATUS_CHIPS: [string, string][] = [
+  ['all', 'All'],
+  ['free', 'Available'],
+  ['busy', 'Busy'],
+  ['reserved', 'Reserved'],
+  ['blocked', 'Blocked'],
+  ['offline', 'Offline'],
+];
 
-export const DevicesScreen = () => {
+/**
+ * The one status a device shows first. A phone its Node cannot reach is not usable, so a
+ * lifecycle of Available gives way to the connection; any other lifecycle (leased, reserved,
+ * blocked) still matters while unplugged and stays first, with the connection under it (XEN-101).
+ */
+export const primaryStatus = (d: DashboardDevice): { tone: StateTone; label: string } => {
+  if (!d.state) return statusTone(d.status);
+  const connected = !d.connection || d.connection === 'CONNECTED';
+  if (!connected && d.state === 'AVAILABLE') return connectionState(d.connection!);
+  // Never granted while another Node reports the same udid: counted as blocked, so shown so.
+  if (d.identity_conflict && d.state === 'AVAILABLE') return statusTone('blocked');
+  return deviceState(d.state);
+};
+const STATUS_TONE: Record<string, { tone: StateTone; label: string }> = {
+  free: { tone: 'ok', label: 'Available' },
+  busy: { tone: 'busy', label: 'Busy' },
+  reserved: { tone: 'held', label: 'Reserved' },
+  blocked: { tone: 'warn', label: 'Blocked' },
+  offline: { tone: 'off', label: 'Offline' },
+};
+const statusTone = (s: string) => STATUS_TONE[s] ?? STATUS_TONE.offline;
+
+export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) => void }) => {
   const [platformFilter, setPlatform] = useState<string>('all');
   const [statusFilter, setStatus] = useState<string>('all');
   const [q, setQ] = useState<string>('');
@@ -92,7 +124,21 @@ export const DevicesScreen = () => {
     }
   };
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [view, setView] = useState<'grid' | 'list'>('grid');
+  const [view, setViewState] = useState<'grid' | 'list'>(() => {
+    try {
+      return localStorage.getItem('xenon.devices.view') === 'list' ? 'list' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
+  const setView = (v: 'grid' | 'list') => {
+    setViewState(v);
+    try {
+      localStorage.setItem('xenon.devices.view', v);
+    } catch {
+      /* private window: the choice lasts this visit */
+    }
+  };
   const [dialog, setDialog] = useState<'reserve' | 'tag' | 'history' | 'detail' | null>(null);
   const [bulk, setBulk] = useState<{ action: string; results: BulkResult[] } | null>(null);
   const [running, setRunning] = useState<string | null>(null);
@@ -202,6 +248,21 @@ export const DevicesScreen = () => {
 
   return (
     <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
+      <PageTitle>Devices</PageTitle>
+      {/* One click per status, with how many are in it now: the lab at a glance. */}
+      <div className="flex-none self-start max-w-full">
+        <CountChips
+          label="Status"
+          value={statusFilter}
+          onChange={setStatus}
+          options={STATUS_CHIPS.map(([k, label]) => ({
+            key: k,
+            label,
+            count: counts[k as keyof typeof counts],
+            tone: k === 'all' ? undefined : statusTone(k).tone,
+          }))}
+        />
+      </div>
       <div className="flex items-center gap-2 flex-wrap flex-none">
         <Input
           placeholder="Search name, UDID, Node…"
@@ -218,19 +279,6 @@ export const DevicesScreen = () => {
             ['all', 'All'],
             ['android', `Android`],
             ['ios', 'iOS'],
-          ]}
-        />
-        <FilterPill
-          label="status"
-          value={statusFilter}
-          setValue={setStatus}
-          options={[
-            ['all', `All · ${counts.all}`],
-            ['free', `Available · ${counts.free}`],
-            ['busy', `Busy · ${counts.busy}`],
-            ['offline', `Offline · ${counts.offline}`],
-            ['reserved', `Reserved · ${counts.reserved}`],
-            ['blocked', `Blocked · ${counts.blocked}`],
           ]}
         />
         <FilterPill label="Node" value={nodeFilter} setValue={setNode} options={nodeOptions} />
@@ -432,8 +480,8 @@ export const DevicesScreen = () => {
             aria-label="Loading devices"
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
-              gap: 16,
+              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+              gap: 12,
             }}
           >
             {[0, 1, 2, 3].map((i) => (
@@ -457,12 +505,19 @@ export const DevicesScreen = () => {
               )
             }
           />
+        ) : view === 'list' ? (
+          <DeviceTable
+            devices={sorted}
+            selected={selected}
+            onToggle={toggleSelect}
+            onOpenDevice={onOpenDevice}
+          />
         ) : (
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
-              gap: 16,
+              gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+              gap: 12,
             }}
           >
             {sorted.map((d) => (
@@ -471,6 +526,7 @@ export const DevicesScreen = () => {
                 d={d}
                 selected={selected.has(d.id)}
                 onToggle={() => toggleSelect(d.id)}
+                onOpenDevice={onOpenDevice}
               />
             ))}
           </div>
@@ -652,13 +708,135 @@ const TagDialog = ({
   );
 };
 
+/** The list view: one 32px row per device, for a lab too big to scan as cards. */
+const DeviceTable = ({
+  devices,
+  selected,
+  onToggle,
+  onOpenDevice,
+}: {
+  devices: DashboardDevice[];
+  selected: Set<string>;
+  onToggle: (id: string) => void;
+  onOpenDevice?: (udid: string) => void;
+}) => (
+  <div className="rounded-card border border-line bg-raised overflow-x-auto">
+    <table className="ds-table">
+      <thead>
+        <tr>
+          <th scope="col" style={{ width: 36 }}>
+            <span className="sr-only">Selected</span>
+          </th>
+          <th scope="col">Device</th>
+          <th scope="col">Status</th>
+          <th scope="col">Platform</th>
+          <th scope="col">Node</th>
+          <th scope="col">UDID</th>
+          <th scope="col" style={{ textAlign: 'right' }}>
+            Battery
+          </th>
+          <th scope="col">
+            <span className="sr-only">Actions</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {devices.map((d) => {
+          const note = connectionNote(d);
+          return (
+            <tr
+              key={d.id}
+              onClick={() => onToggle(d.id)}
+              style={{
+                cursor: 'pointer',
+                background: selected.has(d.id) ? 'var(--surface-inset)' : undefined,
+              }}
+            >
+              <td>
+                <input
+                  type="checkbox"
+                  checked={selected.has(d.id)}
+                  onChange={() => onToggle(d.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label={`Select device ${d.name}`}
+                  style={{ margin: 0, accentColor: 'var(--text-primary)' }}
+                />
+              </td>
+              <td style={{ color: 'var(--text-primary)', fontWeight: 500, whiteSpace: 'nowrap' }}>
+                {d.name}
+              </td>
+              <td style={{ whiteSpace: 'nowrap' }}>
+                <Status tone={primaryStatus(d).tone} size="sm">
+                  {primaryStatus(d).label}
+                </Status>
+                {note && (
+                  <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--text-muted)' }}>
+                    {note.label}
+                  </span>
+                )}
+              </td>
+              <td style={{ whiteSpace: 'nowrap' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Platform os={d.platform} size={12} />
+                  {d.platform === 'ios' ? 'iOS' : 'Android'} {d.version}
+                </span>
+              </td>
+              <td style={{ whiteSpace: 'nowrap' }}>
+                {d.node_host ? d.node_host.split('.')[0] : '—'}
+              </td>
+              <td className="mono" style={{ fontSize: 12, whiteSpace: 'nowrap' }} title={d.udid}>
+                {d.udid}
+              </td>
+              <td className="tabnum" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                {d.battery != null ? `${d.battery}%` : '—'}
+              </td>
+              <td style={{ textAlign: 'right', paddingTop: 2, paddingBottom: 2 }}>
+                <ControlButton d={d} onOpenDevice={onOpenDevice} />
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  </div>
+);
+
 interface DeviceCardProps {
   d: DashboardDevice;
   selected: boolean;
   onToggle: () => void;
+  onOpenDevice?: (udid: string) => void;
 }
 
-export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
+/** Opens the device on Remote control; only a device its Node can reach can be watched. */
+const ControlButton = ({
+  d,
+  onOpenDevice,
+}: {
+  d: DashboardDevice;
+  onOpenDevice?: (udid: string) => void;
+}) =>
+  onOpenDevice && d.status !== 'offline' ? (
+    <Btn
+      variant="outline"
+      size="sm"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpenDevice(d.udid);
+      }}
+      title={`Open ${d.name} on Remote control`}
+    >
+      Control
+    </Btn>
+  ) : null;
+
+/** The connection, under the status, only when it adds something the status does not say. */
+const connectionNote = (d: DashboardDevice) =>
+  d.state && d.connection && d.connection !== 'CONNECTED' && d.state !== 'AVAILABLE'
+    ? connectionState(d.connection)
+    : null;
+
+export const DeviceCard = ({ d, selected, onToggle, onOpenDevice }: DeviceCardProps) => {
   const battery = d.battery ?? 0;
   const batteryColor =
     d.battery == null
@@ -678,23 +856,23 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
   const caption = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' } as const;
 
   return (
+    // A click anywhere selects (a mouse shortcut); the checkbox is the control keyboards and
+    // screen readers use, so the card holds no button inside a button.
     <div
-      role="button"
-      tabIndex={0}
-      aria-pressed={selected}
-      aria-label={`${selected ? 'Deselect' : 'Select'} device ${d.name} · ${d.state ? deviceState(d.state).label : d.status}${d.connection ? ` · ${connectionState(d.connection).label}` : ''}`}
       onClick={onToggle}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onToggle();
-        }
-      }}
       className={`rounded-card p-4 cursor-pointer flex flex-col gap-2 border transition-colors duration-150 ease-out ${
         selected ? 'bg-inset border-ink' : 'bg-raised border-line hover:border-line-strong'
       }`}
     >
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <input
+          type="checkbox"
+          checked={selected}
+          onChange={onToggle}
+          onClick={(e) => e.stopPropagation()}
+          aria-label={`Select device ${d.name} · ${primaryStatus(d).label}`}
+          style={{ margin: 0, flex: 'none', accentColor: 'var(--text-primary)' }}
+        />
         <span
           style={{
             flex: 1,
@@ -709,21 +887,18 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
         >
           {d.name}
         </span>
-        {d.state ? (
-          <Status tone={deviceState(d.state).tone} size="sm">
-            {deviceState(d.state).label}
-          </Status>
-        ) : (
-          <StatusBadge status={d.status} size="sm" />
-        )}
+        <Status tone={primaryStatus(d).tone} size="sm">
+          {primaryStatus(d).label}
+        </Status>
       </div>
-      {d.connection && (
-        // What the device is doing (above) and whether its Node can reach it are separate:
-        // a leased phone that is unplugged is still leased (XEN-101).
+      {(connectionNote(d) || d.identity_conflict) && (
+        // A leased phone that is unplugged is still leased: both are said (XEN-101).
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Status tone={connectionState(d.connection).tone} size="sm">
-            {connectionState(d.connection).label}
-          </Status>
+          {connectionNote(d) && (
+            <Status tone={connectionNote(d)!.tone} size="sm">
+              {connectionNote(d)!.label}
+            </Status>
+          )}
           {d.identity_conflict && (
             // Two Nodes report this udid: neither row is handed out until one stops (XEN-104).
             <Status tone="warn" size="sm">
@@ -772,6 +947,9 @@ export const DeviceCard = ({ d, selected, onToggle }: DeviceCardProps) => {
           <span style={{ color: 'var(--text-secondary)' }}>
             {thermal?.label ?? d.thermal ?? '—'}
           </span>
+        </span>
+        <span style={{ marginLeft: 'auto' }}>
+          <ControlButton d={d} onOpenDevice={onOpenDevice} />
         </span>
       </div>
       {(d.health_warnings ?? []).length > 0 && (

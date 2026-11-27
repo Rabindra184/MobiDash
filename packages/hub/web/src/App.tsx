@@ -14,6 +14,7 @@ import { AuditScreen } from './screens/Audit';
 import { SelectorHealthScreen } from './screens/SelectorHealth';
 import { LabScreen } from './screens/Lab';
 import { WallScreen } from './screens/Wall';
+import { LiveGridScreen } from './screens/LiveGrid';
 import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
@@ -30,6 +31,7 @@ type RouteKey =
   | 'recordings'
   | 'devices'
   | 'remote'
+  | 'live'
   | 'nodes'
   | 'reservations'
   | 'apps'
@@ -45,7 +47,7 @@ interface Tweaks {
 }
 
 const TWEAK_DEFAULTS: Tweaks = {
-  density: 'comfortable',
+  density: 'balanced',
   sidebarCollapsed: false,
 };
 
@@ -58,6 +60,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   recordings: ['Xenon', 'Runs'],
   devices: ['Xenon', 'Devices'],
   remote: ['Xenon', 'Remote control'],
+  live: ['Xenon', 'Live devices'],
   nodes: ['Xenon', 'Nodes'],
   reservations: ['Xenon', 'Reservations'],
   apps: ['Xenon', 'Apps'],
@@ -90,8 +93,10 @@ export function App() {
       const saved = localStorage.getItem('xenon.tweaks');
       if (!saved) return TWEAK_DEFAULTS;
       // Older builds stored a theme (now the operating system's), a mock fleet state and a live
-      // switch that only the removed mock session view read.
-      const { theme: _theme, fleetState: _fleetState, live: _live, ...rest } = JSON.parse(saved);
+      // switch that only the removed mock session view read. Before version 2 every browser saved
+      // the old "Roomy" default without anyone choosing it, so that density is not carried over.
+      const { theme: _theme, fleetState: _fleetState, live: _live, v, ...rest } = JSON.parse(saved);
+      if (v !== 2) delete rest.density;
       return { ...TWEAK_DEFAULTS, ...rest };
     } catch {
       return TWEAK_DEFAULTS;
@@ -155,7 +160,7 @@ export function App() {
     localStorage.setItem('xenon.route', route);
   }, [route]);
   useEffect(() => {
-    localStorage.setItem('xenon.tweaks', JSON.stringify(tweaks));
+    localStorage.setItem('xenon.tweaks', JSON.stringify({ ...tweaks, v: 2 }));
   }, [tweaks]);
 
   const breadcrumbs: readonly string[] = BREADCRUMBS[route];
@@ -199,8 +204,9 @@ export function App() {
           builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
           healing: <SelectorHealthScreen />,
           recordings: <RecordingsScreen />,
-          devices: <DevicesScreen />,
+          devices: <DevicesScreen onOpenDevice={openDevice} />,
           remote: <RemoteControlScreen key={remoteKey} />,
+          live: <LiveGridScreen onOpenDevice={openDevice} />,
           nodes: <NodesScreen />,
           webhooks: <WebhooksScreen />,
           reservations: <ReservationsScreen />,

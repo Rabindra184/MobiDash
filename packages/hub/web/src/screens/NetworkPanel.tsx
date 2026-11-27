@@ -19,13 +19,18 @@ const MAX_ROWS = 500;
 const MAX_BODY_CHARS = 20_000;
 
 const statusTone = (r: HarRow): StateTone =>
-  r.status === 0 || r.status >= 500
-    ? 'error'
-    : r.status >= 400
+  // A working pass-through tunnel is grey (content not seen), a refusal a warning.
+  r.passthrough && !r.failure
+    ? 'off'
+    : r.failure === 'not_decrypted'
       ? 'warn'
-      : r.status >= 300
-        ? 'off'
-        : 'ok';
+      : r.status === 0 || r.status >= 500
+        ? 'error'
+        : r.status >= 400
+          ? 'warn'
+          : r.status >= 300
+            ? 'off'
+            : 'ok';
 
 /** How often a running session's captures are looked for: the Node uploads one at the end. */
 const POLL_MS = 5_000;
@@ -96,7 +101,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
       {sectionHead(
         'Network traffic',
         rows
-          ? `${rows.length} requests · ${failedCount} failed`
+          ? `${rows.length} ${rows.length === 1 ? 'request' : 'requests'} · ${failedCount} failed`
           : `${formatSize(capture.size)} captured`,
       )}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
@@ -175,7 +180,13 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
                         }}
                       >
                         <Status tone={statusTone(r)} size="sm">
-                          {r.status === 0 ? 'No response' : r.status}
+                          {r.passthrough && !r.failure
+                            ? 'Passed through'
+                            : r.failure === 'not_decrypted'
+                              ? 'Not decrypted'
+                              : r.status === 0
+                                ? 'No response'
+                                : r.status}
                         </Status>
                       </button>
                     </td>

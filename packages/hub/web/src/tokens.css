@@ -49,8 +49,8 @@
   --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
 
   /* ---------- Density: vertical padding of table and list rows ---------- */
-  /* Roomy (the default) is the spec's spacing: 40px single-line table rows. */
-  --row-py: 10px;
+  /* The default ("Med"): 32px single-line table rows, as dense as the plugin dashboard's. */
+  --row-py: 6px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -87,6 +87,9 @@
 }
 
 /* Density, set by the Tweaks panel on the app root (data-density). */
+[data-density='comfortable'] {
+  --row-py: 10px; /* 40px single-line rows */
+}
 [data-density='balanced'] {
   --row-py: 6px; /* 32px single-line rows */
 }
@@ -203,7 +206,7 @@ a {
 }
 .ds-table td {
   padding: var(--row-py) 12px;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 20px;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--line);
