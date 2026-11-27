@@ -11,6 +11,7 @@ import {
   Panel,
   Platform as PlatformBadge,
   Status,
+  IconApps,
 } from '../primitives';
 import { Tv } from 'lucide-react';
 import type { StateTone } from '../primitives';
@@ -25,6 +26,7 @@ import {
   takeControl,
   takeScreenshot,
   useResource,
+  downloadBugReport,
 } from '../api';
 import {
   decodeScreen,
@@ -34,6 +36,8 @@ import {
 } from '../screenStream';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
+import { DeviceAppsDialog } from './DeviceAppsDialog';
+import { toast } from '../toast';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
 import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
@@ -42,6 +46,10 @@ import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
 const KEY_BACK = 4;
 const KEY_HOME = 3;
 const KEY_RECENTS = 187;
+const KEY_VOLUME_UP = 24;
+const KEY_VOLUME_DOWN = 25;
+// Power: locks the screen, or wakes it when it is off.
+const KEY_POWER = 26;
 const KEY_DEL = 67;
 const KEY_ENTER = 66;
 
@@ -241,6 +249,8 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   /** The last screenshot taken under the current control session, to offer as a download. */
   const [shot, setShot] = useState<{ id: string; name: string } | null>(null);
   const [shooting, setShooting] = useState(false);
+  const [appsOpen, setAppsOpen] = useState(false);
+  const [reporting, setReporting] = useState(false);
   /** The clipboard as last read, shown until hidden or control ends; never stored. */
   const [clip, setClip] = useState<{ text: string; truncated: boolean } | null>(null);
   const [reading, setReading] = useState(false);
@@ -397,6 +407,19 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
         window.location.href = url;
       })
       .catch((err) => setMessage(err?.message ?? 'The download failed'));
+  };
+
+  const bugReport = async () => {
+    if (!control) return;
+    setReporting(true);
+    try {
+      await downloadBugReport(control, 'slice', 60);
+      toast('Bug report saved');
+    } catch (err: any) {
+      toast(`Could not build the bug report: ${err?.message ?? 'the request failed'}`, 'error');
+    } finally {
+      setReporting(false);
+    }
   };
 
   const send = useCallback((msg: object) => {
@@ -673,10 +696,15 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
                       ['Home', KEY_HOME],
                       ['App switcher', KEY_RECENTS],
                     ]
-                  : [
+                  : // Any Android key code reaches the phone through scrcpy; the iOS input runner
+                    // maps only Home and the app switcher, so these stay Android-only.
+                    [
                       ['Back', KEY_BACK],
                       ['Home', KEY_HOME],
                       ['Recents', KEY_RECENTS],
+                      ['Volume down', KEY_VOLUME_DOWN],
+                      ['Volume up', KEY_VOLUME_UP],
+                      ['Power', KEY_POWER],
                     ]
               ).map(([label, code]) => (
                 <Btn
@@ -701,6 +729,31 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
                   onClick={screenshot}
                 >
                   {shooting ? 'Taking…' : 'Screenshot'}
+                </Btn>
+              )}
+              {control &&
+                can('devices:control') &&
+                (device.platform === 'android' || device.platform === 'ios') && (
+                  <Btn
+                    variant="secondary"
+                    size="md"
+                    icon={<IconApps size={16} />}
+                    onClick={() => setAppsOpen(true)}
+                    title="Install, open, close or remove a library app on this device"
+                  >
+                    Apps
+                  </Btn>
+                )}
+              {control && can('artifacts:read') && (
+                <Btn
+                  variant="secondary"
+                  size="md"
+                  icon={<IconDownload size={16} />}
+                  disabled={reporting}
+                  onClick={() => void bugReport()}
+                  title="A ZIP of this session's last 60 seconds: commands, screenshots, logs and where the recording is"
+                >
+                  {reporting ? 'Building…' : 'Bug report (60 s)'}
                 </Btn>
               )}
               {canClipboard && (
@@ -797,6 +850,15 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
           </div>
           {inspecting && <InspectorPanel inspector={inspector} />}
         </div>
+      )}
+      {appsOpen && control && (device.platform === 'android' || device.platform === 'ios') && (
+        <DeviceAppsDialog
+          sessionId={control}
+          platform={device.platform}
+          deviceName={device.name ?? device.udid}
+          onClose={() => setAppsOpen(false)}
+          onChanged={() => inspector.screenChanged()}
+        />
       )}
     </Panel>
   );

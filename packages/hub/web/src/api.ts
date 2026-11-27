@@ -1348,6 +1348,19 @@ export const terminateSession = (id: string): Promise<void> =>
     { method: 'DELETE' },
   ).then(() => undefined);
 
+/** What the dashboard can do with a library app on a device a session holds (XEN-111). */
+export type AppDeviceAction = 'install' | 'uninstall' | 'launch' | 'terminate';
+
+/** Runs `action` for a library app on the device `sessionId` holds; only its creator may. */
+export const appAction = (
+  appId: string,
+  action: AppDeviceAction,
+  sessionId: string,
+): Promise<void> =>
+  apiFetch(`/v1/apps/${encodeURIComponent(appId)}/${action}`, jsonBody('POST', { sessionId })).then(
+    () => undefined,
+  );
+
 export const deleteApp = (id: string): Promise<void> =>
   apiFetch(`/v1/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => undefined);
 
