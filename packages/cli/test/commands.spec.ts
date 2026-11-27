@@ -251,6 +251,28 @@ describe('xenon commands against a fake Hub', () => {
       expect(hub.seen[0].body.waitMs).to.equal(10_000);
     });
 
+    it('rides out a Hub that fails a few polls, and cancels the request when it stays down', async () => {
+      let polls = 0;
+      hub.on('POST', `${V1}/sessions`, { status: 202, body: QUEUED });
+      hub.on('GET', `${V1}/sessions/s1`, () =>
+        ++polls <= 3 ? { status: 502, text: 'bad gateway' } : { body: ALLOCATED },
+      );
+      const ok = await xenon(hub.url, ['sessions', 'start', '--wait', '5m']);
+      expect(ok.code).to.equal(0);
+      expect(polls).to.equal(4);
+
+      hub.on('GET', `${V1}/sessions/s1`, { status: 503, body: { error: 'down' } });
+      hub.on('DELETE', `${V1}/sessions/s1`, { status: 204 });
+      const down = await xenon(hub.url, ['sessions', 'start', '--wait', '5m']);
+      expect(down.code).to.equal(1);
+      expect(hub.calls('DELETE', `${V1}/sessions/s1`)).to.have.length(1);
+
+      hub.on('GET', `${V1}/sessions/s1`, { status: 404, body: { error: 'unknown session' } });
+      const before = hub.seen.length;
+      expect((await xenon(hub.url, ['sessions', 'wait', 's1'])).code).to.equal(1);
+      expect(hub.seen.length - before).to.equal(1);
+    });
+
     it('exits 4 when the queue gave up (408) and 1 when the grant failed (503)', async () => {
       hub.on('POST', `${V1}/sessions`, {
         status: 408,
@@ -751,6 +773,33 @@ describe('xenon commands against a fake Hub', () => {
       const r = await xenon(hub.url, ['devices', 'list']);
       expect(r.err).to.not.contain('\u001b');
       expect(r.err.trimEnd().split('\n')).to.have.length(1);
+    });
+
+    it('does not take an answer that is not JSON for an empty result', async () => {
+      hub.on('GET', `${V1}/devices`, { status: 200, text: '<html>Sign in</html>' });
+      const r = await xenon(hub.url, ['devices', 'list']);
+      expect(r.code).to.equal(1);
+      expect(r.out).to.equal('');
+      expect(r.err).to.contain('not JSON');
+    });
+
+    it('refuses . and .. as an id, which a URL would resolve to another route', async () => {
+      for (const id of ['.', '..']) {
+        expect((await xenon(hub.url, ['sessions', 'end', id])).code).to.equal(2);
+        expect((await xenon(hub.url, ['apps', 'install', id, '--session', 's1'])).code).to.equal(2);
+      }
+      expect(hub.seen).to.have.length(0);
+    });
+
+    it('leaves a short key alone rather than wreck the output', async () => {
+      hub.on('GET', `${V1}/nodes`, { body: [{ name: 'kiosk', status: 'online' }] });
+      const r = await xenon(hub.url, ['nodes', 'list', '--json'], { XENON_API_KEY: 'k' });
+      expect(JSON.parse(r.out)[0].name).to.equal('kiosk');
+    });
+
+    it('drops marks that reorder text from names it prints or saves under', async () => {
+      hub.on('GET', `${V1}/devices`, { body: [{ ...DEVICE, name: 'Pixel\u202E8' }] });
+      expect((await xenon(hub.url, ['devices', 'list'])).out).to.not.contain('\u202E');
     });
 
     it('never follows a redirect, so the key stays on the Hub', async () => {

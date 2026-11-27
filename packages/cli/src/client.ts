@@ -4,6 +4,7 @@ import http from 'http';
 import https from 'https';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
+import { UsageError } from './args';
 
 /**
  * Every Hub operation the CLI calls, by its `operationId` in `openapi/xenon-v1.yaml`. A test
@@ -87,6 +88,8 @@ export class HubClient {
     const path = template.replace(/\{(\w+)\}/g, (_m, name: string) => {
       const value = options.path?.[name];
       if (value === undefined || value === '') throw new Error(`missing path value ${name}`);
+      // Dots survive encoding and a URL drops dot segments: the request would go elsewhere.
+      if (value === '.' || value === '..') throw new UsageError(`${value} is not an id`);
       return encodeURIComponent(value);
     });
     const url = new URL(path, this.hub);
@@ -120,14 +123,25 @@ export class HubClient {
     }
     const text = await res.text();
     let parsed: any = null;
+    let isJson = text === '';
     if (text !== '') {
       try {
         parsed = JSON.parse(text);
+        isJson = true;
       } catch {
         parsed = null;
       }
     }
     if (res.ok || options.accept?.includes(res.status)) {
+      // A sign-in page or a proxy's answer is not "nothing found".
+      if (!isJson) {
+        throw new ApiError(
+          res.status,
+          null,
+          `${url.host} answered HTTP ${res.status} with something that is not JSON; ` +
+            'is XENON_HUB_URL a Xenon Hub?',
+        );
+      }
       return { status: res.status, body: parsed as T };
     }
     throw new ApiError(res.status, errorCode(parsed), describeFailure(res.status, parsed), parsed);

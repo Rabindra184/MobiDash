@@ -123,6 +123,7 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/Device' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /xenon/api/v1/devices/{id}/metadata:
     put:
       operationId: replaceDeviceMetadata
@@ -241,6 +242,7 @@ paths:
         Bound to the session's creator: someone else's session of the organisation is 403 unless
         the caller's role may act on others' sessions. The device goes through cleanup before it
         is available again.
+        A session that has already ended answers 404 with an empty body, not the error object.
       x-xenon-permissions: ['sessions:create']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }

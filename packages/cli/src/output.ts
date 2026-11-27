@@ -10,9 +10,15 @@ export interface Io {
  */
 export function clean(value: unknown): string {
   if (value === null || value === undefined || value === '') return '-';
-  // eslint-disable-next-line no-control-regex
-  return String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+  return String(value).replace(UNPRINTABLE, ' ');
 }
+
+/**
+ * C0 and C1 controls, and the marks that reorder text (a name ending `\u202Egpj.exe` reads as
+ * `exe.jpg`).
+ */
+// eslint-disable-next-line no-control-regex
+export const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 /** A plain column-aligned table; an empty one says so instead of printing headers alone. */
 export function table(headers: string[], rows: unknown[][], empty: string): string {

@@ -133,9 +133,16 @@ export async function run(argv: string[], runtime: Runtime): Promise<number> {
   }
 }
 
-/** Last line of defence: whatever is written, the key is not in it. */
+/** Shorter than this, a key is a word that turns up by chance (a dev Hub's `test`, `k`). */
+const MIN_SCRUBBED_KEY = 12;
+
+/**
+ * Last line of defence: whatever is written, the key is not in it. A very short key is left
+ * alone: replacing every `k` would wreck the output, JSON included, and hide nothing.
+ */
 function redacting(io: Io, secret: string): Io {
-  const scrub = (text: string) => (secret ? text.split(secret).join('[redacted]') : text);
+  if (secret.length < MIN_SCRUBBED_KEY) return io;
+  const scrub = (text: string) => text.split(secret).join('[redacted]');
   return { out: (t) => io.out(scrub(t)), err: (t) => io.err(scrub(t)) };
 }
 

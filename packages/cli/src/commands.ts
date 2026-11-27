@@ -9,7 +9,7 @@ import {
   type ParsedArgs,
 } from './args';
 import { ApiError, downloadFile, fingerprint, putFile, type HubClient } from './client';
-import { bytes, clean, fields, json, span, table, type Io } from './output';
+import { UNPRINTABLE, bytes, clean, fields, json, span, table, type Io } from './output';
 
 /** What the process exits with. Scripts branch on these, so they are part of the contract. */
 export const EXIT = {
@@ -46,6 +46,8 @@ export interface Command {
 /** How long a session's call may be held open by the Hub (its own limit). */
 const MAX_SERVER_WAIT_MS = 120_000;
 const POLL_MS = 2_000;
+/** Polls in a row that may fail (Hub restarting, a proxy's 502) before a wait gives up. */
+const MAX_POLL_FAILURES = 5;
 
 function positional(ctx: Context, index: number, what: string): string {
   const value = ctx.args.positionals[index];
@@ -266,10 +268,24 @@ function outcomeExit(o: any, waited: boolean): number {
   return EXIT.failed;
 }
 
-/** Polls a queued session until it is no longer queued or `deadline` passes. */
+/**
+ * Polls a queued session until it is no longer queued or `deadline` passes. A wait lasts
+ * minutes, so a poll that fails because the Hub could not be reached or answered 5xx is tried
+ * again; anything the Hub actually said (404, 401) ends the wait at once.
+ */
 async function follow(ctx: Context, sessionId: string, deadline: number): Promise<any> {
+  let failures = 0;
   for (;;) {
-    const { body } = await ctx.client.call('getSession', { path: { sessionId } });
+    let body: any;
+    try {
+      ({ body } = await ctx.client.call('getSession', { path: { sessionId } }));
+      failures = 0;
+    } catch (err) {
+      const transient = err instanceof ApiError && (err.status === 0 || err.status >= 500);
+      if (!transient || ++failures >= MAX_POLL_FAILURES) throw err;
+      await ctx.sleep(POLL_MS);
+      continue;
+    }
     if (body?.status !== 'QUEUED') return body;
     const left = deadline - ctx.now();
     if (left <= 0) return body;
@@ -346,7 +362,14 @@ const sessionsStart: Command = {
       timeoutMs: (serverWait ?? 0) + 60_000,
     });
     if (waitMs !== undefined && outcome?.status === 'QUEUED') {
-      outcome = await follow(ctx, outcome.sessionId, started + waitMs);
+      const queuedId: string = outcome.sessionId;
+      try {
+        outcome = await follow(ctx, queuedId, started + waitMs);
+      } catch (err) {
+        // Giving up on the wait must not leave a request queued for nobody.
+        await ctx.client.call('endSession', { path: { sessionId: queuedId } }).catch(() => {});
+        throw err;
+      }
       if (outcome?.status === 'QUEUED') {
         // Nobody is waiting for it any more: a device granted later would sit unused until its
         // lease ran out.
@@ -691,8 +714,7 @@ const artifactsList: Command = {
 /** A file name from the Hub, made safe to create here: no directories, no dot names. */
 export function safeFileName(name: unknown, fallback: string): string {
   const base = typeof name === 'string' ? name.split(/[\\/]/).pop()! : '';
-  // eslint-disable-next-line no-control-regex
-  const cleaned = base.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+  const cleaned = base.replace(UNPRINTABLE, '').trim();
   if (cleaned === '' || cleaned === '.' || cleaned === '..') {
     return fallback.replace(/[^A-Za-z0-9._-]/g, '_') || 'artifact';
   }

@@ -104,8 +104,8 @@ Results go to standard output, everything else (errors, warnings) to standard er
 
 ```bash
 set -uo pipefail
-APP=$(xenon apps upload build/app-debug.apk --json | jq -r .app.id) || exit 1
-SESSION=$(xenon sessions start --platform android --ttl 30m --wait 10m --json | jq -r .sessionId) || exit 1
+APP=$(xenon apps upload build/app-debug.apk --json | jq -r .app.id) || exit $?
+SESSION=$(xenon sessions start --platform android --ttl 30m --wait 10m --json | jq -r .sessionId) || exit $?
 
 STATUS=0
 xenon apps install "$APP" --session "$SESSION" && ./run-tests.sh "$SESSION" || STATUS=$?

@@ -48,13 +48,29 @@ function mountPath(layer: any): string {
   return p;
 }
 
-function walk(stack: any[], prefix: string, routes: WalkedRoute[], mounts: Set<string>): void {
+function walk(
+  stack: any[],
+  prefix: string,
+  routes: WalkedRoute[],
+  mounts: Set<string>,
+  covered: string[],
+): void {
   for (const layer of stack) {
     if (layer.route) {
       const paths = Array.isArray(layer.route.path) ? layer.route.path : [layer.route.path];
       for (const p of paths) {
-        // Fail rather than skip: a route this cannot read is a route nobody checked.
-        if (typeof p !== 'string') throw new Error(`regexp route under ${prefix}`);
+        if (typeof p !== 'string') {
+          // Fail rather than skip where it matters: a route this cannot read under a covered
+          // prefix is a route nobody checked. Elsewhere (a root router's assets) it is not ours.
+          const mayServe = covered.some((c) => {
+            if (prefix === c || prefix.startsWith(`${c}/`)) return true;
+            if (!c.startsWith(prefix)) return false;
+            const rest = c.slice(prefix.length);
+            return layer.regexp?.test(rest) === true || layer.regexp?.test(`${rest}/x`) === true;
+          });
+          if (mayServe) throw new Error(`regexp route under ${prefix || '/'}`);
+          continue;
+        }
         const full = (prefix + p).replace(/\/+$/, '') || '/';
         for (const method of Object.keys(layer.route.methods)) {
           routes.push({ method: method === '_all' ? 'ALL' : method.toUpperCase(), path: full });
@@ -63,7 +79,7 @@ function walk(stack: any[], prefix: string, routes: WalkedRoute[], mounts: Set<s
     } else if (layer.handle?.stack) {
       const p = prefix + mountPath(layer);
       mounts.add(p);
-      walk(layer.handle.stack, p, routes, mounts);
+      walk(layer.handle.stack, p, routes, mounts, covered);
     }
   }
 }
@@ -118,6 +134,6 @@ export function walkRoutes(
     (layer: any) =>
       (layer.route || layer.handle?.stack) && prefixes.some((prefix) => concerns(layer, prefix)),
   );
-  walk(top, '', routes, mounts);
+  walk(top, '', routes, mounts, prefixes);
   return { routes: routes.filter((r) => under(r.path)), mounts };
 }
