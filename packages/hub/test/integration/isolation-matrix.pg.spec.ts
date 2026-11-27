@@ -470,6 +470,122 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       ];
     }
 
+    /** A team of A with one member of A, made over the API by A's admin (ADR-0038). */
+    async function teamOfA(): Promise<string> {
+      const user = await member(ORG_A);
+      const res = await call('post', `${V1}/teams`, asA, {
+        name: `team-a-${++n}`,
+        members: [{ type: 'user', id: user.id }],
+      });
+      expect(res.status, JSON.stringify(res.body)).to.equal(201);
+      return res.body.id;
+    }
+    /** The seven team routes; another organisation's team is 404, its people unknown members. */
+    function teamRows(): Row[] {
+      const T = `${V1}/teams`;
+      return [
+        {
+          method: 'get',
+          path: T,
+          kind: 'collection',
+          check: async () => {
+            const id = await teamOfA();
+            const ids = async (h: Headers) =>
+              (await call('get', T, h).expect(200)).body.teams.map((t: any) => t.id);
+            expect(await ids(asA)).to.include(id);
+            expect(await ids(asB)).to.not.include(id);
+            await call('delete', `${T}/${id}`, asA).expect(204);
+          },
+        },
+        {
+          method: 'post',
+          path: T,
+          kind: 'create',
+          check: async () => {
+            const userOfA = await member(ORG_A);
+            const stranger = await call('post', T, asB, {
+              name: `b-${++n}`,
+              members: [{ type: 'user', id: userOfA.id }],
+            });
+            expect([stranger.status, stranger.body.error]).to.deep.equal([400, 'unknown_member']);
+            const res = await call('post', T, asB, { name: `b-${++n}` }).expect(201);
+            expect(
+              (await db.team.findUnique({ where: { id: res.body.id } })).organizationId,
+            ).to.equal(ORG_B);
+            await call('delete', `${T}/${res.body.id}`, asB).expect(204);
+          },
+        },
+        {
+          method: 'get',
+          path: `${T}/:id`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await teamOfA();
+            await expectHiddenFromB('get', (x) => `${T}/${x}`, id);
+            expect((await call('get', `${T}/${id}`, asA).expect(200)).body.members).to.have.length(
+              1,
+            );
+            await call('delete', `${T}/${id}`, asA).expect(204);
+          },
+        },
+        {
+          method: 'patch',
+          path: `${T}/:id`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await teamOfA();
+            await expectHiddenFromB('patch', (x) => `${T}/${x}`, id, { description: 'b' });
+            const res = await call('patch', `${T}/${id}`, asA, { description: 'a' }).expect(200);
+            expect(res.body.description).to.equal('a');
+            await call('delete', `${T}/${id}`, asA).expect(204);
+          },
+        },
+        {
+          method: 'delete',
+          path: `${T}/:id`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await teamOfA();
+            await expectHiddenFromB('delete', (x) => `${T}/${x}`, id);
+            await call('delete', `${T}/${id}`, asA).expect(204);
+          },
+        },
+        {
+          method: 'post',
+          path: `${T}/:id/members`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await teamOfA();
+            const userOfB = await member(ORG_B);
+            await expectHiddenFromB('post', (x) => `${T}/${x}/members`, id, {
+              type: 'user',
+              id: userOfB.id,
+            });
+            // Nor can A add B's people to its own team.
+            const res = await call('post', `${T}/${id}/members`, asA, {
+              type: 'user',
+              id: userOfB.id,
+            });
+            expect([res.status, res.body.error]).to.deep.equal([400, 'unknown_member']);
+            await call('delete', `${T}/${id}`, asA).expect(204);
+          },
+        },
+        {
+          method: 'delete',
+          path: `${T}/:id/members/:type/:actorId`,
+          kind: 'by-id',
+          check: async () => {
+            const id = await teamOfA();
+            const [m] = (await call('get', `${T}/${id}`, asA).expect(200)).body.members;
+            await expectHiddenFromB('delete', (x) => `${T}/${x}/members/user/${m.id}`, id);
+            const res = await call('delete', `${T}/${id}/members/user/${m.id}`, asA).expect(200);
+            expect(res.body.members).to.deep.equal([]);
+            await call('delete', `${T}/${id}`, asA).expect(204);
+          },
+        },
+      ];
+    }
+
     /** A pool or group of A holding A's pixel-a, made over the API by A's admin. */
     async function deviceSetOfA(plural: 'pools' | 'groups'): Promise<string> {
       const res = await call('post', `${V1}/${plural}`, asA, {
@@ -645,6 +761,8 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       // ── pools and groups (ADR-0020) ───
       ...deviceSetRows('pools'),
+      // ── teams (ADR-0038) ───
+      ...teamRows(),
       // ── v1 webhooks (ADR-0028) ───
       ...webhookRows(),
       ...deviceSetRows('groups'),
@@ -746,7 +864,8 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           const aimed = await call('post', `${V1}/sessions`, asB, {
             capabilities: { platformName: 'Android', 'appium:udid': 'pixel-a' },
             queueTimeoutMs: 300,
-            waitMs: 2_000,
+            // A request times out on a dispatch pass, every 2 s: wait past at least one.
+            waitMs: 5_000,
           });
           expect(aimed.status, JSON.stringify(aimed.body)).to.equal(408);
           // The shared udid is B's own device on B's Node.
@@ -1499,7 +1618,8 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
               { role: 'x', capabilities: { platformName: 'Android', 'appium:udid': 'pixel-a' } },
             ],
             queueTimeoutMs: 300,
-            waitMs: 2_000,
+            // A request times out on a dispatch pass, every 2 s: wait past at least one.
+            waitMs: 5_000,
           });
           expect(aimed.status, JSON.stringify(aimed.body)).to.equal(408);
           const own = await call('post', `${V1}/session-groups`, asB, {

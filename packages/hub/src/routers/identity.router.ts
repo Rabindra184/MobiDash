@@ -273,7 +273,13 @@ export function makeIdentityRouter({
     keysAccess,
     wrap(async (req, res) => {
       const p = req.principal!;
-      const { name, scopes: rawScopes, serviceAccountId, expiresAt: rawExpiry } = req.body ?? {};
+      const {
+        name,
+        scopes: rawScopes,
+        serviceAccountId,
+        expiresAt: rawExpiry,
+        teamId: rawTeam,
+      } = req.body ?? {};
       if (typeof name !== 'string' || !name.trim()) {
         res.status(400).json({ error: 'name is required' });
         return;
@@ -322,12 +328,47 @@ export function makeIdentityRouter({
           return;
         }
       }
+      // A key limited to a team (ADR-0038): a team of this organisation the owner is in. A caller
+      // whose own key is limited makes keys limited to the same team, never wider ones.
+      const teamRef = rawTeam === undefined || rawTeam === null ? (p.teamId ?? null) : rawTeam;
+      let teamId: string | null = null;
+      if (teamRef !== null) {
+        const team =
+          typeof teamRef === 'string'
+            ? await db.team.findFirst({
+                where: { organizationId: p.orgId, OR: [{ id: teamRef }, { name: teamRef }] },
+                select: { id: true },
+              })
+            : null;
+        if (!team) {
+          res.status(400).json({ error: 'unknown_team', message: 'teamId names no team here' });
+          return;
+        }
+        if (p.teamId && team.id !== p.teamId) {
+          res
+            .status(403)
+            .json({ error: 'A key limited to a team can only make keys for that team' });
+          return;
+        }
+        const member = await db.teamMember.findFirst({
+          where: { teamId: team.id, actorType: owner.type, actorId: owner.id },
+        });
+        if (!member) {
+          res.status(400).json({
+            error: 'not_a_team_member',
+            message: "the key's owner is not a member of that team",
+          });
+          return;
+        }
+        teamId = team.id;
+      }
       const created = await keys.create({
         orgId: p.orgId,
         owner,
         name: name.trim(),
         scopes,
         expiresAt,
+        teamId,
       });
       res.status(201).json(created);
     }),

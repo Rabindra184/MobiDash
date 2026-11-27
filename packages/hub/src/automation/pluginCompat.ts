@@ -33,6 +33,23 @@ const camel = (snake: string) => snake.replace(/_([a-z])/g, (_, c: string) => c.
  * A session setting in the plugin's order of preference: `xe:`, `appium:`, no prefix, then inside
  * `xe:options`; each as snake_case first, then camelCase. Undefined when the client sent none.
  */
+/** The plugin's `extractTeamCap`: options first, then the flat names in its order. */
+function pluginTeam(
+  caps: Record<string, unknown>,
+  options: Record<string, unknown>,
+): string | undefined {
+  const named = (v: unknown) => (typeof v === 'string' && v.length > 0 ? v : undefined);
+  const fromOptions = named(options.team) ?? named(options.teamId);
+  if (fromOptions) return fromOptions;
+  for (const prefix of ['xenon:', 'xe:', 'appium:', '']) {
+    for (const name of ['teamId', 'team_id', 'team']) {
+      const v = named(caps[`${prefix}${name}`]);
+      if (v) return v;
+    }
+  }
+  return undefined;
+}
+
 function setting(
   caps: Record<string, unknown>,
   options: Record<string, unknown>,
@@ -123,13 +140,10 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
     if (later.length)
       ignored.push(`xe:options.healingTiers ${later.join(',')} (OCR, Visual AI, LLM)`);
   }
-  if (
-    options.team !== undefined ||
-    options.teamId !== undefined ||
-    ['xe:teamId', 'xe:team', 'xenon:team', 'xenon:teamId'].some((k) => caps[k] !== undefined)
-  ) {
-    ignored.push('team (device access is decided by pools: xenon:pool)');
-  }
+  // The plugin's team (`xe:options.team`, `teamId`, or the flat spellings older clients send)
+  // is the Hub's `xenon:team` (docs/adr/0038): only that team counts on team pools, and a team
+  // the caller is not in is refused. An options field wins, as in the plugin.
+  add('xenon:team', pluginTeam(caps, options));
   if (caps['xe:isolation_profile'] !== undefined) ignored.push('xe:isolation_profile');
   if (caps['appium:deviceRetryInterval'] !== undefined) {
     ignored.push('appium:deviceRetryInterval (the queue serves a freed device at once)');

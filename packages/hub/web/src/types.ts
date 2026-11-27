@@ -285,6 +285,8 @@ export interface AppRecord {
   /** How the file is signed (XEN-112); null for apps uploaded before it was recorded. */
   signing: AppSigning | null;
   createdAt: number;
+  /** The team whose members see it (ADR-0038); null: the whole organisation. */
+  teamId: string | null;
 }
 
 export type AppSigning =

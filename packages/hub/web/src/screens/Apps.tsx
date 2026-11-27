@@ -11,8 +11,8 @@ import {
   EmptyState,
   Skeleton,
 } from '../primitives';
-import { Page, sectionStyle } from './Account';
-import { fetchApps, deleteApp, uploadApp, useResource, appDownloadUrl } from '../api';
+import { Page, compactFieldStyle, sectionStyle } from './Account';
+import { fetchApps, deleteApp, uploadApp, useResource, appDownloadUrl, fetchTeams } from '../api';
 import type { AppRecord, AppSigning } from '../types';
 
 function formatSize(bytes: number): string {
@@ -66,6 +66,8 @@ export const AppsScreen = () => {
   const { data: apps, refetch, loading, error } = useResource(fetchApps);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [uploadBusy, setUB] = useState(false);
+  const [uploadTeam, setUploadTeam] = useState('');
+  const teams = useResource(fetchTeams, { pollMs: 0 });
   const [actionErr, setAErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -88,7 +90,7 @@ export const AppsScreen = () => {
     setUB(true);
     setAErr(null);
     try {
-      await uploadApp(file);
+      await uploadApp(file, uploadTeam || undefined);
       refetch();
     } catch (err: any) {
       setAErr(err?.message ?? 'Upload failed');
@@ -107,6 +109,21 @@ export const AppsScreen = () => {
         noPad
         right={
           <>
+            {teams.data.length > 0 && (
+              <select
+                aria-label="Who the upload is for"
+                value={uploadTeam}
+                onChange={(e) => setUploadTeam(e.target.value)}
+                style={{ ...compactFieldStyle, marginRight: 8 }}
+              >
+                <option value="">For everyone</option>
+                {teams.data.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    For {t.name} only
+                  </option>
+                ))}
+              </select>
+            )}
             <input
               ref={fileRef}
               type="file"
@@ -150,7 +167,14 @@ export const AppsScreen = () => {
             note="Upload an APK or IPA once; install it on any device your session holds."
           />
         )}
-        {apps.length > 0 && <AppTable rows={apps} busyId={busyId} onDelete={onDelete} />}
+        {apps.length > 0 && (
+          <AppTable
+            rows={apps}
+            busyId={busyId}
+            onDelete={onDelete}
+            teamName={(id) => teams.data.find((t) => t.id === id)?.name ?? 'A team'}
+          />
+        )}
       </Panel>
     </Page>
   );
@@ -160,10 +184,12 @@ function AppTable({
   rows,
   busyId,
   onDelete,
+  teamName,
 }: {
   rows: AppRecord[];
   busyId: string | null;
   onDelete: (id: string) => void;
+  teamName: (id: string) => string;
 }) {
   const download = (id: string) => {
     // A 60-second signed link straight to storage; the browser saves it (Content-Disposition).
@@ -186,6 +212,7 @@ function AppTable({
             <th scope="col" className="num">
               Size
             </th>
+            <th scope="col">Team</th>
             <th scope="col">Uploaded</th>
             <th scope="col" style={{ width: 200 }}>
               <span className="sr-only">Actions</span>
@@ -223,6 +250,13 @@ function AppTable({
               </td>
               <td className="num" style={{ whiteSpace: 'nowrap' }}>
                 {formatSize(a.size)}
+              </td>
+              <td style={{ whiteSpace: 'nowrap' }}>
+                {a.teamId ? (
+                  teamName(a.teamId)
+                ) : (
+                  <span style={{ color: 'var(--text-muted)' }}>Everyone</span>
+                )}
               </td>
               <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
                 {formatAge(a.createdAt)}

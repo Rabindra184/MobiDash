@@ -43,6 +43,9 @@ import {
 import { makeIdentityRouter } from './routers/identity.router';
 import { makeStreamTokenRouter } from './routers/stream-token.router';
 import { LinkMailer } from './auth/LinkMailer';
+import { makeV1TeamRouter } from './routers/v1-team.router';
+import { TeamService } from './teams/TeamService';
+import { TeamVisibility } from './teams/TeamVisibility';
 import { StreamTokens } from './auth/StreamTokens';
 import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { AuditService } from './audit/AuditService';
@@ -262,10 +265,14 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   } catch (err: any) {
     log.warn('Node enrollment token routes not mounted: ' + err.message);
   }
+  // Teams (ADR-0038): who a team pool's devices belong to, and what is hidden from everyone else.
+  const visibility = new TeamVisibility(lazyDb);
+  app.use('/xenon/api/v1/teams', makeV1TeamRouter(new TeamService(lazyDb, audit)));
   // Stream tokens, outside the multi-node block: the legacy media targets exist without it.
   app.use(
     '/xenon/api/v1/stream-tokens',
     makeStreamTokenRouter({
+      visibility,
       db: lazyDb,
       tokens: streamTokens,
       bootstrapKeySet: !!config.apiKey,
@@ -487,7 +494,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       log.info('Artifact storage not configured (XENON_S3_BUCKET unset); downloads answer 503');
     }
     artifactService = new ArtifactService(lazyDb, store, config.artifacts ?? null);
-    app.use('/xenon/api/v1/artifacts', makeV1ArtifactRouter(artifactService));
+    app.use('/xenon/api/v1/artifacts', makeV1ArtifactRouter(artifactService, visibility));
   } catch (err: any) {
     log.warn('Artifact routes not mounted: ' + err.message);
   }
@@ -504,6 +511,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         artifacts: artifactService,
         maxBytes: config.artifacts?.maxBytes ?? MAX_BYTES_DEFAULT,
         audit,
+        visibility,
       });
       app.use('/xenon/api/v1/apps', makeV1AppRouter(appLibrary));
     } catch (err: any) {
@@ -665,6 +673,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         allowedOrigins: config.allowedOrigins,
         trustProxy: config.trustProxy === true,
         audit,
+        visibility,
       });
       relay.attach(server, nodeServer);
       streamRelay = relay;
@@ -739,7 +748,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
           engine: new SelfHealing(selectorHealth, db, config.selfHealing !== false),
           store: selectorHealth,
         };
-        const healingRouter = makeHealingRouter(selectorHealth);
+        const healingRouter = makeHealingRouter(selectorHealth, visibility);
         app.use('/xenon/api/v1/healing', healingRouter);
         // The plugin's own path, for its clients and Xenon Studio.
         app.use('/xenon/api/healing', healingRouter);
@@ -790,7 +799,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       }
       app.use(
         '/xenon/api/v1/devices',
-        makeV1DeviceRouter(db, gateway, relay, { sets: deviceSets, audit }),
+        makeV1DeviceRouter(db, gateway, relay, { sets: deviceSets, audit, visibility }),
       );
       app.use('/xenon/api/v1/pools', makeV1DeviceSetRouter(deviceSets, 'pool'));
       app.use('/xenon/api/v1/groups', makeV1DeviceSetRouter(deviceSets, 'group'));
@@ -810,7 +819,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         const labAlerts = new AlertService(db, audit);
         labAlerts.start();
         closers.push(() => labAlerts.stop());
-        app.use('/xenon/api/v1/lab', makeLabRouter(lab, labAlerts));
+        app.use('/xenon/api/v1/lab', makeLabRouter(lab, labAlerts, visibility));
         app.use('/xenon/api/v1/metrics', makeMetricsRouter(lab, labAlerts));
       } catch (err: any) {
         log.warn('Lab operations not mounted: ' + err.message);
@@ -871,10 +880,14 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
           bugReports,
           marks: recordingMarks,
           proofBundles,
+          visibility,
         }),
       );
-      app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs));
-      app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions, proofBundles));
+      app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs, visibility));
+      app.use(
+        '/xenon/api/v1/session-groups',
+        makeV1SessionGroupRouter(sessions, proofBundles, visibility),
+      );
       // v1 webhooks (ADR-0028): events are queued by the changes they report (the device-event
       // trigger, SessionHistory); this worker sends them.
       const { WebhookEndpointService } = await import('./webhooks/v1/WebhookEndpointService');
@@ -1224,11 +1237,11 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     );
     reservationManager.startSweep();
     closers.push(() => reservationManager.stopSweep());
-    app.use('/xenon/api/reservation', createReservationRouter(reservationManager));
+    app.use('/xenon/api/reservation', createReservationRouter(reservationManager, visibility));
 
     // DeviceBlockManager + router
     const deviceBlockManager = new DeviceBlockManager(prisma, new BlockAdmin(prisma, { audit }));
-    app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager));
+    app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager, visibility));
 
     // Webhook dispatcher subscription to EventBus
     const webhookRegistry = new WebhookRegistry(prisma);

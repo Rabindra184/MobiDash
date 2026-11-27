@@ -323,6 +323,8 @@ export interface ApiKeyRecord {
   revokedAt: string | null;
   lastUsedAt: string | null;
   createdAt?: string;
+  /** The one team the key is limited to (ADR-0038), or null. */
+  teamId?: string | null;
 }
 
 export interface CreatedKey {
@@ -339,7 +341,43 @@ export const createApiKey = (body: {
   scopes: 'all' | string[];
   expiresAt?: string;
   serviceAccountId?: string;
+  teamId?: string;
 }): Promise<CreatedKey> => apiFetch<CreatedKey>('/v1/api-keys', jsonBody('POST', body));
+
+// ── Teams (ADR-0038) ───
+export interface TeamMemberRef {
+  type: 'user' | 'service_account';
+  id: string;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  description: string | null;
+  members: TeamMemberRef[];
+  /** Pools that list the team: their devices are the team's. */
+  pools: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const fetchTeams = (): Promise<Team[]> =>
+  apiFetch<{ teams: Team[] }>('/v1/teams').then((r) => r.teams ?? []);
+
+export const createTeam = (body: { name: string; description?: string }): Promise<Team> =>
+  apiFetch<Team>('/v1/teams', jsonBody('POST', body));
+
+export const deleteTeam = (id: string): Promise<void> =>
+  apiFetch<void>(`/v1/teams/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const addTeamMember = (id: string, member: TeamMemberRef): Promise<Team> =>
+  apiFetch<Team>(`/v1/teams/${encodeURIComponent(id)}/members`, jsonBody('POST', member));
+
+export const removeTeamMember = (id: string, member: TeamMemberRef): Promise<Team> =>
+  apiFetch<Team>(
+    `/v1/teams/${encodeURIComponent(id)}/members/${encodeURIComponent(member.type)}/${encodeURIComponent(member.id)}`,
+    { method: 'DELETE' },
+  );
 
 export const revokeApiKey = (id: string): Promise<void> =>
   apiFetch<void>(`/v1/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -755,6 +793,7 @@ interface RawAppRecord {
   sha256: string;
   signing?: AppRecord['signing'];
   createdAt: string;
+  teamId?: string | null;
 }
 
 function adaptApp(raw: RawAppRecord): AppRecord {
@@ -772,6 +811,7 @@ function adaptApp(raw: RawAppRecord): AppRecord {
     sha256: raw.sha256,
     signing: raw.signing ?? null,
     createdAt: new Date(raw.createdAt).getTime(),
+    teamId: raw.teamId ?? null,
   };
 }
 
@@ -1312,15 +1352,19 @@ async function sha256Hex(file: File): Promise<string> {
  * storage through a presigned URL (the bucket must allow the dashboard's origin, CORS), and the
  * Hub then reads the app's identity from the stored file. The same bytes again are not re-sent.
  */
-export async function uploadApp(file: File): Promise<AppRecord> {
+export async function uploadApp(file: File, teamId?: string): Promise<AppRecord> {
   const sha256 = await sha256Hex(file);
+  const team = teamId ? { teamId } : {};
   const started = await apiFetch<
     | { app: RawAppRecord; upload: null }
     | {
         uploadId: string;
         upload: { url: string; method: 'PUT'; headers: Record<string, string> };
       }
-  >('/v1/apps/uploads', jsonBody('POST', { fileName: file.name, sizeBytes: file.size, sha256 }));
+  >(
+    '/v1/apps/uploads',
+    jsonBody('POST', { fileName: file.name, sizeBytes: file.size, sha256, ...team }),
+  );
   if (started.upload === null) return adaptApp((started as { app: RawAppRecord }).app);
   const { uploadId, upload } = started as { uploadId: string; upload: any };
   let put: Response;

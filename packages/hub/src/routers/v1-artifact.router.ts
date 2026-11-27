@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import {
   ARTIFACT_KINDS,
   hiddenKindsFor,
@@ -21,7 +22,10 @@ const hiddenFor = hiddenKindsFor;
  * /xenon/api/v1/artifacts. Another organisation's artifact is 404, like an unknown id. Bytes are
  * never served here: `/download` hands out a short-lived signed URL to the object store.
  */
-export function makeV1ArtifactRouter(artifacts: ArtifactService): Router {
+export function makeV1ArtifactRouter(
+  artifacts: ArtifactService,
+  visibility?: TeamVisibility,
+): Router {
   const router = Router();
   router.use(requirePermission('artifacts:read'));
 
@@ -36,8 +40,17 @@ export function makeV1ArtifactRouter(artifacts: ArtifactService): Router {
       return res.status(400).json({ error: 'limit must be from 1 to 200' });
     }
     try {
+      const p = req.principal!;
+      const sessionId = one(req.query.sessionId);
+      // A session hidden from the caller has no artifacts for them; without a session, what
+      // hidden devices and teams hold is left out (ADR-0038).
+      if (visibility && sessionId && (await visibility.sessionHidden(p, sessionId))) {
+        return res.json({ items: [], next: null });
+      }
+      const excluded = visibility && !sessionId ? await visibility.artifactExclusions(p) : null;
       const items = await artifacts.list(req.principal!.orgId, {
-        sessionId: one(req.query.sessionId),
+        ...(excluded && { excludeDeviceIds: excluded.deviceIds, excludeIds: excluded.ids }),
+        sessionId,
         deviceId: one(req.query.deviceId),
         kind,
         limit,
@@ -58,7 +71,9 @@ export function makeV1ArtifactRouter(artifacts: ArtifactService): Router {
         req.params.artifactId,
         hiddenFor(req.principal!),
       );
-      if (!artifact) return res.status(404).json({ error: 'artifact not found' });
+      if (!artifact || (await visibility?.artifactHidden(req.principal!, artifact))) {
+        return res.status(404).json({ error: 'artifact not found' });
+      }
       res.json(artifact);
     } catch (err: any) {
       log.error(`reading an artifact failed: ${err?.message ?? err}`);
@@ -69,6 +84,16 @@ export function makeV1ArtifactRouter(artifacts: ArtifactService): Router {
   router.get('/:artifactId/download', async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
+      if (visibility) {
+        const seen = await artifacts.get(
+          req.principal!.orgId,
+          req.params.artifactId,
+          hiddenFor(req.principal!),
+        );
+        if (seen && (await visibility.artifactHidden(req.principal!, seen))) {
+          return res.status(404).json({ error: 'artifact not found' });
+        }
+      }
       const signed = await artifacts.downloadUrl(
         req.principal!.orgId,
         req.params.artifactId,

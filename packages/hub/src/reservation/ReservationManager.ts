@@ -1,5 +1,6 @@
 // packages/hub/src/reservation/ReservationManager.ts
 import { createLogger } from '@xenon/core';
+import { poolAllows, poolHasTeam } from '../teams/access';
 import type { AcquireResult, LeaseService } from '../lease/LeaseService';
 
 import { audited, type AuditSink } from '../audit/AuditService';
@@ -78,6 +79,8 @@ export class ReservationManager {
     reason?: string,
     /** The owner's actor type: a pooled device is reserved only for a member (ADR-0020). */
     ownerType?: string,
+    /** A key limited to one team: only it counts on a team pool (ADR-0038). */
+    team?: string | null,
   ): Promise<Reservation> {
     let extended = false;
     return audited(
@@ -89,7 +92,7 @@ export class ReservationManager {
         detail: { owner, duration: String(duration).slice(0, 40), note: reason ?? null },
       },
       async () => {
-        const r = await this.reserveOrExtend(orgId, udid, owner, duration, reason, ownerType);
+        const r = await this.reserveOrExtend(orgId, udid, owner, duration, reason, ownerType, team);
         extended = r.extended;
         return r.reservation;
       },
@@ -111,6 +114,7 @@ export class ReservationManager {
     duration: string | number,
     reason?: string,
     ownerType?: string,
+    team?: string | null,
   ): Promise<{ reservation: Reservation; extended: boolean }> {
     const ttlMs = this.parseDuration(duration);
 
@@ -119,7 +123,7 @@ export class ReservationManager {
       if (existing.lease.ownerId !== owner) throw alreadyReserved(udid, existing);
       // Reserved before the device was pooled, or by someone since taken off the pool: it runs
       // out, it is not extended (ADR-0020).
-      await this.assertOnPool(orgId, udid, owner, ownerType);
+      await this.assertOnPool(orgId, udid, owner, ownerType, team);
       const lease = await this.leases.renew(existing.lease.id, existing.lease.fencingToken, ttlMs);
       if (reason !== undefined) {
         await this.leases.annotate(lease.id, lease.fencingToken, reason);
@@ -133,6 +137,7 @@ export class ReservationManager {
       udid,
       reservedBy: owner,
       ...(ownerType !== undefined && { reservedByType: ownerType }),
+      ...(team && { team }),
       ttlMs,
       note: reason,
     });
@@ -141,7 +146,7 @@ export class ReservationManager {
     // Not reservable: say why.
     const device = await this.findInOrg(orgId, udid);
     if (!device) throw new Error(`Device not found: ${udid}`);
-    await this.assertOnPool(orgId, udid, owner, ownerType);
+    await this.assertOnPool(orgId, udid, owner, ownerType, team);
     const [winner] = await this.leases.listActive(orgId, 'RESERVATION', udid, 'reservation');
     if (winner) throw alreadyReserved(udid, winner);
     if (device.connectionState && device.connectionState !== 'CONNECTED') {
@@ -212,24 +217,34 @@ export class ReservationManager {
     return this.leases.expireDue();
   }
 
-  /** A pooled device is reserved only for a member of its pool (ADR-0020). */
+  /**
+   * A pooled device is reserved only for someone its pool lets use it (ADR-0020, ADR-0038). A
+   * device of a pool that lists a team, to someone it does not let in, is "not found": it is
+   * hidden from them.
+   */
   private async assertOnPool(
     orgId: string,
     udid: string,
     owner: string,
     ownerType: string | undefined,
+    team?: string | null,
   ): Promise<void> {
-    const pooled = await this.prisma.devicePoolDevice?.findUnique({
-      where: { organizationId_udid: { organizationId: orgId, udid } },
-      include: {
-        pool: { include: { members: { where: { actorType: ownerType ?? '', actorId: owner } } } },
-      },
-    });
-    if (pooled && pooled.pool.members.length === 0) {
-      throw new ReservationOwnerError(
-        `device ${udid} is in pool ${pooled.pool.name}, which you are not a member of`,
-      );
-    }
+    if (!this.prisma.devicePoolDevice) return;
+    const [row] = await this.prisma.$queryRawUnsafe(
+      `SELECT p.name, ${poolAllows('p.id', '$3', '$4', '$5')} AS allowed, ${poolHasTeam('p.id')} AS hidden
+         FROM device_pool_devices pd JOIN device_pools p ON p.id = pd.pool_id
+        WHERE pd.organization_id = $1 AND pd.udid = $2`,
+      orgId,
+      udid,
+      ownerType ?? '',
+      owner,
+      team ?? null,
+    );
+    if (!row || row.allowed) return;
+    if (row.hidden) throw new Error(`Device not found: ${udid}`);
+    throw new ReservationOwnerError(
+      `device ${udid} is in pool ${row.name}, which you are not a member of`,
+    );
   }
 
   /** Another organisation's udid is "not found", like one that does not exist. */

@@ -202,7 +202,7 @@ export class LeasedSessionService {
    * served.
    */
   async create(
-    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'keyId'>>,
+    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'keyId' | 'teamId'>>,
     capabilities: Record<string, unknown>,
     options: CreateSessionOptions = {},
   ): Promise<SessionOutcome> {
@@ -228,7 +228,7 @@ export class LeasedSessionService {
 
   private async createSession(
     sessionId: string,
-    principal: Pick<Principal, 'orgId' | 'actor'>,
+    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'teamId'>>,
     requested: Record<string, unknown>,
     options: CreateSessionOptions,
   ): Promise<SessionOutcome> {
@@ -254,7 +254,7 @@ export class LeasedSessionService {
 
   /** Refuse, before anything is queued, what could never be served or is not the caller's. */
   private async checkRequest(
-    principal: Pick<Principal, 'orgId' | 'actor'>,
+    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'teamId'>>,
     capabilities: Record<string, unknown>,
   ): Promise<void> {
     // A reservation is the caller's own: naming someone else's is refused before anything is queued.
@@ -268,9 +268,16 @@ export class LeasedSessionService {
     ) {
       throw new ReservationOwnerError('reservation belongs to another user');
     }
-    // Malformed, unknown or forbidden selectors are refused here, never queued (ADR-0020).
+    // Malformed, unknown or forbidden selectors are refused here, never queued (ADR-0020). A key
+    // limited to a team is held to it, and the request is stored with the team's id (ADR-0038).
     const selectors = parseSelectors(capabilities);
-    await this.selection?.check(principal.orgId, principal.actor, selectors);
+    const checked = await this.selection?.check(
+      principal.orgId,
+      principal.actor,
+      selectors,
+      principal.teamId ?? null,
+    );
+    if (checked && checked.teamId) capabilities['xenon:team'] = checked.teamId;
     // A lease that is not the caller's, or not granted, is refused before anything is queued.
     const lease = leaseOf(capabilities);
     if (lease) await this.bindLease(principal.orgId, principal.actor, lease);
@@ -317,7 +324,7 @@ export class LeasedSessionService {
    * are held back from requests behind it, so it is never starved by smaller ones.
    */
   async createGroup(
-    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'keyId'>>,
+    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'keyId' | 'teamId'>>,
     members: GroupMemberRequest[],
     options: CreateSessionOptions = {},
   ): Promise<SessionGroupOutcome> {
@@ -348,7 +355,7 @@ export class LeasedSessionService {
 
   private async createSessionGroup(
     groupId: string,
-    principal: Pick<Principal, 'orgId' | 'actor'>,
+    principal: Pick<Principal, 'orgId' | 'actor'> & Partial<Pick<Principal, 'teamId'>>,
     members: GroupMemberRequest[],
     options: CreateSessionOptions,
   ): Promise<SessionGroupOutcome> {
@@ -368,9 +375,10 @@ export class LeasedSessionService {
       if (typeof caps !== 'object' || Array.isArray(caps)) {
         throw new GroupRequestError(`capabilities of ${member.role} must be an object`);
       }
-      await this.checkRequest(principal, caps);
     }
+    // Checked as stored, so a team the check settles is the one the member is served with.
     const stored = members.map((m) => withoutOptionSecrets(m.capabilities ?? {}));
+    for (const caps of stored) await this.checkRequest(principal, caps);
     await this.queue.enqueueGroup({
       groupId,
       organizationId: principal.orgId,

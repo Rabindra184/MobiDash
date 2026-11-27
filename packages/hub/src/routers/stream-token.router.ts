@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { createLogger } from '@xenon/core';
 import type { AuditSink } from '../audit/AuditService';
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import { describeFailedRequest, requirePermission } from '../auth/middleware';
 import { can, type Permission, type Principal, type StreamGrant } from '../auth/principal';
 import {
@@ -26,6 +27,8 @@ export interface StreamTokenRouterDeps {
   publicUrl?: string;
   /** Records each share link minted (`stream.share`, ADR-0014); never the token. */
   audit?: AuditSink;
+  /** Team pools (ADR-0038): a device hidden from the caller is unknown here. */
+  visibility?: TeamVisibility;
 }
 
 /**
@@ -113,7 +116,9 @@ export function makeStreamTokenRouter(deps: StreamTokenRouterDeps): Router {
             orderBy: { updatedAt: 'desc' },
             select: { id: true, udid: true },
           });
-          if (!device) return res.status(404).json({ error: 'Unknown device' });
+          if (!device || (await deps.visibility?.deviceHidden(principal, device.udid))) {
+            return res.status(404).json({ error: 'Unknown device' });
+          }
           grant = { target, deviceId: device.id, udid: device.udid, use: share ? 'share' : 'own' };
         }
       }

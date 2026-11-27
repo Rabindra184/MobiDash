@@ -53,7 +53,7 @@ export function makeSdkLeaseRouter(leases: SdkLeaseService, hubVersion: string):
 
   router.get('/leases', requirePermission('devices:read'), async (req, res) => {
     try {
-      res.json({ leases: await leases.list(req.principal!.orgId) });
+      res.json({ leases: await leases.list(req.principal!.orgId, req.principal!) });
     } catch (err) {
       fail(res, err, 'list');
     }

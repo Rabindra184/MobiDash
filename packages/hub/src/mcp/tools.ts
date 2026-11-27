@@ -7,6 +7,7 @@ import type { SelectorHealthService } from '../healing/SelectorHealthService';
 import type { AutomationService } from '../automation/AutomationService';
 import { XENON_SCRIPT_KINDS, xenonScriptKind } from '../automation/pluginCompat';
 import { SESSION_OWNED_BY_ANOTHER } from '../auth/sessionOwnership';
+import { TeamVisibility } from '../teams/TeamVisibility';
 
 /**
  * The tools `/xenon/mcp` serves (docs/adr/0030), ported from the Xenon plugin with its names,
@@ -87,9 +88,13 @@ interface DeviceRow {
   sessionId: string | null;
 }
 
-/** The organisation's devices with who holds them now; the same rows the Devices page reads. */
-async function devicesOf(db: any, orgId: string): Promise<DeviceRow[]> {
-  return db.$queryRawUnsafe(
+/**
+ * The organisation's devices with who holds them now; the same rows the Devices page reads,
+ * without those hidden from the caller (team pools, ADR-0038).
+ */
+async function devicesOf(db: any, principal: Principal): Promise<DeviceRow[]> {
+  const hidden = await new TeamVisibility(db).hiddenUdids(principal);
+  const rows: DeviceRow[] = await db.$queryRawUnsafe(
     `SELECT d.id, d.udid, d.host, d.name, d.platform, d.sdk,
             d.lifecycle_state AS "lifecycleState", d.connection_state AS "connectionState",
             (SELECT l.owner_id FROM device_leases l
@@ -99,8 +104,9 @@ async function devicesOf(db: any, orgId: string): Promise<DeviceRow[]> {
        FROM "Device" d
       WHERE d.organization_id = $1 AND d.node_id IS NOT NULL
       ORDER BY d.platform, d.name, d.udid`,
-    orgId,
+    principal.orgId,
   );
+  return rows.filter((d) => !hidden.has(d.udid));
 }
 
 /** What a WebDriver token stands on: the caller's key, the bootstrap key or open dev mode. */
@@ -190,7 +196,7 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
           });
         }
       }
-      return (await devicesOf(db, principal.orgId))
+      return (await devicesOf(db, principal))
         .map((d) => {
           const offline = d.connectionState !== 'CONNECTED';
           const busy = !offline && d.lifecycleState !== 'AVAILABLE';
@@ -255,7 +261,7 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     }),
     annotations: { readOnlyHint: false, destructiveHint: false },
     async run(args, { principal }) {
-      const named = (await devicesOf(db, principal.orgId)).filter((d) => d.udid === args.udid);
+      const named = (await devicesOf(db, principal)).filter((d) => d.udid === args.udid);
       const matches = args.host === undefined ? named : named.filter((d) => d.host === args.host);
       if (matches.length === 0) {
         const where = args.host ? ` on ${args.host}` : '';
@@ -478,7 +484,10 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     }),
     annotations: { readOnlyHint: true, destructiveHint: false },
     async run(args, { principal }) {
-      if (!(await healing.hasSession(principal.orgId, args.sessionId))) {
+      if (
+        !(await healing.hasSession(principal.orgId, args.sessionId)) ||
+        (await new TeamVisibility(db).sessionHidden(principal, args.sessionId))
+      ) {
         throw new ToolRefusal('not_found', `Session with id ${args.sessionId} not found`);
       }
       const { events } = await healing.events(principal.orgId, {

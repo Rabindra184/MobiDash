@@ -28,6 +28,8 @@ export interface DeviceSelectors {
   manufacturer?: string;
   group?: string;
   pool?: string;
+  /** A team the creator is in, by id or name (ADR-0038): only it counts on team pools. */
+  team?: string;
   capabilities?: string[];
   udids?: string[];
   minVersion?: string;
@@ -39,13 +41,17 @@ export interface DeviceSelectors {
   deviceType?: 'real' | 'emulator' | 'simulator';
 }
 
-/** Checks the named group and pool exist and that the creator may use the pool. */
+/**
+ * Checks the named group, pool and team exist and that the creator may use them; a key limited to
+ * a team (`keyTeam`) is held to it. Returns the team's id when one applies.
+ */
 export interface SelectionCheck {
   check(
     orgId: string,
     creator: { type: string; id: string },
     selectors: DeviceSelectors,
-  ): Promise<void>;
+    keyTeam?: string | null,
+  ): Promise<{ teamId?: string } | void>;
 }
 
 /** Longest selector value accepted; nothing the Hub stores is longer. */
@@ -134,6 +140,7 @@ export function parseSelectors(capabilities: Record<string, unknown>): DeviceSel
     manufacturer: optionalString(capabilities, 'xenon:manufacturer'),
     group: optionalString(capabilities, 'xenon:group'),
     pool: optionalString(capabilities, 'xenon:pool'),
+    team: optionalString(capabilities, 'xenon:team'),
     capabilities: optionalList(capabilities, 'xenon:capabilities'),
     udids: optionalList(capabilities, 'xenon:udids'),
     // A lower bound of 17.0 is 17: trailing zeros would put a device reporting "17" below it.

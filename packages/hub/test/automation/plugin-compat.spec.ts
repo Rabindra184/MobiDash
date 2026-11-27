@@ -171,13 +171,29 @@ describe('Capabilities written for the Xenon plugin', () => {
   it('names what it read and ignored', () => {
     const { ignored, refusals } = translate({
       'xe:screenshotOnEveryCommand': true,
-      'xe:teamId': 't1',
       'xe:options': { maskInput: true, healingTiers: [1, 2, 4] },
     });
     expect(refusals).to.deep.equal([]);
     // Tiers 1 and 2 are the Hub's own healing (translated); 4 is not built (ignored).
-    expect(ignored).to.have.length(4);
+    expect(ignored).to.have.length(3);
     expect(ignored.join()).to.contain('healingTiers 4');
+  });
+
+  it("reads the plugin's team as xenon:team, an options field first (ADR-0038)", () => {
+    expect(translate({ 'xe:teamId': 't1' }).capabilities['xenon:team']).to.equal('t1');
+    expect(translate({ team_id: 't2' }).capabilities['xenon:team']).to.equal('t2');
+    expect(
+      translate({ 'xe:team': 'flat', 'xe:options': { teamId: 'from-options' } }).capabilities[
+        'xenon:team'
+      ],
+    ).to.equal('from-options');
+    // The Hub's own name, when sent, is left as it is.
+    expect(
+      translate({ 'xenon:team': 'own', 'xe:options': { team: 'other' } }).capabilities[
+        'xenon:team'
+      ],
+    ).to.equal('own');
+    expect(translate({ 'xe:team': '' }).capabilities).to.not.have.property('xenon:team');
   });
 
   it('does not change the capabilities it was given', () => {
