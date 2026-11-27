@@ -17,6 +17,7 @@ import {
   type Locator,
   type Platform,
 } from '../inspector/source';
+import { javaFor as javaForSteps, type RecordedStep } from '../inspector/recorder';
 import {
   back,
   elementText,
@@ -116,6 +117,8 @@ export function useInspector(udid: string, platform: Platform) {
     setHovered(null);
     setChecks({});
     setNote(null);
+    // The steps stay to copy; a new session starts with the recorder off.
+    setRecording(false);
     if (s) await endInspection(s);
   }, []);
 
@@ -190,14 +193,25 @@ export function useInspector(udid: string, platform: Platform) {
     return c?.state === 'done' && c.result.count === 1;
   });
 
+  // The recorder (docs/adr/0042): each action that succeeds while it runs becomes a step.
+  const [recording, setRecording] = useState(false);
+  const [steps, setSteps] = useState<RecordedStep[]>([]);
+  const recordingRef = useRef(false);
+  recordingRef.current = recording;
+
   const act = useCallback(
-    async (label: string, run: (s: InspectorSession) => Promise<string | void>) => {
+    async (
+      label: string,
+      run: (s: InspectorSession) => Promise<string | void>,
+      step?: RecordedStep,
+    ) => {
       const s = sessionRef.current;
       if (!s) return;
       setBusy(label);
       setNote(null);
       try {
         const said = await run(s);
+        if (step && recordingRef.current) setSteps((list) => [...list, step]);
         setNote(said || `${label}: done`);
         await new Promise((r) => setTimeout(r, SETTLE_MS));
         await refresh(s);
@@ -244,6 +258,10 @@ export function useInspector(udid: string, platform: Platform) {
     stop,
     refresh: () => refresh(),
     act,
+    recording,
+    setRecording,
+    steps,
+    clearSteps: () => setSteps([]),
   };
 }
 
@@ -276,19 +294,18 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
   const [text, setText] = useState('');
   const platform = session?.platform ?? 'android';
   const disabled = !!busy || !selected;
-  const swipe = (dx: number, dy: number, label: string) =>
-    inspector.act(label, async (s) => {
-      const from = selected && centreOf(selected);
-      if (!from || !inspector.window) throw new Error('The element has no position');
-      const span = Math.min(inspector.window.width, inspector.window.height) * 0.3;
-      const w = inspector.window;
-      // Kept on the screen: a swipe that ends off it is refused by the driver.
-      const to = {
-        x: Math.min(w.width - 1, Math.max(1, from.x + dx * span)),
-        y: Math.min(w.height - 1, Math.max(1, from.y + dy * span)),
-      };
-      await pointer(s, from, to, 0);
-    });
+  const swipe = (dx: number, dy: number, label: string) => {
+    const from = selected && centreOf(selected);
+    const w = inspector.window;
+    if (!from || !w) return;
+    const span = Math.min(w.width, w.height) * 0.3;
+    // Kept on the screen: a swipe that ends off it is refused by the driver.
+    const to = {
+      x: Math.min(w.width - 1, Math.max(1, from.x + dx * span)),
+      y: Math.min(w.height - 1, Math.max(1, from.y + dy * span)),
+    };
+    void inspector.act(label, (s) => pointer(s, from, to, 0), { kind: 'swipe', from, to });
+  };
 
   return (
     <section
@@ -515,7 +532,12 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
                 variant="secondary"
                 size="md"
                 disabled={disabled || !unique}
-                onClick={() => inspector.act('Tap', async (s) => runVerified(s, unique!, 'tap'))}
+                onClick={() =>
+                  inspector.act('Tap', async (s) => runVerified(s, unique!, 'tap'), {
+                    kind: 'tap',
+                    locator: unique!,
+                  })
+                }
               >
                 Tap
               </Btn>
@@ -524,9 +546,13 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
                 size="md"
                 disabled={disabled || !selected.rect}
                 onClick={() =>
-                  inspector.act('Long press', async (s) => {
-                    await pointer(s, centreOf(selected)!, null, 1_000);
-                  })
+                  inspector.act(
+                    'Long press',
+                    async (s) => {
+                      await pointer(s, centreOf(selected)!, null, 1_000);
+                    },
+                    { kind: 'longPress', at: centreOf(selected)!, ms: 1_000 },
+                  )
                 }
               >
                 Long press
@@ -536,7 +562,10 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
                 size="md"
                 disabled={disabled || !unique}
                 onClick={() =>
-                  inspector.act('Clear', async (s) => runVerified(s, unique!, 'clear'))
+                  inspector.act('Clear', async (s) => runVerified(s, unique!, 'clear'), {
+                    kind: 'clear',
+                    locator: unique!,
+                  })
                 }
               >
                 Clear
@@ -546,10 +575,14 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
                 size="md"
                 disabled={disabled || !unique}
                 onClick={() =>
-                  inspector.act('Read text', async (s) => {
-                    const value = await elementText(s, unique!);
-                    return value ? `Text: ${value}` : 'The element has no text';
-                  })
+                  inspector.act(
+                    'Read text',
+                    async (s) => {
+                      const value = await elementText(s, unique!);
+                      return value ? `Text: ${value}` : 'The element has no text';
+                    },
+                    { kind: 'readText', locator: unique! },
+                  )
                 }
               >
                 Read text
@@ -576,7 +609,7 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
                   variant="secondary"
                   size="md"
                   disabled={!!busy}
-                  onClick={() => inspector.act('Back', async (s) => back(s))}
+                  onClick={() => inspector.act('Back', async (s) => back(s), { kind: 'back' })}
                 >
                   Back
                 </Btn>
@@ -588,7 +621,11 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
                 e.preventDefault();
                 if (!unique) return;
                 const value = text;
-                void inspector.act('Type', async (s) => runVerified(s, unique, 'sendKeys', value));
+                void inspector.act('Type', async (s) => runVerified(s, unique, 'sendKeys', value), {
+                  kind: 'type',
+                  locator: unique,
+                  text: value,
+                });
               }}
             >
               <label style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -617,6 +654,8 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
           {tree ? 'No element picked. Click the screen or a row above.' : null}
         </p>
       )}
+
+      <Recorder inspector={inspector} />
 
       {(inspector.note || inspector.error) && (
         <p role="status" style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>
@@ -789,6 +828,85 @@ export function InspectorOverlay({
           />
         ) : null,
       )}
+    </div>
+  );
+}
+
+/**
+ * Start and stop recording, and the recorded steps as Java to copy. Actions in this panel are
+ * recorded; touches on the live screen are not, since they name no element.
+ */
+function Recorder({ inspector }: { inspector: Inspector }) {
+  const { recording, steps } = inspector;
+  const code = javaForSteps(steps);
+  const [copied, setCopied] = useState(false);
+  return (
+    <div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <h3 style={{ ...sectionTitle, flex: 1 }}>Recorder</h3>
+        {recording && (
+          <Status tone="error" size="sm">
+            Recording
+          </Status>
+        )}
+        <Btn
+          variant="secondary"
+          size="md"
+          aria-pressed={recording}
+          onClick={() => inspector.setRecording(!recording)}
+        >
+          {recording ? 'Stop recording' : steps.length ? 'Resume recording' : 'Start recording'}
+        </Btn>
+        <Btn
+          variant="secondary"
+          size="md"
+          icon={<IconCopy size={16} />}
+          disabled={!code}
+          onClick={() => {
+            void navigator.clipboard?.writeText(code);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1_500);
+          }}
+        >
+          {copied ? 'Copied' : 'Copy Java'}
+        </Btn>
+        <Btn variant="ghost" size="md" disabled={steps.length === 0} onClick={inspector.clearSteps}>
+          Clear
+        </Btn>
+      </div>
+      <p
+        style={{
+          margin: '4px 0 8px',
+          fontSize: 12,
+          lineHeight: '16px',
+          color: 'var(--text-muted)',
+        }}
+      >
+        {recording
+          ? 'Each action in this panel that succeeds is added as a step. Touches on the screen are not.'
+          : 'Record the actions you take here as Java for the Appium client.'}
+      </p>
+      {code ? (
+        <pre
+          className="mono"
+          aria-label={`${steps.length} recorded steps as Java`}
+          style={{
+            margin: 0,
+            padding: 12,
+            maxHeight: 260,
+            overflow: 'auto',
+            fontSize: 12,
+            lineHeight: '18px',
+            whiteSpace: 'pre',
+            background: 'var(--surface-inset)',
+            border: '1px solid var(--line)',
+            borderRadius: 8,
+            color: 'var(--text-primary)',
+          }}
+        >
+          {code}
+        </pre>
+      ) : null}
     </div>
   );
 }

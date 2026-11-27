@@ -61,12 +61,18 @@ runs no Appium, so it has no element tree.
 - **After each action:** the tree is read again. So is it after touches or keys sent through
   the live stream, once the screen has settled.
 - **Copy as code:** each locator as a line of Java (`driver.findElement(AppiumBy...)`).
+- **Recorder:** while it runs, each action in the panel that succeeds becomes a step, written as
+  Java for the Appium client (`web/src/inspector/recorder.ts`).
+  - Element steps go through the locator the action used, which matched that element alone.
+  - Long press and swipe call small W3C `PointerInput` helpers, added once each.
+  - Their coordinates are in the driver's units (points on iOS).
+  - Touches on the live screen are not recorded: they name no element.
 
 ### Not built
 
 - Attaching to a running test. It was decided against, because the test owns the device.
 - Starting an app from the library: launch it before inspecting, or use the Apps page.
-- A recorder that writes the actions as a test.
+- Recording touches made on the live screen, or other languages than Java.
 - OCR or AI finds from the inspector.
 - Webviews: the tree shows the native context only.
 
