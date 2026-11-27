@@ -2,7 +2,6 @@
 
 export type Density = 'compact' | 'balanced' | 'comfortable';
 export type Theme = 'dark' | 'light';
-export type FleetState = 'healthy' | 'incident' | 'scale';
 
 export type Platform = 'android' | 'ios';
 export type DeviceStatus = 'free' | 'busy' | 'offline' | 'reserved' | 'blocked';

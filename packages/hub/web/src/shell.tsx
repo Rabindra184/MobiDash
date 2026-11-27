@@ -30,13 +30,14 @@ import {
   Video,
   Stethoscope,
   Activity,
+  Menu,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, Toggle } from './primitives';
 import { getApiKey, refreshAll, setApiKey } from './api';
 import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
-import type { Density, FleetState } from './types';
+import type { Density } from './types';
 
 // =============== Route registry ===============
 interface IconComponentProps {
@@ -104,8 +105,10 @@ export interface SidebarProps {
   setRoute: (r: string) => void;
   collapsed: boolean;
   setCollapsed: (c: boolean) => void;
-  fleetState: FleetState;
   counts: Partial<Record<string, number | null>>;
+  /** Below 1024px the navigation is a drawer; these open state and close it. */
+  drawerOpen: boolean;
+  onCloseDrawer: () => void;
 }
 
 const navItem = (active: boolean) =>
@@ -120,98 +123,214 @@ const ROUTE_PERMISSION: Partial<Record<string, string>> = {
   webhooks: 'webhooks:manage',
 };
 
-export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: SidebarProps) => {
-  const groups = ['monitor', 'fleet', 'assets'];
+/**
+ * Navigation. At 1024px and wider it is a sidebar beside the content (full or icons only);
+ * narrower, it is hidden and opens as a drawer over the content from the top bar's menu button.
+ */
+export const Sidebar = ({
+  route,
+  setRoute,
+  collapsed,
+  setCollapsed,
+  counts,
+  drawerOpen,
+  onCloseDrawer,
+}: SidebarProps) => {
   const { can } = useMe();
   const visible = ROUTES.filter((r) => {
     const perm = ROUTE_PERMISSION[r.key];
     return !perm || can(perm);
   });
-  if (collapsed) {
-    return (
-      <aside className="w-14 flex-none bg-canvas border-r border-line flex flex-col z-20">
-        <button
-          onClick={() => setCollapsed(false)}
-          className="h-14 flex items-center justify-center border-b border-line text-ink"
-          aria-label="Expand sidebar"
-        >
-          <XenonMark size={18} />
-        </button>
-        <nav aria-label="Main" className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
-          {visible.map((r) => {
-            const Ic = r.icon as LucideIcon;
-            const active = r.key === route;
-            return (
-              <button
-                key={r.key}
-                onClick={() => setRoute(r.key)}
-                title={r.label}
-                aria-label={r.label}
-                aria-current={active ? 'page' : undefined}
-                className={`${navItem(active)} justify-center !px-0`}
-              >
-                <Ic size={16} />
-              </button>
-            );
-          })}
-        </nav>
-        <SidebarFooter collapsed />
-      </aside>
-    );
-  }
   return (
-    <aside className="w-[240px] flex-none bg-canvas border-r border-line flex flex-col z-20">
-      <div className="flex items-center justify-between pl-5 pr-3 h-14 border-b border-line">
-        <div className="flex items-center gap-2.5 text-ink">
-          <XenonMark size={16} />
-          <span className="text-[16px] font-semibold tracking-[-0.32px]">Xenon</span>
-        </div>
-        <button
-          onClick={() => setCollapsed(true)}
-          className="p-1.5 rounded-control hover:bg-inset transition-colors duration-150 text-text-muted hover:text-ink"
-          aria-label="Collapse sidebar"
-        >
-          <ChevronsLeft size={16} />
-        </button>
-      </div>
+    <>
+      {collapsed ? (
+        <aside className="hidden lg:flex w-14 flex-none bg-canvas border-r border-line flex-col z-20">
+          <button
+            onClick={() => setCollapsed(false)}
+            className="h-14 flex items-center justify-center border-b border-line text-ink"
+            aria-label="Expand sidebar"
+          >
+            <XenonMark size={18} />
+          </button>
+          <nav aria-label="Main" className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
+            {visible.map((r) => {
+              const Ic = r.icon as LucideIcon;
+              const active = r.key === route;
+              return (
+                <button
+                  key={r.key}
+                  onClick={() => setRoute(r.key)}
+                  title={r.label}
+                  aria-label={r.label}
+                  aria-current={active ? 'page' : undefined}
+                  className={`${navItem(active)} justify-center !px-0`}
+                >
+                  <Ic size={16} />
+                </button>
+              );
+            })}
+          </nav>
+          <SidebarFooter collapsed />
+        </aside>
+      ) : (
+        <aside className="hidden lg:flex w-[240px] flex-none bg-canvas border-r border-line flex-col z-20">
+          <SidebarBrand
+            action={
+              <button
+                onClick={() => setCollapsed(true)}
+                className="p-1.5 rounded-control hover:bg-inset transition-colors duration-150 text-text-muted hover:text-ink"
+                aria-label="Collapse sidebar"
+              >
+                <ChevronsLeft size={16} />
+              </button>
+            }
+          />
+          <SidebarNav visible={visible} route={route} setRoute={setRoute} counts={counts} />
+          <SidebarFooter collapsed={false} />
+        </aside>
+      )}
+      {drawerOpen && (
+        <NavDrawer onClose={onCloseDrawer}>
+          <SidebarBrand
+            action={
+              <button
+                onClick={onCloseDrawer}
+                className="p-1.5 rounded-control hover:bg-inset transition-colors duration-150 text-text-muted hover:text-ink"
+                aria-label="Close navigation"
+              >
+                <X size={16} />
+              </button>
+            }
+          />
+          <SidebarNav
+            visible={visible}
+            route={route}
+            setRoute={(r) => {
+              setRoute(r);
+              onCloseDrawer();
+            }}
+            counts={counts}
+          />
+          <SidebarFooter collapsed={false} />
+        </NavDrawer>
+      )}
+    </>
+  );
+};
 
-      <nav aria-label="Main" className="flex-1 py-4 px-3 space-y-6 overflow-y-auto">
-        {groups.map((g) => (
-          <div key={g}>
-            <div className="px-2.5 mb-1 text-xs leading-4 font-medium text-text-muted">
-              {GROUP_LABEL[g]}
-            </div>
-            <div className="space-y-0.5">
-              {visible
-                .filter((r) => r.group === g)
-                .map((r) => {
-                  const Ic = r.icon as LucideIcon;
-                  const active = r.key === route;
-                  const n = counts[r.key];
-                  const showCount = typeof n === 'number' && n > 0;
-                  return (
-                    <button
-                      key={r.key}
-                      onClick={() => setRoute(r.key)}
-                      aria-current={active ? 'page' : undefined}
-                      className={navItem(active)}
-                    >
-                      <Ic size={16} className={active ? 'text-ink' : 'text-text-muted'} />
-                      <span>{r.label}</span>
-                      {showCount && (
-                        <span className="ml-auto text-xs text-text-muted font-normal tabnum">
-                          {n}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-            </div>
-          </div>
-        ))}
-      </nav>
-      <SidebarFooter collapsed={false} />
-    </aside>
+const SidebarBrand = ({ action }: { action: ReactNode }) => (
+  <div className="flex items-center justify-between pl-5 pr-3 h-14 flex-none border-b border-line">
+    <div className="flex items-center gap-2.5 text-ink">
+      <XenonMark size={16} />
+      <span className="text-[16px] font-semibold tracking-[-0.32px]">Xenon</span>
+    </div>
+    {action}
+  </div>
+);
+
+interface SidebarNavProps {
+  visible: readonly Route[];
+  route: string;
+  setRoute: (r: string) => void;
+  counts: Partial<Record<string, number | null>>;
+}
+
+const SidebarNav = ({ visible, route, setRoute, counts }: SidebarNavProps) => (
+  <nav aria-label="Main" className="flex-1 py-4 px-3 space-y-6 overflow-y-auto">
+    {['monitor', 'fleet', 'assets'].map((g) => (
+      <div key={g}>
+        <div className="px-2.5 mb-1 text-xs leading-4 font-medium text-text-muted">
+          {GROUP_LABEL[g]}
+        </div>
+        <div className="space-y-0.5">
+          {visible
+            .filter((r) => r.group === g)
+            .map((r) => {
+              const Ic = r.icon as LucideIcon;
+              const active = r.key === route;
+              const n = counts[r.key];
+              const showCount = typeof n === 'number' && n > 0;
+              return (
+                <button
+                  key={r.key}
+                  onClick={() => setRoute(r.key)}
+                  aria-current={active ? 'page' : undefined}
+                  className={navItem(active)}
+                >
+                  <Ic size={16} className={active ? 'text-ink' : 'text-text-muted'} />
+                  <span>{r.label}</span>
+                  {showCount && (
+                    <span className="ml-auto text-xs text-text-muted font-normal tabnum">{n}</span>
+                  )}
+                </button>
+              );
+            })}
+        </div>
+      </div>
+    ))}
+  </nav>
+);
+
+/**
+ * The navigation as a modal drawer below 1024px. Escape and the backdrop close it; focus moves
+ * into it on open and back to the menu button on close. It never shows at desktop width, so a
+ * window widened while it is open is not left with two navigations.
+ */
+const NavDrawer = ({ onClose, children }: { onClose: () => void; children: ReactNode }) => {
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    const nav = panel.current;
+    (
+      nav?.querySelector<HTMLElement>('nav [aria-current="page"]') ??
+      nav?.querySelector<HTMLElement>('nav button')
+    )?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Tab' || !nav) return;
+      // Keep Tab inside the drawer: the page behind it is covered.
+      const items = [...nav.querySelectorAll<HTMLElement>('button:not([disabled])')];
+      const first = items[0];
+      const last = items[items.length - 1];
+      const at = document.activeElement;
+      if (e.shiftKey && (at === first || !nav.contains(at))) {
+        e.preventDefault();
+        last?.focus();
+      } else if (!e.shiftKey && (at === last || !nav.contains(at))) {
+        e.preventDefault();
+        first?.focus();
+      }
+    };
+    // Close if the window grows past the breakpoint, where the sidebar takes over.
+    const wide = window.matchMedia('(min-width: 1024px)');
+    const onWide = () => wide.matches && onClose();
+    window.addEventListener('keydown', onKey);
+    wide.addEventListener('change', onWide);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      wide.removeEventListener('change', onWide);
+      before?.focus?.();
+    };
+  }, [onClose]);
+  return (
+    <div className="lg:hidden fixed inset-0 z-50">
+      <div
+        className="absolute inset-0"
+        style={{ background: 'color-mix(in srgb, var(--surface-canvas) 70%, transparent)' }}
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Navigation"
+        className="absolute inset-y-0 left-0 w-[280px] max-w-[85vw] bg-canvas border-r border-line-menu flex flex-col"
+        style={{ boxShadow: 'var(--shadow-menu)' }}
+      >
+        {children}
+      </div>
+    </div>
   );
 };
 
@@ -245,10 +364,16 @@ export interface TopbarProps {
   tweaksAvailable: boolean;
   onBreadcrumb?: (index: number) => void;
   onOpenPalette?: () => void;
+  /**
+   * Running and waiting sessions. Left undefined when the viewer cannot read them (they come from
+   * an instance-wide route), so the top bar never shows a zero it does not know.
+   */
   active?: number;
   queue?: number;
   /** Opens where API keys are made (Account); without it the API button is hidden. */
   onOpenApi?: () => void;
+  /** Opens the navigation drawer; the button shows below 1024px only. */
+  onOpenNav: () => void;
 }
 
 export const Topbar = ({
@@ -262,28 +387,43 @@ export const Topbar = ({
   active,
   queue,
   onOpenApi,
+  onOpenNav,
 }: TopbarProps) => {
   const { connected } = useRealtime();
+  const showCounts = active !== undefined && queue !== undefined;
   return (
-    <header className="h-14 flex-none border-b border-line flex items-center justify-between px-6 bg-canvas sticky top-0 z-10">
-      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
+    <header className="h-14 flex-none border-b border-line flex items-center gap-2 md:gap-4 px-2 md:px-6 bg-canvas sticky top-0 z-10">
+      <Btn
+        variant="ghost"
+        size="md"
+        title="Open navigation"
+        onClick={onOpenNav}
+        icon={<Menu size={16} />}
+        className="lg:hidden flex-none !px-2"
+      />
+      <nav
+        aria-label="Breadcrumb"
+        className="flex items-center gap-2 text-sm min-w-0 flex-1 md:flex-none"
+      >
         {breadcrumbs ? (
           breadcrumbs.map((c, i) => {
             const last = i === breadcrumbs.length - 1;
             const linkable = !last && !!onBreadcrumb && i > 0;
+            // Below 768px only the page itself is named; the trail is in the drawer.
+            const narrow = last ? '' : 'hidden md:inline';
             return (
               <Fragment key={i}>
-                {i > 0 && <span className="text-text-faint">/</span>}
+                {i > 0 && <span className="text-text-faint hidden md:inline">/</span>}
                 {linkable ? (
                   <button
                     onClick={() => onBreadcrumb!(i)}
-                    className="text-text-muted hover:text-ink transition-colors"
+                    className={`text-text-muted hover:text-ink transition-colors ${narrow}`}
                   >
                     {c}
                   </button>
                 ) : (
                   <span
-                    className={last ? 'text-ink font-medium truncate' : 'text-text-muted'}
+                    className={last ? 'text-ink font-medium truncate' : `text-text-muted ${narrow}`}
                     aria-current={last ? 'page' : undefined}
                   >
                     {c}
@@ -293,11 +433,12 @@ export const Topbar = ({
             );
           })
         ) : (
-          <span className="text-ink font-medium">{title}</span>
+          <span className="text-ink font-medium truncate">{title}</span>
         )}
       </nav>
 
-      <div className="flex-1 max-w-md mx-8">
+      {/* The palette: a search field from 768px, an icon button below. */}
+      <div className="hidden md:block flex-1 max-w-md min-w-[160px]">
         <button
           onClick={onOpenPalette}
           aria-label="Open command palette"
@@ -311,31 +452,47 @@ export const Topbar = ({
         </button>
       </div>
 
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-4 mr-2 text-sm">
-          <Count label="Active" value={active ?? 0} />
-          <Count label="Queue" value={queue ?? 0} />
+      <div className="flex items-center gap-1 md:gap-3 ml-auto flex-none">
+        <div className="hidden lg:flex items-center gap-4 mr-2 text-sm">
+          {showCounts && (
+            <span className="hidden xl:flex items-center gap-4">
+              <Count label="Active" value={active} />
+              <Count label="Queue" value={queue} />
+            </span>
+          )}
           <Status tone={connected ? 'ok' : 'error'} size="sm">
             {connected ? 'Live' : 'Offline'}
           </Status>
         </div>
-        <div className="w-px h-5 bg-line" />
+        <div className="hidden lg:block w-px h-5 bg-line" />
         <div className="flex items-center gap-1">
+          <Btn
+            variant="ghost"
+            size="md"
+            title="Search"
+            onClick={onOpenPalette}
+            icon={<Search size={16} />}
+            className="md:hidden !px-2"
+          />
           <Btn
             variant="ghost"
             size="md"
             title="Refresh"
             onClick={refreshAll}
             icon={<RefreshCw size={16} />}
+            className="!px-2 md:!px-3"
           />
           {tweaksAvailable && (
             <Btn
               variant="ghost"
               size="md"
               onClick={onOpenTweaks}
+              title="Tweaks"
+              ariaLabel="Tweaks"
               icon={<SlidersHorizontal size={16} />}
+              className="!px-2 md:!px-3"
             >
-              Tweaks
+              <span className="hidden xl:inline">Tweaks</span>
             </Btn>
           )}
           {onOpenApi && (
@@ -345,8 +502,10 @@ export const Topbar = ({
               icon={<Code size={16} />}
               onClick={onOpenApi}
               title="API keys for scripts and CI"
+              ariaLabel="API keys"
+              className="hidden md:inline-flex"
             >
-              API
+              <span className="hidden xl:inline">API</span>
             </Btn>
           )}
         </div>
@@ -367,30 +526,9 @@ function Count({ label, value }: { label: string; value: number }) {
   );
 }
 
-// Small component that "drifts" a number to simulate live updates
-export interface LiveCounterProps {
-  base: number;
-  range?: number;
-  ms?: number;
-}
-
-export const LiveCounter = ({ base, range = 2, ms = 3200 }: LiveCounterProps) => {
-  const [v, setV] = useState<number>(base);
-  useEffect(() => {
-    const t = setInterval(() => {
-      setV((prev) =>
-        Math.max(0, prev + (Math.random() > 0.5 ? 1 : -1) * Math.floor(Math.random() * range + 1)),
-      );
-    }, ms);
-    return () => clearInterval(t);
-  }, [range, ms]);
-  return <span>{v}</span>;
-};
-
 // =============== Tweaks Panel ===============
 export interface Tweaks {
   density: Density;
-  fleetState: FleetState;
   sidebarCollapsed: boolean;
   live: boolean;
 }
@@ -412,6 +550,7 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
         right: 16,
         bottom: 16,
         width: 288,
+        maxWidth: 'calc(100vw - 32px)',
         background: 'var(--surface-raised)',
         border: '1px solid var(--line-menu)',
         borderRadius: 12,
@@ -451,18 +590,7 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
             onChange={(v) => setState({ ...state, density: v })}
           />
         </TweakRow>
-        <TweakRow label="Fleet state">
-          <SegGroup<FleetState>
-            value={state.fleetState}
-            options={[
-              ['healthy', 'Healthy'],
-              ['incident', 'Incident'],
-              ['scale', 'Scale'],
-            ]}
-            onChange={(v) => setState({ ...state, fleetState: v })}
-          />
-        </TweakRow>
-        <TweakRow label="Sidebar">
+        <TweakRow label="Sidebar (1024px and wider)">
           <SegGroup<'expanded' | 'collapsed'>
             value={state.sidebarCollapsed ? 'collapsed' : 'expanded'}
             options={[
@@ -642,18 +770,19 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
         <div className="w-7 h-7 rounded-full bg-inset border border-line flex items-center justify-center text-ink flex-none">
           <UserRound size={16} />
         </div>
-        <div className="max-w-[180px]">
+        <div className="hidden md:block max-w-[180px]">
           <div className="text-sm leading-5 text-ink font-medium truncate">{who}</div>
           <div className="text-xs leading-4 text-text-muted truncate">
             {orgName} · {roleLabel(me.role)}
           </div>
         </div>
-        <ChevronDown size={16} className="text-text-muted" />
+        <ChevronDown size={16} className="hidden md:block text-text-muted" />
+        <span className="sr-only md:hidden">Account</span>
       </button>
       {open && (
         <div
           role="menu"
-          className="absolute right-0 mt-2 w-72 bg-raised border border-line-menu rounded-card overflow-hidden z-50"
+          className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-16px)] bg-raised border border-line-menu rounded-card overflow-hidden z-50"
           style={{ boxShadow: 'var(--shadow-menu)' }}
         >
           <div className="px-3 py-3 border-b border-line">

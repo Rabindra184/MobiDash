@@ -29,19 +29,11 @@ import {
 } from '../primitives';
 import type { IconProps, StateTone } from '../primitives';
 import { fetchDevices, fetchNodes, fetchSessions, fetchBuilds, useResource } from '../api';
-import type {
-  Alert,
-  ActivityItem,
-  DashboardBuild,
-  DashboardNode,
-  FleetState,
-  Session,
-} from '../types';
+import type { Alert, ActivityItem, DashboardBuild, DashboardNode, Session } from '../types';
 import { formatDur, relTime } from '../format';
 import { useEventStream, DashboardEvents, type DashboardEnvelope } from '../realtime';
 
 interface OverviewScreenProps {
-  fleetState: FleetState;
   onNav?: (routeKey: string) => void;
   /** Opens the sessions of one build; without it, build rows have no open control. */
   onOpenBuild?: (build: DashboardBuild) => void;
@@ -52,13 +44,7 @@ const HEADING = 'm-0 text-[16px] leading-6 font-semibold tracking-[-0.32px] text
 /** Sentence-case group label inside a panel: 12/16 500 muted. */
 const GROUP_LABEL = 'text-xs leading-4 font-medium text-text-muted';
 
-export const OverviewScreen = ({
-  fleetState: _fleetState,
-  onNav,
-  onOpenBuild,
-}: OverviewScreenProps) => {
-  void _fleetState;
-
+export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
   const { data: devices, loading: devLoad } = useResource(fetchDevices);
   const { data: nodes, loading: nodeLoad } = useResource(fetchNodes);
   const { data: sessions, loading: sessLoad } = useResource(fetchSessions);
@@ -191,15 +177,17 @@ export const OverviewScreen = ({
   }, [nodes, counts.pending, devices]);
 
   return (
-    <div className="flex flex-1 min-h-0">
-      <div className="flex-1 flex flex-col min-w-0">
-        <div className="flex-1 p-6 space-y-6 overflow-y-auto">
+    // From 1280px the health and activity rail sits beside the page, each scrolling on its own;
+    // narrower, it follows the page in one scroll.
+    <div className="flex flex-col xl:flex-row flex-1 min-h-0 overflow-y-auto xl:overflow-hidden">
+      <div className="xl:flex-1 flex flex-col min-w-0">
+        <div className="flex-1 p-4 md:p-6 space-y-6 xl:overflow-y-auto">
           <h1 className="m-0 text-[24px] leading-8 font-semibold tracking-[-0.96px] text-ink">
             Overview
           </h1>
 
           {/* KPI row */}
-          <div className="grid grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {kpis.map((k, i) => (
               <KpiCard key={k.label} {...k} loading={initialLoading} index={i} />
             ))}
@@ -213,7 +201,7 @@ export const OverviewScreen = ({
             byPlatform={byPlatform}
           />
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <SessionDurationPanel sessions={sessions} />
             <NodesListPanel
               nodes={nodes}
@@ -704,9 +692,10 @@ const FleetDevicesPanel = ({
     subtitle={`${devices.length} total across ${nodesCount} ${nodesCount === 1 ? 'node' : 'nodes'}`}
     right={<LiveDot />}
   >
-    <div className="flex">
+    {/* Side by side from 768px; stacked, with a rule between, on phones. */}
+    <div className="flex flex-col md:flex-row gap-5 md:gap-0">
       {/* By status */}
-      <div className="flex-1 pr-6">
+      <div className="flex-1 md:pr-6">
         <div className={`${GROUP_LABEL} mb-3`}>By status</div>
         <div aria-hidden="true" className="h-1.5 rounded-sm bg-inset overflow-hidden mb-4 flex">
           {devicesByStatus
@@ -736,10 +725,10 @@ const FleetDevicesPanel = ({
         </div>
       </div>
 
-      <div className="w-px bg-line" />
+      <div className="h-px md:h-auto md:w-px bg-line" />
 
       {/* By platform */}
-      <div className="flex-1 pl-6">
+      <div className="flex-1 md:pl-6">
         <div className={`${GROUP_LABEL} mb-3`}>By platform</div>
         <div className="space-y-4">
           {byPlatform.map((p) => {
@@ -916,7 +905,7 @@ const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
   const { events, connected } = useEventStream(80);
   const items: ActivityItem[] = events.map(eventToActivity);
   return (
-    <aside className="w-[300px] border-l border-line bg-raised flex flex-col overflow-y-auto">
+    <aside className="xl:w-[300px] flex-none border-t xl:border-t-0 xl:border-l border-line bg-raised flex flex-col xl:overflow-y-auto">
       <section className="p-5 border-b border-line">
         <h2 className={HEADING}>Health alerts</h2>
         <p className="m-0 mt-0.5 mb-4 text-xs leading-4 text-text-muted">
@@ -946,7 +935,7 @@ const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
         <p className="m-0 mt-0.5 mb-4 text-xs leading-4 text-text-muted">
           {items.length > 0 ? `${items.length} recent events` : 'Listening for events'}
         </p>
-        <div className="flex-1 overflow-y-auto -mx-3">
+        <div className="flex-1 overflow-y-auto -mx-3 max-h-[480px] xl:max-h-none">
           {items.length === 0 ? (
             <p className="m-0 mt-6 text-xs leading-4 text-text-muted text-center">
               No recent activity

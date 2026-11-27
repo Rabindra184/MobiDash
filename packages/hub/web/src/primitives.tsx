@@ -394,6 +394,10 @@ export interface BtnProps {
   disabled?: boolean;
   /** Left unset, a Btn inside a form submits it, as before. */
   type?: 'button' | 'submit';
+  /** Extra classes, such as responsive visibility (`hidden md:inline-flex`). */
+  className?: string;
+  /** Accessible name when the visible label can be hidden (a label shown only at some widths). */
+  ariaLabel?: string;
 }
 
 const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
@@ -425,14 +429,16 @@ export const Btn = ({
   title,
   disabled,
   type,
+  className = '',
+  ariaLabel,
 }: BtnProps) => (
   <button
     type={type}
     onClick={onClick}
     title={title}
-    aria-label={!children ? title : undefined}
+    aria-label={ariaLabel ?? (!children ? title : undefined)}
     disabled={disabled}
-    className={`inline-flex items-center justify-center gap-1.5 rounded-control font-medium whitespace-nowrap transition-colors duration-150 ease-out disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${BTN_SIZE[size]} ${BTN_VARIANT[variant]} ${active ? '!bg-inset' : ''}`}
+    className={`inline-flex items-center justify-center gap-1.5 rounded-control font-medium whitespace-nowrap transition-colors duration-150 ease-out disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${BTN_SIZE[size]} ${BTN_VARIANT[variant]} ${active ? '!bg-inset' : ''} ${className}`}
     style={style}
   >
     {icon}
@@ -579,8 +585,9 @@ export const Panel = ({
     style={style}
   >
     {(title || right) && (
-      <header className="flex items-center gap-3 px-5 py-4 border-b border-line flex-none">
-        <div className="flex-1 min-w-0">
+      // The right-hand controls wrap under the title when the panel is too narrow for both.
+      <header className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-line flex-none">
+        <div className="flex-1 min-w-[min(100%,12rem)]">
           {title && (
             <h2 className="m-0 text-[16px] leading-6 font-semibold tracking-[-0.32px] text-ink">
               {title}

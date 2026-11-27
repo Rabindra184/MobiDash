@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
 import { SessionsPage, BuildsPage } from './screens/History';
@@ -18,7 +18,7 @@ import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
-import type { DashboardBuild, Session, Density, FleetState } from './types';
+import type { DashboardBuild, Session, Density } from './types';
 
 type RouteKey =
   | 'overview'
@@ -40,14 +40,12 @@ type RouteKey =
 
 interface Tweaks {
   density: Density;
-  fleetState: FleetState;
   sidebarCollapsed: boolean;
   live: boolean;
 }
 
 const TWEAK_DEFAULTS: Tweaks = {
   density: 'comfortable',
-  fleetState: 'healthy',
   sidebarCollapsed: false,
   live: true,
 };
@@ -97,8 +95,8 @@ export function App() {
     try {
       const saved = localStorage.getItem('xenon.tweaks');
       if (!saved) return TWEAK_DEFAULTS;
-      // Older builds stored a theme; the theme now follows the operating system.
-      const { theme: _theme, ...rest } = JSON.parse(saved);
+      // Older builds stored a theme (now the operating system's) and a mock fleet state.
+      const { theme: _theme, fleetState: _fleetState, ...rest } = JSON.parse(saved);
       return { ...TWEAK_DEFAULTS, ...rest };
     } catch {
       return TWEAK_DEFAULTS;
@@ -106,6 +104,9 @@ export function App() {
   });
   const [tweaksOpen, setTweaksOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // The navigation drawer below 1024px.
+  const [navOpen, setNavOpen] = useState(false);
+  const closeNav = useCallback(() => setNavOpen(false), []);
   // Instance-wide counts and sessions would only 403 without `legacy:access`.
   const counts = useSidebarCounts(undefined, legacy, can('webhooks:manage'));
 
@@ -175,13 +176,7 @@ export function App() {
     ) : (
       (
         {
-          overview: (
-            <OverviewScreen
-              fleetState={tweaks.fleetState}
-              onNav={(k) => goTo(k as RouteKey)}
-              onOpenBuild={openBuild}
-            />
-          ),
+          overview: <OverviewScreen onNav={(k) => goTo(k as RouteKey)} onOpenBuild={openBuild} />,
           lab: <LabScreen />,
           sessions: (
             <SessionsPage
@@ -217,8 +212,9 @@ export function App() {
         setRoute={(r) => goTo(r as RouteKey)}
         collapsed={tweaks.sidebarCollapsed}
         setCollapsed={(c) => setTweaks({ ...tweaks, sidebarCollapsed: c })}
-        fleetState={tweaks.fleetState}
         counts={counts}
+        drawerOpen={navOpen}
+        onCloseDrawer={closeNav}
       />
       <main style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         <Topbar
@@ -236,8 +232,9 @@ export function App() {
               }
             }
           }}
-          active={activeCount}
-          queue={queueCount}
+          active={legacy ? activeCount : undefined}
+          queue={legacy ? queueCount : undefined}
+          onOpenNav={() => setNavOpen(true)}
           onOpenApi={() => goTo('account')}
           right={<AccountMenu onNav={goTo} />}
         />
