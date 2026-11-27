@@ -560,11 +560,20 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         const { CleanupReinstallService } = await import('./apps/CleanupReinstall');
         reinstalls = new CleanupReinstallService({ db, artifacts: artifactService });
       }
+      // CPU and memory of Appium sessions (ADR-0035), kept from the Nodes' batches.
+      const { SessionMetricsService } = await import('./session/SessionMetricsService');
+      const sessionMetrics = new SessionMetricsService({
+        db,
+        retentionDays: config.metricsRetentionDays,
+      });
+      sessionMetrics.start();
+      closers.push(() => sessionMetrics.stop());
       const gateway = new NodeGateway({
         db,
         enrollmentToken: config.nodeToken,
         artifacts: artifactService,
         reinstalls,
+        metrics: sessionMetrics,
         audit,
         trustProxy: config.trustProxy === true,
       });
@@ -796,6 +805,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
           deviceLogs,
           clipboard,
           runs,
+          metrics: sessionMetrics,
         }),
       );
       app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs));

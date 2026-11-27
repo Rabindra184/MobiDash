@@ -99,6 +99,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `network.offline`) or throttles an emulator through its console (`network.shaping`). Radio state
   is recorded at the grant with the other settings and put back by cleanup; nothing is switched
   off that was not recorded. A real phone's app traffic is never routed through the lab.
+- **Session CPU and memory** (ADR-0035, `crates/xenon-node/src/metrics.rs`,
+  `session/SessionMetricsService.ts`): `automation.start` carries `metrics {app_package?}` only to
+  a Node listing `session.metrics`, unless `xenon:metrics: false`. The Node samples every 2 s
+  (Android `/proc`; iOS device CPU from `sysmontap`) and sends `session.metrics` batches; the Hub
+  believes one only from the device's Node for a session holding (or just ended) its lease, shifts
+  it by `sent_at`, and serves `GET /xenon/api/v1/sessions/:id/metrics` in the plugin's shape.
+  Package names pass a strict check on both sides before any shell.
 - **Lab operations** (ADR-0033, `packages/hub/src/lab/`): `/xenon/api/v1/lab/health`,
   `/utilisation`, `/alerts`, `/alert-settings` and Prometheus text at `/xenon/api/v1/metrics`,
   per organisation, from what Postgres already holds (`device_events`, `nodes`,
@@ -331,6 +338,7 @@ chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
 `XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).
+`XENON_METRICS_RETENTION_DAYS` (session CPU and memory, default 30; 0 keeps forever).
 `XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
 `xenon:selfHealing` true or false wins) and
 `XENON_HEALING_RETENTION_DAYS` keeps heals that long (90; 0 forever).

@@ -600,6 +600,38 @@ pub struct AppReinstallBuild {
     pub download: AppReinstallDownload,
 }
 
+/// One CPU and memory sample of a session (docs/adr/0035); a figure the Node could not read is
+/// absent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MetricSample {
+    /// Epoch ms, the Node's clock.
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_cpu_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_mem_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_mem_total_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_cpu_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_mem_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+}
+
+/// A batch of a session's samples, Node to Hub; sent only when `automation.start` asked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionMetrics {
+    pub session_id: String,
+    pub device_udid: String,
+    /// The Node's clock when sent, epoch ms.
+    pub sent_at: u64,
+    pub samples: Vec<MetricSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#final: Option<bool>,
+}
+
 /// The Hub's answer to [`AppReinstallRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubAppReinstall {
@@ -745,6 +777,7 @@ pub enum Body {
     HubArtifact(HubArtifact),
     AppReinstallRequest(AppReinstallRequest),
     HubAppReinstall(HubAppReinstall),
+    SessionMetrics(SessionMetrics),
 }
 
 impl Body {
@@ -763,6 +796,7 @@ impl Body {
             Body::HubArtifact(_) => "hub.artifact",
             Body::AppReinstallRequest(_) => "app.reinstall_request",
             Body::HubAppReinstall(_) => "hub.app_reinstall",
+            Body::SessionMetrics(_) => "session.metrics",
         }
     }
 
@@ -777,6 +811,7 @@ impl Body {
                 | Body::ArtifactUploadRequest(_)
                 | Body::ArtifactUploadComplete(_)
                 | Body::AppReinstallRequest(_)
+                | Body::SessionMetrics(_)
         )
     }
 
@@ -794,6 +829,7 @@ impl Body {
             Body::ArtifactUploadComplete(p) => serde_json::to_value(p),
             Body::HubArtifact(p) => serde_json::to_value(p),
             Body::AppReinstallRequest(p) => serde_json::to_value(p),
+            Body::SessionMetrics(p) => serde_json::to_value(p),
             Body::HubAppReinstall(p) => serde_json::to_value(p),
         };
         value.expect("protocol types always serialize")
@@ -967,6 +1003,7 @@ pub fn parse(text: &str) -> Result<Message, ProtocolError> {
             }
             Body::HubArtifact(answer)
         }
+        "session.metrics" => Body::SessionMetrics(from(kind, payload)?),
         "app.reinstall_request" => {
             let request: AppReinstallRequest = from(kind, payload)?;
             let too_long = |text: &Option<String>| matches!(text, Some(t) if t.len() > 255);

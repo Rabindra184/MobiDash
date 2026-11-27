@@ -19,10 +19,11 @@ import { sectionStyle } from './Account';
 import { artifactDownloadUrl, fetchSessionArtifacts, fetchSessionTimeline } from '../api';
 import type { SessionArtifact, TimelineEntry, V1Session } from '../types';
 import { relTime } from '../format';
+import { SessionPerformance } from './SessionPerformance';
 
 const POLL_MS = 3_000;
 
-const sectionHead = (title: string, note?: ReactNode) => (
+export const sectionHead = (title: string, note?: ReactNode) => (
   <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, margin: '0 0 8px' }}>
     <h3 style={{ margin: 0, fontSize: 14, lineHeight: '20px', fontWeight: 600 }}>{title}</h3>
     {note && <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>{note}</span>}
@@ -352,6 +353,8 @@ export function SessionEvidence({
             </div>
           )}
         </section>
+
+        <SessionPerformance sessionId={session.id} running={running} />
 
         {recording && (
           <section aria-label="Recording">

@@ -17,6 +17,7 @@ import {
   type LiveLogEvent,
 } from '../session/DeviceLogService';
 import { ClipboardError, type ClipboardService } from '../session/ClipboardService';
+import type { SessionMetricsService } from '../session/SessionMetricsService';
 import {
   RunFilterError,
   exportFileName,
@@ -74,7 +75,12 @@ export function makeV1SessionRouter(
   screenshots?: ScreenshotService,
   deviceConfig?: DeviceConfigService,
   timeline?: CommandTimeline,
-  live?: { deviceLogs?: DeviceLogService; clipboard?: ClipboardService; runs?: RunHistory },
+  live?: {
+    deviceLogs?: DeviceLogService;
+    clipboard?: ClipboardService;
+    runs?: RunHistory;
+    metrics?: SessionMetricsService;
+  },
 ): Router {
   const router = Router();
   const canCreate = requirePermission('sessions:create');
@@ -216,6 +222,25 @@ export function makeV1SessionRouter(
       });
       if (!page) return res.status(404).json({ error: 'unknown session' });
       res.json(page);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // CPU and memory samples (docs/adr/0035), readable like the commands: a viewer follows a run.
+  router.get('/:sessionId/metrics', async (req, res) => {
+    const metrics = live?.metrics;
+    if (!metrics) {
+      return res.status(503).json({ error: 'metrics_unavailable', message: 'not configured' });
+    }
+    const after = req.query.after === undefined ? undefined : Number(req.query.after);
+    if (after !== undefined && (!Number.isInteger(after) || after < 0)) {
+      return res.status(400).json({ error: 'after must be a time in epoch milliseconds' });
+    }
+    try {
+      const view = await metrics.read(req.principal!.orgId, req.params.sessionId, after);
+      if (!view) return res.status(404).json({ error: 'unknown session' });
+      res.json(view);
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

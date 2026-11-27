@@ -1016,6 +1016,15 @@ export async function fetchSessionTimeline(
   return out;
 }
 
+/** A session's CPU and memory samples (docs/adr/0035), newer than `after` (epoch ms) if given. */
+export const fetchSessionMetrics = (
+  sessionId: string,
+  after?: number,
+): Promise<import('./types').SessionMetrics> =>
+  apiFetch(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/metrics${after === undefined ? '' : `?after=${after}`}`,
+  );
+
 /** A session's stored files of one kind (`screenshot`, `device_log`), oldest first. */
 export const fetchSessionArtifacts = (
   sessionId: string,

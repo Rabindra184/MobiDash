@@ -214,6 +214,15 @@ impl Uploads {
         }
     }
 
+    /// Send a message that needs no answer (`session.metrics`); false when not connected or the
+    /// outgoing queue is full, so the caller keeps it for later.
+    pub fn send(&self, body: Body) -> bool {
+        match self.outgoing.lock().unwrap().as_ref() {
+            Some(tx) => tx.try_send(body).is_ok(),
+            None => false,
+        }
+    }
+
     /// True while a Hub connection is up.
     pub fn is_connected(&self) -> bool {
         *self.connected.borrow()

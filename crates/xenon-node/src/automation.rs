@@ -55,6 +55,8 @@ struct Running {
     /// Its network capture (ADR-0034), and the session it belongs to: the HAR is uploaded at the
     /// end.
     capture: Option<CaptureRun>,
+    /// Its CPU and memory sampler (ADR-0035), stopped first so its last batch is sent.
+    metrics: Option<crate::metrics::Sampler>,
 }
 
 /// A session id as a file name.
@@ -142,6 +144,9 @@ impl Sessions {
             // On its own task, so it completes even when whoever asked stops waiting.
             tokio::spawn(async move {
                 running.task.abort();
+                if let Some(metrics) = running.metrics {
+                    metrics.stop().await;
+                }
                 // Appium first: during its grace period it can still delete its WDA session.
                 running.appium.stop().await;
                 if let Some(wda) = running.wda {
@@ -370,6 +375,10 @@ impl Automation {
             .and_then(Value::as_str)
             .unwrap_or(&tunnel_id)
             .to_string();
+        let metrics = match crate::metrics::parse_request(&command.params) {
+            Ok(m) => m.map(|m| (m, session_id.clone())),
+            Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
+        };
         let evidence = EvidenceRequest::from_params(&command.params);
         match self
             .clone()
@@ -380,6 +389,7 @@ impl Automation {
                 net,
                 evidence,
                 capture.map(|c| (c, session_id)),
+                metrics,
             )
             .await
         {
@@ -415,6 +425,7 @@ impl Automation {
         CommandResult::ok(&command.command_id, Map::new())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         self: Arc<Self>,
         udid: &str,
@@ -423,6 +434,7 @@ impl Automation {
         net: Option<NetworkRequest>,
         evidence: Option<EvidenceRequest>,
         capture: Option<(crate::capture::CaptureConfig, String)>,
+        metrics: Option<(crate::metrics::MetricsRequest, String)>,
     ) -> Result<u16> {
         let collect = self.evidence.clone().zip(evidence);
         // From before Appium starts, so a session that fails to start still has its log.
@@ -439,7 +451,9 @@ impl Automation {
             _ => None,
         };
         let started = self
-            .launch(udid, tunnel_id, ios, net, collect, &mut logs, capture)
+            .launch(
+                udid, tunnel_id, ios, net, collect, &mut logs, capture, metrics,
+            )
             .await;
         // Still here only when the start failed: upload what the log caught.
         if let Some((logs, uploads)) = logs.take() {
@@ -460,6 +474,7 @@ impl Automation {
         collect: Option<(EvidenceConfig, EvidenceRequest)>,
         logs: &mut Option<(LogCapture, Arc<Uploads>)>,
         capture: Option<(crate::capture::CaptureConfig, String)>,
+        metrics: Option<(crate::metrics::MetricsRequest, String)>,
     ) -> Result<u16> {
         let (node_id, credential) = self
             .identity
@@ -600,6 +615,7 @@ impl Automation {
         });
         match self.open_tunnel(&node_id, &credential, tunnel_id).await {
             Ok(socket) => {
+                let metrics = self.sampler(udid, ios, metrics);
                 self.serve(
                     udid,
                     tunnel_id,
@@ -611,6 +627,7 @@ impl Automation {
                     shots,
                     net,
                     capture,
+                    metrics,
                 );
                 Ok(port)
             }
@@ -625,6 +642,29 @@ impl Automation {
                 Err(e)
             }
         }
+    }
+
+    /// The session's CPU and memory sampler, when the Hub asked for one (ADR-0035).
+    fn sampler(
+        &self,
+        udid: &str,
+        ios: bool,
+        request: Option<(crate::metrics::MetricsRequest, String)>,
+    ) -> Option<crate::metrics::Sampler> {
+        let (request, session_id) = request?;
+        let evidence = self.evidence.as_ref()?;
+        let uploads = evidence.uploads.clone();
+        Some(if ios {
+            crate::metrics::Sampler::ios(udid.to_string(), session_id, request, uploads)
+        } else {
+            crate::metrics::Sampler::android(
+                evidence.adb.clone(),
+                udid.to_string(),
+                session_id,
+                request,
+                uploads,
+            )
+        })
     }
 
     /// Open the session's network channel and point the phone at its listeners.
@@ -694,6 +734,7 @@ impl Automation {
         shots: Option<Arc<FailureShots>>,
         net: Option<NetSession>,
         capture: Option<CaptureRun>,
+        metrics: Option<crate::metrics::Sampler>,
     ) {
         let (mut sink, mut inbound) = socket.split();
 
@@ -755,6 +796,7 @@ impl Automation {
                 logs,
                 net,
                 capture,
+                metrics,
             },
         );
     }
@@ -893,6 +935,7 @@ mod tests {
                 logs: None,
                 net: None,
                 capture: None,
+                metrics: None,
             },
         );
         // The Hub closed the tunnel: its task starts the stop (and may be aborted mid-wait).
@@ -940,6 +983,7 @@ mod tests {
                 logs: None,
                 net: None,
                 capture: None,
+                metrics: None,
             },
         );
         let (count, gone) = sessions.stop_where(|_, device| device == "iphone");
@@ -962,7 +1006,7 @@ mod tests {
         automation.set_identity("node", "secret");
         let error = automation
             .clone()
-            .run("iphone", "t1", true, None, None, None)
+            .run("iphone", "t1", true, None, None, None, None)
             .await
             .unwrap_err();
         assert!(
@@ -972,7 +1016,7 @@ mod tests {
         // Android sessions are unaffected: they get as far as starting Appium.
         let error = automation
             .clone()
-            .run("pixel", "t2", false, None, None, None)
+            .run("pixel", "t2", false, None, None, None, None)
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("XENON_APPIUM"), "{error:#}");

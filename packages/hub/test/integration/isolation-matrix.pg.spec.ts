@@ -920,6 +920,30 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/metrics`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          const device = await db.device.findFirst({ where: { organizationId: ORG_A } });
+          // A batch of A's session, as the gateway stores them (ADR-0035).
+          await db.sessionMetricBatch.create({
+            data: {
+              organizationId: ORG_A,
+              sessionId: id,
+              deviceId: device.id,
+              firstAt: new Date(),
+              lastAt: new Date(),
+              samples: [{ t: Date.now(), deviceCpu: 12.5 }],
+            },
+          });
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/metrics`, id);
+          const own = await call('get', `${V1}/sessions/${id}/metrics`, asA).expect(200);
+          expect(own.body.samples.map((s: any) => s.deviceCpu)).to.deep.equal([12.5]);
+          await endSession(id);
+        },
+      },
+      {
         method: 'post',
         path: `${V1}/sessions/:sessionId/device-config`,
         kind: 'by-id',

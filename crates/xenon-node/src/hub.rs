@@ -309,6 +309,7 @@ impl Agent {
                     .chain([
                         recording::CAPABILITY.to_string(),
                         net_tunnel::CAPABILITY.to_string(),
+                        crate::metrics::CAPABILITY.to_string(),
                     ])
                     .collect(),
             ),
