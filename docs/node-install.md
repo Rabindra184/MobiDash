@@ -10,8 +10,8 @@ runs per user on macOS but system-wide on Linux: ADR-0021.
 - A Hub reachable from this machine, with its Node path on: its mutual-TLS Node listener
   (`XENON_NODE_TLS_PORT`, `XENON_NODE_TLS_CERT`, `XENON_NODE_TLS_KEY`), or `XENON_NODE_TOKEN` set.
 - An enrollment token. Normally an organisation admin issues a single-use one for their
-  organisation (`POST /xenon/api/v1/node-enrollment-tokens`, valid an hour by default), and the Node
-  joins that organisation. The Hub's shared `XENON_NODE_TOKEN` still works and enrolls into the
+  organisation (the dashboard's Nodes page, or `POST /xenon/api/v1/node-enrollment-tokens`; valid
+  an hour by default), and the Node joins that organisation. The Hub's shared `XENON_NODE_TOKEN` still works and enrolls into the
   default organisation (legacy). Put the token in a file only you can read, or type it when the
   installer asks. The installer never takes it on the command line, so it stays out of shell
   history and `ps`. A single-use token works once: a Node whose credential is lost needs a new one.

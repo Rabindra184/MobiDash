@@ -117,6 +117,7 @@ const navItem = (active: boolean) =>
 const ROUTE_PERMISSION: Partial<Record<string, string>> = {
   audit: 'audit:read',
   recordings: 'artifacts:read',
+  webhooks: 'webhooks:manage',
 };
 
 export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: SidebarProps) => {
