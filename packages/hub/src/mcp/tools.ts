@@ -4,6 +4,9 @@ import type { MintedVia, StreamTokens } from '../auth/StreamTokens';
 import { WEBDRIVER_TOKEN_TTL_MS } from '../auth/StreamTokens';
 import { AGENT_DURATION_MS, SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
 import type { SelectorHealthService } from '../healing/SelectorHealthService';
+import type { AutomationService } from '../automation/AutomationService';
+import { XENON_SCRIPT_KINDS, xenonScriptKind } from '../automation/pluginCompat';
+import { SESSION_OWNED_BY_ANOTHER } from '../auth/sessionOwnership';
 
 /**
  * The tools `/xenon/mcp` serves (docs/adr/0030), ported from the Xenon plugin with its names,
@@ -11,7 +14,8 @@ import type { SelectorHealthService } from '../healing/SelectorHealthService';
  * calls the Hub's services as the caller (never this Hub over HTTP): the organisation, the
  * permissions and the audit trail are the caller's, exactly as on REST.
  *
- * Not here yet: recordings and `xenon_execute_script`.
+ * `xenon_start_recording` and `xenon_stop_recording` are served and always refuse: the plugin
+ * records phones on demand, the Hub records a session that asked for it at its start (ADR-0018).
  */
 
 /** Who calls, and where they reached this Hub. */
@@ -26,6 +30,12 @@ export interface McpToolDeps {
   sdkLeases: SdkLeaseService;
   /** Heals and Selector Health (ADR-0031); without it their two tools are not served. */
   healing?: Pick<SelectorHealthService, 'events' | 'selectorHealth' | 'hasSession'> | null;
+  /**
+   * Appium sessions through `/wd/hub`; without it `xenon_execute_script` is not served. The tool
+   * sends its script as the session's own command, so ownership, the lease, the timeline and the
+   * answer are `/wd/hub`'s.
+   */
+  automation?: Pick<AutomationService, 'command'> | null;
   /** Signs the WebDriver token `xenon_session_capabilities` hands out. */
   tokens: StreamTokens;
   /** True when `XENON_API_KEY` is set: a bootstrap caller is then the key, else open dev mode. */
@@ -448,6 +458,9 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     releaseDevice,
     extendDevice,
     sessionCapabilities,
+    ...(deps.automation ? [executeScriptTool(deps.automation)] : []),
+    startRecording,
+    stopRecording,
   ];
   const healing = deps.healing;
   if (!healing) return tools;
@@ -515,6 +528,162 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
 
   return [...tools, healingEvents, selectorHealth];
 }
+
+/** Only scripts under Xenon's prefix are looked at; anything else is refused unread. */
+const XE_PREFIX = /^\s*(xe|xenon)\s*:/;
+
+const EXECUTE_DESCRIPTION =
+  'Run a Xenon hub command (xe:/xenon: prefix) as executeScript on an Appium session you own. ' +
+  'Only the commands below, which the lab answers itself; any other script is refused and ' +
+  'nothing is sent to the phone. sessionId is required: the id of the Appium session (the one ' +
+  "appium-mcp created with xenon_session_capabilities' URL and capabilities), not the lab's " +
+  "X-Xenon-Session-Id. Returns {script, value} where value is the command's result. Available " +
+  'commands (xe: and xenon: are interchangeable):\n' +
+  '  Session metadata: xe:setSessionName "<name>"|{name}; ' +
+  'xe:setSessionStatus {status:"success"|"passed"|"failed",reason?}; ' +
+  'xe:debug "<msg>"|{message}; xe:captureEvidence "<reason>"|{reason?,label?}; ' +
+  'xe:addTag "<tag>"|{tag}.\n' +
+  '  Timeline and recording: xenon:step "<name>"|{name,screenshot?}; ' +
+  'xenon:status {status:"passed"|"failed",reason?}; xenon:bookmark "<label>"|{label,note?}.\n' +
+  '  Network profile: xe:setNetworkProfile {profile:"Normal"|"4G"|"3G"|"Edge"|"Offline"}; ' +
+  'xe:getNetworkProfile (no args).\n' +
+  '  Network (the session must have asked for capture, xe:interceptor): ' +
+  'xe:addMock {match:{url,method?},respondWith?...}; xe:removeMock {id}; xe:clearMocks; ' +
+  'xe:getMocks; xe:getRequests; xe:exportHar.\n' +
+  'Errors: bad_request (not one of these commands); not_found (no such session of yours); ' +
+  "otherwise the command's own WebDriver error.";
+
+/**
+ * `xenon_execute_script` (docs/adr/0030), with the plugin's name, arguments and answer. Only a
+ * command the Hub answers itself is run: anything else under the prefix would go on to Appium,
+ * where `xe: document.title` in a webview is JavaScript, which this tool must never run. So the
+ * plugin's vision and autowait commands, not built here, are refused rather than forwarded.
+ */
+function executeScriptTool(automation: Pick<AutomationService, 'command'>): McpTool {
+  const unknownSession = (id: string) =>
+    new ToolRefusal('not_found', `Session with id ${id} not found`);
+  return {
+    name: 'xenon_execute_script',
+    // What `/wd/hub` asks of a command (webdriver.router.ts).
+    permission: 'sessions:create',
+    description: EXECUTE_DESCRIPTION,
+    params: z.object({
+      authToken: AUTH_TOKEN,
+      script: z
+        .string()
+        .describe(
+          'One command from the list in this tool\'s description, named alone: "xe:setSessionName".',
+        ),
+      args: z
+        .unknown()
+        .optional()
+        .describe(
+          "The command's one argument, an object or a string as the list shows it. Leave it out for a command with no arguments.",
+        ),
+      sessionId: z.string().min(1).describe('The id of an Appium session you own on this lab.'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    async run(args, { principal }) {
+      const script: string = args.script;
+      if (!XE_PREFIX.test(script)) {
+        throw new ToolRefusal(
+          'bad_request',
+          `script must start with "xe:" or "xenon:" (got: ${JSON.stringify(script).slice(0, 200)})`,
+        );
+      }
+      if (!xenonScriptKind(script)) {
+        throw new ToolRefusal(
+          'bad_request',
+          `Unknown Xenon command "${script.trim().slice(0, 200)}". This lab's execute commands ` +
+            `are: ${XENON_SCRIPT_KINDS.join(', ')}. Name one alone after its prefix, such as ` +
+            'xe:setSessionName.',
+        );
+      }
+      const reply = await automation.command(
+        principal,
+        'POST',
+        args.sessionId,
+        '/execute/sync',
+        JSON.stringify({ script, args: args.args === undefined ? [] : [args.args] }),
+      );
+      let value: any;
+      try {
+        value = JSON.parse(reply.body)?.value;
+      } catch {
+        value = undefined;
+      }
+      if (reply.status < 400) return { script, value: value ?? null };
+
+      const error = isObject(value) && typeof value.error === 'string' ? value.error : undefined;
+      const message =
+        isObject(value) && typeof value.message === 'string'
+          ? value.message
+          : `The command failed with status ${reply.status}.`;
+      // Someone else's session reads as one that does not exist, as in the plugin; `/wd/hub`
+      // itself answers 403 there.
+      if (error === 'invalid session id' || message === SESSION_OWNED_BY_ANOTHER) {
+        throw unknownSession(args.sessionId);
+      }
+      throw new ToolRefusal(error ?? `http_${reply.status}`, message);
+    },
+  };
+}
+
+/**
+ * Why the recording tools refuse (docs/adr/0030): the Node starts a recording with the session's
+ * lease and at no other time (ADR-0018), and no recording exists apart from a session (ADR-0037).
+ */
+const NO_ON_DEMAND_RECORDING =
+  'This lab does not record phones on demand. It records an Appium session that asks for it ' +
+  'when it starts: pass "xenon:record": true in the capabilities you give ' +
+  'xenon_session_capabilities.';
+
+const startRecording: McpTool = {
+  name: 'xenon_start_recording',
+  // Recording here is asked for by the session, so the tool is shown to who may start one.
+  permission: 'sessions:create',
+  description:
+    'Not supported on this lab: always answers the error unsupported. A phone is not recorded ' +
+    'on demand here. To record, pass "xenon:record": true in the capabilities you give ' +
+    'xenon_session_capabilities; the session is then recorded from its start to its end. ' +
+    'Params (read and ignored): udids (non-empty array; each entry is a device UDID, or ' +
+    '{ udid, host }).',
+  params: z.object({
+    authToken: AUTH_TOKEN,
+    udids: z
+      .array(z.union([z.string(), z.object({ udid: z.string(), host: z.string() })]))
+      .min(1)
+      .describe('The phones to record: each a udid, or { udid, host }. Nothing is recorded.'),
+  }),
+  annotations: { readOnlyHint: true, destructiveHint: false },
+  async run() {
+    throw new ToolRefusal('unsupported', NO_ON_DEMAND_RECORDING);
+  },
+};
+
+const stopRecording: McpTool = {
+  name: 'xenon_stop_recording',
+  permission: 'sessions:create',
+  description:
+    'Not supported on this lab: always answers the error unsupported, since ' +
+    'xenon_start_recording starts nothing. A session recorded with "xenon:record": true stops ' +
+    'recording when the session ends; its proof bundle is then at ' +
+    'POST /xenon/api/v1/sessions/<X-Xenon-Session-Id>/proof-bundle with your API key. ' +
+    'Params (read and ignored): groupId.',
+  params: z.object({
+    authToken: AUTH_TOKEN,
+    groupId: z.string().describe('A recording group id. This lab has none.'),
+  }),
+  annotations: { readOnlyHint: true, destructiveHint: false },
+  async run() {
+    throw new ToolRefusal(
+      'unsupported',
+      `${NO_ON_DEMAND_RECORDING} Such a recording stops when its session ends; the proof ` +
+        'bundle is then at POST /xenon/api/v1/sessions/<session id>/proof-bundle, where the ' +
+        "session id is the lab's (the X-Xenon-Session-Id header), sent with your API key.",
+    );
+  },
+};
 
 /** The `capabilities` argument as an object; a JSON string of one is read as that object. */
 function flatCapabilities(given: unknown): Record<string, unknown> {
@@ -636,6 +805,16 @@ export function instructionsFor(tools: readonly McpTool[]): string {
   ].filter((s): s is string => s !== null);
   if (finish.length) steps.push(`When done, also after a failure: ${finish.join(', then ')}.`);
   if (steps.length) lines.push('Order:', ...steps.map((s, i) => `${i + 1}. ${s}`));
+  if (has('xenon_execute_script')) {
+    lines.push(
+      "xenon_execute_script runs the lab's own xe:/xenon: commands on a session of yours (its name, verdict, tags, steps, bookmarks, network profile). It never runs any other script: use appium-mcp for those.",
+    );
+  }
+  if (has('xenon_start_recording')) {
+    lines.push(
+      'To record a session, pass "xenon:record": true in the capabilities you give xenon_session_capabilities. xenon_start_recording and xenon_stop_recording are not supported here: the lab does not record on demand.',
+    );
+  }
   if (has('xenon_healing_events')) {
     lines.push(
       'A find answered by self-healing used another locator than yours: the reply carries X-Xenon-Healed. xenon_healing_events lists what healed in a session; it answers not found for a session the lab does not have.',

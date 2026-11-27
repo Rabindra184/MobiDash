@@ -84,6 +84,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`xwd1.`, `/wd/hub` only, re-resolved from the minting key) in `remoteServerUrl`, the one
   credential the Hub writes into a URL (signed with `XENON_STREAM_TOKEN_SECRET`: unset, it ends at
   a restart). Only an MCP call takes a heartbeat-free lease; session intake drops `leaseToken`.
+  `xenon_execute_script` runs only the scripts the Hub answers itself (`XENON_SCRIPT_KINDS` in
+  `pluginCompat.ts`, one list with `/wd/hub`) through `AutomationService.command`, never one that
+  would reach Appium; the two recording tools always answer `unsupported` (recording is
+  `xenon:record` at a session's start, never on demand).
 - **Self-healing and Selector Health** (ADR-0031, `packages/hub/src/healing/`): the Hub, not the
   Node, heals a root `find element` that answers `no such element` on `/wd/hub`, only from a
   fingerprint the same locator learnt earlier (per organisation and app), and answers with

@@ -118,4 +118,5 @@ parts), adds them, clears marks, and downloads the proof bundle.
   - a server composite video;
   - editing a mark (remove and draw again);
   - `freehand` and `text` drawing in the dashboard (the API takes them);
-  - marks or bookmarks through MCP.
+  - marks through MCP. A bookmark can be added there since `xenon_execute_script` runs
+    `xenon: bookmark` (ADR-0030).
