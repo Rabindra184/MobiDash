@@ -287,7 +287,7 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
         x: Math.min(w.width - 1, Math.max(1, from.x + dx * span)),
         y: Math.min(w.height - 1, Math.max(1, from.y + dy * span)),
       };
-      await pointer(s, from, to, 100);
+      await pointer(s, from, to, 0);
     });
 
   return (

@@ -150,10 +150,11 @@ export async function pointer(
   const actions: object[] = [
     { type: 'pointerMove', duration: 0, x: Math.round(from.x), y: Math.round(from.y) },
     { type: 'pointerDown', button: 0 },
-    { type: 'pause', duration: holdMs },
+    // A swipe moves at once: holding first would press what is under the finger.
+    ...(holdMs > 0 ? [{ type: 'pause', duration: holdMs }] : []),
   ];
   if (to)
-    actions.push({ type: 'pointerMove', duration: 300, x: Math.round(to.x), y: Math.round(to.y) });
+    actions.push({ type: 'pointerMove', duration: 250, x: Math.round(to.x), y: Math.round(to.y) });
   actions.push({ type: 'pointerUp', button: 0 });
   await call('POST', `/session/${s.appiumId}/actions`, {
     actions: [{ type: 'pointer', id: 'finger1', parameters: { pointerType: 'touch' }, actions }],

@@ -84,13 +84,31 @@ describe('Live inspector: page source, picking and locators (ADR-0042)', () => {
       'BackButton',
       'type == "XCUIElementTypeButton" AND name == "BackButton"',
       "//XCUIElementTypeButton[@name='BackButton']",
-      '/AppiumAUT/XCUIElementTypeApplication[1]/XCUIElementTypeButton[1]',
+      '/XCUIElementTypeApplication[1]/XCUIElementTypeButton[1]',
     ]);
     const text = nodes.find((n) => n.attributes.label === "Don't panic")!;
     expect(suggestLocators(text, 'ios')[1].selector).to.equal(
       '//XCUIElementTypeStaticText[@label="Don\'t panic"]',
     );
     expect(xpathLiteral(`a'b"c`)).to.equal(`concat('a', "'", 'b"c')`);
+  });
+
+  it("starts an iOS absolute path at the application, which WebDriverAgent's XPath sees", () => {
+    const nodes = flatten(parseSource(IOS, parser)!);
+    const back = nodes.find((n) => n.attributes.name === 'BackButton')!;
+    expect(absoluteXpath(back)).to.equal('/XCUIElementTypeApplication[1]/XCUIElementTypeButton[1]');
+  });
+
+  it('picks the named icon rather than the anonymous wrapper inside it', () => {
+    const icon = parseSource(
+      `<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" x="0" y="0" width="440" height="956">
+        <XCUIElementTypeIcon type="XCUIElementTypeIcon" name="Mail" x="30" y="415" width="78" height="78" visible="true">
+          <XCUIElementTypeOther type="XCUIElementTypeOther" x="35" y="420" width="68" height="68" visible="true"/>
+        </XCUIElementTypeIcon>
+      </XCUIElementTypeApplication></AppiumAUT>`,
+      parser,
+    )!;
+    expect(nodeAt(icon, 60, 450)?.attributes.name).to.equal('Mail');
   });
 
   it('writes a locator as Java and maps a rect onto the screen as shown', () => {

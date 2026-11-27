@@ -85,5 +85,14 @@ runs no Appium, so it has no element tree.
   - Read text answered "Play Store", and Tap opened Play Store;
   - the stream's Back worked under the inspector's session;
   - leaving the page ended the session.
-- **Not checked** on an iPhone in the browser: its screen needs the capture helper on this
-  machine.
+- **Checked on an iPhone** too, with the capture helper configured:
+  - a click on a home-screen icon picked the named icon, not the anonymous wrapper inside it;
+  - all its locators were Unique on the device, the absolute XPath included;
+  - Read text answered "Docs";
+  - swipes in points moved between home-screen pages.
+- **Found on the iPhone, and fixed:**
+  - WebDriverAgent's XPath does not see the source's `AppiumAUT` wrapper, so iOS absolute paths
+    start at `/XCUIElementTypeApplication[1]`;
+  - a swipe that held still first pressed the icon instead of flicking, so swipes move at once.
+- **Speed:** on the iOS home screen a page-source read takes several seconds, so actions there
+  take as long to settle in the panel.

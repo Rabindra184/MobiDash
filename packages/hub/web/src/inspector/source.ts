@@ -139,7 +139,20 @@ export function nodeAt(root: InspectorNode, x: number, y: number): InspectorNode
       bestDepth = depth;
     }
   }
+  // An anonymous wrapper (an iOS icon's inner Other) gives way to an ancestor of about its size
+  // that can be named, so a click gives locators better than an absolute path.
+  for (let up = best?.parent ?? null; best && !identified(best) && up; up = up.parent) {
+    const r = up.rect;
+    if (!r || r.width * r.height > bestArea * 2) break;
+    if (identified(up)) return up;
+  }
   return best;
+}
+
+/** Whether a node has an attribute a locator can name it by. */
+function identified(n: InspectorNode): boolean {
+  const a = n.attributes;
+  return !!(a['resource-id'] || a['content-desc'] || a.text || a.name || a.label);
 }
 
 /** The node with this key, or null. */
@@ -161,6 +174,8 @@ export function xpathLiteral(value: string): string {
 export function absoluteXpath(node: InspectorNode): string {
   const parts: string[] = [];
   for (let n: InspectorNode | null = node; n; n = n.parent) {
+    // XCUITest wraps its source in AppiumAUT, which WebDriverAgent's XPath does not see.
+    if (!n.parent && n.type === 'AppiumAUT') break;
     // The root has no siblings, and uiautomator2's root tag is `hierarchy`.
     const tag = n.parent ? (n.attributes.class ?? n.type) : n.type;
     parts.unshift(n.parent ? `${tag}[${n.index}]` : tag);
