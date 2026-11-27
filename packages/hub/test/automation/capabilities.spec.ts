@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { capabilitiesForDevice } from '../../src/automation/AutomationService';
+import { capabilitiesForDevice, sessionAppPackage } from '../../src/automation/AutomationService';
 
 const iphone = { id: 'd', udid: 'u1', nodeId: 'n', platform: 'ios', sdk: '27' };
 
@@ -34,5 +34,28 @@ describe('capabilitiesForDevice', () => {
   it('leaves an appium:options that is not an object for Appium to refuse', () => {
     const caps = capabilitiesForDevice({ 'appium:options': 'x' }, iphone);
     expect(caps['appium:options']).to.equal('x');
+  });
+});
+
+describe('sessionAppPackage', () => {
+  it("names the Android package or iOS bundle id the Node stops at the session's end, and nothing a shell could misread", () => {
+    expect(sessionAppPackage({ 'appium:appPackage': 'com.android.settings' }, 'android')).to.equal(
+      'com.android.settings',
+    );
+    expect(sessionAppPackage({ 'appium:bundleId': 'com.example.Food-Truck1' }, 'IOS')).to.equal(
+      'com.example.Food-Truck1',
+    );
+    // Each platform reads only its own capability.
+    expect(sessionAppPackage({ 'appium:appPackage': 'com.android.settings' }, 'ios')).to.equal(
+      undefined,
+    );
+    expect(sessionAppPackage({ 'appium:bundleId': 'com.example.app' }, 'android')).to.equal(
+      undefined,
+    );
+    for (const bad of ['com.x;reboot', '.com.x', 'com..x', '', 'a'.repeat(256)]) {
+      expect(sessionAppPackage({ 'appium:bundleId': bad }, 'ios')).to.equal(undefined);
+    }
+    // No bundle id on iOS: the Node stops the app in front instead.
+    expect(sessionAppPackage({ 'appium:app': '/tmp/Food Truck.ipa' }, 'ios')).to.equal(undefined);
   });
 });

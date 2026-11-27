@@ -59,8 +59,17 @@ struct Running {
     metrics: Option<crate::metrics::Sampler>,
 }
 
-/// The Android app each device's session runs, stopped when the session ends: (adb, package).
-static APPS_TO_STOP: std::sync::LazyLock<Mutex<HashMap<String, (String, String)>>> =
+/// The app a device's session runs, stopped when the session ends, so a later `noReset` session
+/// starts it in front instead of finding it running behind the home screen.
+enum AppToStop {
+    /// Force-stopped through adb (adb, package).
+    Android(String, String),
+    /// Terminated through the session's WebDriverAgent: the bundle id the Hub named, else the app
+    /// in front at the end.
+    Ios(Option<String>),
+}
+
+static APPS_TO_STOP: std::sync::LazyLock<Mutex<HashMap<String, AppToStop>>> =
     std::sync::LazyLock::new(Default::default);
 
 /// A session id as a file name.
@@ -149,6 +158,34 @@ impl Sessions {
             // On its own task, so it completes even when whoever asked stops waiting.
             tokio::spawn(async move {
                 running.task.abort();
+                let app = APPS_TO_STOP.lock().unwrap().remove(&device);
+                // An iPhone's app is stopped while Appium still holds its WebDriverAgent session.
+                if let Some(AppToStop::Ios(bundle)) = &app {
+                    let port =
+                        running.wda.as_ref().map(|w| w.port).or_else(|| {
+                            crate::simulator::session_ports(&device).map(|(wda, _)| wda)
+                        });
+                    if port.is_none() {
+                        tracing::debug!(device, "no WebDriverAgent to stop the session's app with");
+                    }
+                    if let Some(port) = port {
+                        let stopped = tokio::time::timeout(
+                            Duration::from_secs(15),
+                            crate::ios::stop_session_app(port, bundle.as_deref()),
+                        )
+                        .await;
+                        match stopped {
+                            Ok(Ok(Some(app))) => info!(device, app, "stopped the session's app"),
+                            Ok(Ok(None)) => {
+                                tracing::debug!(device, "no app of the session in front")
+                            }
+                            Ok(Err(e)) => {
+                                warn!(device, error = %e, "could not stop the session's app")
+                            }
+                            Err(_) => warn!(device, "stopping the session's app timed out"),
+                        }
+                    }
+                }
                 crate::simulator::clear_session_ports(&device);
                 if let Some(metrics) = running.metrics {
                     metrics.stop().await;
@@ -157,8 +194,7 @@ impl Sessions {
                 running.appium.stop().await;
                 // Then the session's app, so a later `noReset` session starts it in front
                 // instead of finding it running behind the home screen.
-                let app = APPS_TO_STOP.lock().unwrap().remove(&device);
-                if let Some((adb, pkg)) = app {
+                if let Some(AppToStop::Android(adb, pkg)) = app {
                     let stopped = tokio::time::timeout(
                         Duration::from_secs(10),
                         Process::new(&adb)
@@ -418,24 +454,27 @@ impl Automation {
             Err(e) => return CommandResult::error(id, "invalid_params", format!("{e:#}")),
         };
         let evidence = EvidenceRequest::from_params(&command.params);
-        // The Android app the session runs, stopped when it ends (only a plain package name).
-        let app_package = command
-            .params
-            .get("app_package")
-            .and_then(Value::as_str)
-            .filter(|p| !ios && crate::metrics::valid_package(p));
+        // The app the session runs, stopped when it ends: only a plain package name or bundle id.
+        let app_package = command.params.get("app_package").and_then(Value::as_str);
         {
             let mut apps = APPS_TO_STOP.lock().unwrap();
-            match app_package {
-                Some(pkg) => {
-                    let adb = self.evidence.as_ref().map(|e| e.adb.clone());
-                    apps.insert(
-                        command.device_udid.clone(),
-                        (adb.unwrap_or_else(|| "adb".into()), pkg.to_string()),
-                    );
-                }
-                None => {
-                    apps.remove(&command.device_udid);
+            let udid = command.device_udid.clone();
+            if ios {
+                let bundle = app_package
+                    .filter(|b| crate::apps::valid_package_id(xenon_proto::Platform::Ios, b));
+                apps.insert(udid, AppToStop::Ios(bundle.map(str::to_string)));
+            } else {
+                match app_package.filter(|p| crate::metrics::valid_package(p)) {
+                    Some(pkg) => {
+                        let adb = self.evidence.as_ref().map(|e| e.adb.clone());
+                        apps.insert(
+                            udid,
+                            AppToStop::Android(adb.unwrap_or_else(|| "adb".into()), pkg.into()),
+                        );
+                    }
+                    None => {
+                        apps.remove(&udid);
+                    }
                 }
             }
         }
@@ -829,6 +868,12 @@ impl Automation {
         metrics: Option<crate::metrics::Sampler>,
     ) {
         let (mut sink, mut inbound) = socket.split();
+        // An iPhone session's WebDriverAgent: what is in front when the test quits is the app
+        // to stop at the end (after the quit, WebDriverAgent no longer reports it).
+        let wda_port = wda
+            .as_ref()
+            .map(|w| w.port)
+            .or_else(|| crate::simulator::session_ports(udid).map(|(wda, _)| wda));
 
         let device = udid.to_string();
         let udid = udid.to_string();
@@ -856,7 +901,13 @@ impl Automation {
                                 // Each request runs on its own, so a slow command never blocks others.
                                 let replies = replies_tx.clone();
                                 let shots = shots.clone();
+                                let quitting = wda_port
+                                    .filter(|_| is_session_delete(&request.method, &request.path));
+                                let device = udid.clone();
                                 tokio::spawn(async move {
+                                    if let Some(wda) = quitting {
+                                        remember_foreground(&device, wda).await;
+                                    }
                                     let _ = replies.send(answer(port, request, shots).await).await;
                                 });
                             }
@@ -915,6 +966,35 @@ async fn wait_for_appium(udid: &str, port: u16, log: &std::path::Path) -> Result
         "Appium ready"
     );
     Ok(())
+}
+
+/// `DELETE /session/<id>`: the test's quit.
+fn is_session_delete(method: &str, path: &str) -> bool {
+    let parts: Vec<&str> = path
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .collect();
+    method.eq_ignore_ascii_case("DELETE") && parts.len() == 2 && parts[0] == "session"
+}
+
+/// Before a test's quit, note the iOS app in front as the one to stop at the session's end,
+/// unless the Hub already named one.
+async fn remember_foreground(device: &str, wda: u16) {
+    if !matches!(
+        APPS_TO_STOP.lock().unwrap().get(device),
+        Some(AppToStop::Ios(None))
+    ) {
+        return;
+    }
+    let found = tokio::time::timeout(Duration::from_secs(5), crate::ios::foreground_app(wda)).await;
+    if let Ok(Ok(Some(bundle))) = found {
+        if let Some(AppToStop::Ios(slot @ None)) = APPS_TO_STOP.lock().unwrap().get_mut(device) {
+            *slot = Some(bundle);
+        }
+    }
 }
 
 async fn answer(
@@ -1043,6 +1123,15 @@ mod tests {
             "the device stop returned before the helper exited"
         );
         assert_eq!(sessions.stop_where(|_, _| true).0, 0);
+    }
+
+    #[test]
+    fn a_quit_is_a_delete_of_the_session_itself() {
+        assert!(is_session_delete("DELETE", "/session/abc"));
+        assert!(is_session_delete("delete", "/session/abc/"));
+        assert!(!is_session_delete("DELETE", "/session/abc/window"));
+        assert!(!is_session_delete("GET", "/session/abc"));
+        assert!(!is_session_delete("DELETE", "/sessions"));
     }
 
     #[cfg(unix)]

@@ -93,9 +93,21 @@ import {
   type CaptureScript,
 } from './networkCapture';
 import { JAVA_PACKAGE, metricsFor } from '../session/SessionMetricsService';
+import { validPackageId } from '../apps/appIdentity';
 
-/** `appium:appPackage` when it is a plain Java package name; nothing else reaches the shell. */
-function sessionAppPackage(requested: Record<string, unknown>): string | undefined {
+/**
+ * The app the Node stops when the session ends: `appium:appPackage` on Android when it is a plain
+ * Java package name, `appium:bundleId` on iOS when it is a bundle id; nothing else reaches a shell.
+ * With none on iOS, the Node stops the app in front instead.
+ */
+export function sessionAppPackage(
+  requested: Record<string, unknown>,
+  platform: string,
+): string | undefined {
+  if (platform.toLowerCase() === 'ios') {
+    const bundle = requested['appium:bundleId'];
+    return typeof bundle === 'string' && validPackageId('ios', bundle) ? bundle : undefined;
+  }
   const pkg = requested['appium:appPackage'];
   return typeof pkg === 'string' && pkg.length <= 255 && JAVA_PACKAGE.test(pkg) ? pkg : undefined;
 }
@@ -690,6 +702,7 @@ export class AutomationService {
       this.gateway.supports?.(outcome.device.nodeId, SESSION_METRICS_CAPABILITY) === true
         ? metricsFor(requested)
         : null;
+    const appToStop = sessionAppPackage(requested, outcome.device.platform ?? '');
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
     try {
@@ -706,10 +719,10 @@ export class AutomationService {
           evidence: evidenceFor(requested),
           // Only to a Node that sends session.metrics back (ADR-0035): an older one ignores it.
           ...(metrics ? { metrics } : {}),
-          // The Android app the session runs, stopped by the Node when the session ends, so a
-          // later `noReset` session does not find it running behind the home screen and leave
-          // it there. An older Node ignores it.
-          ...(sessionAppPackage(requested) ? { app_package: sessionAppPackage(requested) } : {}),
+          // The app the session runs, stopped by the Node when the session ends, so a later
+          // `noReset` session does not find it running behind the home screen and leave it
+          // there. An older Node ignores it.
+          ...(appToStop ? { app_package: appToStop } : {}),
           ...(capture ? { capture } : {}),
           ...(channel && network && tunnel
             ? {
