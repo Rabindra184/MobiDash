@@ -865,6 +865,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         }),
       );
       app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs));
+      // What happens in the organisation, as it happens (ADR-0040): device states and sessions.
+      const { LiveEvents } = await import('./events/LiveEvents');
+      const { makeV1EventsRouter } = await import('./routers/v1-events.router');
+      const liveEvents = new LiveEvents(db);
+      closers.push(() => liveEvents.close());
+      app.use('/xenon/api/v1/events', makeV1EventsRouter(liveEvents, resolver));
       app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions, proofBundles));
       // v1 webhooks (ADR-0028): events are queued by the changes they report (the device-event
       // trigger, SessionHistory); this worker sends them.

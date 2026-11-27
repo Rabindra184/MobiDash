@@ -470,7 +470,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | ------- | --------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------- |
 | OPS-001 | Platform status dashboard   | P0  | 🟡     | the Lab page: Nodes, devices, queue, alerts (ADR-0033); the Hub's own dependencies ⬜               |
 | OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                     |
-| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); traces on the legacy path only                       |
+| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); v1 session and command spans (ADR-0040)              |
 | OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜ |
 | OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                     |
 | OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                     |
@@ -531,7 +531,7 @@ feature users have today without a port planned.
 | DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | adb emulators: built                           |
 | EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                 |
 | CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                      |
-| OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | legacy path only                               |
+| OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (spans, `/v1/events`)          |
 | SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        |                                                |
 | IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | reset links by CLI only                        |
 | —                         | Xenon Control, the macOS app that installs and runs a server                  | `mac-app`                                        | Node installer: ADR-0021                       |

@@ -1,0 +1,76 @@
+import { Router } from 'express';
+import { requirePermission } from '../auth/middleware';
+import { extractCredential } from '../auth/credentials';
+import { can } from '../auth/principal';
+import type { PrincipalResolver } from '../auth/PrincipalResolver';
+import type { LiveEvent, LiveEvents } from '../events/LiveEvents';
+
+/** More than this waiting to be sent and the viewer is too slow: it is dropped. */
+const MAX_BUFFER_BYTES = 1 << 20;
+
+/**
+ * `GET /xenon/api/v1/events` (`devices:read`, docs/adr/0040): the organisation's device state
+ * changes and session starts and ends as they happen, one JSON object a line (NDJSON), after a
+ * `{"type":"hello"}` line, with `{"type":"ping"}` every 15 s. A streamed response rather than a
+ * WebSocket, so it goes through the normal authentication. The credential is resolved again
+ * every 10 s: a revoked key, an ended sign-in or a lost permission ends the stream.
+ */
+export function makeV1EventsRouter(live: LiveEvents, resolver: PrincipalResolver): Router {
+  const router = Router();
+
+  router.get('/', requirePermission('devices:read'), async (req, res) => {
+    const principal = req.principal!;
+    const credential = extractCredential(req);
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders();
+    let ended = false;
+    let stop: (() => void) | null = null;
+    const write = (line: object): boolean => {
+      if (ended || res.writableEnded || res.destroyed) return false;
+      res.write(JSON.stringify(line) + '\n');
+      return res.writableLength <= MAX_BUFFER_BYTES;
+    };
+    const end = (reason?: string) => {
+      if (ended) return;
+      if (reason) write({ type: 'ended', reason });
+      ended = true;
+      clearInterval(ping);
+      clearInterval(recheck);
+      stop?.();
+      if (!res.writableEnded) res.end();
+    };
+    const ping = setInterval(() => write({ type: 'ping' }), 15_000);
+    ping.unref();
+    const recheck = setInterval(() => {
+      void resolver
+        .resolve(credential)
+        .then((now) => {
+          if (
+            !now ||
+            now.orgId !== principal.orgId ||
+            now.actor.id !== principal.actor.id ||
+            !can(now, 'devices:read')
+          ) {
+            end('no longer allowed to watch');
+          }
+        })
+        // A transient failure keeps the stream; only a credential that stops resolving ends it.
+        .catch(() => undefined);
+    }, 10_000);
+    recheck.unref();
+    res.on('close', () => end());
+    write({ type: 'hello' });
+    stop = await live.subscribe({
+      principal,
+      send: (event: LiveEvent) => write(event),
+      close: (reason) => end(reason),
+    });
+    if (ended) stop();
+  });
+
+  return router;
+}

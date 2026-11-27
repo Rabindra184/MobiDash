@@ -77,6 +77,8 @@ export function makeWebDriverRouter(
         res,
         await automation.newSession(req.principal!, req.body, {
           clientRequestId: clientRequestIdOf(req.headers),
+          traceparent: req.headers.traceparent,
+          tracestate: req.headers.tracestate,
         }),
       );
     } catch (err: any) {
@@ -96,6 +98,8 @@ export function makeWebDriverRouter(
         res,
         await automation.command(req.principal!, method, decodeURIComponent(id), rest, body, {
           clientRequestId: clientRequestIdOf(req.headers),
+          traceparent: req.headers.traceparent,
+          tracestate: req.headers.tracestate,
         }),
       );
     } catch (err: any) {

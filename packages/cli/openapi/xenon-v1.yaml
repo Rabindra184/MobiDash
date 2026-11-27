@@ -1619,6 +1619,36 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SessionCommandError' }
 
+  /xenon/api/v1/events:
+    get:
+      operationId: streamEvents
+      tags: [Lab]
+      summary: Stream the organisation's device and session events as they happen
+      description: |
+        A streamed response (ADR-0040), one JSON object a line: `{"type":"hello"}` first, then
+        events as they happen, and `{"type":"ping"}` every 15 s. Events:
+
+        - `device.state`: `at`, `deviceId`, `udid`, `name`, `platform`, `host`, `kind`
+          (`lifecycle` or `connection`), `from`, `to`, `cause`;
+        - `session.started` and `session.ended`: `at`, `sessionId`, `name`, `build`, `udid`,
+          `deviceName`, `platform`, `status`, `failureReason`.
+
+        Only the caller's organisation's events, from now on (nothing is replayed). Read from the
+        database, so events of every Hub process arrive. It ends with an `ended` line when the
+        caller's credential stops resolving or loses `devices:read` (checked every 10 s), or
+        when the reader falls more than 1 MiB behind.
+      x-xenon-permissions: ['devices:read']
+      responses:
+        '200':
+          description: The events, one JSON object a line
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+                description: Newline-delimited event objects
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /xenon/api/v1/builds:
     get:
       operationId: listBuilds

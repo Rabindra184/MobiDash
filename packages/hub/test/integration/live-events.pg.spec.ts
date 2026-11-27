@@ -1,0 +1,162 @@
+/**
+ * The v1 path's live events (ADR-0040) against a real Postgres: device state changes and session
+ * starts and ends reach a viewer of the organisation once, as they happen, and nothing another
+ * organisation does or a viewer may not see. Skipped unless XENON_TEST_DATABASE_URL is set.
+ */
+import { expect } from 'chai';
+import { DeviceState } from '@xenon/core';
+import type { Principal } from '../../src/auth/principal';
+import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+import { LiveEvents, type LiveEvent } from '../../src/events/LiveEvents';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const ORG = DEFAULT_ORG_ID;
+const OTHER = 'org_live_other';
+const who = (orgId: string, id = 'u1'): Principal => ({
+  orgId,
+  actor: { type: 'user', id },
+  role: 'engineer',
+  platformAdmin: false,
+  scopes: 'all',
+  via: 'key',
+});
+
+(TEST_DATABASE_URL ? describe : describe.skip)('Live events (real Postgres)', function () {
+  this.timeout(60_000);
+  let testDb: TestDb;
+  let db: any;
+
+  before(async () => {
+    testDb = createTestDb('live_events_test');
+    db = testDb.db;
+    await db.organization.upsert({
+      where: { id: OTHER },
+      create: { id: OTHER, name: 'Other', slug: 'live-other' },
+      update: {},
+    });
+  });
+  after(async () => {
+    if (testDb) await testDb.drop();
+  });
+
+  async function device(udid: string, orgId = ORG) {
+    return db.device.create({
+      data: {
+        udid,
+        host: 'mac-1',
+        nodeId: 'node-1',
+        name: udid,
+        platform: 'android',
+        sdk: '15',
+        organizationId: orgId,
+        lifecycleState: DeviceState.AVAILABLE,
+        connectionState: 'CONNECTED',
+      },
+    });
+  }
+
+  function viewer(p: Principal) {
+    const got: LiveEvent[] = [];
+    return {
+      got,
+      viewer: { principal: p, send: (e: LiveEvent) => (got.push(e), true), close: () => undefined },
+    };
+  }
+
+  it('delivers device states and session starts and ends once, per organisation and viewer', async () => {
+    const pixel = await device('pixel');
+    const theirs = await device('theirs', OTHER);
+    const hidden = new Set(['secret']);
+    const live = new LiveEvents(db, {
+      hiddenUdids: async (p) => (p.actor.id === 'u2' ? hidden : new Set()),
+    });
+    const mine = viewer(who(ORG));
+    const narrow = viewer(who(ORG, 'u2'));
+    const other = viewer(who(OTHER));
+    await live.subscribe(mine.viewer);
+    await live.subscribe(narrow.viewer);
+    await live.subscribe(other.viewer);
+    try {
+      // The trigger writes a device_events row for each change.
+      await db.device.update({
+        where: { id: pixel.id },
+        data: { lifecycleState: DeviceState.LEASED },
+      });
+      await db.device.update({
+        where: { id: theirs.id },
+        data: { connectionState: 'DISCONNECTED' },
+      });
+      const secret = await device('secret');
+      await db.device.update({
+        where: { id: secret.id },
+        data: { lifecycleState: DeviceState.LEASED },
+      });
+      await db.sessionRequest.create({
+        data: {
+          id: 's-secret',
+          capabilities: {},
+          leaseTtlMs: 60_000,
+          organizationId: ORG,
+          createdByType: 'user',
+          createdById: 'u2',
+          deadlineAt: new Date(Date.now() + 60_000),
+        },
+      });
+      for (const [id, udid] of [
+        ['s-1', 'pixel'],
+        ['s-secret', 'secret'],
+      ]) {
+        await db.session.create({
+          data: {
+            id,
+            desiredCapabilities: '{}',
+            sessionCapabilities: '{}',
+            nodeId: 'node-1',
+            hasLiveVideo: false,
+            deviceUdid: udid,
+            devicePlatform: 'android',
+            deviceVersion: '15',
+            organizationId: ORG,
+          },
+        });
+      }
+      await live.poll(ORG);
+      await live.poll(OTHER);
+      await db.session.update({
+        where: { id: 's-1' },
+        data: { status: 'failed', endTime: new Date(), failureReason: 'boom' },
+      });
+      await live.poll(ORG);
+      // A poll with nothing new sends nothing again.
+      await live.poll(ORG);
+
+      const summary = (got: LiveEvent[]) =>
+        got.map((e) =>
+          e.type === 'device.state' ? `${e.udid} ${e.kind} ${e.to}` : `${e.type} ${e.sessionId}`,
+        );
+      expect(summary(mine.got)).to.deep.equal([
+        'pixel lifecycle LEASED',
+        // A new device's first states are events too.
+        'secret lifecycle AVAILABLE',
+        'secret connection CONNECTED',
+        'secret lifecycle LEASED',
+        'session.started s-1',
+        'session.started s-secret',
+        'session.ended s-1',
+      ]);
+      // u2 may not see the secret phone, but its own session on it stays.
+      expect(summary(narrow.got)).to.deep.equal([
+        'pixel lifecycle LEASED',
+        'session.started s-1',
+        'session.started s-secret',
+        'session.ended s-1',
+      ]);
+      expect(summary(other.got)).to.deep.equal(['theirs connection DISCONNECTED']);
+      const ended = mine.got.find((e) => e.type === 'session.ended') as any;
+      expect(ended).to.include({ status: 'failed', failureReason: 'boom', udid: 'pixel' });
+    } finally {
+      live.close();
+    }
+  });
+});
