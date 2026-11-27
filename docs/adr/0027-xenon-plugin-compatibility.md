@@ -44,7 +44,8 @@ Each plugin capability has one of three outcomes:
   `xe:uiScanExport`, and its `/xenon/smart-tap`, `/omni-click`, `/ui-inventory`, `/ui-scan-export`,
   `/analyze`, `/assert`, `/omni-scan`, `/test-locator` and `/verify-locator` routes) are refused by
   name with `unsupported operation`, never passed to Appium, whose bare "Method is not
-  implemented" says nothing (2026-11-27, found running a plugin suite; built later in XEN-186).
+  implemented" says nothing (2026-11-27, found running a plugin suite). Since ADR-0041 the Hub
+  answers them itself.
 - A suite that sent no credential to the plugin adds its key to the Hub URL
   (`http://xenon:<key>@hub/wd/hub`, Basic): capabilities never authenticate.
 

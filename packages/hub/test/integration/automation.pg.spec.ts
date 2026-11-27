@@ -31,6 +31,9 @@ import { SessionQueue } from '../../src/session/SessionQueue';
 import { CommandTimeline, failureScreenshotRequestId } from '../../src/automation/CommandTimeline';
 import { DeviceLogService } from '../../src/session/DeviceLogService';
 import { FakeNode } from '../support/FakeNode';
+import sharp from 'sharp';
+import { VisionCommands } from '../../src/vision/VisionCommands';
+import { NO_PROVIDER } from '../../src/vision/visionAi';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -215,6 +218,71 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       } finally {
         trace.disable();
       }
+    });
+
+    it("answers the plugin's vision scripts itself, through the session's own tunnel (ADR-0041)", async () => {
+      // A 20 by 20 white screen with "OK" read at its middle by a fake OCR.
+      const screenshot = (
+        await sharp({ create: { width: 20, height: 20, channels: 3, background: '#fff' } })
+          .png()
+          .toBuffer()
+      ).toString('base64');
+      const ocr = {
+        read: async () => ({
+          text: 'OK',
+          words: [{ text: 'OK', x0: 6, y0: 8, x1: 14, y1: 12, confidence: 95 }],
+        }),
+      };
+      await start({ vision: new VisionCommands({ ocr, ai: null, aiOff: NO_PROVIDER }) });
+      node.appium = (req) =>
+        req.path.endsWith('/screenshot')
+          ? { status: 200, value: screenshot }
+          : req.path.endsWith('/actions')
+            ? { status: 200, value: null }
+            : undefined;
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send({ capabilities: { alwaysMatch: { platformName: 'Android' } } })
+        .expect(200);
+      const id = created.body.value.sessionId;
+      const tapped = await wd()
+        .post(`/wd/hub/session/${id}/execute/sync`)
+        .set('Authorization', BASIC)
+        .send({ script: 'xe:smartTap', args: [{ text: 'ok' }] })
+        .expect(200);
+      expect(tapped.body.value).to.deep.include({
+        clicked: true,
+        message: 'Clicked OCR match for "ok"',
+      });
+      // The tap went to Appium as W3C actions, as the Hub's own request: no failure screenshot.
+      const actions = node.tunnelRequests.find(
+        (r) => r.method === 'POST' && r.path.endsWith('/actions'),
+      )!;
+      expect(JSON.parse(actions.body!).actions[0].actions[0]).to.include({ x: 10, y: 10 });
+      expect(actions.evidence).to.equal(false);
+      // An icon needs AI, which this Hub does not send screenshots to: refused, never guessed.
+      const icon = await wd()
+        .post(`/wd/hub/session/${id}/execute/sync`)
+        .set('Authorization', BASIC)
+        .send({ script: 'xe:smartTap', args: [{ icon: 'back arrow' }] })
+        .expect(500);
+      expect(icon.body.value).to.include({ error: 'unsupported operation', message: NO_PROVIDER });
+      // The plugin's own route runs the same handler, with its body.
+      await wd()
+        .post(`/wd/hub/session/${id}/xenon/smart-tap`)
+        .set('Authorization', BASIC)
+        .send({ text: 'OK' })
+        .expect(200);
+      const sessionId = (await db.session.findFirst({ where: { deviceUdid: 'pixel' } })).id;
+      await timeline.flush();
+      const items = (await timeline.list('org_default', sessionId))!.items;
+      expect(items.filter((c) => c.name === 'xe:smartTap').map((c) => c.status)).to.deep.equal([
+        200, 500,
+      ]);
+      // Nothing of it reached Appium as an execute script.
+      expect(node.tunnelRequests.some((r) => r.path.endsWith('/execute/sync'))).to.equal(false);
+      await wd().delete(`/wd/hub/session/${id}`).set('Authorization', BASIC).expect(200);
     });
 
     it("names the session's Android app to the Node, so it is stopped when the session ends", async () => {

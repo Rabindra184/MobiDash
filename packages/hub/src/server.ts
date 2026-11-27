@@ -755,6 +755,33 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       } catch (err: any) {
         log.warn('Self-healing not started: ' + err.message);
       }
+      // The plugin's OCR and AI vision commands (ADR-0041): OCR is local; AI only when the
+      // operator sends screenshots (XENON_AI_SCREENSHOTS=send). Its own try: without it, the
+      // commands are refused and /wd/hub still runs.
+      let vision: import('./vision/VisionCommands').VisionCommands | null = null;
+      try {
+        const { VisionCommands } = await import('./vision/VisionCommands');
+        const { TesseractOcr } = await import('./vision/ocr');
+        const { AnthropicVisionAi, visionConfigFromEnv } = await import('./vision/visionAi');
+        let ai: import('./vision/visionAi').VisionAi | null = null;
+        let aiOff = '';
+        try {
+          const found = visionConfigFromEnv(process.env);
+          if ('config' in found) {
+            ai = new AnthropicVisionAi(found.config);
+            log.info(`AI vision on (${found.config.model}); screenshots are sent for it`);
+          } else {
+            aiOff = found.off;
+          }
+        } catch (err: any) {
+          aiOff = `AI vision is off: ${err.message}`;
+        }
+        const ocr = new TesseractOcr();
+        closers.push(() => ocr.close());
+        vision = new VisionCommands({ ocr, ai, aiOff, audit });
+      } catch (err: any) {
+        log.warn('Vision commands not started: ' + err.message);
+      }
       const automation = new AutomationService({
         db,
         gateway,
@@ -763,6 +790,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         timeline,
         history: sessionHistory,
         healing,
+        vision,
         audit,
         marks: recordingMarks,
       });

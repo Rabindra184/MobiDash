@@ -255,9 +255,15 @@ importers:
       nodemailer:
         specifier: 7.0.13
         version: 7.0.13
+      sharp:
+        specifier: ^0.34.5
+        version: 0.34.5
       socket.io:
         specifier: ^4.8.3
         version: 4.8.3
+      tesseract.js:
+        specifier: ^7.0.0
+        version: 7.0.0
       ws:
         specifier: ^8.18.0
         version: 8.20.0

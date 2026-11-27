@@ -42,7 +42,7 @@ export interface TunnelAnswer {
 
 /** A request down the session's tunnel, made by the Hub, never screenshotted on failure. */
 export type HubRequest = (
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'DELETE',
   path: string,
   body?: string,
 ) => Promise<TunnelAnswer>;

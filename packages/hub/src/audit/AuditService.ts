@@ -79,6 +79,7 @@ export type AuditAction =
   | 'audit.export'
   | 'session.bug_report'
   | 'session.ai_diagnosis'
+  | 'session.ai_vision'
   | 'session.mark_remove'
   | 'session.bookmark_remove'
   | 'session.proof_bundle'
@@ -163,6 +164,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'audit.export',
   'session.bug_report',
   'session.ai_diagnosis',
+  'session.ai_vision',
   'session.mark_remove',
   'session.bookmark_remove',
   'session.proof_bundle',

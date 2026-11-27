@@ -47,9 +47,19 @@ import {
   pluginVerdict,
   translatePluginCapabilities,
   xenonScript,
-  notBuiltPluginCommand,
+  isVisionScript,
+  visionRoute,
+  type VisionRoute,
+  type VisionScriptKind,
   type XenonScriptKind,
 } from './pluginCompat';
+import {
+  VISION_LOCATORS,
+  VisionError,
+  VisionSession,
+  isVirtualElementId,
+  type VisionCommands,
+} from '../vision/VisionCommands';
 import {
   CommandTimeline,
   describeCommand,
@@ -112,6 +122,99 @@ export function sessionAppPackage(
   return typeof pkg === 'string' && pkg.length <= 255 && JAVA_PACKAGE.test(pkg) ? pkg : undefined;
 }
 
+/** A vision command, as the request named it (docs/adr/0041). */
+type VisionCommand =
+  | { kind: 'script'; script: VisionScriptKind; args: unknown[] }
+  | { kind: 'route'; route: VisionRoute; payload: any }
+  | { kind: 'find'; strategy: string; selector: string; many: boolean }
+  | { kind: 'element'; method: string; id: string; command: string; body: string | undefined };
+
+const VIRTUAL_ELEMENT = /^\/element\/(omni_[^/]+)(\/.*)$/;
+
+/** The vision command a request is, or null: a plugin route, an AI find, a virtual element. */
+export function visionCommandOf(
+  method: string,
+  rest: string,
+  body: string | undefined,
+): VisionCommand | null {
+  const route = visionRoute(method, rest);
+  if (route) {
+    let payload: any = {};
+    try {
+      payload = body ? JSON.parse(body) : {};
+    } catch {
+      payload = {};
+    }
+    return { kind: 'route', route, payload: payload && typeof payload === 'object' ? payload : {} };
+  }
+  if (method === 'POST' && (rest === '/element' || rest === '/elements') && body) {
+    try {
+      const { using, value } = JSON.parse(body);
+      if ((VISION_LOCATORS as readonly string[]).includes(using)) {
+        return {
+          kind: 'find',
+          strategy: using,
+          selector: typeof value === 'string' ? value : '',
+          many: rest === '/elements',
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+  const element = VIRTUAL_ELEMENT.exec(rest);
+  if (element && isVirtualElementId(element[1])) {
+    return { kind: 'element', method, id: element[1], command: element[2], body };
+  }
+  return null;
+}
+
+/** The plugin's script payload: its first argument when that is an object, else nothing. */
+function payloadOf(args: unknown[]): any {
+  const first = args[0];
+  return first && typeof first === 'object' && !Array.isArray(first) ? first : {};
+}
+
+function runVision(
+  vision: VisionCommands,
+  s: VisionSession,
+  request: HubRequest,
+  command: VisionCommand,
+): Promise<unknown> {
+  if (command.kind === 'find') {
+    return vision.find(s, request, command.strategy, command.selector, command.many);
+  }
+  if (command.kind === 'element') {
+    return vision.element(s, request, command.method, command.id, command.command, command.body);
+  }
+  const what = command.kind === 'script' ? command.script : command.route;
+  const payload = command.kind === 'script' ? payloadOf(command.args) : command.payload;
+  switch (what) {
+    case 'smartTap':
+      return vision.smartTap(s, request, payload);
+    case 'omniClick':
+      return vision.omniClick(s, request, payload);
+    case 'visualTap':
+      return vision.visualTap(s, request, payload);
+    case 'uiInventory':
+    case 'uiScanExport':
+      return vision.uiInventory(s, request, payload);
+    case 'analyzeScreen':
+    case 'omniScan':
+      return vision.analyzeScreen(s, request);
+    case 'assertVisualState':
+      return vision.assertVisualState(
+        s,
+        request,
+        command.kind === 'script' ? command.args : [command.payload],
+      );
+    case 'testLocator':
+      return vision.testLocator(s, request, payload);
+    case 'verifyLocator':
+      return vision.verifyLocator(s, request, payload);
+  }
+}
+
 /** Listed by a Node that samples sessions' CPU and memory (docs/adr/0035). */
 const SESSION_METRICS_CAPABILITY = 'session.metrics';
 import type { AuditSink } from '../audit/AuditService';
@@ -151,6 +254,8 @@ export interface AutomationOptions {
   sessions: Pick<LeasedSessionService, 'create' | 'renew' | 'end' | 'get'>;
   /** Where capture starts are audited (docs/adr/0034). */
   audit?: AuditSink;
+  /** The plugin's OCR and AI vision commands (docs/adr/0041); without it they are refused. */
+  vision?: VisionCommands | null;
   /** Self-healing of root finds (docs/adr/0031); without it nothing heals or is learnt. */
   healing?: { engine: SelfHealing; store: Pick<SelectorHealthService, 'recordHeal'> };
   /** The sessions' records; without it a test cannot name or tag its session. */
@@ -197,6 +302,8 @@ interface AutomationSession {
   declared: { result: 'success' | 'failed'; reason: string | null } | null;
   /** Its self-healing state; null when healing is off for it or the platform is unknown. */
   healing: HealingSession | null;
+  /** Its virtual elements and screen reads (docs/adr/0041), dropped with the session. */
+  vision: VisionSession;
   /** Its network profile (docs/adr/0032); every forwarded command waits its delay. */
   network: NetworkState;
   /** Whether its traffic is captured (docs/adr/0034). */
@@ -355,6 +462,7 @@ export class AutomationService {
   private readonly timeline: CommandTimeline | null;
   private readonly history: AutomationOptions['history'] | null;
   private readonly healing: AutomationOptions['healing'] | null;
+  private readonly vision: VisionCommands | null;
   private readonly audit: AuditSink | null;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 * 1024 });
   private readonly tunnels = new Map<string, Tunnel>();
@@ -405,6 +513,7 @@ export class AutomationService {
     this.timeline = options.timeline ?? null;
     this.history = options.history ?? null;
     this.healing = options.healing ?? null;
+    this.vision = options.vision ?? null;
     this.audit = options.audit ?? null;
   }
 
@@ -808,6 +917,13 @@ export class AutomationService {
       timeline: cursor ?? { orgId, sessionId: outcome.sessionId, nextSeq: 1, truncated: false },
       declared: null,
       healing: this.healingFor(orgId, appiumId, outcome, requested, reply.body),
+      vision: new VisionSession(
+        orgId,
+        outcome.sessionId,
+        appiumId,
+        outcome.device.platform ?? '',
+        requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
+      ),
       network: NORMAL,
       capturing: !!capture,
     });
@@ -944,25 +1060,12 @@ export class AutomationService {
       const script = xenonScript(body);
       if (script) return this.mark(session, script, startedAt, correlation);
     }
-    // The plugin's AI and OCR commands are refused by name, never handed to Appium (ADR-0027).
-    const notBuilt = notBuiltPluginCommand(method, rest, body);
-    if (notBuilt) {
-      const reply = webdriverError(500, 'unsupported operation', notBuilt);
-      const { name, detail } = describeCommand(method, rest, body);
-      this.record(session.timeline, {
-        kind: 'command',
-        method,
-        path: rest,
-        name,
-        detail,
-        status: reply.status,
-        error: 'unsupported operation',
-        message: notBuilt,
-        startedAt,
-        durationMs: Date.now() - startedAt.getTime(),
-        ...correlation,
-      });
-      return reply;
+    // The plugin's OCR and AI vision commands are the Hub's (docs/adr/0041), never Appium's.
+    const vision = visionCommandOf(method, rest, body);
+    if (vision) {
+      // The profile's latency, as for a command that reaches the device.
+      if (session.network.commandDelayMs > 0) await sleep(session.network.commandDelayMs);
+      return this.visionReply(session, method, rest, body, vision, startedAt, correlation);
     }
     const path = `/session/${encodeURIComponent(appiumId)}${rest}`;
     // The profile's latency, before the command reaches the device, as in the plugin.
@@ -1043,6 +1146,19 @@ export class AutomationService {
   ): Promise<WebDriverReply> {
     if (isCaptureScript(script.kind)) {
       return this.captureScript(session, script.kind, script.args, startedAt, correlation);
+    }
+    if (isVisionScript(script.kind)) {
+      // They act on the device: the profile's latency, as for a forwarded command.
+      if (session.network.commandDelayMs > 0) await sleep(session.network.commandDelayMs);
+      return this.visionReply(
+        session,
+        'POST',
+        '/execute/sync',
+        JSON.stringify({ script: `xe:${script.kind}`, args: script.args }),
+        { kind: 'script', script: script.kind, args: script.args },
+        startedAt,
+        correlation,
+      );
     }
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
       return this.networkScript(session, script.kind, script.args, startedAt, correlation);
@@ -1258,6 +1374,60 @@ export class AutomationService {
       },
       startsInWeb(requested),
     );
+  }
+
+  /**
+   * A vision command (docs/adr/0041), answered by the Hub through the session's own tunnel, and
+   * put on the timeline as any command is. Its typed text never is.
+   */
+  private async visionReply(
+    session: AutomationSession,
+    method: string,
+    rest: string,
+    body: string | undefined,
+    command: VisionCommand,
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    let reply: WebDriverReply;
+    if (!this.vision) {
+      reply = webdriverError(
+        500,
+        'unsupported operation',
+        "This Hub does not run the plugin's OCR and AI commands",
+      );
+    } else {
+      try {
+        const value = await runVision(
+          this.vision,
+          session.vision,
+          this.hubRequest(session),
+          command,
+        );
+        reply = { status: 200, body: JSON.stringify({ value: value ?? null }) };
+      } catch (err) {
+        reply =
+          err instanceof VisionError
+            ? webdriverError(err.status, err.error, err.message)
+            : webdriverError(500, 'unknown error', (err as Error)?.message ?? String(err));
+      }
+    }
+    const described = describeCommand(method, rest, body);
+    const failure = errorOf(reply.status, reply.body);
+    const headers = this.record(session.timeline, {
+      kind: 'command',
+      method,
+      path: rest,
+      name: command.kind === 'script' ? `xe:${command.script}` : described.name,
+      detail: command.kind === 'script' ? null : described.detail,
+      status: reply.status,
+      error: failure?.error,
+      message: described.typing ? null : failure?.message,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    return { ...reply, headers: { ...reply.headers, ...headers } };
   }
 
   /** Requests the Hub makes on a session's tunnel for itself: never a failure screenshot. */

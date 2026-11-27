@@ -245,6 +245,15 @@ export const XENON_SCRIPT_KINDS = [
   'getMocks',
   'getRequests',
   'exportHar',
+  // The plugin's OCR and AI vision commands (ADR-0041).
+  'smartTap',
+  'omniClick',
+  'visualTap',
+  'uiInventory',
+  'uiScanExport',
+  'analyzeScreen',
+  'omniScan',
+  'assertVisualState',
 ] as const;
 
 export type XenonScriptKind = (typeof XENON_SCRIPT_KINDS)[number];
@@ -257,49 +266,47 @@ export function xenonScriptKind(script: unknown): XenonScriptKind | null {
   return match ? (match[1] as XenonScriptKind) : null;
 }
 
-/**
- * The plugin's AI and OCR commands, which this lab has not built (XEN-186): as `xe:`/`xenon:`
- * scripts and as the plugin's own routes. They are refused by name (ADR-0027: never passed to
- * Appium, which answers a bare "Method is not implemented").
- */
-const NOT_BUILT_SCRIPTS = ['smartTap', 'omniClick', 'uiInventory', 'uiScanExport'];
-const NOT_BUILT_ROUTES: Record<string, string> = {
-  '/xenon/smart-tap': 'smartTap',
-  '/xenon/omni-click': 'omniClick',
-  '/xenon/ui-inventory': 'uiInventory',
-  '/xenon/ui-scan-export': 'uiScanExport',
-  '/plugin/ai-appium-lens/aiClick': 'smartTap',
-  '/plugin/ai-appium-lens/fetchUIElementsMetadataJson': 'uiInventory',
-  '/xenon/analyze': 'analyze',
-  '/xenon/assert': 'assert',
-  '/xenon/omni-scan': 'omniScan',
-  '/xenon/test-locator': 'testLocator',
-  '/xenon/verify-locator': 'verifyLocator',
-};
-const NOT_BUILT_SCRIPT = new RegExp(`^\\s*(?:xenon|xe):\\s*(${NOT_BUILT_SCRIPTS.join('|')})\\s*$`);
+/** The plugin's vision scripts (ADR-0041), answered by `vision/VisionCommands.ts`. */
+export const VISION_SCRIPT_KINDS = [
+  'smartTap',
+  'omniClick',
+  'visualTap',
+  'uiInventory',
+  'uiScanExport',
+  'analyzeScreen',
+  'omniScan',
+  'assertVisualState',
+] as const satisfies readonly XenonScriptKind[];
+export type VisionScriptKind = (typeof VISION_SCRIPT_KINDS)[number];
+
+export function isVisionScript(kind: XenonScriptKind): kind is VisionScriptKind {
+  return (VISION_SCRIPT_KINDS as readonly string[]).includes(kind);
+}
+
+export type VisionRoute = VisionScriptKind | 'testLocator' | 'verifyLocator';
 
 /**
- * Why a command of the plugin is refused here, or null when it is not one of those: the
- * session-relative path (`/execute/sync`, `/xenon/smart-tap`) and its body.
+ * The plugin's own session routes for the vision commands, by session-relative path. The
+ * plugin's versions never receive their body (ADR-0041); here they run the scripts' handlers.
  */
-export function notBuiltPluginCommand(
-  method: string,
-  rest: string,
-  body: string | undefined,
-): string | null {
-  if (method !== 'POST') return null;
-  let name: string | undefined = NOT_BUILT_ROUTES[rest];
-  if (!name && rest === '/execute/sync' && body) {
-    try {
-      const script = JSON.parse(body)?.script;
-      name = typeof script === 'string' ? NOT_BUILT_SCRIPT.exec(script)?.[1] : undefined;
-    } catch {
-      return null;
-    }
-  }
-  if (!name) return null;
-  const what = NOT_BUILT_ROUTES[rest] ? `The plugin's ${rest} (${name})` : `xe:${name}`;
-  return `${what} is not available on this lab: the plugin's AI and OCR commands are not built yet (XEN-186)`;
+const VISION_ROUTES: Record<string, { method: 'GET' | 'POST'; kind: VisionRoute }> = {
+  '/xenon/smart-tap': { method: 'POST', kind: 'smartTap' },
+  '/xenon/omni-click': { method: 'POST', kind: 'omniClick' },
+  '/xenon/ui-inventory': { method: 'POST', kind: 'uiInventory' },
+  '/xenon/ui-scan-export': { method: 'POST', kind: 'uiScanExport' },
+  '/plugin/ai-appium-lens/aiClick': { method: 'POST', kind: 'smartTap' },
+  '/plugin/ai-appium-lens/fetchUIElementsMetadataJson': { method: 'POST', kind: 'uiInventory' },
+  '/xenon/analyze': { method: 'POST', kind: 'analyzeScreen' },
+  '/xenon/assert': { method: 'POST', kind: 'assertVisualState' },
+  '/xenon/omni-scan': { method: 'GET', kind: 'omniScan' },
+  '/xenon/test-locator': { method: 'POST', kind: 'testLocator' },
+  '/xenon/verify-locator': { method: 'POST', kind: 'verifyLocator' },
+};
+
+/** The vision handler a plugin route names, or null. */
+export function visionRoute(method: string, rest: string): VisionRoute | null {
+  const route = VISION_ROUTES[rest];
+  return route && route.method === method ? route.kind : null;
 }
 
 /**
