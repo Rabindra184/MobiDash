@@ -201,7 +201,7 @@ export function App() {
           builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
           healing: <SelectorHealthScreen />,
           recordings: <RecordingsScreen />,
-          devices: <DevicesScreen />,
+          devices: <DevicesScreen onOpenDevice={openDevice} />,
           remote: <RemoteControlScreen key={remoteKey} />,
           nodes: <NodesScreen />,
           webhooks: <WebhooksScreen />,

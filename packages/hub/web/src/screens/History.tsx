@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import {
   Btn,
+  CountChips,
   EmptyState,
   FieldError,
   IconBuilds,
@@ -63,6 +64,12 @@ const STATUS_OPTIONS: [string, string][] = [
   ['running', 'Running'],
   ['other', 'No verdict'],
 ];
+const STATUS_CHIP_TONE: Record<string, StateTone | undefined> = {
+  passed: 'ok',
+  failed: 'error',
+  running: 'busy',
+  other: 'off',
+};
 
 const BUILD_TONE: Record<BuildSummary['status'], { tone: StateTone; label: string }> = {
   running: { tone: 'busy', label: 'Running' },
@@ -395,12 +402,14 @@ function SessionTable({
   );
 }
 
-function useSummary(filter: RunFilter): RunSummary | null {
+/** The summary of `filter`, refreshed; `null` asks for nothing (and answers null). */
+function useSummary(filter: RunFilter | null): RunSummary | null {
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const key = JSON.stringify(filter);
   useEffect(() => {
     let live = true;
     setSummary(null);
+    if (key === 'null') return;
     const load = () =>
       fetchRunSummary(JSON.parse(key))
         .then((s) => live && setSummary(s))
@@ -530,14 +539,29 @@ export function SessionsPage({
     return () => clearTimeout(t);
   }, [search]);
 
-  const filter: RunFilter = {
-    ...(status ? { status: status as RunFilter['status'] } : {}),
+  const unfiltered: RunFilter = {
     ...(q ? { q } : {}),
     ...(tag ? { tag } : {}),
     ...(build ? { build } : {}),
     ...(since ? { since } : {}),
   };
-  const summary = useSummary(filter);
+  const filter: RunFilter = {
+    ...(status ? { status: status as RunFilter['status'] } : {}),
+    ...unfiltered,
+  };
+  // The status buttons count every status, so their numbers come from the summary without one.
+  const all = useSummary(unfiltered);
+  const narrowed = useSummary(status ? filter : null);
+  const summary = status ? narrowed : all;
+  const statusCounts: Record<string, number | undefined> = all
+    ? {
+        '': all.current.total,
+        passed: all.current.passed,
+        failed: all.current.failed,
+        running: all.current.running,
+        other: all.current.other,
+      }
+    : {};
 
   return (
     <Page
@@ -556,7 +580,17 @@ export function SessionsPage({
             setValue={(v) => setPeriod(v as Period)}
             options={PERIODS}
           />
-          <FilterPill label="status" value={status} setValue={setStatus} options={STATUS_OPTIONS} />
+          <CountChips
+            label="Status"
+            value={status}
+            onChange={setStatus}
+            options={STATUS_OPTIONS.map(([key, label]) => ({
+              key,
+              label,
+              count: statusCounts[key],
+              tone: STATUS_CHIP_TONE[key],
+            }))}
+          />
           {build && <ActiveFilter label="Build" value={build} onClear={() => setBuild(null)} />}
           {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
           <Input

@@ -325,6 +325,59 @@ export const StatusBadge = ({ status, size = 'md', style, children }: StatusBadg
   );
 };
 
+export interface CountChip {
+  key: string;
+  label: string;
+  /** Left out while it is not known yet. */
+  count?: number;
+  /** A status dot beside the word; none for "All". */
+  tone?: StateTone;
+}
+
+/**
+ * A one-click filter: each choice with how many it holds now (the plugin's status bar). For a
+ * handful of choices only; a longer list belongs in a FilterPill.
+ */
+export const CountChips = ({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: string;
+  onChange: (key: string) => void;
+  options: CountChip[];
+}) => (
+  <div
+    role="group"
+    aria-label={label}
+    className="flex-none max-w-full overflow-x-auto inline-flex items-center gap-0.5 p-0.5 rounded-control border border-line bg-inset"
+  >
+    {options.map((o) => {
+      const on = value === o.key;
+      return (
+        <button
+          key={o.key}
+          type="button"
+          aria-pressed={on}
+          onClick={() => onChange(o.key)}
+          className={`h-7 px-2.5 rounded inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 ease-out ${
+            on ? 'bg-raised text-ink font-medium' : 'text-text-secondary hover:text-ink'
+          }`}
+          style={on ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+        >
+          {o.tone && <StatusDot color={STATE_COLOR[o.tone]} size={6} />}
+          {o.label}
+          {o.count !== undefined && (
+            <span className="tabnum text-text-muted">{o.count.toLocaleString()}</span>
+          )}
+        </button>
+      );
+    })}
+  </div>
+);
+
 export interface StatusDotProps {
   color?: string;
   size?: number;
