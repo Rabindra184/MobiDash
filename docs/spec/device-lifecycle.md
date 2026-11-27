@@ -146,11 +146,14 @@ reachability. An operator cannot set the connection state.
 A Node's close is handled only by the Hub process that held its socket, so a Hub that dies (killed,
 crashed, its container host gone) handles none: its Nodes' rows stay `ONLINE` and their devices
 `CONNECTED`. Every gateway therefore sweeps, when it starts and every 30 s, the Nodes that are not
-connected to it and that no Hub has heard from for the lab's offline rule (`NODE_STALE_MS`, 2
-minutes, ADR-0033): each such Node goes `OFFLINE` and its devices `LOST` (cause `node.silent`, actor
-the Hub), in one transaction that locks the Node rows, so a Node saying hello meanwhile is skipped.
-Every Hub writes each heartbeat it receives, so a Node connected to another Hub is never swept. A
-Node that comes back reports its inventory, which sets its devices back. Leases are left to expire
+connected to it, whose row is `ONLINE` or that still has reachable devices, and that no Hub has
+heard from for the lab's offline rule (`NODE_STALE_MS`, 2 minutes, ADR-0033): each such Node goes
+`OFFLINE` and its devices `LOST` (cause `node.silent`, actor the Hub), in one transaction that locks
+the Node rows, so a Node saying hello meanwhile is skipped. Every Hub writes each heartbeat it
+receives, so a Node connected to another Hub is normally never swept; if it is anyway (heartbeat
+writes stalled for 2 minutes, or Hub clocks more than 2 minutes apart), the Hub holding it finds the
+row `OFFLINE` at the next heartbeat and drops the connection. A Node that comes back says hello and
+reports its inventory, which sets its devices back. Leases are left to expire
 on their own clock. Without the sweep, a phone moved from such a Node to another one was never
 granted, because its stale twin row still looked like a claim (Duplicate identity, below).
 

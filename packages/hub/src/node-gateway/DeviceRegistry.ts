@@ -226,7 +226,8 @@ export class DeviceRegistry {
   }
 
   /**
-   * Nodes whose row still says ONLINE but that no Hub has heard from since `cutoff`, other than
+   * Nodes whose row still says ONLINE (or that still have reachable devices) but that no Hub has
+   * heard from since `cutoff`, other than
    * those connected to this Hub (`exclude`): marked OFFLINE and their devices DISCONNECTED, as if
    * their close had been handled. A close is never handled when the Hub process dies, so without
    * this a Node that does not come back keeps its devices CONNECTED forever, and a twin row of the
@@ -242,17 +243,21 @@ export class DeviceRegistry {
       // row fail the re-checked condition and be skipped (READ COMMITTED re-evaluates WHERE).
       const stale: { id: string; name: string }[] = await tx.$queryRawUnsafe(
         `SELECT id, name FROM nodes
-          WHERE status = 'ONLINE'
+          WHERE (status = 'ONLINE'
+                 -- A Hub that died between onClose's two writes left the row OFFLINE.
+                 OR EXISTS (SELECT 1 FROM "Device" d
+                             WHERE d.node_id = nodes.id AND d.connection_state <> $3))
             AND (last_heartbeat_at IS NULL OR last_heartbeat_at < $1)
             AND NOT (id = ANY($2::text[]))
           ORDER BY id
           FOR UPDATE`,
         cutoff,
         exclude,
+        ConnectionState.DISCONNECTED,
       );
       const swept: { nodeId: string; name: string; devices: number }[] = [];
       for (const { id, name } of stale) {
-        await tx.node.update({ where: { id }, data: { status: 'OFFLINE' } });
+        await tx.node.updateMany({ where: { id, status: 'ONLINE' }, data: { status: 'OFFLINE' } });
         const devices = await disconnectNodeDevicesTx(tx, id, { cause: 'node.silent' });
         swept.push({ nodeId: id, name, devices });
       }

@@ -5,6 +5,7 @@
  * XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
+import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { ConnectionState } from '@xenon/core';
@@ -145,6 +146,32 @@ const reported = (udid: string) => ({
     await registry.reconcile(STALE, [reported(PHONE)]);
     await startGateway();
     expect((await rowOn(STALE)).connectionState).to.equal(ConnectionState.DISCONNECTED);
+  });
+
+  it('sweeps a Node left OFFLINE with reachable devices by a Hub that died mid-close', async () => {
+    await nodeLeftOnline(STALE, NODE_STALE_MS + 60_000);
+    await registry.reconcile(STALE, [reported(PHONE)]);
+    await db.node.update({ where: { id: STALE.id }, data: { status: 'OFFLINE' } });
+    await startGateway();
+    expect((await rowOn(STALE)).connectionState).to.equal(ConnectionState.DISCONNECTED);
+  });
+
+  it('drops a Node connected here whose row another Hub swept, so it reconnects and reports again', async () => {
+    const gw = await startGateway();
+    const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws/nodes`;
+    const fake = new FakeNode(url);
+    fakes.push(fake);
+    await fake.connect({ name: 'mac-swept', enrollmentToken: ENROLLMENT_TOKEN });
+    const node = await db.node.findUnique({ where: { name: 'mac-swept' } });
+    await registry.reconcile({ id: node.id, name: node.name }, [reported(PHONE)]);
+    // What another Hub's sweep leaves behind.
+    await db.node.update({ where: { id: node.id }, data: { status: 'OFFLINE' } });
+    await registry.markNodeDisconnected(node.id);
+
+    const down = once(gw, 'node:down');
+    fake.heartbeat();
+    const [event] = await down;
+    expect(event.nodeId).to.equal(node.id);
   });
 
   it('leaves a Node heard from recently alone: it may be connected to another Hub', async () => {

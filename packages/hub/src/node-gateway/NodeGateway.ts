@@ -471,16 +471,25 @@ export class NodeGateway extends EventEmitter {
     switch (message.type) {
       case 'node.hello':
         break; // already registered on this connection
-      case 'node.heartbeat':
-        await this.db.node.updateMany({
-          where: { id: connection.nodeId },
+      case 'node.heartbeat': {
+        const beat = await this.db.node.updateMany({
+          where: { id: connection.nodeId, status: 'ONLINE' },
           data: { lastHeartbeatAt: new Date() },
         });
+        if (beat.count === 0) {
+          // Another Hub swept this Node as silent (sweepSilentNodes) while it was connected here,
+          // so its devices are DISCONNECTED. Drop it: it reconnects, says hello and reports its
+          // inventory, which sets them back.
+          log.warn(`Node ${connection.name} (${connection.nodeId}) marked offline; dropping`);
+          connection.ws.terminate();
+          return;
+        }
         if (message.payload.health) {
           await this.recordHealth(connection.nodeId, message.payload.health);
           this.emit('health', { nodeId: connection.nodeId });
         }
         break;
+      }
       case 'node.inventory': {
         const node = { id: connection.nodeId, name: connection.name! };
         const summary = await this.registry.reconcile(node, message.payload.devices);
