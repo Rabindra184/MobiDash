@@ -697,6 +697,95 @@ pub async fn input_task(
     }
 }
 
+/// Input on a simulator's stream (docs/adr/0039), through the WebDriverAgent of the Appium
+/// session running on it: XCUITest's own build, so every gesture goes through its session.
+/// Stream pixels are mapped to the screen's points as on an iPhone.
+pub async fn simulator_input_task(
+    wda_port: u16,
+    frame: std::sync::Arc<std::sync::Mutex<(u32, u32)>>,
+    mut events: mpsc::Receiver<InputEvent>,
+    udid: String,
+) {
+    let mut gestures = GestureBuilder::default();
+    let mut session: Option<(String, (f64, f64))> = None;
+    while let Some(event) = events.recv().await {
+        if session.is_none() {
+            session = wda_session(wda_port).await.ok();
+        }
+        let Some((sid, points)) = session.clone() else {
+            warn!(
+                udid,
+                "input ignored: the session's WebDriverAgent is not answering"
+            );
+            continue;
+        };
+        let call = |path: &str, body: Value| {
+            let path = format!("/session/{sid}{path}");
+            async move {
+                let (status, reply) = http(wda_port, "POST", &path, Some(body)).await?;
+                if status != 200 {
+                    bail!("WebDriverAgent {path} answered {status}: {reply}");
+                }
+                Ok(())
+            }
+        };
+        let size = *frame.lock().unwrap();
+        let result = match event {
+            InputEvent::Touch { action, x, y } => {
+                let placed = place(size, (x, y), points);
+                match gestures.touch(action, placed.at, Instant::now()) {
+                    Some(Gesture::Tap { x, y }) => call("/wda/tap", json!({ "x": x, "y": y })).await,
+                    Some(Gesture::Hold { x, y, seconds }) => {
+                        call("/wda/touchAndHold", json!({ "x": x, "y": y, "duration": seconds })).await
+                    }
+                    Some(Gesture::Swipe { from, to, seconds }) => {
+                        call(
+                            "/wda/dragfromtoforduration",
+                            json!({ "fromX": from.0, "fromY": from.1, "toX": to.0, "toY": to.1, "duration": seconds }),
+                        )
+                        .await
+                    }
+                    None => Ok(()),
+                }
+            }
+            InputEvent::Key { keycode: KEY_HOME } => {
+                http(wda_port, "POST", "/wda/homescreen", Some(json!({})))
+                    .await
+                    .map(|_| ())
+            }
+            InputEvent::Key { .. } => Ok(()),
+            InputEvent::Text { text } => {
+                let chars: Vec<String> = text.chars().map(|c| c.to_string()).collect();
+                call("/wda/keys", json!({ "value": chars })).await
+            }
+        };
+        if let Err(e) = result {
+            warn!(udid, error = %e, "simulator input failed");
+            // The session may have been replaced; look it up again on the next event.
+            session = None;
+        }
+    }
+}
+
+/// The WebDriverAgent's current session id and the screen size in points.
+async fn wda_session(port: u16) -> Result<(String, (f64, f64))> {
+    let (_, status) = http(port, "GET", "/status", None).await?;
+    let sid = status
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("no WebDriverAgent session yet"))?
+        .to_string();
+    let (_, size) = http(port, "GET", &format!("/session/{sid}/window/size"), None).await?;
+    let value = size.get("value").cloned().unwrap_or_default();
+    let w = value.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+    let h = value.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+    if w <= 0.0 || h <= 0.0 {
+        bail!("WebDriverAgent did not say the screen size");
+    }
+    Ok((sid, (w, h)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

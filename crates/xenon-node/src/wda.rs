@@ -59,6 +59,16 @@ pub fn xcodebuild_command(xctestrun: &Path, udid: &str, port: u16, mjpeg_port: u
 /// `--default-capabilities` already in `args` (ours wins), so Appium connects to the Node's runner
 /// instead of building and launching its own.
 pub fn appium_args_with_wda(args: &[String], wda_url: &str) -> Result<Vec<String>> {
+    let mut extra = Map::new();
+    extra.insert(
+        "appium:webDriverAgentUrl".into(),
+        Value::String(wda_url.to_string()),
+    );
+    appium_args_with(args, extra)
+}
+
+/// `extra` merged into any `--default-capabilities` already in `args`; `extra` wins.
+pub fn appium_args_with(args: &[String], extra: Map<String, Value>) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(args.len() + 2);
     let mut defaults = Map::new();
     let mut iter = args.iter();
@@ -81,10 +91,7 @@ pub fn appium_args_with_wda(args: &[String], wda_url: &str) -> Result<Vec<String
             out.push(arg.clone());
         }
     }
-    defaults.insert(
-        "appium:webDriverAgentUrl".into(),
-        Value::String(wda_url.to_string()),
-    );
+    defaults.extend(extra);
     out.push("--default-capabilities".into());
     out.push(Value::Object(defaults).to_string());
     Ok(out)

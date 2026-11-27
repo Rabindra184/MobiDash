@@ -276,6 +276,31 @@ function principal(id: string, type: Principal['actor']['type'] = 'user'): Princ
       expect(err.message).to.match(/phone.*tablet/);
     });
 
+    it('picks a simulator, an emulator or a real device by what the Node reported (ADR-0039)', async () => {
+      const sim = await device('sim-1', {
+        platform: 'ios',
+        model: 'iPhone 16',
+        manufacturer: 'Apple',
+      });
+      await db.device.update({
+        where: { id: sim.id },
+        data: { deviceType: 'simulator', realDevice: false },
+      });
+      expect(await udidOf(bob, { platformName: 'iOS', 'xenon:deviceType': 'simulator' })).to.equal(
+        'sim-1',
+      );
+      expect(await udidOf(bob, { platformName: 'iOS', 'xenon:deviceType': 'real' })).to.equal(
+        'iphone',
+      );
+      // Both iOS devices are now taken; no emulator exists.
+      expect(await udidOf(bob, { 'xenon:deviceType': 'emulator' })).to.equal(null);
+      const err = await refusal(
+        sessions.create(bob, { 'xenon:deviceType': 'virtual' }),
+        SelectorError,
+      );
+      expect(err.message).to.match(/real.*emulator.*simulator/);
+    });
+
     it('limits a request to a group, and refuses a group that does not exist', async () => {
       await sets.create(ORG, 'group', { name: 'smoke', devices: ['galaxy', 'iphone'] });
       expect(await udidOf(bob, { platformName: 'Android', 'xenon:group': 'smoke' })).to.equal(

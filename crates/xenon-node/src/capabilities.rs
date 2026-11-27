@@ -111,6 +111,37 @@ pub fn of(platform: Platform, features: Features) -> Vec<&'static str> {
     all
 }
 
+/// Every capability of an iOS simulator (docs/adr/0039), all through `xcrun simctl` or the
+/// session's own WebDriverAgent; the Node's iPhone runners and capture helper play no part.
+/// Not offered: app.install (the app library holds device-signed IPAs, which a simulator cannot
+/// run; Appium installs a simulator build named in `appium:app`), the clipboard, locale, and
+/// network shaping or capture.
+pub fn of_simulator() -> Vec<&'static str> {
+    vec![
+        STREAM,
+        INPUT,
+        RECORDING,
+        SCREENSHOT,
+        APP_UNINSTALL,
+        APP_LAUNCH,
+        APP_TERMINATE,
+        LOGS,
+        CLEANUP,
+        AUTOMATION,
+        APPEARANCE,
+        LOCATION,
+    ]
+}
+
+/// Every capability of the device `udid`: a simulator's own list, else its platform's.
+pub fn of_device(platform: Platform, udid: &str, features: Features) -> Vec<&'static str> {
+    if platform == Platform::Ios && crate::simulator::is_simulator(udid) {
+        of_simulator()
+    } else {
+        of(platform, features)
+    }
+}
+
 /// The settings `device.configure` can change on a device (docs/adr/0024). What is missing was
 /// measured impossible, or unproven, on that platform.
 fn settings(platform: Platform, features: Features) -> Vec<&'static str> {
@@ -174,13 +205,18 @@ pub fn supports(platform: Platform, features: Features, capability: &str) -> boo
     of(platform, features).contains(&capability)
 }
 
+/// `supports` for one device: a simulator answers from its own list.
+pub fn supports_on(platform: Platform, udid: &str, features: Features, capability: &str) -> bool {
+    of_device(platform, udid, features).contains(&capability)
+}
+
 /// The inventory as the Hub should see it: each device with its capabilities.
 pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDevice> {
     devices
         .into_iter()
         .map(|mut d| {
             d.capabilities = Some(
-                of(d.platform, features)
+                of_device(d.platform, &d.udid, features)
                     .iter()
                     .chain(crate::network_profile::capabilities_of(d.platform, &d.udid).iter())
                     // Capture points the phone's proxy over adb: Android only (docs/adr/0034).
@@ -199,6 +235,19 @@ pub fn stamp(devices: Vec<ReportedDevice>, features: Features) -> Vec<ReportedDe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_simulator_answers_from_its_own_list_whatever_the_node_has() {
+        crate::simulator::mark_for_test("SIM-1");
+        let none = Features::default();
+        let sim = of_device(Platform::Ios, "SIM-1", none);
+        assert!(sim.contains(&AUTOMATION) && sim.contains(&STREAM) && sim.contains(&APPEARANCE));
+        // The app library holds device builds; nothing a simulator cannot do is offered.
+        assert!(!sim.contains(&APP_INSTALL) && !sim.contains(&CLIPBOARD) && !sim.contains(&LOCALE));
+        assert!(supports_on(Platform::Ios, "SIM-1", none, LOCATION));
+        // A real iPhone on the same Node still depends on what is configured.
+        assert!(!supports_on(Platform::Ios, "REAL-1", none, AUTOMATION));
+    }
 
     const NONE: Features = Features {
         ios_capture: false,

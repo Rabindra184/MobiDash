@@ -145,6 +145,7 @@ impl Sessions {
             // On its own task, so it completes even when whoever asked stops waiting.
             tokio::spawn(async move {
                 running.task.abort();
+                crate::simulator::clear_session_ports(&device);
                 if let Some(metrics) = running.metrics {
                     metrics.stop().await;
                 }
@@ -228,6 +229,17 @@ pub fn net_base(hub_url: &str) -> String {
     )
 }
 
+/// How long XCUITest may take to build and start WebDriverAgent on a simulator: the first build
+/// of a simulator takes minutes.
+const SIM_WDA_TIMEOUT_MS: u64 = 600_000;
+
+/// Where XCUITest keeps a simulator's WebDriverAgent build, one folder per simulator so builds
+/// are reused and two simulators never share one (as the Xenon plugin does).
+fn sim_derived_data(udid: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    format!("{home}/Library/Developer/Xcode/DerivedData/XenonWDA-{udid}")
+}
+
 /// Only WebDriver paths are forwarded to Appium; nothing else on it is reachable through the Hub.
 pub fn allowed_path(path: &str) -> bool {
     (path == "/session" || path.starts_with("/session/") || path == "/status")
@@ -291,6 +303,8 @@ impl Automation {
             .values()
             .find(|r| r.device == udid)
             .and_then(|r| r.wda.as_ref().map(|w| w.port))
+            // A simulator session's WebDriverAgent is XCUITest's, on the port the Node chose.
+            .or_else(|| crate::simulator::session_ports(udid).map(|(wda, _)| wda))
     }
 
     /// Serve private-network tunnels on Android phones (ADR-0025).
@@ -515,7 +529,30 @@ impl Automation {
             }
         }
         let port = free_port().await?;
-        let (wda, appium_args) = if ios {
+        let simulator = ios && crate::simulator::is_simulator(udid);
+        let mut sim_ports = None;
+        let (wda, appium_args) = if simulator {
+            // XCUITest boots the simulator and builds WebDriverAgent for it itself (docs/adr/0039):
+            // the Node's runner is a device build. The Node picks the ports, so it can show the
+            // picture and take input while the session runs, and keeps each simulator's build in
+            // a folder of its own, so only its first session builds.
+            let (wda_port, mjpeg_port) = (free_port().await?, free_port().await?);
+            sim_ports = Some((wda_port, mjpeg_port));
+            let derived = sim_derived_data(udid);
+            let mut extra = serde_json::Map::new();
+            extra.insert("appium:wdaLocalPort".into(), json!(wda_port));
+            extra.insert("appium:mjpegServerPort".into(), json!(mjpeg_port));
+            extra.insert("appium:derivedDataPath".into(), json!(derived));
+            extra.insert("appium:wdaLaunchTimeout".into(), json!(SIM_WDA_TIMEOUT_MS));
+            extra.insert(
+                "appium:wdaConnectionTimeout".into(),
+                json!(SIM_WDA_TIMEOUT_MS),
+            );
+            (
+                None,
+                crate::wda::appium_args_with(&self.appium_args, extra)?,
+            )
+        } else if ios {
             let config = self.wda.clone().ok_or_else(|| {
                 anyhow!("iOS WebDriver sessions need XENON_IOS_WDA_XCTESTRUN on this Node (native/ios-wda/build.sh)")
             })?;
@@ -599,10 +636,12 @@ impl Automation {
             if !request.failure_screenshots {
                 return None;
             }
-            let capture = match &wda {
-                Some(wda) => Capture::Ios { wda_port: wda.port },
-                None if ios => return None,
-                None => Capture::Android {
+            let capture = match (&wda, sim_ports) {
+                (Some(wda), _) => Capture::Ios { wda_port: wda.port },
+                // The session's own WebDriverAgent, once XCUITest has started it.
+                (None, Some((wda_port, _))) => Capture::Ios { wda_port },
+                (None, None) if ios => return None,
+                (None, None) => Capture::Android {
                     adb: config.adb.clone(),
                 },
             };
@@ -616,7 +655,15 @@ impl Automation {
         });
         match self.open_tunnel(&node_id, &credential, tunnel_id).await {
             Ok(socket) => {
-                let metrics = self.sampler(udid, ios, metrics);
+                // A simulator has no usbmuxd instruments to sample (docs/adr/0039).
+                let metrics = if simulator {
+                    None
+                } else {
+                    self.sampler(udid, ios, metrics)
+                };
+                if let Some((wda_port, mjpeg_port)) = sim_ports {
+                    crate::simulator::set_session_ports(udid, wda_port, mjpeg_port);
+                }
                 self.serve(
                     udid,
                     tunnel_id,

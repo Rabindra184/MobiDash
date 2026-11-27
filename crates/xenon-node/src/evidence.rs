@@ -268,7 +268,12 @@ impl DeviceLogs {
 
     /// The command that streams the device's log from now on.
     pub fn command(&self, ios: bool, udid: &str) -> Process {
-        if ios {
+        if ios && crate::simulator::is_simulator(udid) {
+            // A simulator's unified log through simctl (docs/adr/0039).
+            let mut command = Process::new("xcrun");
+            command.args(crate::simulator::log_stream_args(udid, None));
+            command
+        } else if ios {
             // The syslog relay over lockdown: no developer disk image, and never `devicectl`,
             // which makes macOS drop the capture device (ADR-0006).
             let mut command = Process::new(&self.idevicesyslog);
