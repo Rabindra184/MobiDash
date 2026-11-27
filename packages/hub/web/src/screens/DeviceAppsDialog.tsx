@@ -90,7 +90,11 @@ export function DeviceAppsDialog({
                 <div style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {a.name}
                 </div>
-                <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                {/* A package id has no spaces: let it break, or it runs under the buttons. */}
+                <div
+                  className="mono"
+                  style={{ fontSize: 12, color: 'var(--text-muted)', overflowWrap: 'anywhere' }}
+                >
                   {a.packageId}
                   {a.version ? ` ${a.version}` : ''}
                 </div>

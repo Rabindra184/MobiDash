@@ -96,7 +96,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
       {sectionHead(
         'Network traffic',
         rows
-          ? `${rows.length} requests · ${failedCount} failed`
+          ? `${rows.length} ${rows.length === 1 ? 'request' : 'requests'} · ${failedCount} failed`
           : `${formatSize(capture.size)} captured`,
       )}
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
