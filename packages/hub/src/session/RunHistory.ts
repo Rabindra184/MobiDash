@@ -1,3 +1,4 @@
+import type { RunScope } from '../teams/TeamVisibility';
 import { parseTags, type SessionSummary } from './SessionHistory';
 
 /**
@@ -37,6 +38,11 @@ export interface RunFilter {
   /** Sessions that started at or after `since` and before `until`. */
   since?: Date;
   until?: Date;
+  /**
+   * Set by the router, never from a query: what the caller may not see (team pools, ADR-0038).
+   * Runs on those devices are left out, except the caller's own.
+   */
+  scope?: RunScope | null;
 }
 
 export class RunFilterError extends Error {
@@ -107,6 +113,7 @@ class Where {
   }
 
   filter(f: RunFilter): this {
+    this.scoped(f.scope);
     if (f.status === 'other') this.add('NOT (s.status = ANY(?::text[]))', BUCKETED);
     else if (f.status) this.add('s.status = ANY(?::text[])', [...STATUS_BUCKETS[f.status]]);
     if (f.build !== undefined) this.add('b.name = ?', f.build);
@@ -125,6 +132,19 @@ class Where {
     if (f.since) this.add('s."startTime" >= ?', f.since);
     if (f.until) this.add('s."startTime" < ?', f.until);
     return this;
+  }
+
+  /** Leaves out runs on devices hidden from the caller, but never the caller's own. */
+  scoped(scope: RunScope | null | undefined): this {
+    if (!scope || scope.hidden.length === 0) return this;
+    return this.add(
+      `(NOT (s.device_udid = ANY(?::text[]))
+        OR EXISTS (SELECT 1 FROM session_requests xr
+                    WHERE xr.id = s.id AND xr.created_by_type = ? AND xr.created_by_id = ?))`,
+      scope.hidden,
+      scope.actorType,
+      scope.actorId,
+    );
   }
 
   get sql(): string {
@@ -292,6 +312,7 @@ export class RunHistory {
     const running = new Where(orgId).filter({
       ...(filter.build !== undefined ? { build: filter.build } : {}),
       status: 'running',
+      scope: filter.scope,
     });
     const [now]: any[] = await this.db.$queryRawUnsafe(
       `SELECT count(*)::int AS n FROM "Session" s
@@ -315,14 +336,21 @@ export class RunHistory {
    */
   async builds(
     orgId: string,
-    options: { q?: string; since?: Date; limit?: number; before?: Date; beforeName?: string } = {},
+    options: {
+      q?: string;
+      since?: Date;
+      limit?: number;
+      before?: Date;
+      beforeName?: string;
+      scope?: RunScope | null;
+    } = {},
   ): Promise<{
     builds: BuildSummary[];
     nextBefore: string | null;
     nextBeforeName: string | null;
   }> {
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), 200);
-    const where = new Where(orgId);
+    const where = new Where(orgId).scoped(options.scope);
     if (options.q) where.add('b.name ILIKE ?', `%${likeLiteral(options.q)}%`);
     const having: string[] = [];
     if (options.since) {
@@ -359,8 +387,8 @@ export class RunHistory {
   }
 
   /** One build by name, or null when this organisation has no session in it. */
-  async build(orgId: string, name: string): Promise<BuildSummary | null> {
-    const where = new Where(orgId).add('b.name = ?', name);
+  async build(orgId: string, name: string, scope?: RunScope | null): Promise<BuildSummary | null> {
+    const where = new Where(orgId).add('b.name = ?', name).scoped(scope);
     const [row]: any[] = await this.db.$queryRawUnsafe(
       `SELECT b.name, min(s."startTime") AS started,
               max(coalesce(s."endTime", s."startTime")) AS last_activity, ${COUNTS}

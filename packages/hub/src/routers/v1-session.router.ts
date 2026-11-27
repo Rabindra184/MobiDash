@@ -28,6 +28,7 @@ import { hiddenKindsFor } from '../artifacts/ArtifactService';
 import { zipHeaders } from '../artifacts/zipStream';
 import { MarkError, type RecordingMarks } from '../recordings/RecordingMarks';
 import type { ProofBundleService } from '../recordings/ProofBundleService';
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import { actsOnOthersSessions } from '../auth/sessionOwnership';
 import {
   RunFilterError,
@@ -95,9 +96,27 @@ export function makeV1SessionRouter(
     bugReports?: BugReportService;
     marks?: RecordingMarks;
     proofBundles?: ProofBundleService;
+    /** Team pools (ADR-0038): sessions on devices hidden from the caller, unless theirs, are 404. */
+    visibility?: TeamVisibility;
   },
 ): Router {
   const router = Router();
+  const visibility = live?.visibility;
+
+  // Every `/:sessionId` route: a session hidden from the caller is unknown, as another
+  // organisation's is. One check here rather than in each service.
+  router.param('sessionId', async (req, res, next, sessionId: string) => {
+    try {
+      if (visibility && (await visibility.sessionHidden(req.principal!, sessionId))) {
+        res.status(404).json({ error: 'unknown session' });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+  const scopeOf = async (req: Request) => (await visibility?.runScope(req.principal!)) ?? null;
   const canCreate = requirePermission('sessions:create');
   const canControl = requirePermission('devices:control');
 
@@ -131,10 +150,27 @@ export function makeV1SessionRouter(
         }
       }
       const runs = live?.runs;
-      if (!runs) return res.json(await sessions.list(req.principal!.orgId, { limit, before }));
+      if (!runs) {
+        // No run history: the plain list, without sessions on devices hidden from the caller.
+        const hidden = (await visibility?.hiddenUdids(req.principal!)) ?? new Set<string>();
+        const page = await sessions.list(req.principal!.orgId, { limit, before });
+        return res.json(
+          hidden.size
+            ? { ...page, sessions: page.sessions.filter((s) => !hidden.has(s.device.udid)) }
+            : page,
+        );
+      }
       const beforeId = typeof req.query.beforeId === 'string' ? req.query.beforeId : undefined;
       const filter = runFilterFromQuery(req.query as Record<string, unknown>);
-      res.json(await runs.list(req.principal!.orgId, { ...filter, limit, before, beforeId }));
+      res.json(
+        await runs.list(req.principal!.orgId, {
+          ...filter,
+          limit,
+          before,
+          beforeId,
+          scope: await scopeOf(req),
+        }),
+      );
     } catch (err: any) {
       if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
       res.status(500).json({ error: 'internal error' });
@@ -147,7 +183,7 @@ export function makeV1SessionRouter(
     if (!runs) return res.status(503).json({ error: 'not configured' });
     try {
       const filter = runFilterFromQuery(req.query as Record<string, unknown>);
-      res.json(await runs.summary(req.principal!.orgId, filter));
+      res.json(await runs.summary(req.principal!.orgId, { ...filter, scope: await scopeOf(req) }));
     } catch (err: any) {
       if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
       res.status(500).json({ error: 'internal error' });
@@ -164,7 +200,10 @@ export function makeV1SessionRouter(
     }
     try {
       const filter = runFilterFromQuery(req.query as Record<string, unknown>);
-      const { sessions: rows, truncated } = await runs.export(req.principal!.orgId, filter);
+      const { sessions: rows, truncated } = await runs.export(req.principal!.orgId, {
+        ...filter,
+        scope: await scopeOf(req),
+      });
       res.set({
         'Cache-Control': 'no-store',
         'Content-Disposition': `attachment; filename="${exportFileName(filter.build, format, new Date())}"`,

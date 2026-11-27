@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { RunHistory } from '../session/RunHistory';
+import type { TeamVisibility } from '../teams/TeamVisibility';
 
 const MAX_TEXT = 200;
 
@@ -13,7 +14,7 @@ const MAX_TEXT = 200;
  * A build is addressed by its name in the query, never in the path: names may hold `/` or `%`.
  * Its sessions, totals and export are `/v1/sessions`, `/summary` and `/export` with `?build=`.
  */
-export function makeV1BuildRouter(runs: RunHistory): Router {
+export function makeV1BuildRouter(runs: RunHistory, visibility?: TeamVisibility): Router {
   const router = Router();
 
   const text = (v: unknown): string | undefined | null => {
@@ -41,7 +42,10 @@ export function makeV1BuildRouter(runs: RunHistory): Router {
       return res.status(400).json({ error: 'limit must be a positive whole number' });
     }
     try {
-      res.json(await runs.builds(req.principal!.orgId, { q, since, limit, before, beforeName }));
+      const scope = (await visibility?.runScope(req.principal!)) ?? null;
+      res.json(
+        await runs.builds(req.principal!.orgId, { q, since, limit, before, beforeName, scope }),
+      );
     } catch {
       res.status(500).json({ error: 'internal error' });
     }
@@ -53,7 +57,11 @@ export function makeV1BuildRouter(runs: RunHistory): Router {
       return res.status(400).json({ error: 'name is required' });
     }
     try {
-      const build = await runs.build(req.principal!.orgId, name);
+      const build = await runs.build(
+        req.principal!.orgId,
+        name,
+        (await visibility?.runScope(req.principal!)) ?? null,
+      );
       if (!build) return res.status(404).json({ error: 'unknown build' });
       res.json(build);
     } catch {

@@ -383,6 +383,10 @@ export class UserService {
         await tx.devicePoolMember.deleteMany({
           where: { actorType: 'user', actorId: userId, pool: { organizationId: orgId } },
         });
+        // And off its teams (ADR-0038), for the same reason.
+        await tx.teamMember.deleteMany({
+          where: { actorType: 'user', actorId: userId, team: { organizationId: orgId } },
+        });
       }),
     );
     await this.revoke(userId, 'membership');

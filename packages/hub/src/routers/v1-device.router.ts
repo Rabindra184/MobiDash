@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import type { Principal } from '../auth/principal';
+import type { TeamVisibility } from '../teams/TeamVisibility';
 import { parseCapabilities } from '../device/capabilities';
 import { requirePermission } from '../auth/middleware';
 import { DeviceHistoryService, HISTORY_LIMIT_MAX } from '../device/deviceHistory';
@@ -45,16 +47,34 @@ export function makeV1DeviceRouter(
   db: any,
   gateway: Pick<NodeGateway, 'isConnected'>,
   relay?: Pick<StreamRelay, 'openStreams'>,
-  options: { sets?: Pick<DeviceSetService, 'membershipOf'>; audit?: AuditSink } = {},
+  options: {
+    sets?: Pick<DeviceSetService, 'membershipOf'>;
+    audit?: AuditSink;
+    /** Team pools (ADR-0038): devices hidden from the caller are left out, or 404. */
+    visibility?: TeamVisibility;
+  } = {},
 ): Router {
   const router = Router();
   const audit = options.audit ?? NO_AUDIT;
+  const hiddenDevice = async (p: Principal, id: string): Promise<boolean> => {
+    if (!options.visibility) return false;
+    const device = await db.device.findFirst({
+      where: { id, organizationId: p.orgId },
+      select: { udid: true },
+    });
+    return !!device && (await options.visibility.deviceHidden(p, device.udid));
+  };
 
   router.get('/', requirePermission('devices:read'), async (req, res) => {
     try {
       const organizationId = req.principal!.orgId;
+      const hidden = (await options.visibility?.hiddenUdids(req.principal!)) ?? new Set<string>();
       const devices = await db.device.findMany({
-        where: { nodeId: { not: null }, organizationId },
+        where: {
+          nodeId: { not: null },
+          organizationId,
+          ...(hidden.size > 0 && { udid: { notIn: [...hidden] } }),
+        },
         orderBy: [{ platform: 'asc' }, { name: 'asc' }],
       });
       const nodes = await db.node.findMany({
@@ -210,6 +230,10 @@ export function makeV1DeviceRouter(
       return;
     }
     try {
+      if (await hiddenDevice(req.principal!, req.params.id)) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
       const page = await history.list(req.principal!.orgId, req.params.id, {
         kind,
         limit: n,

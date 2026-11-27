@@ -498,6 +498,7 @@ model Organization {
   sessionMetricBatches SessionMetricBatch[]
   recordingMarks       RecordingMark[]
   recordingBookmarks   RecordingBookmark[]
+  teams                Team[]
 
   @@map("organizations")
 }
@@ -566,10 +567,15 @@ model ApiKey {
   revokedAt      DateTime?    @map("revoked_at")
   lastUsedAt     DateTime?    @map("last_used_at")
   createdAt      DateTime     @default(now()) @map("created_at")
+  /// A key limited to one team (docs/adr/0038): only that team counts for what it sees and is
+  /// granted. Null: every team its owner is in.
+  teamId         String?      @map("team_id")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  team           Team?        @relation(fields: [teamId], references: [id], onDelete: NoAction)
 
   @@index([organizationId])
   @@index([ownerType, ownerId])
+  @@index([teamId])
   @@map("api_keys")
 }
 
@@ -684,6 +690,8 @@ model Artifact {
   /// Who produced it: `node` today; `user` / `service_account` with REST uploads.
   createdByType  String       @map("created_by_type")
   createdById    String       @map("created_by_id")
+  /// An app upload's team (docs/adr/0038), settled when it starts and kept for its completion.
+  teamId         String?      @map("team_id")
   failureReason  String?      @map("failure_reason")
   createdAt      DateTime     @default(now()) @map("created_at")
   completedAt    DateTime?    @map("completed_at")
@@ -722,11 +730,16 @@ model LibraryApp {
   createdByType  String       @map("created_by_type")
   createdById    String       @map("created_by_id")
   createdAt      DateTime     @default(now()) @map("created_at")
+  /// The team whose members may see and install it (docs/adr/0038); null: everyone in the
+  /// organisation.
+  teamId         String?      @map("team_id")
   organization   Organization @relation(fields: [organizationId], references: [id])
   artifact       Artifact     @relation(fields: [artifactId], references: [id])
+  team           Team?        @relation(fields: [teamId], references: [id], onDelete: NoAction)
 
-  /// The same bytes are uploaded once per organisation.
-  @@unique([organizationId, sha256])
+  /// The same bytes are uploaded once per team (or once shared): a team never sees another's row.
+  @@unique([organizationId, teamId, sha256])
+  @@index([teamId])
   @@index([organizationId, createdAt])
   @@index([organizationId, packageId])
   @@map("library_apps")
@@ -1207,4 +1220,37 @@ model RecordingBookmark {
 
   @@index([organizationId, sessionId, at])
   @@map("recording_bookmarks")
+}
+
+/// A named set of people and service accounts of one organisation (docs/adr/0038). A pool that
+/// lists a team grants its devices to the team's members and hides them from everyone else
+/// below org admin.
+model Team {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  name           String
+  description    String?
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  members        TeamMember[]
+  apiKeys        ApiKey[]
+  libraryApps    LibraryApp[]
+
+  @@unique([organizationId, name])
+  @@unique([id, organizationId])
+  @@map("teams")
+}
+
+/// One member of a team: a user or a service account of the team's organisation.
+model TeamMember {
+  teamId    String   @map("team_id")
+  actorType String   @map("actor_type")
+  actorId   String   @map("actor_id")
+  addedAt   DateTime @default(now()) @map("added_at")
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, actorType, actorId])
+  @@index([actorType, actorId])
+  @@map("team_members")
 }

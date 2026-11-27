@@ -81,7 +81,12 @@ export type AuditAction =
   | 'session.ai_diagnosis'
   | 'session.mark_remove'
   | 'session.bookmark_remove'
-  | 'session.proof_bundle';
+  | 'session.proof_bundle'
+  | 'team.create'
+  | 'team.update'
+  | 'team.delete'
+  | 'team.member_add'
+  | 'team.member_remove';
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.sign_in',
@@ -161,6 +166,11 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'session.mark_remove',
   'session.bookmark_remove',
   'session.proof_bundle',
+  'team.create',
+  'team.update',
+  'team.delete',
+  'team.member_add',
+  'team.member_remove',
 ];
 
 export type AuditOutcome = 'success' | 'failure';

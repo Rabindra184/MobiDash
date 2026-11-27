@@ -4,9 +4,13 @@ import { ReservationManager, ReservationOwnerError } from '../reservation/Reserv
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
 import { can } from '../auth/principal';
+import type { TeamVisibility } from '../teams/TeamVisibility';
 const log = createLogger('ReservationRouter');
 
-export function createReservationRouter(manager: ReservationManager): Router {
+export function createReservationRouter(
+  manager: ReservationManager,
+  visibility?: TeamVisibility,
+): Router {
   const router = Router();
   const canReserve = requirePermission('reservations:own');
 
@@ -16,7 +20,12 @@ export function createReservationRouter(manager: ReservationManager): Router {
   // GET /xenon/api/reservation — list the organisation's active reservations
   router.get('/', requirePermission('devices:read'), async (req: Request, res: Response) => {
     try {
-      const reservations = await manager.listReservations(req.principal!.orgId);
+      const p = req.principal!;
+      // Someone else's reservation of a device hidden from the caller is left out (ADR-0038).
+      const hidden = (await visibility?.hiddenUdids(p)) ?? new Set<string>();
+      const reservations = (await manager.listReservations(p.orgId)).filter(
+        (d: any) => !hidden.has(d.udid) || d.reservedBy === p.actor.id,
+      );
       res.json({
         success: true,
         reservations: reservations.map((d: any) => ({
@@ -58,6 +67,7 @@ export function createReservationRouter(manager: ReservationManager): Router {
         duration,
         reason,
         req.principal!.actor.type,
+        req.principal!.teamId ?? null,
       );
       res.json({
         success: true,
