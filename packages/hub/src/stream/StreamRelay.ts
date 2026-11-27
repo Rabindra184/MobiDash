@@ -21,6 +21,9 @@ import {
 import type { AuditSink } from '../audit/AuditService';
 import { actorOf, upgradeIp } from '../audit/context';
 
+import { StreamHealth } from './StreamHealth';
+import type { EndCause, StartFailure, StreamHealthSnapshot } from './StreamHealth';
+import { recordSlowViewer, recordStreamDropped, recordStreamStart } from '../telemetry/tracing';
 const log = createLogger('StreamRelay');
 
 /**
@@ -64,6 +67,8 @@ export interface StreamRelayOptions {
   leaseCheckTtlMs?: number;
   /** Where remote-control take and release are audited (never each input). */
   audit?: AuditSink;
+  /** Stream health (STR-012); a fresh one by default. Tests pass one with their own clock. */
+  health?: StreamHealth;
 }
 
 interface Viewer {
@@ -133,6 +138,8 @@ export class StreamRelay {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
   /** By device id: one stream per device, shared by all its viewers. */
   private readonly streams = new Map<string, Stream>();
+  /** What the relay saw of its streams (STR-012), read by Lab health and the metrics. */
+  readonly health: StreamHealth;
   private readonly listeners: Array<[http.Server, (...args: any[]) => void]> = [];
   /** True once the media channel is served on the mutual-TLS Node listener (ADR-0016). */
   private mtls = false;
@@ -196,6 +203,7 @@ export class StreamRelay {
     this.idleCloseMs = options.idleCloseMs ?? 10_000;
     // iOS needs the longest: finding the capture device and the first frame take several seconds.
     this.openTimeoutMs = options.openTimeoutMs ?? 45_000;
+    this.health = options.health ?? new StreamHealth();
     this.leaseCheckTtlMs = options.leaseCheckTtlMs ?? LEASE_CHECK_TTL_MS;
     this.audit = options.audit;
   }
@@ -239,9 +247,16 @@ export class StreamRelay {
 
   async close(): Promise<void> {
     for (const [server, handler] of this.listeners.splice(0)) server.off('upgrade', handler);
-    for (const stream of [...this.streams.values()]) this.end(stream, 'hub shutting down');
+    for (const stream of [...this.streams.values()]) {
+      this.end(stream, 'hub shutting down', 'hub_shutdown');
+    }
     for (const client of this.wss.clients) client.terminate();
     await new Promise<void>((resolve) => this.wss.close(() => resolve()));
+  }
+
+  /** Open streams and the last hour of starts, failures and drops, for Lab health (STR-012). */
+  healthSnapshot(): StreamHealthSnapshot {
+    return this.health.snapshot();
   }
 
   /** Stream ids currently open, for diagnostics and tests. */
@@ -345,6 +360,7 @@ export class StreamRelay {
       this.streams.set(device.id, stream);
     }
     stream.viewers.add(viewer);
+    this.health.viewers(stream.id, stream.viewers.size);
     if (stream.idleTimer) clearTimeout(stream.idleTimer);
     stream.idleTimer = null;
 
@@ -400,13 +416,17 @@ export class StreamRelay {
     if (viewer.recheckTimer) clearInterval(viewer.recheckTimer);
     viewer.recheckTimer = null;
     if (!stream.viewers.delete(viewer)) return;
+    this.health.viewers(stream.id, stream.viewers.size);
     if (viewer.control === 'held') this.auditControl(stream, viewer, 'none');
     if (
       stream.viewers.size === 0 &&
       !stream.idleTimer &&
       this.streams.get(stream.deviceId) === stream
     ) {
-      stream.idleTimer = setTimeout(() => this.end(stream, 'no viewers'), this.idleCloseMs);
+      stream.idleTimer = setTimeout(
+        () => this.end(stream, 'no viewers', 'no_viewers'),
+        this.idleCloseMs,
+      );
       stream.idleTimer.unref();
     }
   }
@@ -645,14 +665,26 @@ export class StreamRelay {
   }
 
   private async open(stream: Stream): Promise<void> {
+    this.health.requested(stream.id, stream.deviceId, stream.udid);
+    // join() counted the first viewer before the stream was known here.
+    this.health.viewers(stream.id, stream.viewers.size);
+    const asked = Date.now();
     // Runs until the first frame metadata arrives, not just until the Node answers: a Node can
     // accept stream.open and still never open its media channel.
     const timer = setTimeout(
-      () => this.fail(stream, `Node did not start the stream within ${this.openTimeoutMs} ms`),
+      () =>
+        this.fail(
+          stream,
+          `Node did not start the stream within ${this.openTimeoutMs} ms`,
+          'open_timeout',
+        ),
       this.openTimeoutMs,
     );
     stream.ready.then(
-      () => clearTimeout(timer),
+      () => {
+        clearTimeout(timer);
+        recordStreamStart('started', Date.now() - asked);
+      },
       () => clearTimeout(timer),
     );
     try {
@@ -664,25 +696,42 @@ export class StreamRelay {
         params: { stream_id: stream.id, max_size: this.maxSize },
       });
     } catch (err) {
-      this.fail(stream, `Node could not start the stream: ${(err as Error).message}`);
+      this.fail(
+        stream,
+        `Node could not start the stream: ${(err as Error).message}`,
+        'node_refused',
+      );
     }
   }
 
-  private fail(stream: Stream, reason: string): void {
+  private fail(stream: Stream, reason: string, cause: StartFailure): void {
     log.warn(`Stream for ${stream.udid}: ${reason}`);
+    // Once per stream: a timeout after a refusal finds the stream already gone.
+    if (this.streams.get(stream.deviceId) === stream) {
+      this.health.startFailed(stream.id, cause);
+      recordStreamStart(cause);
+    }
     for (const viewer of stream.viewers) {
       if (viewer.ws.readyState === WebSocket.OPEN) {
         viewer.ws.send(JSON.stringify({ type: 'error', message: reason }));
       }
     }
     stream.rejectReady(new Error(reason));
-    this.end(stream, reason);
+    this.end(stream, reason, 'start_failed');
   }
 
-  /** Stop a stream: tell the Node, close its media channel and every viewer. */
-  private end(stream: Stream, reason: string): void {
+  /**
+   * Stop a stream: tell the Node, close its media channel and every viewer. `cause` is the
+   * relay's own name for why, never the Node's message (it is a metric label).
+   */
+  private end(stream: Stream, reason: string, cause: EndCause): void {
     if (this.streams.get(stream.deviceId) !== stream) return;
     this.streams.delete(stream.deviceId);
+    // Counted here, after the guard: fail() and the media channel's close both come through.
+    const dropped =
+      cause === 'device_stream_stopped' && stream.meta !== null && stream.viewers.size > 0;
+    this.health.ended(stream.id, cause, stream.viewers.size);
+    if (dropped) recordStreamDropped();
     if (stream.idleTimer) clearTimeout(stream.idleTimer);
     stream.rejectReady(new Error(reason));
     void this.gateway
@@ -748,6 +797,7 @@ export class StreamRelay {
           const meta = JSON.parse(buffer.toString());
           if (meta?.type === 'stream.meta' && meta.width > 0 && meta.height > 0) {
             stream.meta = meta;
+            this.health.firstPicture(stream.id);
             stream.resolveReady();
             this.broadcast(
               stream,
@@ -766,6 +816,8 @@ export class StreamRelay {
       }
       if (buffer.length < nodeProtocol.MEDIA_HEADER_BYTES) return;
       const flags = buffer[0];
+      // A config packet is codec setup, not a picture.
+      if (!(flags & nodeProtocol.MEDIA_FLAG_CONFIG)) this.health.frame(stream.id, buffer.length);
       if (flags & nodeProtocol.MEDIA_FLAG_CONFIG) stream.gop = [buffer];
       else if (flags & nodeProtocol.MEDIA_FLAG_KEYFRAME) {
         stream.gop = stream.gop.filter((f) => f[0] & nodeProtocol.MEDIA_FLAG_CONFIG);
@@ -775,7 +827,7 @@ export class StreamRelay {
     });
     ws.on('close', () => {
       if (stream.media === ws) stream.media = null;
-      this.end(stream, 'device stream stopped');
+      this.end(stream, 'device stream stopped', 'device_stream_stopped');
     });
     ws.on('error', (err) => log.warn(`Media channel for ${stream.udid}: ${err.message}`));
     log.info(`Stream for ${stream.udid} connected`);
@@ -786,6 +838,8 @@ export class StreamRelay {
       if (!viewer.primed || viewer.ws.readyState !== WebSocket.OPEN) continue;
       if (viewer.ws.bufferedAmount > MAX_VIEWER_BUFFER_BYTES) {
         log.warn(`Viewer of ${stream.udid} too slow; disconnecting it`);
+        this.health.slowViewer(stream.id);
+        recordSlowViewer();
         viewer.ws.close(1013, 'viewer too slow');
         continue;
       }

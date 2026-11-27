@@ -2761,6 +2761,32 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         expect(await screen('pixel-b', asB)).to.equal('open');
       });
 
+      it("names an organisation's open streams in its own Lab health and metrics only", async () => {
+        const idA = (
+          await db.device.findFirst({ where: { organizationId: ORG_A, udid: 'pixel-a' } })
+        ).id;
+        const ws = new WebSocket(`ws://127.0.0.1:${port}${V1}/devices/pixel-a/screen`, {
+          headers: asA,
+        });
+        await new Promise<void>((resolve, reject) => {
+          ws.once('open', () => resolve());
+          ws.once('error', reject);
+        });
+        try {
+          const open = async (h: Headers) =>
+            (await call('get', `${V1}/lab/health`, h).expect(200)).body.streams.open.map(
+              (o: any) => o.deviceId,
+            );
+          await until('A sees its stream', async () => (await open(asA)).includes(idA));
+          expect(await open(asB)).to.not.include(idA);
+          const metricsA: string = (await call('get', `${V1}/metrics`, asA).expect(200)).text;
+          expect(metricsA).to.match(/^xenon_streams_open [1-9]/m);
+          expect(metricsA).to.not.include('pixel-a');
+        } finally {
+          ws.close();
+        }
+      });
+
       it('opens the caller’s own device when both organisations have the udid', async () => {
         const opened = (node: FakeNode) =>
           node.commands.filter(

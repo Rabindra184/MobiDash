@@ -19,6 +19,10 @@ device ◀──USB── Node input sink    ◀── media channel input ◀�
 - **Backpressure:** a viewer more than 8 MB behind is disconnected (`1013`).
 - **Browser:** WebCodecs `VideoDecoder` with `optimizeForLatency`; the config is prepended to each
   keyframe; the codec string is read from the SPS.
+- **Health (STR-012):** the relay counts each stream's time to first picture, frames and bytes,
+  viewers, failed starts, drops under watching viewers and slow viewers (ADR-0033, "Stream
+  health"); the Lab page's "Device screens" and the `xenon_stream*` metrics show them. A still
+  screen may send no frames, so frame rate is never treated as a fault.
 
 ## Android (Built)
 
