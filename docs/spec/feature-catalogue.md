@@ -168,7 +168,7 @@ engine or WDA screenshots.
 | AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                           |
 | AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                           |
 | AUT-031 | Self-healing locators            | P1  | 🟡     | in the Hub on `/wd/hub` from learnt fingerprints (XEN-186, ADR-0031); OCR, Visual AI and LLM tiers ⬜                     |
-| AUT-032 | OCR and AI-description locators  | P1  | ⬜     | port: plugin `src/services/omni-vision`                                                                                   |
+| AUT-032 | OCR and AI-description locators  | P1  | 🟡     | `-custom:ai-text` (local OCR) and `-custom:ai-icon` (Claude, opt-in), ADR-0041 |
 | AUT-033 | Flow recorder into Xenon's model | P1  | ⬜     | record live interaction as a native test; not AI generation                                                               |
 | AUT-034 | Selector health report           | P1  | 🟡     | heals, states, verification by builds, page, routes, MCP tools, webhook (ADR-0031); hotspots, CI gate, digest ⬜          |
 
@@ -516,7 +516,7 @@ feature users have today without a port planned.
 | DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                |
 | DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                |
 | AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | built: XEN-186 (Fuzzy XML, learnt only)        |
-| AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           |                                                |
+| AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           | built: XEN-186 (ADR-0041) |
 | AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             |                                                |
 | AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              |                                                |
 | CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         | built for Android: ADR-0029; iOS refused       |

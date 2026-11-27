@@ -98,6 +98,14 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   editable field's text. Heals, selector states (`active`, `pending`, `resolved`, `muted`) and
   clean finds per build are in Postgres; routes at `/xenon/api/v1/healing` and the plugin's
   `/xenon/api/healing`, plus two MCP tools. Only the plugin's Fuzzy XML tier is built.
+- **OCR and AI vision** (ADR-0041, `packages/hub/src/vision/`): the Hub answers the plugin's
+  `xe:smartTap`, `omniClick`, `visualTap`, `uiInventory`, `analyzeScreen`, `assertVisualState`,
+  the `-custom:ai-text` / `-custom:ai-icon` locators (virtual `omni_*` elements kept with the
+  session) and `verify-locator` itself, through the session's tunnel (`evidence: false`). OCR is
+  tesseract.js in the Hub with the vendored data in `packages/hub/vendor/` (SHA-256 checked,
+  never downloaded). Anything that sends a screenshot to Claude needs `XENON_AI_PROVIDER`, a key
+  and `XENON_AI_SCREENSHOTS=send`; `xenon:aiVision: false` withholds a session. Each AI call is
+  audited (`session.ai_vision`).
 - **Network profiles** (ADR-0032, `automation/networkProfiles.ts`,
   `crates/xenon-node/src/network_profile.rs`): `xenon:networkProfile` (the plugin's
   `xe:networkProfile`) delays every forwarded `/wd/hub` command by the profile's latency;
@@ -401,7 +409,8 @@ logged; there is no log fallback.
 `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
 `XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).
 `XENON_AI_PROVIDER=anthropic` with `XENON_ANTHROPIC_API_KEY` (or `ANTHROPIC_API_KEY`) and
-optional `XENON_AI_MODEL` turn on failure diagnosis (ADR-0036; off otherwise).
+optional `XENON_AI_MODEL` turn on failure diagnosis (ADR-0036; off otherwise); with
+`XENON_AI_SCREENSHOTS=send` as well, the vision commands may send screenshots (ADR-0041).
 `XENON_METRICS_RETENTION_DAYS` (session CPU and memory, default 30; 0 keeps forever).
 `XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
 `xenon:selfHealing` true or false wins) and

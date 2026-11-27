@@ -1,6 +1,6 @@
 import { expect } from 'chai';
+import { visionCommandOf } from '../../src/automation/AutomationService';
 import {
-  notBuiltPluginCommand,
   pluginText,
   pluginVerdict,
   translatePluginCapabilities,
@@ -205,24 +205,48 @@ describe('Capabilities written for the Xenon plugin', () => {
 });
 
 describe('Execute commands written for the Xenon plugin', () => {
-  it("refuses the plugin's AI and OCR commands by name instead of passing them to Appium", () => {
-    const script = (s: string) => JSON.stringify({ script: s, args: [{}] });
-    expect(notBuiltPluginCommand('POST', '/execute/sync', script('xe:smartTap'))).to.match(
-      /^xe:smartTap is not available on this lab/,
-    );
-    expect(notBuiltPluginCommand('POST', '/execute/sync', script('xenon: uiInventory'))).to.match(
-      /XEN-186/,
-    );
-    expect(notBuiltPluginCommand('POST', '/xenon/smart-tap', '{}')).to.match(
-      /smart-tap \(smartTap\)/,
-    );
-    expect(notBuiltPluginCommand('POST', '/xenon/verify-locator', '{}')).to.match(/verifyLocator/);
-    // What the Hub does run, Appium's own scripts and other methods pass.
+  it("answers the plugin's vision scripts itself, under xe: and xenon: (ADR-0041)", () => {
+    const script = (s: string) => JSON.stringify({ script: s, args: [{ text: 'OK' }] });
+    expect(xenonScript(script('xe:smartTap'))).to.deep.equal({
+      kind: 'smartTap',
+      args: [{ text: 'OK' }],
+    });
+    expect(xenonScript(script('xenon: uiInventory'))?.kind).to.equal('uiInventory');
+    expect(xenonScript(script('xe:assertVisualState'))?.kind).to.equal('assertVisualState');
+    // Appium's own scripts still go to Appium.
+    expect(xenonScript(script('mobile: scroll'))).to.equal(null);
+  });
+
+  it("takes the plugin's vision routes, AI finds and virtual elements from Appium", () => {
+    expect(visionCommandOf('POST', '/xenon/smart-tap', '{"text":"OK"}')).to.deep.equal({
+      kind: 'route',
+      route: 'smartTap',
+      payload: { text: 'OK' },
+    });
+    expect(visionCommandOf('GET', '/xenon/omni-scan', undefined)).to.deep.include({
+      route: 'omniScan',
+    });
+    expect(visionCommandOf('POST', '/xenon/verify-locator', '{}')).to.deep.include({
+      route: 'verifyLocator',
+    });
+    // A route under the wrong method is not the plugin's.
+    expect(visionCommandOf('GET', '/xenon/smart-tap', undefined)).to.equal(null);
     expect(
-      notBuiltPluginCommand('POST', '/execute/sync', script('xenon: setSessionStatus')),
+      visionCommandOf(
+        'POST',
+        '/elements',
+        JSON.stringify({ using: '-custom:ai-text', value: 'Sign in' }),
+      ),
+    ).to.deep.equal({ kind: 'find', strategy: '-custom:ai-text', selector: 'Sign in', many: true });
+    expect(
+      visionCommandOf('POST', '/element', JSON.stringify({ using: 'id', value: 'x' })),
     ).to.equal(null);
-    expect(notBuiltPluginCommand('POST', '/execute/sync', script('mobile: scroll'))).to.equal(null);
-    expect(notBuiltPluginCommand('GET', '/xenon/smart-tap', undefined)).to.equal(null);
+    expect(visionCommandOf('GET', '/element/omni_ocr_1_abc/text', undefined)).to.deep.include({
+      kind: 'element',
+      id: 'omni_ocr_1_abc',
+      command: '/text',
+    });
+    expect(visionCommandOf('GET', '/element/0042/text', undefined)).to.equal(null);
   });
 
   it('recognises the session-detail commands under xenon: and xe:', () => {
@@ -242,7 +266,7 @@ describe('Execute commands written for the Xenon plugin', () => {
         args: [],
       });
     }
-    expect(xenonScript('{"script":"xenon: smartTap"}')).to.equal(null);
+    expect(xenonScript('{"script":"xenon: flyAway"}')).to.equal(null);
     expect(xenonScript('{"script":"xenon: debug; evil()"}')).to.equal(null);
   });
 

@@ -104,8 +104,8 @@ describe('MCP session tools', () => {
       // Under the prefix, but not a command of this lab: in a webview these would be JavaScript.
       for (const script of [
         'xe: document.title',
-        'xe:smartTap',
-        'xenon: assertVisualState',
+        'xe:flyAway',
+        'xenon: smartTap(); evil()',
         'xe: step; return 1',
         'xe:',
       ]) {

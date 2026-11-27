@@ -47,6 +47,8 @@ COPY --from=builder /app/packages/core/dist    ./packages/core/dist
 COPY --from=builder /app/packages/hub/dist     ./packages/hub/dist
 COPY --from=builder /app/packages/hub/web/dist ./packages/hub/web/dist
 COPY packages/core/prisma   ./packages/core/prisma
+# OCR language data for the vision commands (ADR-0041); never downloaded at run time.
+COPY packages/hub/vendor    ./packages/hub/vendor
 COPY docker/hub-entrypoint.sh /usr/local/bin/hub-entrypoint.sh
 RUN chmod +x /usr/local/bin/hub-entrypoint.sh
 

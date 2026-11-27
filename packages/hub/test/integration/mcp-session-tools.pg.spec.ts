@@ -226,8 +226,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         expect(refused.isError).to.equal(true);
         expect(refused.body.error).to.equal('bad_request');
       }
-      // Under the prefix but not a command of this lab, the plugin's vision commands included.
-      for (const script of ['xe: document.title', 'xe:smartTap', 'xenon: omniClick']) {
+      // Under the prefix but not a command of this lab.
+      for (const script of ['xe: document.title', 'xe:flyAway', 'xenon: omniClick; x']) {
         const refused = await execute(owner, script, { text: 'Pay' });
         expect(refused.isError).to.equal(true);
         expect(refused.body.error).to.equal('bad_request');
