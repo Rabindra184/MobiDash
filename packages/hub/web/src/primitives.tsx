@@ -1009,7 +1009,8 @@ export const Dialog = ({
   }, []);
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !busy) onClose();
+      // An Escape a menu inside the dialog already took (preventDefault) closes only that menu.
+      if (ev.key === 'Escape' && !busy && !ev.defaultPrevented) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -1107,15 +1108,19 @@ export const Menu = ({
     const onDown = (e: MouseEvent) => {
       if (!wrap.current?.contains(e.target as Node)) setOpen(false);
     };
+    // Capture phase, before a Dialog's own Escape listener: an open menu takes Escape for itself
+    // and marks it handled, so the Dialog around it stays open.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     wrap.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
     return () => {
       document.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
 

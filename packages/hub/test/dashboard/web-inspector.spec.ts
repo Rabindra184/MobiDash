@@ -136,8 +136,10 @@ describe('Live inspector: page source, picking and locators (ADR-0042)', () => {
       expect(locatorCode(l, 'python')).to.equal(
         'driver.find_element(AppiumBy.ACCESSIBILITY_ID, "Log in")',
       );
-      expect(locatorCode(l, 'javascript')).to.equal(
-        'await driver.findElement("accessibility id", "Log in");',
+      expect(locatorCode(l, 'javascript')).to.equal('await driver.$("~Log in");');
+      expect(locatorCode(at('xpath', '//a'), 'javascript')).to.equal('await driver.$("//a");');
+      expect(locatorCode(at('class name', 'Button'), 'javascript')).to.equal(
+        'await driver.findElement("class name", "Button"); // a reference, not an element',
       );
     });
 

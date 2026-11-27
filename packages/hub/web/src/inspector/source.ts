@@ -288,8 +288,19 @@ export function locatorCode(locator: Locator, language: CodeLanguage): string {
     const by = PYTHON_BY[locator.strategy];
     return `driver.find_element(${by ? `AppiumBy.${by}` : quoted(locator.strategy)}, ${s})`;
   }
-  // WebdriverIO's protocol command takes any strategy as the WebDriver spec names it.
-  return `await driver.findElement(${quoted(locator.strategy)}, ${s});`;
+  // WebdriverIO: a `$` selector, which returns an element to act on, where it has a prefix for
+  // the strategy; otherwise the protocol command, which returns only a reference.
+  const prefix: Record<string, string> = {
+    'accessibility id': '~',
+    '-android uiautomator': 'android=',
+    '-ios predicate string': '-ios predicate string:',
+    '-ios class chain': '-ios class chain:',
+    xpath: '',
+    id: 'id=',
+  };
+  const p = prefix[locator.strategy];
+  if (p !== undefined) return `await driver.$(${quoted(p + locator.selector)});`;
+  return `await driver.findElement(${quoted(locator.strategy)}, ${s}); // a reference, not an element`;
 }
 
 /** A locator as a line of Java for the Appium client. */

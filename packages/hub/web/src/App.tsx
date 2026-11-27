@@ -134,7 +134,8 @@ export function App() {
         setPaletteOpen((o) => !o);
         return;
       }
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      // A key a screen already handled (a device canvas sending it on) is not a shortcut.
+      if (e.key !== '/' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const at = e.target as HTMLElement | null;
       if (at?.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (document.querySelector('[aria-modal="true"]')) return;

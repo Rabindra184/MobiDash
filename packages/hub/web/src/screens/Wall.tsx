@@ -134,9 +134,13 @@ export function WallScreen({ onExit }: { onExit: () => void }) {
       </header>
 
       <main className="flex-1 min-h-0 overflow-y-auto p-6">
-        {error ? (
-          <LoadError error={error} />
-        ) : !loading && devices.length === 0 ? (
+        {/* A failed poll keeps the last tiles on the wall, with the error above them. */}
+        {error && (
+          <div className="mb-4">
+            <LoadError error={error} />
+          </div>
+        )}
+        {error && devices.length === 0 ? null : !loading && devices.length === 0 ? (
           <EmptyState
             icon={IconDevices}
             title="No devices yet"
@@ -203,31 +207,48 @@ function LiveScreen({ udid, name }: { udid: string; name: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [shown, setShown] = useState(false);
+  // A wall runs unattended: a stream the relay ends or a socket a restart drops is opened again,
+  // after 5 s and then up to a minute between tries.
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let closed = false;
     let ws: WebSocket | null = null;
     let screen: ReturnType<typeof decodeScreen> | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const el = canvas.current;
     if (!el) return;
+    const fail = (why: string) => {
+      if (closed || retry) return;
+      setFailed(why);
+      setShown(false);
+      retry = setTimeout(
+        () => !closed && setAttempt((n) => n + 1),
+        Math.min(60_000, 5_000 * 2 ** Math.min(attempt, 4)),
+      );
+    };
     openScreen(udid, null).then(
       (socket) => {
         if (closed) return socket.close();
         ws = socket;
         screen = decodeScreen(socket, el, (msg) => {
-          if (msg.type === 'meta') setShown(true);
-          else if (msg.type === 'error') setFailed(msg.message ?? 'Stream error');
-          else if (msg.type === 'ended') setFailed(msg.reason ?? 'Stream ended');
+          if (msg.type === 'meta') {
+            setShown(true);
+            setFailed(null);
+          } else if (msg.type === 'error') fail(msg.message ?? 'Stream error');
+          else if (msg.type === 'ended') fail(msg.reason ?? 'Stream ended');
         });
-        socket.onclose = () => !closed && setFailed((f) => f ?? 'Stream closed');
+        socket.onclose = () => fail('Stream closed');
       },
-      (err: Error) => !closed && setFailed(err?.message ?? 'Could not open the stream'),
+      (err: Error) => fail(err?.message ?? 'Could not open the stream'),
     );
     return () => {
       closed = true;
+      clearTimeout(retry);
       ws?.close();
       screen?.close();
     };
-  }, [udid]);
+    // `attempt` reopens the stream; its back-off is read when a try fails.
+  }, [udid, attempt]);
   return (
     <>
       <canvas
@@ -239,7 +260,7 @@ function LiveScreen({ udid, name }: { udid: string; name: string }) {
       />
       {(!shown || failed) && (
         <span className="text-xs leading-4 text-text-muted px-4 text-center">
-          {failed ?? 'Starting stream'}
+          {failed ? `${failed}. Trying again shortly.` : 'Starting stream'}
         </span>
       )}
     </>

@@ -421,7 +421,7 @@ function lineText(r: DeviceLogRecord): string {
   return `${time(r.ts)} ${r.level} ${r.tag}: ${r.message}`;
 }
 
-/** `text` with each case-insensitive `needle` marked in the selection colour. */
+/** `text` with each case-insensitive `needle` underlined in ink. */
 function Highlight({ text, needle }: { text: string; needle: string }) {
   if (!needle) return <>{text}</>;
   const out: ReactNode[] = [];
@@ -432,10 +432,13 @@ function Highlight({ text, needle }: { text: string; needle: string }) {
     out.push(
       <mark
         key={i}
+        // Ink chrome, not a colour: an underline and weight, as the design system keeps colour
+        // for data and state.
         style={{
-          background: 'color-mix(in srgb, var(--focus) 25%, transparent)',
+          background: 'transparent',
           color: 'inherit',
-          borderRadius: 2,
+          fontWeight: 600,
+          boxShadow: 'inset 0 -2px 0 var(--text-primary)',
         }}
       >
         {text.slice(i, i + needle.length)}
