@@ -33,7 +33,7 @@
 use anyhow::Result;
 use tokio::sync::watch;
 use tracing::info;
-use xenon_node::{adb, config, hub, ios, native, renewal, state};
+use xenon_node::{adb, config, hub, ios, native, renewal, simulator, state};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -65,11 +65,18 @@ async fn main() -> Result<()> {
     let probe_audio = std::env::var("XENON_AUDIO_PROBE").map_or(true, |v| v != "0");
     tokio::spawn(adb::discover(config.adb.clone(), android_tx, probe_audio));
     let (ios_tx, ios_rx) = watch::channel(Vec::new());
+    let (sim_tx, sim_rx) = watch::channel(Vec::new());
     if cfg!(target_os = "macos") {
         tokio::spawn(ios::discover(ios_tx));
+        // Simulators only when XENON_IOS_SIMULATORS names some (docs/adr/0039).
+        if let Some(selection) = config.ios_simulators.clone() {
+            tokio::spawn(simulator::discover(selection, sim_tx));
+        }
     }
+    let (apple_tx, apple_rx) = watch::channel(Vec::new());
+    tokio::spawn(merge_inventories(ios_rx, sim_rx, apple_tx));
     let (inventory_tx, inventory_rx) = watch::channel(Vec::new());
-    tokio::spawn(merge_inventories(android_rx, ios_rx, inventory_tx));
+    tokio::spawn(merge_inventories(android_rx, apple_rx, inventory_tx));
 
     // The iOS runners' provisioning profiles: say when they end, renew them when asked to.
     let runners: Vec<renewal::Runner> = [

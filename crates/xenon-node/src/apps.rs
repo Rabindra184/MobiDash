@@ -489,6 +489,18 @@ impl Apps {
             ));
         }
         let udid = command.device_udid.as_str();
+        if crate::simulator::is_simulator(udid) {
+            let installed = simulator_ready(udid).await?;
+            let removed = installed.contains(&package);
+            if removed {
+                crate::simulator::uninstall(udid, &package)
+                    .await
+                    .map_err(|e| fail("uninstall_failed", format!("{e:#}")))?;
+            }
+            return Ok(object(
+                json!({ "package_id": package, "uninstalled": removed }),
+            ));
+        }
         let removed = match platform {
             Platform::Android => {
                 if !self.android_installed(udid, &package).await? {
@@ -541,6 +553,17 @@ impl Apps {
     ) -> Result<Map<String, Value>, Failure> {
         let package = self.package_id(command, platform)?;
         let udid = command.device_udid.as_str();
+        if crate::simulator::is_simulator(udid) {
+            let installed = simulator_ready(udid).await?;
+            // System apps (Settings, Safari) launch too; only an unknown user app is refused.
+            if !installed.contains(&package) && !package.starts_with("com.apple.") {
+                return Err(fail("not_installed", format!("{package} is not installed")));
+            }
+            crate::simulator::launch(udid, &package)
+                .await
+                .map_err(|e| fail("launch_failed", format!("{e:#}")))?;
+            return Ok(object(json!({ "package_id": package })));
+        }
         match platform {
             Platform::Android => {
                 if !self.android_installed(udid, &package).await? {
@@ -589,6 +612,13 @@ impl Apps {
     ) -> Result<Map<String, Value>, Failure> {
         let package = self.package_id(command, platform)?;
         let udid = command.device_udid.as_str();
+        if crate::simulator::is_simulator(udid) {
+            simulator_ready(udid).await?;
+            crate::simulator::terminate(udid, &package)
+                .await
+                .map_err(|e| fail("terminate_failed", format!("{e:#}")))?;
+            return Ok(object(json!({ "package_id": package })));
+        }
         match platform {
             Platform::Android => {
                 let (ok, out) = tool(
@@ -635,6 +665,16 @@ fn last_line(out: &str) -> String {
         .find(|l| !l.trim().is_empty())
         .unwrap_or("no output");
     line.chars().take(300).collect()
+}
+
+/// A simulator booted (app commands need it running), with its user apps.
+async fn simulator_ready(udid: &str) -> Result<std::collections::BTreeSet<String>, Failure> {
+    crate::simulator::boot(udid)
+        .await
+        .map_err(|e| fail("device_unreachable", format!("{e:#}")))?;
+    crate::simulator::user_apps(udid)
+        .await
+        .map_err(|e| fail("device_unreachable", format!("{e:#}")))
 }
 
 fn object(value: Value) -> Map<String, Value> {

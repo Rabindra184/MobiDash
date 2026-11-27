@@ -189,6 +189,8 @@ class Viewer {
       type: 'meta',
       width: 576,
       height: 1280,
+      // A Node that says nothing streams H.264 (a simulator says jpeg, ADR-0039).
+      codec: 'h264',
     });
 
     media.frame(CONFIG, 0, [0, 0, 0, 1, 0x67]);

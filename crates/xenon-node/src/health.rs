@@ -91,6 +91,8 @@ pub async fn sample(adb: &str, state_path: &Path, devices: &[ReportedDevice]) ->
     let reads = devices
         .iter()
         .filter(|d| d.ready)
+        // A simulator has no battery, storage or thermal state of its own (docs/adr/0039).
+        .filter(|d| !crate::simulator::is_simulator(&d.udid))
         .take(MAX_HEALTH_DEVICES)
         .map(|d| device(adb, d));
     let (host, devices) = tokio::join!(host(state_path), futures_util::future::join_all(reads));

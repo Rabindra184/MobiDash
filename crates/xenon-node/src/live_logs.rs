@@ -226,6 +226,57 @@ pub fn parse_syslog(line: &str, now_ms: i64) -> Option<LogRecord> {
     })
 }
 
+/// One line of a simulator's `log stream --style compact` (docs/adr/0039):
+/// `2026-11-27 14:01:29.458 Df assetsd[74538:2cef50a] [com.apple.xpc:connection] message`. The
+/// time is the Mac's local time, which is the simulator's clock.
+pub fn parse_simlog(line: &str) -> Option<LogRecord> {
+    let mut rest = line;
+    let date = token(&mut rest);
+    let time = token(&mut rest);
+    let naive =
+        chrono::NaiveDateTime::parse_from_str(&format!("{date} {time}"), "%Y-%m-%d %H:%M:%S%.f")
+            .ok()?;
+    let ts = naive
+        .and_local_timezone(chrono::Local)
+        .earliest()?
+        .timestamp_millis();
+    let level = match token(&mut rest) {
+        "Db" => "D",
+        "Df" | "I" => "I",
+        "E" => "E",
+        "F" | "A" => "F",
+        _ => return None,
+    };
+    let who = token(&mut rest);
+    let open = who.rfind('[')?;
+    let process = &who[..open];
+    let pid: u32 = who[open + 1..].split(':').next()?.parse().ok()?;
+    if process.is_empty() {
+        return None;
+    }
+    let body = rest.trim_start();
+    // `[subsystem:category]` or `(Library)` names where the line came from, as a tag.
+    let (tag, message) = match body.chars().next() {
+        Some('[') => match body.find("] ") {
+            Some(i) => (&body[1..i], &body[i + 2..]),
+            None => (process, body),
+        },
+        Some('(') => match body.find(") ") {
+            Some(i) => (&body[1..i], &body[i + 2..]),
+            None => (process, body),
+        },
+        _ => (process, body),
+    };
+    Some(LogRecord {
+        ts,
+        level: level.to_string(),
+        tag: tag.to_string(),
+        pid,
+        process: Some(process.to_string()),
+        message: clip(message.to_string()),
+    })
+}
+
 /// `ps -A -o PID,NAME` as a pid → process name map.
 pub fn parse_ps(output: &str) -> HashMap<u32, String> {
     output
@@ -391,6 +442,10 @@ impl LiveLogs {
                 .collect();
                 (self.adb.clone(), args)
             }
+            Platform::Ios if crate::simulator::is_simulator(udid) => (
+                "xcrun".to_string(),
+                crate::simulator::log_stream_args(udid, filter.process.as_deref()),
+            ),
             Platform::Ios => {
                 let mut args: Vec<String> = ["-u", udid, "--no-colors"]
                     .iter()
@@ -660,7 +715,9 @@ async fn read_log(
         }
         let parsed = match platform {
             Platform::Android => parse_logcat(text),
-            Platform::Ios => parse_syslog(text, chrono::Utc::now().timestamp_millis()),
+            // An iPhone's relay, or a simulator's compact log: the two never parse as each other.
+            Platform::Ios => parse_syslog(text, chrono::Utc::now().timestamp_millis())
+                .or_else(|| parse_simlog(text)),
         };
         let mut record = match parsed {
             Some(r) => r,
@@ -728,6 +785,28 @@ mod tests {
         assert_eq!((bare.level.as_str(), bare.tag.as_str()), ("F", "crash"));
         assert!(parse_logcat("--------- beginning of main").is_none());
         assert!(parse_logcat("2026-11-26 02:04:13.632 +0000  x  1 I t: m").is_none());
+    }
+
+    #[test]
+    fn reads_a_simulator_log_line() {
+        let r = parse_simlog("2026-11-27 14:01:29.458 Df assetsd[74538:2cef50a] [com.apple.xpc:connection] hello there").unwrap();
+        assert_eq!(
+            (r.level.as_str(), r.tag.as_str(), r.pid),
+            ("I", "com.apple.xpc:connection", 74538)
+        );
+        assert_eq!(r.process.as_deref(), Some("assetsd"));
+        assert_eq!(r.message, "hello there");
+        let lib =
+            parse_simlog("2026-11-27 14:01:29.455 E log[74539:2cef510] (LoggingSupport) Sending")
+                .unwrap();
+        assert_eq!(
+            (lib.level.as_str(), lib.tag.as_str(), lib.message.as_str()),
+            ("E", "LoggingSupport", "Sending")
+        );
+        assert!(parse_simlog("Timestamp               Ty Process[PID:TID]").is_none());
+        // Neither format reads as the other.
+        assert!(parse_syslog("2026-11-27 14:01:29.458 Df a[1:2] x", 0).is_none());
+        assert!(parse_simlog("Nov 26 07:29:15 a[1] <Notice>: x").is_none());
     }
 
     #[test]

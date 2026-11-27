@@ -15,6 +15,7 @@ import { DEFAULT_ORG_ID } from '../auth/principal';
 import { randomToken } from '../auth/secrets';
 import { UserService, type MembershipRole } from '../auth/UserService';
 import type { UserTokenService } from '../auth/UserTokenService';
+import type { LinkMailer } from '../auth/LinkMailer';
 import type { UserSessionService } from '../auth/UserSessionService';
 
 const log = createLogger('AuthRouter');
@@ -312,6 +313,10 @@ export interface TokenRouterDeps {
   accountLimiter: LoginRateLimiter;
   /** Counts failed token attempts per client address; a generous per-address one by default. */
   limiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
+  /** Emails reset links for `POST /forgot-password`; without it (or unconfigured) there is none. */
+  mailer?: LinkMailer;
+  /** Limits forgot-password requests per address and per email; a strict one by default. */
+  forgotLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
 }
 
 /** Not found, whatever the reason: unknown, used, expired and wrong-purpose look the same. */
@@ -329,8 +334,57 @@ export function makeTokenRouter({
   tokens,
   accountLimiter,
   limiter: limiterDep,
+  mailer,
+  forgotLimiter: forgotDep,
 }: TokenRouterDeps): Router {
   const router = Router();
+  const forgotLimiter = forgotDep ?? new LoginRateLimiter({ emailLimit: 5 });
+
+  // What the sign-in page may offer: a self-service reset only when links can be emailed.
+  router.get('/options', (_req, res) => {
+    res.json({ passwordResetByEmail: mailer?.enabled === true });
+  });
+
+  /**
+   * Email a reset link to the account with this address, if there is one that can sign in. The
+   * answer is the same whether there is or not, and comes before anything is looked up or sent,
+   * so neither its body nor its timing says whether the address has an account.
+   */
+  router.post('/forgot-password', (req, res) => {
+    if (mailer?.enabled !== true) {
+      res.status(503).json({
+        error: 'reset_by_email_unavailable',
+        message: 'This Hub does not email reset links; ask an administrator for one',
+      });
+      return;
+    }
+    const { email } = req.body ?? {};
+    if (typeof email !== 'string' || !email.includes('@') || email.length > 320) {
+      res.status(400).json({ error: 'A valid email is required' });
+      return;
+    }
+    const address = normalizeEmail(email);
+    const ip = clientIp(req);
+    const gate = forgotLimiter.check(`forgot:${address}`, ip);
+    if (!gate.allowed) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
+      res.status(429).json({ error: 'Too many requests; try again later' });
+      return;
+    }
+    // Every request counts against both allowances, sent or not.
+    forgotLimiter.recordFailure(`forgot:${address}`, ip);
+    res.status(202).json({
+      ok: true,
+      message: 'If an account has this address, a reset link is on its way',
+    });
+    void (async () => {
+      const user = await db.user.findUnique({ where: { email: address } });
+      // Only accounts that sign in with a password; a pending invitee uses the invitation.
+      if (!user || user.status !== 'active' || !user.passwordHash) return;
+      const link = await tokens.createReset(user.id);
+      await mailer.sendReset(user.email, link);
+    })().catch((err) => log.warn(`Forgot-password email not sent: ${(err as Error)?.message}`));
+  });
   // Only the per-address limit applies: the "email" side is the address too.
   const limiter = limiterDep ?? new LoginRateLimiter({ emailLimit: 20 });
   const key = (req: Request) => `token:${clientIp(req)}`;

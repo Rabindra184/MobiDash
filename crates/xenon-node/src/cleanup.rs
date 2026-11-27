@@ -734,6 +734,11 @@ impl Cleaner {
     /// Called on a grant: the settings now are what this lease's cleanup puts back.
     pub async fn remember_settings(&self, platform: Option<Platform>, udid: &str) {
         let Some(platform) = platform else { return };
+        // A simulator's settings are not read through lockdown: its cleanup puts back what
+        // device.configure changed, which that command remembers (docs/adr/0039).
+        if crate::simulator::is_simulator(udid) {
+            return;
+        }
         let read = timeout(self.baseline_timeout, self.read_settings(platform, udid))
             .await
             .unwrap_or_else(|_| Err(failed("reading settings timed out")));
@@ -1008,6 +1013,15 @@ impl Cleaner {
     }
 
     async fn installed(&self, platform: Platform, udid: &str) -> Result<BTreeSet<String>, Failure> {
+        if crate::simulator::is_simulator(udid) {
+            // listapps needs a running simulator; a shut-down one is booted to be listed.
+            crate::simulator::boot(udid)
+                .await
+                .map_err(|e| failed(format!("booting the simulator: {e:#}")))?;
+            return crate::simulator::user_apps(udid)
+                .await
+                .map_err(|e| failed(format!("listing the simulator's apps: {e:#}")));
+        }
         match platform {
             Platform::Android => {
                 let out = tool(
@@ -1415,6 +1429,69 @@ impl Cleaner {
         result
     }
 
+    /// A simulator's round (docs/adr/0039): the apps the session added are uninstalled, the
+    /// others stopped (which leaves the home screen), privacy permissions reset, a simulated
+    /// location cleared and the appearance put back. The data of apps that were there before
+    /// the lease is left: a simulator offers no way to clear it short of erasing everything.
+    async fn clean_simulator(&self, udid: &str, mut report: Report) -> Result<Report, Failure> {
+        use crate::simulator;
+        let installed = self.installed(Platform::Ios, udid).await?;
+        report.steps.push(done("boot", None));
+        let baseline = self.baselines.lock().unwrap().get(udid).cloned();
+        let plan = plan(
+            baseline.as_ref(),
+            &installed,
+            &self.keep,
+            Some(&BTreeSet::new()),
+        );
+        for app in &plan.uninstall {
+            simulator::uninstall(udid, app)
+                .await
+                .map_err(|e| failed(format!("uninstall {app}: {e:#}")))?;
+            report.uninstalled.push(app.clone());
+        }
+        report.steps.push(match &baseline {
+            Some(_) => done(
+                "uninstall",
+                Some(format!("{} app(s) removed", plan.uninstall.len())),
+            ),
+            None => skipped("uninstall", "no baseline known for this device yet"),
+        });
+        for app in plan.left.iter().filter(|a| installed.contains(*a)) {
+            simulator::terminate(udid, app)
+                .await
+                .map_err(|e| failed(format!("stopping {app}: {e:#}")))?;
+        }
+        report.steps.push(skipped(
+            "clear_data",
+            format!(
+                "{} app(s) stopped; a simulator's app data is kept (only erasing clears it)",
+                plan.left.len()
+            ),
+        ));
+        simulator::reset_privacy(udid)
+            .await
+            .map_err(|e| failed(format!("resetting privacy: {e:#}")))?;
+        report.steps.push(done("privacy", None));
+        simulator::clear_location(udid)
+            .await
+            .map_err(|e| failed(format!("clearing the simulated location: {e:#}")))?;
+        report.steps.push(done("stop_location", None));
+        match simulator::take_appearance(udid) {
+            Some(Some(mode)) => {
+                simulator::set_appearance(udid, &mode)
+                    .await
+                    .map_err(|e| failed(format!("putting the appearance back: {e:#}")))?;
+                report
+                    .steps
+                    .push(done("restore_settings", Some(format!("appearance {mode}"))));
+            }
+            Some(None) | None => report.steps.push(done("restore_settings", None)),
+        }
+        report.steps.push(done("verify", None));
+        Ok(report)
+    }
+
     async fn clean_device(
         &self,
         platform: Platform,
@@ -1428,6 +1505,9 @@ impl Cleaner {
             "stop_automation",
             Some(format!("{appium_stopped} Appium session(s) stopped")),
         ));
+        if crate::simulator::is_simulator(udid) {
+            return self.clean_simulator(udid, report).await;
+        }
         if platform == Platform::Android {
             let state = tool(&self.adb, &["-s", udid, "get-state"], STEP_TIMEOUT)
                 .await

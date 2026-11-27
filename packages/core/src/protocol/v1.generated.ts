@@ -565,11 +565,14 @@ export interface HubAppReinstallError {
 }
 
 /**
- * Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit. Not part of the /ws/nodes message union.
+ * Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit (or, with codec jpeg, one JPEG image). Not part of the /ws/nodes message union.
  */
 export interface MediaMeta {
   type: 'stream.meta';
-  codec: 'h264';
+  /**
+   * h264: each binary frame carries one H.264 Annex B access unit. jpeg (docs/adr/0039, an iOS simulator's picture): each carries one whole JPEG image and is flagged a keyframe; there is no codec config frame. A Hub that knows only h264 must not show a jpeg stream as video.
+   */
+  codec: 'h264' | 'jpeg';
   width: number;
   height: number;
   [k: string]: unknown;
@@ -1412,7 +1415,7 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
     },
     "MediaMeta": {
       "title": "MediaMeta",
-      "description": "Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit. Not part of the /ws/nodes message union.",
+      "description": "Media channel, Node to Hub. A Node serving stream.open connects to /ws/nodes/media/{stream_id} with headers x-xenon-node-id and x-xenon-node-credential, sends this as its first text frame, then binary frames: 1 byte flags (bit 0 = codec config, bit 1 = keyframe), 8 bytes big-endian presentation time in microseconds, then one H.264 Annex B access unit (or, with codec jpeg, one JPEG image). Not part of the /ws/nodes message union.",
       "type": "object",
       "required": [
         "type",
@@ -1427,7 +1430,11 @@ export const NODE_PROTOCOL_V1_SCHEMA = {
         },
         "codec": {
           "type": "string",
-          "const": "h264"
+          "enum": [
+            "h264",
+            "jpeg"
+          ],
+          "description": "h264: each binary frame carries one H.264 Annex B access unit. jpeg (docs/adr/0039, an iOS simulator's picture): each carries one whole JPEG image and is flagged a keyframe; there is no codec config frame. A Hub that knows only h264 must not show a jpeg stream as video."
         },
         "width": {
           "type": "integer",

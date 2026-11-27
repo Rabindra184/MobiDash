@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
@@ -197,6 +197,12 @@ impl Streams {
             .cloned()
             .ok_or_else(|| anyhow!("device {udid} is not attached"))?;
 
+        if device.platform == Platform::Ios && crate::simulator::is_simulator(udid) {
+            return self
+                .start_simulator(udid, stream_id, &node_id, &credential)
+                .await;
+        }
+
         // The frame size input is mapped to. It changes after a rotation: scrcpy 3.x+ announces the
         // new one; the iOS capture helper starts a new encoder, whose SPS carries it (XEN-044).
         let size = Arc::new(Mutex::new((0u32, 0u32)));
@@ -356,6 +362,113 @@ impl Streams {
             // dropping the iOS event sender ends the input task and its runner.
             drop(control);
             drop(source);
+        });
+        self.running
+            .lock()
+            .unwrap()
+            .insert(stream_id.to_string(), task.abort_handle());
+        Ok((width, height))
+    }
+
+    /// A simulator's picture (docs/adr/0039): the MJPEG stream of the WebDriverAgent of the
+    /// Appium session running on it, sent as JPEG frames, each a keyframe; input goes to the same
+    /// WebDriverAgent. With no session there is no picture, and the open is refused saying so.
+    async fn start_simulator(
+        self: Arc<Self>,
+        udid: &str,
+        stream_id: &str,
+        node_id: &str,
+        credential: &str,
+    ) -> Result<(u32, u32)> {
+        let Some((wda_port, mjpeg_port)) = crate::simulator::session_ports(udid) else {
+            bail!("a simulator's screen shows only while an Appium session runs on it");
+        };
+        let (frames_tx, mut frames) = mpsc::channel(30);
+        let reader = tokio::spawn(crate::simulator::mjpeg_frames(mjpeg_port, frames_tx));
+        let first = tokio::time::timeout(Duration::from_secs(15), frames.recv())
+            .await
+            .map_err(|_| anyhow!("the session's WebDriverAgent sent no picture"))?
+            .ok_or_else(|| anyhow!("the session's WebDriverAgent sent no picture"))??;
+        let (width, height) = crate::simulator::jpeg_size(&first)
+            .ok_or_else(|| anyhow!("the session's WebDriverAgent sent a picture without a size"))?;
+
+        let mut request = format!("{}{}", self.media_base, stream_id).into_client_request()?;
+        request
+            .headers_mut()
+            .insert("x-xenon-node-id", HeaderValue::from_str(node_id)?);
+        request.headers_mut().insert(
+            "x-xenon-node-credential",
+            HeaderValue::from_str(credential)?,
+        );
+        let (socket, _) = self
+            .tls
+            .connect(request)
+            .await
+            .context("opening the media channel")?;
+        let (mut sink, mut inbound) = socket.split();
+        let meta = MediaMeta {
+            codec: "jpeg".into(),
+            width,
+            height,
+        };
+        sink.send(WsMessage::Text(serde_json::to_string(&meta)?))
+            .await?;
+        info!(
+            device = udid,
+            stream_id, width, height, "simulator stream started"
+        );
+
+        let size = Arc::new(Mutex::new((width, height)));
+        let (events_tx, events_rx) = mpsc::channel(256);
+        tokio::spawn(ios::simulator_input_task(
+            wda_port,
+            size.clone(),
+            events_rx,
+            udid.to_string(),
+        ));
+        let started = Instant::now();
+        let udid = udid.to_string();
+        let stream_key = stream_id.to_string();
+        let streams = self.clone();
+        let task = tokio::spawn(async move {
+            let _reader = AbortOnDrop(reader);
+            let events = events_tx;
+            let mut pending = Some(first);
+            let outcome: Result<()> = async {
+                loop {
+                    if let Some(jpeg) = pending.take() {
+                        if let Some(new) = crate::simulator::jpeg_size(&jpeg) {
+                            *size.lock().unwrap() = new;
+                        }
+                        let pts = started.elapsed().as_micros() as u64;
+                        sink.send(WsMessage::Binary(encode_media_frame(false, true, pts, &jpeg)))
+                            .await?;
+                    }
+                    tokio::select! {
+                        frame = frames.recv() => {
+                            pending = Some(frame.ok_or_else(|| anyhow!("the picture stopped"))??);
+                        }
+                        message = inbound.next() => match message {
+                            None | Some(Ok(WsMessage::Close(_))) => return Ok(()),
+                            Some(Err(e)) => return Err(e.into()),
+                            Some(Ok(WsMessage::Text(text))) => {
+                                let Some(event) = streams.authorized_event(&udid, &text) else { continue };
+                                if events.try_send(event).is_err() {
+                                    warn!(device = udid, "simulator input queue full; dropping input");
+                                }
+                            }
+                            Some(Ok(_)) => {}
+                        },
+                    }
+                }
+            }
+            .await;
+            match outcome {
+                Ok(()) => info!(device = udid, "stream ended by Hub"),
+                // Most often the session ended and took its WebDriverAgent with it.
+                Err(e) => warn!(device = udid, error = %e, "simulator stream stopped"),
+            }
+            streams.running.lock().unwrap().remove(&stream_key);
         });
         self.running
             .lock()
@@ -572,6 +685,7 @@ mod tests {
             ios_input_xctestrun: None,
             ios_input_port_base: 8200,
             ios_wda_xctestrun: None,
+            ios_simulators: None,
             ios_renew_command: None,
             ios_renew_before: std::time::Duration::from_secs(0),
             iproxy: "iproxy".into(),

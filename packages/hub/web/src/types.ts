@@ -87,6 +87,8 @@ export interface DashboardDevice {
   identity_conflict?: boolean;
   model?: string | null;
   manufacturer?: string | null;
+  /** real, emulator or simulator, as the Node reported it. */
+  device_type?: 'real' | 'emulator' | 'simulator';
   /** The Node's newest health sample; null until one arrives. */
   health?: DeviceHealth | null;
   /** When the Hub received `health` (ISO). */

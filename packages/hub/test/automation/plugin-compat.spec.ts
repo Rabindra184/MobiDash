@@ -151,6 +151,23 @@ describe('Capabilities written for the Xenon plugin', () => {
     );
   });
 
+  it('asks for a simulator for a simulator build and a real iPhone for an IPA, as the plugin does', () => {
+    const type = (caps: Record<string, unknown>) =>
+      translate(caps).capabilities['xenon:deviceType'];
+    expect(type({ platformName: 'iOS', 'appium:app': '/builds/App.app' })).to.equal('simulator');
+    expect(type({ platformName: 'iOS', 'appium:app': 'https://x/App.zip?sig=1' })).to.equal(
+      'simulator',
+    );
+    expect(type({ platformName: 'iOS', 'appium:app': '/builds/App.ipa' })).to.equal('real');
+    // An APK runs on emulators and phones alike; a bundle id names no build.
+    expect(type({ platformName: 'Android', 'appium:app': '/builds/app.apk' })).to.equal(undefined);
+    expect(type({ platformName: 'iOS', 'appium:bundleId': 'com.example' })).to.equal(undefined);
+    // An explicit choice wins.
+    expect(
+      type({ platformName: 'iOS', 'appium:app': 'App.app', 'xenon:deviceType': 'real' }),
+    ).to.equal('real');
+  });
+
   it('names what it read and ignored', () => {
     const { ignored, refusals } = translate({
       'xe:screenshotOnEveryCommand': true,

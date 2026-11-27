@@ -21,6 +21,8 @@ import {
   resetPassword,
   setApiKey,
   setKeyTransport,
+  fetchAuthOptions,
+  forgotPassword,
   setSignedIn,
   switchOrganization,
   UNAUTH_EVENT,
@@ -181,6 +183,15 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // A self-service reset only when the Hub emails links (XENON_SMTP_URL and XENON_PUBLIC_URL).
+  const [canReset, setCanReset] = useState(false);
+  const [forgot, setForgot] = useState(false);
+  useEffect(() => {
+    fetchAuthOptions()
+      .then((o) => setCanReset(o.passwordResetByEmail))
+      .catch(() => setCanReset(false));
+  }, []);
+  if (forgot) return <ForgotForm initialEmail={email} onBack={() => setForgot(false)} />;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -228,8 +239,63 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
       <button type="submit" disabled={!ready} style={primaryBtn(!ready, busy)}>
         {busy ? 'Signing in…' : 'Sign in'}
       </button>
+      {canReset && (
+        <button type="button" onClick={() => setForgot(true)} style={linkBtn}>
+          Forgot your password?
+        </button>
+      )}
       <button type="button" onClick={onUseKey} style={linkBtn}>
         Use an API key instead
+      </button>
+    </form>
+  );
+}
+
+function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: () => void }) {
+  const [email, setEmail] = useState(initialEmail);
+  const [done, setDone] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!email.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setDone((await forgotPassword(email.trim())).message);
+    } catch (err) {
+      setError((err as ApiError)?.message ?? String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const ready = !!email.trim() && !busy;
+  return (
+    <form onSubmit={submit} style={formCol}>
+      <Title />
+      <div style={muted}>We'll email you a link to set a new password.</div>
+      {done ? (
+        <div style={noticeText}>{done}</div>
+      ) : (
+        <>
+          <Field label="Email">
+            <input
+              autoFocus
+              type="email"
+              autoComplete="username"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              style={inputStyle}
+            />
+          </Field>
+          {error && <div style={errorText}>{error}</div>}
+          <button type="submit" disabled={!ready} style={primaryBtn(!ready, busy)}>
+            {busy ? 'Sending…' : 'Email me a link'}
+          </button>
+        </>
+      )}
+      <button type="button" onClick={onBack} style={linkBtn}>
+        Back to sign in
       </button>
     </form>
   );

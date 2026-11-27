@@ -54,7 +54,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | 11  | XEN-137 🟡 | Failure categories, AI analysis, bug report (2026-11-28, ADR-0036); left: other providers, video cut    | DBG-016/019/022         | XEN-123                             |
 | 12  | XEN-187 🟡 | Recording marks, bookmarks, proof bundle, side-by-side (2026-11-27, ADR-0037); left: on-demand, burn-in | STR-019, MLT-010        | XEN-053                             |
 | 13  | XEN-150    | Teams and projects (the plugin's teams map to pools until then)                                         | IAM-004, SCH-012        | —                                   |
-| 14  | XEN-188    | iOS simulators and cloud devices; Prometheus and OTel on v1; reset email                                | DEV-001/002, OPS-003    | Node                                |
+| 14  | XEN-188 🟡 | iOS simulators (2026-11-27, ADR-0039); reset email; OTel on v1. No cloud devices: Xenon is the cloud    | DEV-001/002, OPS-003    | Node                                |
 
 ## Phase 1 — Core device farm (remaining)
 

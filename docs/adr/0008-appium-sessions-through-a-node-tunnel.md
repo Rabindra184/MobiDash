@@ -83,4 +83,4 @@ sit behind NAT or a firewall and only connect outbound.
     WebDriverAgent ran side by side: both worked and the stream kept about 40–60 messages a second.
   - An Android session (Samsung SM-G965F, Settings) through the same changed code.
 - Not checked: whether the runner app keeps running on the phone after a `kill -9` (the next
-  session started normally); several iPhones on one Mac; simulators.
+  session started normally); several iPhones on one Mac. (Simulators: ADR-0039.)

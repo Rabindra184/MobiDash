@@ -25,6 +25,10 @@ export interface HubConfig {
   trustProxy?: boolean;
   /** XENON_PUBLIC_URL: the Hub's public base URL, used in invite and password-reset links. */
   publicUrl?: string;
+  /** XENON_SMTP_URL: SMTP server for emailed invitation and reset links (a secret). */
+  smtpUrl?: string;
+  /** XENON_SMTP_FROM: the From address of those emails. */
+  smtpFrom?: string;
   /** Counts failed one-time-link attempts per address; tests inject their own. */
   /** The sign-in limiter, shared with accept-invite's password check; tests inject their own. */
   loginLimiter?: LoginRateLimiter;
@@ -137,6 +141,8 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     allowedOrigins: origins,
     trustProxy: ['1', 'true', 'yes'].includes((env.XENON_TRUST_PROXY ?? '').trim().toLowerCase()),
     publicUrl: env.XENON_PUBLIC_URL?.trim() || undefined,
+    smtpUrl: env.XENON_SMTP_URL?.trim() || undefined,
+    smtpFrom: env.XENON_SMTP_FROM?.trim() || undefined,
     isMultiNode: nodeToken !== null,
     devMode: env.NODE_ENV !== 'production',
     artifacts: parseArtifactStorageConfig(env),

@@ -159,7 +159,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `GET /xenon/api/v1/nodes` (the dashboard's Devices, Nodes and Overview read both).
 - **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes
   macOS drop the capture device, ADR-0006); video from `native/ios-capture`; input from the input
-  runner (ADR-0007).
+  runner (ADR-0007). Simulators (ADR-0039) only when `XENON_IOS_SIMULATORS` names them: every
+  simulator path asks `simulator::is_simulator(udid)` and goes through `xcrun simctl`; sessions
+  let XCUITest build WebDriverAgent on Node-chosen ports; the live picture is the session's
+  WebDriverAgent MJPEG sent as `codec: jpeg` frames, so there is none without a session.
+  `xenon:deviceType` selects real, emulator or simulator. Cloud-provider devices are never built.
 - **WebDriver**: `/wd/hub` (`AutomationService`, `routers/webdriver.router.ts`) leases a device, the
   Node starts Appium and tunnels traffic (ADR-0008). For iOS the Node also starts WebDriverAgent
   itself and the Hub drops a client's `webDriverAgentUrl` (XEN-051). `/wd/hub` parses its own
@@ -355,6 +359,11 @@ restart). Artifact storage (ADR-0012), on when `XENON_S3_BUCKET` is set:
 chain), `XENON_S3_FORCE_PATH_STYLE`, `XENON_S3_SSE` (`AES256` or `aws:kms` with
 `XENON_S3_KMS_KEY_ID`), `XENON_S3_CREATE_BUCKET` (development), `XENON_ARTIFACT_UPLOAD_TTL_S` (900),
 `XENON_ARTIFACT_DOWNLOAD_TTL_S` (60), `XENON_ARTIFACT_MAX_BYTES` (2 GiB).
+`XENON_SMTP_URL` (`smtp://user:pass@host:587`, a secret) and `XENON_SMTP_FROM`: with
+`XENON_PUBLIC_URL` also set, invitation and reset links are emailed (`auth/LinkMailer.ts`) instead
+of handed to the admin (`deliver: "link"` still hands one back), and the sign-in page offers
+`POST /xenon/api/v1/auth/forgot-password`, which answers the same for any address. A link is never
+logged; there is no log fallback.
 `XENON_AUDIT_RETENTION_DAYS` (default 365; 0 keeps audit records forever).
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and

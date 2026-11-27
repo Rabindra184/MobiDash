@@ -87,6 +87,23 @@ impl Screenshots {
             return CommandResult::error(id, "invalid_params", "session_id is required");
         };
         let png = match platform {
+            // A simulator answers simctl, booted by the session that holds it (docs/adr/0039).
+            Some(Platform::Ios) if crate::simulator::is_simulator(udid) => {
+                match crate::simulator::screenshot(udid).await {
+                    Ok(png) if png.len() <= MAX_BYTES => png,
+                    Ok(_) => {
+                        return CommandResult::error(
+                            id,
+                            "screenshot_failed",
+                            "the simulator returned an implausibly large image",
+                        )
+                    }
+                    Err(e) => {
+                        warn!(device = udid, error = %e, "screenshot failed");
+                        return CommandResult::error(id, "screenshot_failed", format!("{e:#}"));
+                    }
+                }
+            }
             Some(Platform::Android) => match android_png(&self.adb, udid).await {
                 Ok(png) => png,
                 Err(message) => {

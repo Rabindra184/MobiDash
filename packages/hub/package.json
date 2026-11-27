@@ -32,6 +32,7 @@
     "express": "^4.18.0",
     "express-fileupload": "^1.5.2",
     "helmet": "^7.0.0",
+    "nodemailer": "7.0.13",
     "socket.io": "^4.8.3",
     "ws": "^8.18.0",
     "zod": "^3.23.0"
@@ -45,6 +46,7 @@
     "@types/express-fileupload": "^1.5.1",
     "@types/mocha": "^10.0.0",
     "@types/node": "^20.0.0",
+    "@types/nodemailer": "8.0.2",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@types/sinon": "^17.0.0",

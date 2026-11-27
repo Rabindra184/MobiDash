@@ -555,7 +555,7 @@ impl Agent {
                     let name = command.command_type.wire_name();
                     let refused = platform.filter(|p| {
                         capabilities::is_capability(name)
-                            && !capabilities::supports(*p, features, name)
+                            && !capabilities::supports_on(*p, &udid, features, name)
                     });
                     if refused.is_some() {
                         let result = CommandResult::error(

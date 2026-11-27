@@ -192,7 +192,12 @@ impl Recorder {
         };
         // A recording still running for this device belongs to a lease that is over.
         self.stop(&udid, None, "a newer lease").await;
-        if !capabilities::supports(device.platform, self.features, capabilities::RECORDING) {
+        if !capabilities::supports_on(
+            device.platform,
+            &device.udid,
+            self.features,
+            capabilities::RECORDING,
+        ) {
             // The Hub does not ask for one when the inventory says so; an older Hub might.
             warn!(
                 device = udid,
@@ -211,10 +216,23 @@ impl Recorder {
         let (registered_tx, registered_rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let _ = registered_rx.await;
-            let files = this
-                .capture(&device, &session_id, &lease, limits, stop_rx, stopped_tx)
-                .await;
-            let finished = this.finish(&device.udid, &session_id, &lease, files).await;
+            let finished = if crate::simulator::is_simulator(&device.udid) {
+                // simctl writes a finished movie itself (docs/adr/0039).
+                this.record_simulator(
+                    &device.udid,
+                    &session_id,
+                    &lease,
+                    limits,
+                    stop_rx,
+                    stopped_tx,
+                )
+                .await
+            } else {
+                let files = this
+                    .capture(&device, &session_id, &lease, limits, stop_rx, stopped_tx)
+                    .await;
+                this.finish(&device.udid, &session_id, &lease, files).await
+            };
             {
                 let mut active = this.active.lock().unwrap();
                 if active
@@ -366,6 +384,130 @@ impl Recorder {
     }
 
     /// Turn the parts into MP4 files with their descriptions. Returns how many are ready to upload.
+    /// Record a simulator with `simctl io recordVideo` until told to stop or a limit is reached,
+    /// then queue the movie as the session's one part. The simulator is booted first: a grant
+    /// can come before the session's Appium boots it. Returns how many parts were queued.
+    async fn record_simulator(
+        &self,
+        udid: &str,
+        session_id: &str,
+        lease_id: &str,
+        limits: Limits,
+        mut stop: watch::Receiver<bool>,
+        stopped: oneshot::Sender<()>,
+    ) -> usize {
+        use tokio::io::AsyncBufReadExt;
+        let file = format!("{}-{}.p1.mp4", safe(session_id), safe(lease_id));
+        let out = self.spool.join(&file);
+        let started = async {
+            crate::simulator::boot(udid).await?;
+            std::fs::create_dir_all(&self.spool)?;
+            let mut child = tokio::process::Command::new("xcrun")
+                .args([
+                    "simctl",
+                    "io",
+                    udid,
+                    "recordVideo",
+                    "--codec=h264",
+                    "--force",
+                ])
+                .arg(&out)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()?;
+            let stderr = child
+                .stderr
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("no stderr"))?;
+            let mut lines = tokio::io::BufReader::new(stderr).lines();
+            // simctl says so once the first frame is in: that is the part's start.
+            let first = timeout(Duration::from_secs(30), async {
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.contains("Recording started") {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await
+            .unwrap_or(false);
+            if !first {
+                anyhow::bail!("simctl did not start recording");
+            }
+            Ok::<_, anyhow::Error>((child, now_ms()))
+        }
+        .await;
+        let (mut child, media_started) = match started {
+            Ok(started) => started,
+            Err(e) => {
+                warn!(device = udid, error = %format!("{e:#}"), "recording could not start");
+                let _ = stopped.send(());
+                return 0;
+            }
+        };
+        info!(device = udid, session = session_id, "recording started");
+        let began = std::time::Instant::now();
+        let reason = loop {
+            tokio::select! {
+                changed = stop.changed() => {
+                    if changed.is_err() || *stop.borrow() { break "stopped"; }
+                }
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                    if began.elapsed().as_secs() >= limits.max_seconds { break "the time limit"; }
+                    let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+                    if size >= limits.max_bytes { break "the size limit"; }
+                }
+                status = child.wait() => {
+                    let _ = status;
+                    break "simctl ended";
+                }
+            }
+        };
+        // SIGINT makes simctl write the movie's index; killing it would leave an unplayable file.
+        if let Some(pid) = child.id() {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(pid as i32, libc::SIGINT);
+            }
+        }
+        let _ = timeout(Duration::from_secs(30), child.wait()).await;
+        let _ = stopped.send(());
+        let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        info!(
+            device = udid,
+            session = session_id,
+            reason,
+            bytes,
+            "recording stopped"
+        );
+        if bytes == 0 {
+            let _ = std::fs::remove_file(&out);
+            return 0;
+        }
+        let pending = Pending {
+            request_id: format!("recording:{lease_id}:1"),
+            device_udid: udid.to_string(),
+            session_id: session_id.to_string(),
+            name: format!("session-{}.mp4", safe(session_id)),
+            file,
+            created_at_ms: now_ms(),
+            media_started_at_ms: Some(media_started),
+        };
+        let described = serde_json::to_vec_pretty(&pending)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| {
+                std::fs::write(out.with_extension("mp4.json"), text).map_err(Into::into)
+            });
+        if let Err(e) = described {
+            warn!(device = udid, error = %format!("{e:#}"), "recording could not be queued");
+            let _ = std::fs::remove_file(&out);
+            return 0;
+        }
+        1
+    }
+
     async fn finish(
         &self,
         udid: &str,

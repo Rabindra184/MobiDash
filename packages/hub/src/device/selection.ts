@@ -35,6 +35,8 @@ export interface DeviceSelectors {
   node?: string;
   nodeHost?: string;
   deviceClass?: 'phone' | 'tablet';
+  /** `real`, `emulator` or `simulator`, as the Node reported the device (docs/adr/0039). */
+  deviceType?: 'real' | 'emulator' | 'simulator';
 }
 
 /** Checks the named group and pool exist and that the creator may use the pool. */
@@ -99,6 +101,20 @@ function optionalClass(
   return value;
 }
 
+const DEVICE_TYPES = ['real', 'emulator', 'simulator'] as const;
+
+function optionalDeviceType(
+  caps: Record<string, unknown>,
+  name: string,
+): DeviceSelectors['deviceType'] {
+  const value = caps[name];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || !(DEVICE_TYPES as readonly string[]).includes(value)) {
+    throw new SelectorError(`${name} must be "real", "emulator" or "simulator"`);
+  }
+  return value as DeviceSelectors['deviceType'];
+}
+
 /** Appium's own capabilities keep their old, lenient reading: anything but a string is ignored. */
 function appiumString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
@@ -126,5 +142,6 @@ export function parseSelectors(capabilities: Record<string, unknown>): DeviceSel
     node: optionalString(capabilities, 'xenon:node'),
     nodeHost: optionalString(capabilities, 'xenon:nodeHost'),
     deviceClass: optionalClass(capabilities, 'xenon:deviceClass'),
+    deviceType: optionalDeviceType(capabilities, 'xenon:deviceType'),
   };
 }

@@ -195,6 +195,15 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   // As in the plugin, the iPad wins when a session sets both.
   if (switchOf(caps['appium:iPadOnly'])) add('xenon:deviceClass', 'tablet');
   else if (switchOf(caps['appium:iPhoneOnly'])) add('xenon:deviceClass', 'phone');
+  // As in the plugin, an iOS app named by a simulator build (`.app`, or `.zip` of one) asks for a
+  // simulator and an `.ipa` for a real iPhone (docs/adr/0039). Android apps say nothing: an APK
+  // runs on emulators and phones alike.
+  const app = text(caps['appium:app']);
+  if (app && String(caps.platformName ?? '').toLowerCase() === 'ios') {
+    const path = app.split(/[?#]/)[0].toLowerCase();
+    if (path.endsWith('.app') || path.endsWith('.zip')) add('xenon:deviceType', 'simulator');
+    else if (path.endsWith('.ipa')) add('xenon:deviceType', 'real');
+  }
   const wait = Number(caps['appium:deviceAvailabilityTimeout']);
   if (Number.isFinite(wait) && wait > 0) add('xenon:queueTimeoutMs', Math.trunc(wait));
 
