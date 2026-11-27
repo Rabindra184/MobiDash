@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import {
   Btn,
   FieldError,
+  IconDownload,
   IconPause,
   IconPlay,
   IconStop,
@@ -49,6 +50,38 @@ const toolbarField: CSSProperties = { ...controlStyle, height: 32, fontSize: 13 
 export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; platform: string }) {
   const [phase, setPhase] = useState<Phase>('idle');
   const [lines, setLines] = useState<(DeviceLogRecord & { key: number })[]>([]);
+  // Find within the lines already shown (the plugin's log find): Enter for the next match,
+  // Shift+Enter for the previous one.
+  const [find, setFind] = useState('');
+  const [at, setAt] = useState(0);
+  const needle = find.trim().toLowerCase();
+  const matches = useMemo(
+    () =>
+      needle
+        ? lines.flatMap((r, i) => (lineText(r).toLowerCase().includes(needle) ? [i] : []))
+        : [],
+    [lines, needle],
+  );
+  const current = matches.length ? matches[Math.min(at, matches.length - 1)] : -1;
+  useEffect(() => {
+    if (current < 0) return;
+    list.current?.querySelector(`[data-line="${current}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [current]);
+  const step = (by: number) =>
+    matches.length &&
+    setAt((a) => (Math.min(a, matches.length - 1) + by + matches.length) % matches.length);
+  const save = () => {
+    // The lines stay in this browser: a file the viewer saves, never sent to the Hub.
+    const blob = new Blob([lines.map(lineText).join('\n') + '\n'], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `device-log-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   const [dropped, setDropped] = useState(0);
   const [source, setSource] = useState('');
   const [note, setNote] = useState<string | null>(null);
@@ -250,6 +283,42 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
             {phase === 'ended' ? 'Follow again' : 'Follow log'}
           </Btn>
         )}
+        <input
+          aria-label="Find in the lines shown"
+          placeholder="Find"
+          value={find}
+          onChange={(e) => {
+            setFind(e.target.value);
+            setAt(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            step(e.shiftKey ? -1 : 1);
+          }}
+          style={{ ...toolbarField, width: 140 }}
+        />
+        {needle && (
+          <span
+            className="tabnum"
+            style={{ fontSize: 12, color: 'var(--text-muted)' }}
+            aria-live="polite"
+          >
+            {matches.length
+              ? `${Math.min(at, matches.length - 1) + 1} of ${matches.length}`
+              : 'No match'}
+          </span>
+        )}
+        <Btn
+          variant="ghost"
+          size="md"
+          icon={<IconDownload size={14} />}
+          onClick={save}
+          disabled={lines.length === 0}
+          title="Save the lines shown here as a text file"
+        >
+          Save
+        </Btn>
         <Btn
           variant="ghost"
           size="md"
@@ -299,12 +368,16 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
                 : (note ?? 'No lines.')}
           </div>
         ) : (
-          lines.map((r) => (
+          lines.map((r, i) => (
             // One flowing line, like a terminal: columns would squeeze the message to a few
             // characters in a narrow panel.
             <div
               key={r.key}
+              data-line={i}
               style={{
+                ...(i === current
+                  ? { outline: '1px solid var(--line-strong)', background: 'var(--surface-raised)' }
+                  : null),
                 whiteSpace: 'pre-wrap',
                 overflowWrap: 'anywhere',
                 paddingLeft: 16,
@@ -324,7 +397,9 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
               >
                 {r.tag}:
               </span>{' '}
-              <span style={{ color: 'var(--text-primary)' }}>{r.message}</span>
+              <span style={{ color: 'var(--text-primary)' }}>
+                <Highlight text={r.message} needle={needle} />
+              </span>
             </div>
           ))
         )}
@@ -339,4 +414,35 @@ export function DeviceLogPanel({ sessionId, platform }: { sessionId: string; pla
       </div>
     </section>
   );
+}
+
+/** A line as text, for find and for saving: time, level, tag and message. */
+function lineText(r: DeviceLogRecord): string {
+  return `${time(r.ts)} ${r.level} ${r.tag}: ${r.message}`;
+}
+
+/** `text` with each case-insensitive `needle` marked in the selection colour. */
+function Highlight({ text, needle }: { text: string; needle: string }) {
+  if (!needle) return <>{text}</>;
+  const out: ReactNode[] = [];
+  const lower = text.toLowerCase();
+  let from = 0;
+  for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, from)) {
+    out.push(text.slice(from, i));
+    out.push(
+      <mark
+        key={i}
+        style={{
+          background: 'color-mix(in srgb, var(--focus) 25%, transparent)',
+          color: 'inherit',
+          borderRadius: 2,
+        }}
+      >
+        {text.slice(i, i + needle.length)}
+      </mark>,
+    );
+    from = i + needle.length;
+  }
+  out.push(text.slice(from));
+  return <>{out}</>;
 }

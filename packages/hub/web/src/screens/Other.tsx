@@ -59,12 +59,38 @@ import { formatBytes } from '../format';
 import type { BulkResult } from './Reservations';
 
 // =============== DEVICES SCREEN ===============
+/** Sort orders of the device list. Status puts the ones that need a look (offline, blocked) last. */
+const SORT_OPTIONS: FilterPillOption[] = [
+  ['name', 'Name'],
+  ['status', 'Status'],
+  ['platform', 'Platform'],
+  ['node', 'Node'],
+  ['battery', 'Battery'],
+];
+const STATUS_ORDER: string[] = ['free', 'busy', 'reserved', 'blocked', 'offline'];
+
 export const DevicesScreen = () => {
   const [platformFilter, setPlatform] = useState<string>('all');
   const [statusFilter, setStatus] = useState<string>('all');
   const [q, setQ] = useState<string>('');
   const [nodeFilter, setNode] = useState<string>('all');
   const [tagFilter, setTagFilter] = useState<string>('all');
+  // Sort order, remembered per browser like the grid or list choice.
+  const [sort, setSortState] = useState<string>(() => {
+    try {
+      return localStorage.getItem('xenon.devices.sort') ?? 'name';
+    } catch {
+      return 'name';
+    }
+  });
+  const setSort = (v: string) => {
+    setSortState(v);
+    try {
+      localStorage.setItem('xenon.devices.sort', v);
+    } catch {
+      /* private window: the order lasts this visit */
+    }
+  };
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [dialog, setDialog] = useState<'reserve' | 'tag' | 'history' | 'detail' | null>(null);
@@ -108,6 +134,20 @@ export const DevicesScreen = () => {
       }),
     [devices, platformFilter, statusFilter, nodeFilter, tagFilter, q],
   );
+
+  const sorted = useMemo(() => {
+    const byName = (a: DashboardDevice, b: DashboardDevice) => a.name.localeCompare(b.name);
+    const order: Record<string, (a: DashboardDevice, b: DashboardDevice) => number> = {
+      name: byName,
+      status: (a, b) =>
+        STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status) || byName(a, b),
+      platform: (a, b) => a.platform.localeCompare(b.platform) || byName(a, b),
+      node: (a, b) => (a.node_host ?? '').localeCompare(b.node_host ?? '') || byName(a, b),
+      // Lowest battery first, devices that report none last.
+      battery: (a, b) => (a.battery ?? 101) - (b.battery ?? 101) || byName(a, b),
+    };
+    return [...filtered].sort(order[sort] ?? byName);
+  }, [filtered, sort]);
 
   const counts = {
     all: devices.length,
@@ -202,6 +242,8 @@ export const DevicesScreen = () => {
           disabled={tagOptions.length === 1}
           title={tagOptions.length === 1 ? 'No device has a tag yet' : undefined}
         />
+
+        <FilterPill label="Sort" value={sort} setValue={setSort} options={SORT_OPTIONS} />
 
         <div className="ml-auto flex gap-2 items-center">
           <span className="text-sm text-text-muted tabnum">
@@ -423,7 +465,7 @@ export const DevicesScreen = () => {
               gap: 16,
             }}
           >
-            {filtered.map((d) => (
+            {sorted.map((d) => (
               <DeviceCard
                 key={d.id}
                 d={d}
