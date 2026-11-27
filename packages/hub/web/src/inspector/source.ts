@@ -243,23 +243,22 @@ export function suggestLocators(node: InspectorNode, platform: Platform): Locato
   return out;
 }
 
+/** A locator as the Java expression that finds its element: `driver.findElement(AppiumBy...)`. */
+export function findExpression(locator: Locator): string {
+  const s = quoted(locator.selector);
+  const by: Record<string, string> = {
+    'accessibility id': 'accessibilityId',
+    id: 'id',
+    '-android uiautomator': 'androidUIAutomator',
+    '-ios predicate string': 'iOSNsPredicateString',
+    '-ios class chain': 'iOSClassChain',
+  };
+  return `driver.findElement(AppiumBy.${by[locator.strategy] ?? 'xpath'}(${s}))`;
+}
+
 /** A locator as a line of Java for the Appium client. */
 export function javaFor(locator: Locator): string {
-  const s = quoted(locator.selector);
-  switch (locator.strategy) {
-    case 'accessibility id':
-      return `driver.findElement(AppiumBy.accessibilityId(${s}));`;
-    case 'id':
-      return `driver.findElement(AppiumBy.id(${s}));`;
-    case '-android uiautomator':
-      return `driver.findElement(AppiumBy.androidUIAutomator(${s}));`;
-    case '-ios predicate string':
-      return `driver.findElement(AppiumBy.iOSNsPredicateString(${s}));`;
-    case '-ios class chain':
-      return `driver.findElement(AppiumBy.iOSClassChain(${s}));`;
-    default:
-      return `driver.findElement(AppiumBy.xpath(${s}));`;
-  }
+  return `${findExpression(locator)};`;
 }
 
 /** A node's one-line name in the tree: its short type and the first identifying attribute. */
