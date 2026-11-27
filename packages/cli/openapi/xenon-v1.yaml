@@ -520,7 +520,7 @@ paths:
       tags: [Artifacts]
       summary: Get a short-lived signed URL for an artifact's bytes
       description: |
-        The Hub never serves the bytes. Fetch `url` with a plain GET and no Xenon credential
+        The Hub serves no bytes here. Fetch `url` with a plain GET and no Xenon credential
         before `expiresAt` (60 seconds by default). 503 `artifact_storage_unavailable` when
         object storage is not configured.
       x-xenon-permissions: ['artifacts:read']
@@ -535,6 +535,39 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /xenon/api/v1/artifacts/{artifactId}/har:
+    get:
+      operationId: getArtifactHar
+      tags: [Artifacts]
+      summary: Read a network capture's HAR through the Hub
+      description: |
+        The one artifact whose bytes the Hub serves: a `network_capture` (docs/adr/0034), streamed
+        as HAR 1.2 JSON so the dashboard can show it (a browser may not read the store's signed
+        URLs). Needs `devices:control`; any other kind, and a capture the caller may not read,
+        answers 404 as an unknown id does. Over 50 MiB answers 413: download it instead.
+      x-xenon-permissions: ['artifacts:read', 'devices:control']
+      parameters:
+        - { name: artifactId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The HAR
+          content:
+            application/json:
+              schema: { type: object, description: 'HAR 1.2 (`log.entries`)' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413':
+          description: Larger than the Hub streams (`too_large`); use `/download`
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: Object storage did not answer (`artifact_store_unreachable`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /xenon/api/v1/apps:
     get:

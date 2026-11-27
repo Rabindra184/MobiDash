@@ -19,6 +19,7 @@ import { sectionStyle } from './Account';
 import { artifactDownloadUrl, fetchSessionArtifacts, fetchSessionTimeline } from '../api';
 import type { SessionArtifact, TimelineEntry, V1Session } from '../types';
 import { relTime } from '../format';
+import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
 import { BugReportButtons, SessionFailure } from './SessionFailure';
 
@@ -356,6 +357,8 @@ export function SessionEvidence({
             </div>
           )}
         </section>
+
+        <NetworkPanel sessionId={session.id} />
 
         <SessionPerformance sessionId={session.id} running={running} />
 

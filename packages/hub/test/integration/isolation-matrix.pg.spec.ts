@@ -1802,6 +1802,23 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(url).to.not.match(/xk_/);
         },
       },
+      {
+        method: 'get',
+        path: `${V1}/artifacts/:artifactId/har`,
+        kind: 'by-id',
+        check: async () => {
+          const a = await artifactOf(ORG_A);
+          await db.artifact.update({
+            where: { id: a.id },
+            data: { kind: 'network_capture', contentType: 'application/json' },
+          });
+          await expectHiddenFromB('get', (x) => `${V1}/artifacts/${x}/har`, a.id);
+          // A is let through to the store, which nobody listens on in the matrix: 502, not 404.
+          const res = await call('get', `${V1}/artifacts/${a.id}/har`, asA);
+          expect(res.status, JSON.stringify(res.body)).to.equal(502);
+          expect(res.body.error).to.equal('artifact_store_unreachable');
+        },
+      },
 
       // ── app library (XEN-111) ───
       {

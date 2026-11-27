@@ -14,13 +14,21 @@ const log = createLogger('ArtifactRouter');
 
 const one = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
 
+/**
+ * The largest network capture `/har` streams. A HAR is read whole into the browser's memory to
+ * be shown; a larger one is still there through `/download`.
+ */
+export const HAR_MAX_BYTES = 50 * 1024 * 1024;
+
 /** A network capture needs `devices:control` to read (docs/adr/0034). */
 const hiddenFor = hiddenKindsFor;
 
 /**
  * Artifacts of the caller's organisation (docs/adr/0012-artifact-storage.md). Mounted at
  * /xenon/api/v1/artifacts. Another organisation's artifact is 404, like an unknown id. Bytes are
- * never served here: `/download` hands out a short-lived signed URL to the object store.
+ * served here for one kind only: `/har` streams a network capture (at most `HAR_MAX_BYTES`) so the
+ * dashboard can show it, since a browser may not read the store's signed URLs (no CORS). Every
+ * other artifact is fetched through `/download`, a short-lived signed URL to the object store.
  */
 export function makeV1ArtifactRouter(
   artifacts: ArtifactService,
@@ -108,6 +116,44 @@ export function makeV1ArtifactRouter(
       }
       log.error(`signing a download failed: ${err?.message ?? err}`);
       res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // A network capture's HAR, through the Hub (docs/adr/0034). The same rules as `/download`:
+  // `devices:control` (hiddenKindsFor), the organisation, and team visibility; anything else
+  // answers 404 exactly as an unknown id, so the route tells nobody what exists.
+  router.get('/:artifactId/har', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const p = req.principal!;
+    const hidden = hiddenFor(p);
+    try {
+      const seen = await artifacts.get(p.orgId, req.params.artifactId, hidden);
+      if (!seen || seen.kind !== 'network_capture' || (await visibility?.artifactHidden(p, seen))) {
+        return res.status(404).json({ error: 'artifact not found' });
+      }
+      if (seen.sizeBytes > HAR_MAX_BYTES) {
+        return res.status(413).json({
+          error: 'too_large',
+          message: `the capture is over ${HAR_MAX_BYTES / 1024 / 1024} MiB; download it instead`,
+        });
+      }
+      const body = await artifacts.open(p.orgId, req.params.artifactId, hidden);
+      if (!body) return res.status(404).json({ error: 'artifact not found' });
+      res.status(200);
+      res.type('application/json');
+      res.set('Content-Length', String(seen.sizeBytes));
+      res.set('X-Content-Type-Options', 'nosniff');
+      body.on('error', (err: Error) => {
+        log.error(`streaming a capture failed: ${err?.message ?? err}`);
+        res.destroy(err);
+      });
+      body.pipe(res);
+    } catch (err: any) {
+      if (err instanceof ArtifactStorageUnavailable) {
+        return res.status(503).json({ error: 'artifact_storage_unavailable' });
+      }
+      log.error(`reading a capture failed: ${err?.message ?? err}`);
+      if (!res.headersSent) res.status(502).json({ error: 'artifact_store_unreachable' });
     }
   });
 

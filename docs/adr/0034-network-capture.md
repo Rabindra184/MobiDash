@@ -135,6 +135,9 @@ everything. The timeline keeps neither their arguments nor their answers.
 A capture shows what the app under test sent and received, and the hostnames other apps on the
 phone reached during the session. A `network_capture` artifact is listed and downloaded only with
 `devices:control` (engineers and up): never by a viewer, nor through a share link.
+The dashboard shows a session's capture in its evidence ("Network traffic"), read through
+`GET /xenon/api/v1/artifacts/:id/har`, which streams the HAR through the Hub under the same rule
+(ADR-0012); it is parsed in the browser and never stored again.
 
 **The CA bundle.** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
 certificates of the organisation's Nodes. Each Node reports its own in `node.hello`

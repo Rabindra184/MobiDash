@@ -1160,7 +1160,7 @@ export const fetchSessionMetrics = (
 /** A session's stored files of one kind (`screenshot`, `device_log`), oldest first. */
 export const fetchSessionArtifacts = (
   sessionId: string,
-  kind: 'screenshot' | 'device_log',
+  kind: 'screenshot' | 'device_log' | 'network_capture',
 ): Promise<import('./types').SessionArtifact[]> =>
   apiFetch<{
     items: { id: string; name: string | null; sizeBytes: number | string; createdAt: string }[];
@@ -1174,6 +1174,13 @@ export const fetchSessionArtifacts = (
       }))
       .sort((x, y) => x.createdAt - y.createdAt),
   );
+
+/**
+ * A network capture's HAR, read through the Hub (docs/adr/0034): the store's signed URLs are not
+ * readable from a page. Needs `devices:control`; 413 over 50 MiB.
+ */
+export const fetchHar = (id: string): Promise<unknown> =>
+  apiFetch<unknown>(`/v1/artifacts/${encodeURIComponent(id)}/har`);
 
 /** A short-lived signed link to an artifact's bytes in storage. */
 export const artifactDownloadUrl = (id: string): Promise<string> =>

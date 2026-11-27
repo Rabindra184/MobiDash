@@ -63,6 +63,14 @@ and execution evidence (XEN-123) all need one place to put files before they can
 attachment`. Upload URLs live `XENON_ARTIFACT_UPLOAD_TTL_S` (15 min by default, at most 1 h).
   Signed URLs are bearer secrets for their lifetime: the Hub never logs them, and tests assert
   they expire and do not open another object.
+- **One exception: a network capture is also served through the Hub (2026-11-27).**
+  `GET /xenon/api/v1/artifacts/:id/har` streams a `network_capture` artifact (ADR-0034), at most
+  50 MiB, as JSON with `Cache-Control: no-store`, so the dashboard can show the requests. A page
+  cannot read the signed URL itself: the store sends no CORS headers, and adding them to every
+  deployment's bucket was the alternative we did not take. The route applies the download
+  route's rules (organisation, `devices:control`, team visibility) and answers 404, as for an
+  unknown id, for any other kind; 413 above the limit, where `/download` still works. Every other
+  kind stays signed-URL only: videos and apps are too large to pass through the Hub.
 - **Two endpoints.** SigV4 signs the host, so the Hub may use an internal endpoint for its own
   calls (`XENON_S3_ENDPOINT`, e.g. `http://minio:9000` in Compose) and sign URLs for the address
   Nodes and browsers reach (`XENON_S3_PUBLIC_ENDPOINT`, e.g. `http://localhost:9000`). Path-style

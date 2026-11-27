@@ -88,9 +88,9 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
       expect(await check(), what).to.equal(true);
     };
 
-    async function keyOf(orgId: string) {
+    async function keyOf(orgId: string, role = 'org_admin') {
       const sa = await db.serviceAccount.create({
-        data: { organizationId: orgId, name: `sa-${++n}`, role: 'org_admin', createdBy: 'test' },
+        data: { organizationId: orgId, name: `sa-${++n}`, role, createdBy: 'test' },
       });
       return (
         await new ApiKeyService(db).create({
@@ -106,7 +106,13 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
     async function upload(
       node: FakeNode,
       body: Buffer,
-      extra: Partial<{ device_udid: string; session_id: string; kind: any; name: string }> = {},
+      extra: Partial<{
+        device_udid: string;
+        session_id: string;
+        kind: any;
+        name: string;
+        content_type: string;
+      }> = {},
     ): Promise<string> {
       const granted = await node.requestUpload({
         request_id: `req-${++n}`,
@@ -272,6 +278,46 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
       // And it expires.
       await sleep(DOWNLOAD_TTL_S * 1000 + 1_500);
       expect((await fetch(url)).status).to.equal(403);
+    });
+
+    it('streams a network capture through the Hub to a reader with devices:control only', async () => {
+      const har = Buffer.from(
+        JSON.stringify({
+          log: {
+            version: '1.2',
+            entries: [
+              { request: { method: 'GET', url: 'https://api.test/a' }, response: { status: 200 } },
+            ],
+          },
+        }),
+      );
+      const id = await upload(nodeA, har, {
+        kind: 'network_capture',
+        content_type: 'application/json',
+        name: 'network.har',
+      });
+
+      const res = await request(server).get(`${V1}/artifacts/${id}/har`).set(asA).expect(200);
+      expect(res.headers['cache-control']).to.equal('no-store');
+      expect(res.headers['content-type']).to.match(/^application\/json/);
+      expect(res.headers['x-content-type-options']).to.equal('nosniff');
+      expect(res.body.log.entries[0].request.url).to.equal('https://api.test/a');
+
+      // Nobody else learns it exists: a viewer of A (no devices:control), B, and any other kind
+      // of artifact all answer exactly as an unknown id.
+      const missing = await request(server).get(`${V1}/artifacts/${randomUUID()}/har`).set(asA);
+      expect(missing.status).to.equal(404);
+      const viewerOfA = { 'X-Xenon-API-Key': await keyOf(ORG_A, 'viewer') };
+      const screenshot = await upload(nodeA, Buffer.from(`png ${randomUUID()}`));
+      for (const [who, artifact] of [
+        [viewerOfA, id],
+        [asB, id],
+        [asA, screenshot],
+      ] as const) {
+        const refused = await request(server).get(`${V1}/artifacts/${artifact}/har`).set(who);
+        expect(refused.status).to.equal(404);
+        expect(refused.body).to.deep.equal(missing.body);
+      }
     });
 
     it('the store refuses an upload without encryption, of other content, or of another size', async () => {
