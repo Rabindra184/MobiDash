@@ -34,6 +34,7 @@ import {
   type ScreenDecoder,
   type ScreenMessage,
 } from '../screenStream';
+import { reconnectDelayMs } from '../reconnect';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
@@ -256,6 +257,14 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   const [reading, setReading] = useState(false);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // Automatic reconnection (STR-008): tries in a row without a picture, and the seconds left
+  // before the next one (null when none is waiting).
+  const failures = useRef(0);
+  const [retryIn, setRetryIn] = useState<number | null>(null);
+  const reconnectNow = () => {
+    failures.current = 0;
+    setAttempt((n) => n + 1);
+  };
   const supported = decoderSupported();
   // Control leases a session and sends input: hidden without both permissions (the Hub enforces).
   const { can } = useMe();
@@ -331,6 +340,34 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
       screen?.close();
     };
   }, [device.udid, inputSession, supported, attempt]);
+
+  // A picture resets the back-off.
+  useEffect(() => {
+    if (state === 'streaming') failures.current = 0;
+  }, [state]);
+
+  // A stream that ended or failed is opened again after a back-off. The countdown stands still
+  // while the tab is hidden: a forgotten tab does not keep restarting the device's capture.
+  useEffect(() => {
+    if (state !== 'ended' && state !== 'error') {
+      setRetryIn(null);
+      return;
+    }
+    let left = reconnectDelayMs(failures.current);
+    setRetryIn(Math.ceil(left / 1000));
+    const tick = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      left -= 1000;
+      if (left > 0) {
+        setRetryIn(Math.ceil(left / 1000));
+        return;
+      }
+      clearInterval(tick);
+      failures.current += 1;
+      setAttempt((n) => n + 1);
+    }, 1000);
+    return () => clearInterval(tick);
+  }, [state]);
 
   // Keep the lease alive while in control; give it back when leaving the screen.
   useEffect(() => {
@@ -616,6 +653,7 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
               role={message ? 'status' : undefined}
               style={{
                 display: 'flex',
+                flexWrap: 'wrap',
                 alignItems: 'center',
                 gap: 8,
                 fontSize: 14,
@@ -626,18 +664,24 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
               {(message || (!inspecting && inspector.error)) && (
                 <IconAlert size={16} style={{ color: 'var(--state-warn)' }} />
               )}
-              <span>
+              {/* The message takes the line; the countdown and button wrap under a long one. */}
+              <span style={{ flex: '1 1 220px', minWidth: 0, overflowWrap: 'anywhere' }}>
                 {message ?? (!inspecting && inspector.error ? inspector.error : null) ?? hint}
               </span>
               {(state === 'ended' || state === 'error') && (
-                <Btn
-                  type="button"
-                  variant="secondary"
-                  size="md"
-                  onClick={() => setAttempt((n) => n + 1)}
-                >
-                  Reconnect
-                </Btn>
+                <>
+                  {retryIn !== null && (
+                    <span
+                      className="tabnum"
+                      style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}
+                    >
+                      Reconnecting in {retryIn} s
+                    </span>
+                  )}
+                  <Btn type="button" variant="secondary" size="md" onClick={reconnectNow}>
+                    Reconnect now
+                  </Btn>
+                </>
               )}
             </div>
             {/* The inset frame lives on this wrapper: a border or padding on the canvas itself

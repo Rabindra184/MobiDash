@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { screenSocketUrl } from '../api';
 import { Btn, FieldError, IconAlert, Status } from '../primitives';
 import { decodeScreen, decoderSupported, streamTokenClaims } from '../screenStream';
+import { reconnectDelayMs } from '../reconnect';
 
 type WatchState = 'connecting' | 'starting' | 'streaming' | 'ended' | 'error';
 
@@ -16,6 +17,11 @@ export function WatchScreen({ token }: { token: string }) {
   const [state, setState] = useState<WatchState>('connecting');
   const [message, setMessage] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // Automatic reconnection (STR-008), as on Remote control: tries in a row without a picture, the
+  // seconds before the next, and whether the Hub refused the link for good (4401).
+  const failures = useRef(0);
+  const [retryIn, setRetryIn] = useState<number | null>(null);
+  const [refused, setRefused] = useState(false);
   const supported = decoderSupported();
   const expired = !!claims && Date.now() >= claims.exp;
 
@@ -24,8 +30,10 @@ export function WatchScreen({ token }: { token: string }) {
     const ws = new WebSocket(screenSocketUrl(claims.udid, { token }));
     const screen = decodeScreen(ws, canvasRef.current!, (msg) => {
       if (msg.type === 'status') setState(msg.state === 'streaming' ? 'streaming' : 'starting');
-      else if (msg.type === 'meta') setState('streaming');
-      else if (msg.type === 'error') setMessage(msg.message ?? null);
+      else if (msg.type === 'meta') {
+        failures.current = 0;
+        setState('streaming');
+      } else if (msg.type === 'error') setMessage(msg.message ?? null);
       else if (msg.type === 'ended') {
         setState('ended');
         setMessage(msg.reason ?? null);
@@ -41,6 +49,7 @@ export function WatchScreen({ token }: { token: string }) {
       // 4401: the link expired or was revoked. 1006: the upgrade was refused (the same, or the
       // device is offline right now).
       if (e.code === 4401) {
+        setRefused(true);
         setMessage('This link has expired or is no longer valid. Ask for a new one.');
       } else if (e.code === 1006) {
         setMessage(
@@ -55,6 +64,37 @@ export function WatchScreen({ token }: { token: string }) {
     };
     // `claims` is derived from `token`.
   }, [token, supported, expired, attempt]);
+
+  // A dropped screen opens again after a back-off, paused while the tab is hidden; never once the
+  // link has expired or the Hub refused it.
+  useEffect(() => {
+    if ((state !== 'ended' && state !== 'error') || refused || !claims) {
+      setRetryIn(null);
+      return;
+    }
+    let left = reconnectDelayMs(failures.current);
+    setRetryIn(Math.ceil(left / 1000));
+    const tick = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() >= claims.exp) {
+        clearInterval(tick);
+        setRetryIn(null);
+        setRefused(true);
+        setMessage('This link has expired. Ask for a new one.');
+        return;
+      }
+      left -= 1000;
+      if (left > 0) {
+        setRetryIn(Math.ceil(left / 1000));
+        return;
+      }
+      clearInterval(tick);
+      failures.current += 1;
+      setAttempt((n) => n + 1);
+    }, 1000);
+    return () => clearInterval(tick);
+    // `claims` is derived from `token`.
+  }, [state, refused, token]);
 
   const until = claims
     ? new Date(claims.exp).toLocaleString(undefined, {
@@ -128,23 +168,38 @@ export function WatchScreen({ token }: { token: string }) {
               role="status"
               style={{
                 display: 'flex',
+                flexWrap: 'wrap',
                 alignItems: 'center',
                 gap: 8,
                 fontSize: 14,
                 color: 'var(--text-secondary)',
+                maxWidth: 520,
               }}
             >
               <IconAlert size={16} style={{ color: 'var(--state-warn)' }} />
-              <span>{message}</span>
-              {(state === 'ended' || state === 'error') && (
-                <Btn
-                  type="button"
-                  variant="secondary"
-                  size="md"
-                  onClick={() => setAttempt((n) => n + 1)}
-                >
-                  Reconnect
-                </Btn>
+              <span style={{ flex: '1 1 220px', minWidth: 0 }}>{message}</span>
+              {(state === 'ended' || state === 'error') && !refused && (
+                <>
+                  {retryIn !== null && (
+                    <span
+                      className="tabnum"
+                      style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}
+                    >
+                      Reconnecting in {retryIn} s
+                    </span>
+                  )}
+                  <Btn
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    onClick={() => {
+                      failures.current = 0;
+                      setAttempt((n) => n + 1);
+                    }}
+                  >
+                    Reconnect now
+                  </Btn>
+                </>
               )}
             </div>
           )}

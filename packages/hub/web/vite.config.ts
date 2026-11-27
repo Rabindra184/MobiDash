@@ -18,7 +18,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/xenon/api':    hub,
+      // ws: a device screen is a WebSocket under /xenon/api.
+      '/xenon/api':    { target: hub, ws: true },
       '/xenon/health': hub,
       // The live inspector's Appium session (docs/adr/0042).
       '/wd/hub':       hub,

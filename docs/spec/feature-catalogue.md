@@ -97,7 +97,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-005 | Adaptive resolution and bitrate   | P1  | ⬜     |                                                                                                                                  |
 | STR-006 | Configurable FPS                  | P1  | ⬜     |                                                                                                                                  |
 | STR-007 | Orientation handling              | P0  | ✅     | stream and touches follow a rotation (XEN-044); iOS landscape touches are slower (session routes)                                |
-| STR-008 | Reconnection                      | P0  | 🟡     | manual reconnect; automatic ⬜                                                                                                   |
+| STR-008 | Reconnection                      | P0  | ✅     | automatic with back-off on Remote control, the wall view and share links; "Reconnect now"                                       |
 | STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                  |
 | STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                          |
 | STR-011 | Screenshot capture                | P0  | ✅     | dashboard and `POST /sessions/:id/screenshots`; full resolution; iOS through instruments where a runner is configured (ADR-0019) |
