@@ -1,10 +1,9 @@
 import { Router } from 'express';
 import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
-import { can, type Principal } from '../auth/principal';
 import {
   ARTIFACT_KINDS,
-  RESTRICTED_KINDS,
+  hiddenKindsFor,
   ArtifactStorageUnavailable,
   type ArtifactKind,
   type ArtifactService,
@@ -15,8 +14,7 @@ const log = createLogger('ArtifactRouter');
 const one = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
 
 /** A network capture needs `devices:control` to read (docs/adr/0034). */
-const hiddenFor = (principal: Principal): readonly string[] =>
-  can(principal, 'devices:control') ? [] : RESTRICTED_KINDS;
+const hiddenFor = hiddenKindsFor;
 
 /**
  * Artifacts of the caller's organisation (docs/adr/0012-artifact-storage.md). Mounted at

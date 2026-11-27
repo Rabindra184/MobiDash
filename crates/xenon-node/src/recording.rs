@@ -72,7 +72,14 @@ struct Pending {
     name: String,
     file: String,
     created_at_ms: u64,
+    /// This Node's clock when the part's first frame was captured (docs/adr/0037); absent in a
+    /// description an older Node left in the spool.
+    #[serde(default)]
+    media_started_at_ms: Option<u64>,
 }
+
+/// A finished part: its writer, how long its last frame lasts, and when its first frame came.
+type Part = (Mp4Writer, u64, Option<u64>);
 
 struct Active {
     lease_id: String,
@@ -282,7 +289,7 @@ impl Recorder {
         limits: Limits,
         mut stop: watch::Receiver<bool>,
         stopped: oneshot::Sender<()>,
-    ) -> Vec<(Mp4Writer, u64)> {
+    ) -> Vec<Part> {
         let started = match self.source(device, limits.max_size).await {
             Ok(started) => started,
             Err(e) => {
@@ -364,10 +371,10 @@ impl Recorder {
         udid: &str,
         session_id: &str,
         lease_id: &str,
-        parts: Vec<(Mp4Writer, u64)>,
+        parts: Vec<Part>,
     ) -> usize {
         let mut ready = 0;
-        for (index, (writer, tail_ms)) in parts.into_iter().enumerate() {
+        for (index, (writer, tail_ms, started)) in parts.into_iter().enumerate() {
             let part = index + 1;
             let file = format!("{}-{}.p{part}.mp4", safe(session_id), safe(lease_id));
             let out = self.spool.join(&file);
@@ -397,6 +404,7 @@ impl Recorder {
                 },
                 file,
                 created_at_ms: now_ms(),
+                media_started_at_ms: started,
             };
             let described = serde_json::to_vec_pretty(&pending)
                 .map_err(anyhow::Error::from)
@@ -472,6 +480,7 @@ impl Recorder {
                 content_type: "video/mp4".into(),
                 name: Some(pending.name.clone()),
                 path: path.clone(),
+                media_started_at: pending.media_started_at_ms,
             };
             match self.uploads.upload(&spec).await {
                 Ok(artifact_id) => {
@@ -538,8 +547,10 @@ async fn record_stream<R: AsyncRead + Unpin>(
     base: &Path,
     limits: Limits,
     stop: &mut watch::Receiver<bool>,
-) -> (Vec<(Mp4Writer, u64)>, &'static str) {
-    let mut parts: Vec<(Mp4Writer, u64)> = Vec::new();
+) -> (Vec<Part>, &'static str) {
+    let mut parts: Vec<Part> = Vec::new();
+    // Wall-clock time of the current part's first picture: its time 0.
+    let mut started: Option<u64> = None;
     let deadline = sleep(Duration::from_secs(limits.max_seconds));
     tokio::pin!(deadline);
     let mut current: Option<Mp4Writer> = None;
@@ -568,7 +579,11 @@ async fn record_stream<R: AsyncRead + Unpin>(
             // New parameter sets (the device rotated): one file cannot hold both.
             if let Some(writer) = current.take() {
                 done_bytes += writer.projected_bytes();
-                parts.push((writer, last_frame.elapsed().as_millis() as u64));
+                parts.push((
+                    writer,
+                    last_frame.elapsed().as_millis() as u64,
+                    started.take(),
+                ));
             }
             let (width, height) = sps_dimensions(&sets.sps).unwrap_or(size);
             let spool = PathBuf::from(format!("{}.p{}.spool", base.display(), parts.len() + 1));
@@ -591,10 +606,17 @@ async fn record_stream<R: AsyncRead + Unpin>(
             warn!(error = %format!("{e:#}"), "recording cannot write");
             break "the spool cannot be written";
         }
+        if started.is_none() {
+            started = Some(now_ms());
+        }
         last_frame = Instant::now();
     };
     if let Some(writer) = current.take() {
-        parts.push((writer, last_frame.elapsed().as_millis() as u64));
+        parts.push((
+            writer,
+            last_frame.elapsed().as_millis() as u64,
+            started.take(),
+        ));
     }
     (parts, reason)
 }
@@ -684,11 +706,7 @@ mod tests {
         max_seconds: 60,
     };
 
-    async fn record(
-        stream: Vec<u8>,
-        limits: Limits,
-        dir: &Path,
-    ) -> (Vec<(Mp4Writer, u64)>, &'static str) {
+    async fn record(stream: Vec<u8>, limits: Limits, dir: &Path) -> (Vec<Part>, &'static str) {
         let (_keep, mut stop) = watch::channel(false);
         let mut video = std::io::Cursor::new(stream);
         record_stream(
@@ -718,7 +736,11 @@ mod tests {
         let (mut parts, reason) = record(stream, LIMITS, dir.path()).await;
         assert_eq!(reason, "the capture ended");
         assert_eq!(parts.len(), 1);
-        let (writer, _tail) = parts.remove(0);
+        let (writer, _tail, started) = parts.remove(0);
+        assert!(
+            started.is_some(),
+            "the part knows when its first frame came"
+        );
         assert_eq!(writer.samples(), 2);
         let summary = writer
             .finish(500, &dir.path().join("out.mp4"))
@@ -772,7 +794,10 @@ mod tests {
         .await;
         assert_eq!(reason, "the capture ended");
         assert_eq!(
-            parts.iter().map(|(w, _)| w.samples()).collect::<Vec<_>>(),
+            parts
+                .iter()
+                .map(|(w, _, _)| w.samples())
+                .collect::<Vec<_>>(),
             vec![2, 1]
         );
         // Read as the iOS helper's layout, the same bytes give nothing: the bug this guards.
@@ -802,7 +827,10 @@ mod tests {
         .concat();
         let (parts, _) = record(stream, LIMITS, dir.path()).await;
         assert_eq!(
-            parts.iter().map(|(w, _)| w.samples()).collect::<Vec<_>>(),
+            parts
+                .iter()
+                .map(|(w, _, _)| w.samples())
+                .collect::<Vec<_>>(),
             vec![1, 2]
         );
         assert_eq!(parts[1].0.parameter_sets().sps, SPS_B);

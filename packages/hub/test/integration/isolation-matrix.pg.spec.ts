@@ -944,6 +944,137 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         },
       },
       {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/failure`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/failure`, id);
+          const own = await call('get', `${V1}/sessions/${id}/failure`, asA).expect(200);
+          expect(own.body).to.include({ sessionId: id, category: null });
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/bug-report`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB(
+            'post',
+            (x) => `${V1}/sessions/${x}/bug-report?mode=full`,
+            id,
+            {},
+          );
+          const own = await call('post', `${V1}/sessions/${id}/bug-report?mode=full`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          expect(own.headers['content-type']).to.contain('application/zip');
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/sessions/:sessionId/recording`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/sessions/${x}/recording`, id);
+          const own = await call('get', `${V1}/sessions/${id}/recording`, asA).expect(200);
+          expect(own.body).to.include({ sessionId: id });
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/marks`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          const mark = {
+            at: Date.now(),
+            shape: 'rect',
+            geometry: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+            color: '#ff0000',
+          };
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/marks`, id, mark);
+          await call('post', `${V1}/sessions/${id}/marks`, asA, mark).expect(201);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/marks/clear`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          const body = { at: Date.now() };
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/marks/clear`, id, body);
+          await call('post', `${V1}/sessions/${id}/marks/clear`, asA, body).expect(200);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/sessions/:sessionId/marks/:id`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          const mark = await call('post', `${V1}/sessions/${id}/marks`, asA, {
+            at: Date.now(),
+            shape: 'rect',
+            geometry: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+            color: '#ff0000',
+          }).expect(201);
+          await expectHiddenFromB('delete', (x) => `${V1}/sessions/${x}/marks/${mark.body.id}`, id);
+          await call('delete', `${V1}/sessions/${id}/marks/${mark.body.id}`, asA).expect(204);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/bookmarks`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          const body = { label: 'checkout' };
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/bookmarks`, id, body);
+          await call('post', `${V1}/sessions/${id}/bookmarks`, asA, body).expect(201);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/sessions/:sessionId/bookmarks/:id`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          const b = await call('post', `${V1}/sessions/${id}/bookmarks`, asA, {
+            label: 'x',
+          }).expect(201);
+          await expectHiddenFromB(
+            'delete',
+            (x) => `${V1}/sessions/${x}/bookmarks/${b.body.id}`,
+            id,
+          );
+          await call('delete', `${V1}/sessions/${id}/bookmarks/${b.body.id}`, asA).expect(204);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/sessions/:sessionId/proof-bundle`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await sessionOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/sessions/${x}/proof-bundle`, id, {});
+          const own = await call('post', `${V1}/sessions/${id}/proof-bundle`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
+          expect(own.headers['content-type']).to.contain('application/zip');
+          await endSession(id);
+        },
+      },
+      {
         method: 'post',
         path: `${V1}/sessions/:sessionId/device-config`,
         kind: 'by-id',
@@ -1396,6 +1527,30 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await expectHiddenFromB('get', (x) => `${V1}/session-groups/${x}`, id);
           const own = await call('get', `${V1}/session-groups/${id}`, asA).expect(200);
           expect(own.body.status).to.equal('ALLOCATED');
+          await call('delete', `${V1}/session-groups/${id}`, asA).expect(204);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/session-groups/:groupId/recordings`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await groupOfA();
+          await expectHiddenFromB('get', (x) => `${V1}/session-groups/${x}/recordings`, id);
+          const own = await call('get', `${V1}/session-groups/${id}/recordings`, asA).expect(200);
+          expect(own.body.members).to.have.length(1);
+          await call('delete', `${V1}/session-groups/${id}`, asA).expect(204);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/session-groups/:groupId/proof-bundle`,
+        kind: 'by-id',
+        check: async () => {
+          const id = await groupOfA();
+          await expectHiddenFromB('post', (x) => `${V1}/session-groups/${x}/proof-bundle`, id, {});
+          const own = await call('post', `${V1}/session-groups/${id}/proof-bundle`, asA, {});
+          expect(own.status, JSON.stringify(own.body)).to.equal(200);
           await call('delete', `${V1}/session-groups/${id}`, asA).expect(204);
         },
       },

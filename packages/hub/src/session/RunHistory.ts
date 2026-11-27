@@ -116,14 +116,10 @@ class Where {
     if (f.q !== undefined) {
       const pattern = `%${likeLiteral(f.q)}%`;
       this.add(
-        `(s.id ILIKE ? OR s.name ILIKE ? OR s.failure_reason ILIKE ? OR s.device_name ILIKE ?
+        `(s.id ILIKE ? OR s.name ILIKE ? OR s.failure_reason ILIKE ? OR s.failure_category ILIKE ?
+          OR s.device_name ILIKE ?
           OR s.device_udid ILIKE ? OR b.name ILIKE ?)`,
-        pattern,
-        pattern,
-        pattern,
-        pattern,
-        pattern,
-        pattern,
+        ...Array(7).fill(pattern),
       );
     }
     if (f.since) this.add('s."startTime" >= ?', f.since);
@@ -177,7 +173,7 @@ const counts = (row: any): RunCounts => ({
 
 const SELECT_SESSION = `
   SELECT s.id, s.name, s.status, b.name AS build, s."startTime", s."endTime", s.failure_reason,
-         s.device_udid, s.device_name, s.device_platform, s.device_version,
+         s.failure_category, s.device_udid, s.device_name, s.device_platform, s.device_version,
          s.video_recording_enabled, s.tags
     FROM "Session" s
     LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id`;
@@ -192,6 +188,7 @@ function summaryOf(row: any): SessionSummary {
     startedAt: row.startTime.toISOString(),
     endedAt: row.endTime ? row.endTime.toISOString() : null,
     failureReason: row.failure_reason,
+    failureCategory: row.failure_category ?? null,
     device: {
       udid: row.device_udid,
       name: row.device_name,
@@ -403,6 +400,8 @@ const CSV_COLUMNS = [
   'ended_at',
   'duration_ms',
   'tags',
+  // Added last (docs/adr/0036): a reader that goes by position keeps working.
+  'failure_category',
 ] as const;
 
 /**
@@ -426,6 +425,7 @@ export function sessionsCsv(sessions: SessionSummary[]): string {
       status: s.status,
       result: bucketOf(s.status),
       failure_reason: s.failureReason,
+      failure_category: s.failureCategory ?? null,
       device_platform: s.device.platform,
       device_version: s.device.version,
       device_name: s.device.name,

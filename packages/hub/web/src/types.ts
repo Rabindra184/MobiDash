@@ -325,3 +325,58 @@ export interface SessionMetrics {
   recording: 'sampling' | 'stopped' | 'off';
   samples: MetricPoint[];
 }
+
+/** `GET /v1/sessions/:id/failure` (docs/adr/0036). */
+export interface SessionFailure {
+  sessionId: string;
+  status: string | null;
+  reason: string | null;
+  category: string | null;
+  /** The provider's likely cause, plain text. */
+  analysis: string | null;
+  diagnosis: 'on' | 'off';
+}
+
+/** A mark over a recording (docs/adr/0037): coordinates from 0 to 1 of the picture. */
+export interface RecordingMark {
+  id: string;
+  at: string;
+  endAt: string | null;
+  shape: 'rect' | 'circle' | 'arrow' | 'freehand' | 'text';
+  geometry: { x: number; y: number; w?: number; h?: number; points?: [number, number][] };
+  color: string;
+  text: string | null;
+  createdBy: { type: string; id: string };
+}
+
+export interface RecordingBookmark {
+  id: string;
+  at: string;
+  label: string;
+  note: string | null;
+  source: 'test' | 'user';
+  createdBy: { type: string; id: string };
+}
+
+export interface RecordingPart {
+  artifactId: string;
+  name: string | null;
+  startedAt: string;
+  approximate: boolean;
+  sizeBytes: number;
+  sha256: string;
+}
+
+/** `GET /v1/sessions/:id/recording`. */
+export interface RecordingView {
+  sessionId: string;
+  groupId: string | null;
+  role: string | null;
+  status: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  device: { udid: string | null; name: string | null; platform: string | null } | null;
+  parts: RecordingPart[];
+  marks: RecordingMark[];
+  bookmarks: RecordingBookmark[];
+}

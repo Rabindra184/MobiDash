@@ -173,6 +173,7 @@ impl Screenshots {
             content_type: "image/png".into(),
             name: Some(format!("screenshot-{taken}.png")),
             path: file.0.clone(),
+            media_started_at: None,
         };
         match self.uploads.upload(&spec).await {
             Ok(artifact_id) => {

@@ -643,32 +643,6 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         app.use('/xenon/api/v1/sdk', sdkRouter);
         // The plugin's own path, for its SDKs and Xenon Studio.
         app.use('/xenon/api/sdk', sdkRouter);
-        // The lab's tools for AI agents (ADR-0030); outside /xenon/api, with its own sign-in. Its own
-        // try: a failure to load it must not leave /wd/hub and the v1 routes below unmounted.
-        try {
-          const { makeMcpRouter } = await import('./mcp/McpEndpoint');
-          const { makeMcpTools } = await import('./mcp/tools');
-          app.use(
-            '/xenon/mcp',
-            makeMcpRouter({
-              resolver,
-              audit,
-              hubVersion: HUB_VERSION,
-              publicUrl: config.publicUrl,
-              allowedOrigins: config.allowedOrigins,
-              tools: makeMcpTools({
-                db,
-                sdkLeases,
-                healing: selectorHealth,
-                tokens: streamTokens,
-                bootstrapKeySet: !!config.apiKey,
-                hubVersion: HUB_VERSION,
-              }),
-            }),
-          );
-        } catch (err: any) {
-          log.warn('MCP endpoint not mounted: ' + err.message);
-        }
       }
       // A cleaned device is free again: serve whoever is waiting for one.
       cleanup.on('cleaned', () => {
@@ -698,6 +672,54 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       app.use('/xenon/api/v1/network-tunnels', makeV1NetworkTunnelRouter(networkTunnels));
       const { CommandTimeline } = await import('./automation/CommandTimeline');
       const timeline = new CommandTimeline(db);
+      // Why failed sessions failed (ADR-0036): filed after the failed end is committed.
+      const { FailureAnalysis } = await import('./failures/FailureAnalysis');
+      // A likely cause from Claude, only when the operator turned it on (XENON_AI_PROVIDER).
+      let diagnoser: import('./failures/FailureDiagnosis').FailureDiagnosis | null = null;
+      try {
+        const { FailureDiagnosis, diagnosisConfigFromEnv } =
+          await import('./failures/FailureDiagnosis');
+        const aiConfig = diagnosisConfigFromEnv(process.env);
+        if (aiConfig) {
+          diagnoser = new FailureDiagnosis({ db, config: aiConfig, audit });
+          log.info(`Failure diagnosis on (${aiConfig.model})`);
+        }
+      } catch (err: any) {
+        log.error(`Failure diagnosis is off: ${err.message}`);
+      }
+      const failures = new FailureAnalysis({
+        db,
+        flushTimeline: () => timeline.flush(),
+        diagnoser,
+      });
+      sessionHistory.onFailed = (id) => failures.submit(id);
+      // Marks, bookmarks and proof bundles of recordings (ADR-0037).
+      const { RecordingMarks } = await import('./recordings/RecordingMarks');
+      const { ProofBundleService } = await import('./recordings/ProofBundleService');
+      const recordingMarks = new RecordingMarks({ db, audit });
+      const proofBundles = new ProofBundleService({
+        marks: recordingMarks,
+        artifacts: artifactService ?? null,
+        timeline,
+        audit,
+        hubVersion: (await import('./version')).HUB_VERSION,
+        groupMembers: async (orgId, groupId) => {
+          const group = await sessions.getGroup(groupId, orgId);
+          return group
+            ? group.members.map((m) => ({ sessionId: m.sessionId, role: m.role }))
+            : null;
+        },
+      });
+      const { BugReportService } = await import('./failures/BugReportService');
+      const bugReports = new BugReportService({
+        db,
+        artifacts: artifactService ?? null,
+        timeline,
+        metrics: sessionMetrics,
+        failures,
+        audit,
+        hubVersion: (await import('./version')).HUB_VERSION,
+      });
       // Self-healing and Selector Health (ADR-0031). Its own try: without it, /wd/hub still runs.
       let healing: { engine: any; store: any } | undefined;
       try {
@@ -724,9 +746,39 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         history: sessionHistory,
         healing,
         audit,
+        marks: recordingMarks,
       });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
+      // The lab's tools for AI agents (ADR-0030); outside /xenon/api, with its own sign-in. Its own
+      // try: a failure to load it must not leave /wd/hub and the v1 routes below unmounted.
+      // After /wd/hub: xenon_execute_script runs its commands through the same service.
+      try {
+        const { makeMcpRouter } = await import('./mcp/McpEndpoint');
+        const { makeMcpTools } = await import('./mcp/tools');
+        const { HUB_VERSION } = await import('./version');
+        app.use(
+          '/xenon/mcp',
+          makeMcpRouter({
+            resolver,
+            audit,
+            hubVersion: HUB_VERSION,
+            publicUrl: config.publicUrl,
+            allowedOrigins: config.allowedOrigins,
+            tools: makeMcpTools({
+              db,
+              sdkLeases,
+              healing: selectorHealth,
+              automation,
+              tokens: streamTokens,
+              bootstrapKeySet: !!config.apiKey,
+              hubVersion: HUB_VERSION,
+            }),
+          }),
+        );
+      } catch (err: any) {
+        log.warn('MCP endpoint not mounted: ' + err.message);
+      }
       app.use(
         '/xenon/api/v1/devices',
         makeV1DeviceRouter(db, gateway, relay, { sets: deviceSets, audit }),
@@ -806,10 +858,14 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
           clipboard,
           runs,
           metrics: sessionMetrics,
+          failures,
+          bugReports,
+          marks: recordingMarks,
+          proofBundles,
         }),
       );
       app.use('/xenon/api/v1/builds', makeV1BuildRouter(runs));
-      app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions));
+      app.use('/xenon/api/v1/session-groups', makeV1SessionGroupRouter(sessions, proofBundles));
       // v1 webhooks (ADR-0028): events are queued by the changes they report (the device-event
       // trigger, SessionHistory); this worker sends them.
       const { WebhookEndpointService } = await import('./webhooks/v1/WebhookEndpointService');

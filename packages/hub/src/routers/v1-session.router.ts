@@ -18,6 +18,17 @@ import {
 } from '../session/DeviceLogService';
 import { ClipboardError, type ClipboardService } from '../session/ClipboardService';
 import type { SessionMetricsService } from '../session/SessionMetricsService';
+import type { FailureAnalysis } from '../failures/FailureAnalysis';
+import {
+  BugReportError,
+  parseBugReportQuery,
+  type BugReportService,
+} from '../failures/BugReportService';
+import { hiddenKindsFor } from '../artifacts/ArtifactService';
+import { zipHeaders } from '../artifacts/zipStream';
+import { MarkError, type RecordingMarks } from '../recordings/RecordingMarks';
+import type { ProofBundleService } from '../recordings/ProofBundleService';
+import { actsOnOthersSessions } from '../auth/sessionOwnership';
 import {
   RunFilterError,
   exportFileName,
@@ -80,6 +91,10 @@ export function makeV1SessionRouter(
     clipboard?: ClipboardService;
     runs?: RunHistory;
     metrics?: SessionMetricsService;
+    failures?: FailureAnalysis;
+    bugReports?: BugReportService;
+    marks?: RecordingMarks;
+    proofBundles?: ProofBundleService;
   },
 ): Router {
   const router = Router();
@@ -244,6 +259,154 @@ export function makeV1SessionRouter(
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
+  });
+
+  // Why it failed (docs/adr/0036): its category and likely cause, readable like its commands.
+  router.get('/:sessionId/failure', async (req, res) => {
+    const failures = live?.failures;
+    if (!failures) {
+      return res.status(503).json({ error: 'failures_unavailable', message: 'not configured' });
+    }
+    try {
+      const view = await failures.read(req.principal!.orgId, req.params.sessionId);
+      if (!view) return res.status(404).json({ error: 'unknown session' });
+      res.json(view);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // One ZIP of the session's evidence (docs/adr/0036). A POST: it is built, audited and streamed.
+  router.post('/:sessionId/bug-report', requirePermission('artifacts:read'), async (req, res) => {
+    const bugReports = live?.bugReports;
+    if (!bugReports) {
+      return res.status(503).json({ error: 'bug_reports_unavailable', message: 'not configured' });
+    }
+    try {
+      const { mode, windowSec } = parseBugReportQuery(req.query as Record<string, unknown>);
+      const report = await bugReports.prepare({
+        orgId: req.principal!.orgId,
+        sessionId: req.params.sessionId,
+        mode,
+        windowSec,
+        hidden: hiddenKindsFor(req.principal!),
+      });
+      const release = bugReports.slots.take();
+      if (!release) {
+        return res.status(429).json({ error: 'busy', message: 'retry shortly' });
+      }
+      try {
+        zipHeaders(res, report.fileName);
+        await report.write(res);
+      } finally {
+        release();
+      }
+    } catch (err: any) {
+      // After the first byte a failure is a broken download (writeZip destroys it).
+      if (res.headersSent) return;
+      if (err instanceof BugReportError) {
+        return res.status(err.status).json({ error: err.code, message: err.message });
+      }
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // The recording as one timeline, and its marks and bookmarks (docs/adr/0037). Reading needs
+  // what watching the recording needs; writing needs that and sessions:create.
+  const canWatch = requirePermission('artifacts:read');
+  const marksOf = (res: Response) => {
+    const marks = live?.marks;
+    if (!marks) res.status(503).json({ error: 'marks_unavailable', message: 'not configured' });
+    return marks;
+  };
+  const markFailure = (res: Response, err: any) =>
+    err instanceof MarkError
+      ? res.status(err.status).json({ error: err.code, message: err.message })
+      : res.status(500).json({ error: err.message });
+
+  router.get('/:sessionId/recording', canWatch, async (req, res) => {
+    const marks = marksOf(res);
+    if (!marks) return;
+    try {
+      res.json(await marks.read(req.principal!.orgId, req.params.sessionId));
+    } catch (err: any) {
+      markFailure(res, err);
+    }
+  });
+
+  router.post('/:sessionId/marks', canWatch, canCreate, async (req, res) => {
+    const marks = marksOf(res);
+    if (!marks) return;
+    try {
+      const p = req.principal!;
+      res
+        .status(201)
+        .json(await marks.addMark(p.orgId, p.actor, req.params.sessionId, req.body ?? {}));
+    } catch (err: any) {
+      markFailure(res, err);
+    }
+  });
+
+  router.post('/:sessionId/marks/clear', canWatch, canCreate, async (req, res) => {
+    const marks = marksOf(res);
+    if (!marks) return;
+    try {
+      const cleared = await marks.clearMarks(
+        req.principal!.orgId,
+        req.params.sessionId,
+        req.body?.at,
+      );
+      res.json({ cleared });
+    } catch (err: any) {
+      markFailure(res, err);
+    }
+  });
+
+  router.post('/:sessionId/bookmarks', canWatch, canCreate, async (req, res) => {
+    const marks = marksOf(res);
+    if (!marks) return;
+    try {
+      const p = req.principal!;
+      res
+        .status(201)
+        .json(
+          await marks.addBookmark(p.orgId, p.actor, req.params.sessionId, req.body ?? {}, 'user'),
+        );
+    } catch (err: any) {
+      markFailure(res, err);
+    }
+  });
+
+  for (const what of ['mark', 'bookmark'] as const) {
+    router.delete(`/:sessionId/${what}s/:id`, canWatch, canCreate, async (req, res) => {
+      const marks = marksOf(res);
+      if (!marks) return;
+      try {
+        const p = req.principal!;
+        await marks.remove(
+          p.orgId,
+          p.actor,
+          req.params.sessionId,
+          what,
+          req.params.id,
+          actsOnOthersSessions(p),
+        );
+        res.status(204).end();
+      } catch (err: any) {
+        markFailure(res, err);
+      }
+    });
+  }
+
+  // The recording, marks, bookmarks and timeline in one ZIP (docs/adr/0037).
+  router.post('/:sessionId/proof-bundle', canWatch, async (req, res) => {
+    const bundles = live?.proofBundles;
+    if (!bundles) {
+      return res
+        .status(503)
+        .json({ error: 'proof_bundles_unavailable', message: 'not configured' });
+    }
+    await bundles.serve(req, res, { sessionIds: [req.params.sessionId] });
   });
 
   router.post('/:sessionId/renew', canCreate, async (req, res) => {

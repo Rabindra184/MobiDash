@@ -20,6 +20,7 @@ import { artifactDownloadUrl, fetchSessionArtifacts, fetchSessionTimeline } from
 import type { SessionArtifact, TimelineEntry, V1Session } from '../types';
 import { relTime } from '../format';
 import { SessionPerformance } from './SessionPerformance';
+import { BugReportButtons, SessionFailure } from './SessionFailure';
 
 const POLL_MS = 3_000;
 
@@ -188,6 +189,8 @@ export function SessionEvidence({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
         {failure && <FieldError>{failure}</FieldError>}
 
+        <SessionFailure sessionId={session.id} failed={session.status === 'failed'} />
+
         <section aria-label="Command timeline">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             {sectionHead(
@@ -355,6 +358,8 @@ export function SessionEvidence({
         </section>
 
         <SessionPerformance sessionId={session.id} running={running} />
+
+        {!running && <BugReportButtons sessionId={session.id} />}
 
         {recording && (
           <section aria-label="Recording">

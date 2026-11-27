@@ -496,6 +496,8 @@ model Organization {
   labAlertSettings     LabAlertSettings?
   labAlerts            LabAlert[]
   sessionMetricBatches SessionMetricBatch[]
+  recordingMarks       RecordingMark[]
+  recordingBookmarks   RecordingBookmark[]
 
   @@map("organizations")
 }
@@ -672,6 +674,8 @@ model Artifact {
   name           String?
   /// The v1 session (session_requests.id) the artifact belongs to, if any. No FK, like `Session`.
   sessionId      String?      @map("session_id")
+  /// A video's first frame on the Hub's clock (docs/adr/0037); null for other kinds and older Nodes.
+  mediaStartedAt DateTime?    @map("media_started_at")
   /// `Device.id` of the device it came from, if any.
   deviceId       String?      @map("device_id")
   nodeId         String?      @map("node_id")
@@ -1158,4 +1162,49 @@ model SessionMetricBatch {
   @@index([organizationId, sessionId, firstAt])
   @@index([receivedAt])
   @@map("session_metric_batches")
+}
+
+/// A mark drawn on a session's recording (docs/adr/0037): a shape over the picture from `at` until
+/// `endAt` (or the recording's end), in coordinates from 0 to 1 of the picture.
+model RecordingMark {
+  id             String    @id @default(uuid())
+  organizationId String    @map("organization_id")
+  sessionId      String    @map("session_id")
+  /// On the Hub's clock, like the timeline and the recordings' start.
+  at             DateTime
+  endAt          DateTime? @map("end_at")
+  /// `rect`, `circle`, `arrow`, `freehand` or `text`.
+  shape          String
+  geometry       Json
+  /// `#RRGGBB`.
+  color          String
+  text           String?
+  createdByType  String    @map("created_by_type")
+  createdById    String    @map("created_by_id")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, sessionId, at])
+  @@map("recording_marks")
+}
+
+/// A named moment in a session (docs/adr/0037), from the test (`xenon: bookmark`) or a person.
+model RecordingBookmark {
+  id             String   @id @default(uuid())
+  organizationId String   @map("organization_id")
+  sessionId      String   @map("session_id")
+  at             DateTime
+  label          String
+  note           String?
+  /// `test` or `user`.
+  source         String
+  createdByType  String   @map("created_by_type")
+  createdById    String   @map("created_by_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, sessionId, at])
+  @@map("recording_bookmarks")
 }

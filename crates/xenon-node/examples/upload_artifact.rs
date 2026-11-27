@@ -87,6 +87,7 @@ async fn main() -> anyhow::Result<()> {
         content_type: arg(&args, "--content-type").unwrap_or_else(|| "image/png".into()),
         name: arg(&args, "--name"),
         path: file,
+        media_started_at: None,
     };
     match uploads.upload(&spec).await {
         Ok(id) => {

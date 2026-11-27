@@ -39,22 +39,22 @@ What a team moving from the Xenon plugin (2.39) still misses, in the order to bu
 plugin modules is "Prior art" in `feature-catalogue.md`. Each task ends by turning its refusal or
 gap in `automation/pluginCompat.ts` into a translation.
 
-| #   | Id         | Task                                                                                                   | Catalogue               | Needs                               |
-| --- | ---------- | ------------------------------------------------------------------------------------------------------ | ----------------------- | ----------------------------------- |
-| 1   | XEN-180 ✅ | Plugin capabilities and session commands at `/wd/hub` (done 2026-11-26)                                | INT-019, EXE-012        | —                                   |
-| 2   | XEN-181 ✅ | Device filters: OS range, Node, iPhone or iPad, several UDIDs (done 2026-11-26)                        | SCH-003                 | —                                   |
-| 3   | XEN-182 ✅ | v1 webhooks and Slack on device and session events (done 2026-11-26, ADR-0028)                         | INT-002, INT-010        | —                                   |
-| 4   | XEN-183 ✅ | Live device-log view; clipboard read (done 2026-11-26, ADR-0029)                                       | DBG-004–006, CTRL-014   | protocol, Node, device run          |
-| 5   | XEN-184 ✅ | Sessions and builds pages: totals, build page, CSV export, tags (done 2026-11-26)                      | EXE-012/019             | Hub and dashboard                   |
-| 6   | XEN-185 🟡 | MCP server and SDK leases (2026-11-26, ADR-0030; left: OAuth, recording tools, `xenon_execute_script`) | INT-018, SCH-008        | Hub only                            |
-| 7   | XEN-186 🟡 | Self-healing, Selector health (2026-11-27, ADR-0031); left: OCR and AI locators, inspector, smart tap  | AUT-005/013/031/032/034 | page source and screenshot per find |
-| 8   | XEN-133 🟡 | Network profiles (2026-11-27, ADR-0032); left: real-phone throttling (on-device VPN), loss, airplane   | CFG-005–009             | Node, device run                    |
-| 9   | XEN-136 🟡 | Network capture, mocks and HAR (2026-11-27, ADR-0034); left: live view, emulator CA, iOS               | DBG-009/010/025         | XEN-142 proxy path, device run      |
-| 10  | XEN-138 🟡 | CPU and memory per session (2026-11-28, ADR-0035); left: thresholds, trends, iOS app figures           | PERF-004/005            | Node, device run                    |
-| 11  | XEN-137    | Failure categories, AI analysis, bug report                                                            | DBG-016/019/022         | XEN-123                             |
-| 12  | XEN-187    | Recording marks, bookmarks, proof bundle, side-by-side                                                 | STR-019, MLT-010        | XEN-053                             |
-| 13  | XEN-150    | Teams and projects (the plugin's teams map to pools until then)                                        | IAM-004, SCH-012        | —                                   |
-| 14  | XEN-188    | iOS simulators and cloud devices; Prometheus and OTel on v1; reset email                               | DEV-001/002, OPS-003    | Node                                |
+| #   | Id         | Task                                                                                                    | Catalogue               | Needs                               |
+| --- | ---------- | ------------------------------------------------------------------------------------------------------- | ----------------------- | ----------------------------------- |
+| 1   | XEN-180 ✅ | Plugin capabilities and session commands at `/wd/hub` (done 2026-11-26)                                 | INT-019, EXE-012        | —                                   |
+| 2   | XEN-181 ✅ | Device filters: OS range, Node, iPhone or iPad, several UDIDs (done 2026-11-26)                         | SCH-003                 | —                                   |
+| 3   | XEN-182 ✅ | v1 webhooks and Slack on device and session events (done 2026-11-26, ADR-0028)                          | INT-002, INT-010        | —                                   |
+| 4   | XEN-183 ✅ | Live device-log view; clipboard read (done 2026-11-26, ADR-0029)                                        | DBG-004–006, CTRL-014   | protocol, Node, device run          |
+| 5   | XEN-184 ✅ | Sessions and builds pages: totals, build page, CSV export, tags (done 2026-11-26)                       | EXE-012/019             | Hub and dashboard                   |
+| 6   | XEN-185 🟡 | MCP server and SDK leases (ADR-0030; left: OAuth; recording tools refuse, no on-demand recording)       | INT-018, SCH-008        | Hub only                            |
+| 7   | XEN-186 🟡 | Self-healing, Selector health (2026-11-27, ADR-0031); left: OCR and AI locators, inspector, smart tap   | AUT-005/013/031/032/034 | page source and screenshot per find |
+| 8   | XEN-133 🟡 | Network profiles (2026-11-27, ADR-0032); left: real-phone throttling (on-device VPN), loss, airplane    | CFG-005–009             | Node, device run                    |
+| 9   | XEN-136 🟡 | Network capture, mocks and HAR (2026-11-27, ADR-0034); left: live view, emulator CA, iOS                | DBG-009/010/025         | XEN-142 proxy path, device run      |
+| 10  | XEN-138 🟡 | CPU and memory per session (2026-11-28, ADR-0035); left: thresholds, trends, iOS app figures            | PERF-004/005            | Node, device run                    |
+| 11  | XEN-137 🟡 | Failure categories, AI analysis, bug report (2026-11-28, ADR-0036); left: other providers, video cut    | DBG-016/019/022         | XEN-123                             |
+| 12  | XEN-187 🟡 | Recording marks, bookmarks, proof bundle, side-by-side (2026-11-27, ADR-0037); left: on-demand, burn-in | STR-019, MLT-010        | XEN-053                             |
+| 13  | XEN-150    | Teams and projects (the plugin's teams map to pools until then)                                         | IAM-004, SCH-012        | —                                   |
+| 14  | XEN-188    | iOS simulators and cloud devices; Prometheus and OTel on v1; reset email                                | DEV-001/002, OPS-003    | Node                                |
 
 ## Phase 1 — Core device farm (remaining)
 

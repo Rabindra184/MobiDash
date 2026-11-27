@@ -228,12 +228,12 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
       const csv = sessionsCsv((await runs.export(A, {})).sessions);
       const [header, row] = csv.trim().split('\r\n');
       expect(header).to.equal(
-        'id,build,name,status,result,failure_reason,device_platform,device_version,device_name,device_udid,started_at,ended_at,duration_ms,tags',
+        'id,build,name,status,result,failure_reason,device_platform,device_version,device_name,device_udid,started_at,ended_at,duration_ms,tags,failure_category',
       );
       expect(row).to.contain(`"'=HYPERLINK(""http://evil"")"`);
       expect(row).to.contain('"said ""no"", then left"');
       expect(row).to.contain(',failed,failed,');
-      expect(row).to.contain(',60000,a b');
+      expect(row).to.contain(',60000,a b,');
     });
   },
 );

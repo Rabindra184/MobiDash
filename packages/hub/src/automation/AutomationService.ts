@@ -120,6 +120,8 @@ export interface AutomationOptions {
   history?: Pick<SessionHistory, 'rename' | 'addTag'>;
   /** Lease length for an automation session; renewed by every command. */
   leaseTtlMs?: number;
+  /** Keeps `xenon: bookmark` (docs/adr/0037). */
+  marks?: Pick<import('../recordings/RecordingMarks').RecordingMarks, 'addBookmark'>;
   /** How long a new session may wait for a device. */
   queueTimeoutMs?: number;
   /** Appium start-up plus the Node opening its tunnel. */
@@ -304,6 +306,8 @@ export class AutomationService {
   private readonly networkTunnels: AutomationOptions['networkTunnels'] | null;
   private readonly sessions: AutomationOptions['sessions'];
   private readonly leaseTtlMs: number;
+  /** Bookmarks of `xenon: bookmark` (docs/adr/0037); without it they are not kept. */
+  private readonly marks: AutomationOptions['marks'] | null;
   private readonly queueTimeoutMs: number;
   private readonly startTimeoutMs: number;
   private readonly requestTimeoutMs: number;
@@ -353,6 +357,7 @@ export class AutomationService {
     this.networkTunnels = options.networkTunnels ?? null;
     this.sessions = options.sessions;
     this.leaseTtlMs = options.leaseTtlMs ?? 10 * 60_000;
+    this.marks = options.marks ?? null;
     this.queueTimeoutMs = options.queueTimeoutMs ?? 5 * 60_000;
     this.startTimeoutMs = options.startTimeoutMs ?? 120_000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10 * 60_000;
@@ -895,6 +900,9 @@ export class AutomationService {
     if (script.kind === 'setNetworkProfile' || script.kind === 'getNetworkProfile') {
       return this.networkScript(session, script.kind, script.args, startedAt, correlation);
     }
+    if (script.kind === 'bookmark') {
+      return this.bookmarkScript(session, script.args, startedAt, correlation);
+    }
     if (script.kind !== 'step' && script.kind !== 'status') {
       return this.pluginCommand(session, script.kind, script.args, startedAt, correlation);
     }
@@ -948,6 +956,52 @@ export class AutomationService {
       }),
       headers,
     };
+  }
+
+  /**
+   * `xenon: bookmark` names this moment of the session (`{ label, note? }` or the label alone),
+   * for its recording and proof bundle (docs/adr/0037). The Hub's clock when the command arrived.
+   * Never fails a test: a bookmark that cannot be kept answers `{ recorded: false, message }`.
+   */
+  private async bookmarkScript(
+    session: AutomationSession,
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    const arg: any = args[0] ?? null;
+    const label = typeof arg === 'string' ? arg : arg?.label;
+    if (typeof label !== 'string' || !label.trim()) {
+      return webdriverError(400, 'invalid argument', 'xenon: bookmark takes { label, note? }');
+    }
+    let value: Record<string, unknown>;
+    if (!this.marks) {
+      value = { recorded: false, message: 'this Hub keeps no bookmarks' };
+    } else {
+      try {
+        const bookmark = await this.marks.addBookmark(
+          session.orgId,
+          {
+            type: session.creator.createdByType ?? 'anonymous',
+            id: session.creator.createdById ?? 'unknown',
+          },
+          session.leaseSession.sessionId,
+          { at: startedAt.getTime(), label, note: arg?.note },
+          'test',
+        );
+        value = { recorded: true, bookmarkId: bookmark.id, at: bookmark.at };
+      } catch (err: any) {
+        value = { recorded: false, message: err?.message ?? 'not kept' };
+      }
+    }
+    const headers = this.record(session.timeline, {
+      kind: 'step',
+      name: `bookmark: ${label.trim().slice(0, 180)}`,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    return { status: 200, body: JSON.stringify({ value }), headers };
   }
 
   /**

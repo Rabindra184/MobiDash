@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { createLogger, type nodeProtocol } from '@xenon/core';
 import type { ArtifactStore, UploadTarget } from './ArtifactStore';
 import { hexToBase64 } from './checksum';
+import { can, type Principal } from '../auth/principal';
 import type { ArtifactStorageConfig } from './config';
 
 const log = createLogger('ArtifactService');
@@ -26,6 +27,10 @@ export const ARTIFACT_KINDS: readonly ArtifactKind[] = [
  * traffic and the hosts other apps on the phone reached, so it needs `devices:control`.
  */
 export const RESTRICTED_KINDS: readonly string[] = ['network_capture'];
+
+/** The kinds a caller may not read: the one place that rule is applied. */
+export const hiddenKindsFor = (principal: Principal): readonly string[] =>
+  can(principal, 'devices:control') ? [] : RESTRICTED_KINDS;
 
 /** A media type without line breaks or other header-breaking characters (RFC 6838 tokens). */
 const TOKEN = '[A-Za-z0-9!#$&^_.+-]+';
@@ -58,6 +63,8 @@ export interface ArtifactView {
   createdAt: string;
   completedAt: string | null;
   expiresAt: string | null;
+  /** A video's first frame on the Hub's clock (docs/adr/0037); null when the Node did not say. */
+  mediaStartedAt: string | null;
 }
 
 export interface ListFilter {
@@ -365,6 +372,18 @@ export class ArtifactService {
     });
   }
 
+  /** An artifact's bytes as a stream; null when the caller may not read it or there is none. */
+  async open(
+    organizationId: string,
+    id: string,
+    hidden: readonly string[],
+  ): Promise<NodeJS.ReadableStream | null> {
+    const row = await this.find(organizationId, id);
+    if (!row || hidden.includes(row.kind)) return null;
+    if (!this.store) throw new ArtifactStorageUnavailable();
+    return this.store.open(row.objectKey);
+  }
+
   private find(organizationId: string, id: string): Promise<any | null> {
     return this.db.artifact.findFirst({ where: { id, organizationId, status: 'AVAILABLE' } });
   }
@@ -393,6 +412,7 @@ export class ArtifactService {
           nodeRequestId: req.request_id,
           createdByType: 'node',
           createdById: nodeId,
+          mediaStartedAt: mediaStartOf(req),
         },
       });
     } catch (err: any) {
@@ -455,5 +475,21 @@ function view(row: any): ArtifactView {
     createdAt: row.createdAt.toISOString(),
     completedAt: row.completedAt?.toISOString() ?? null,
     expiresAt: row.expiresAt?.toISOString() ?? null,
+    mediaStartedAt: row.mediaStartedAt?.toISOString() ?? null,
   };
+}
+
+/**
+ * A video's first frame moved onto the Hub's clock: the Node's time plus how far its clock is
+ * behind ours when it sent the request. Only with both times, and only for a plausible result.
+ */
+export function mediaStartOf(
+  req: { media_started_at?: number; sent_at?: number },
+  now = Date.now(),
+): Date | null {
+  if (req.media_started_at === undefined || req.sent_at === undefined) return null;
+  if (req.media_started_at > req.sent_at) return null;
+  const at = req.media_started_at + (now - req.sent_at);
+  // A recording lasts at most a day before its upload is given up.
+  return at <= now && now - at <= 2 * 86_400_000 ? new Date(at) : null;
 }
