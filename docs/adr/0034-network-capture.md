@@ -86,7 +86,8 @@ own). Bodies stream; the capture keeps a copy of at most `bodyLimit` (256 KiB) o
 **Pass-through.**
 
 - A phone that refuses our certificate (a pinned app, or one that does not trust the CA) is
-  recorded once as `not_decrypted`.
+  recorded as `not_decrypted`: once, or once per connection it opened in parallel before the
+  host was marked pass-through.
 - That host is passed through untouched (raw TCP) for the rest of the session, so other apps keep
   working.
 - With `includeHosts`, every other host is passed through from the start.

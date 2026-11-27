@@ -281,9 +281,11 @@ impl CaptureCa {
                     std::fs::create_dir_all(dir).context("making the state directory")?;
                 }
                 let tmp = key_path.with_extension("key.tmp");
-                // 0600 from the first byte: the private key is never readable by others.
+                // 0600 from the first byte: the private key is never readable by others. A temp
+                // file left by a crash keeps its own mode if reused, so it goes first.
+                let _ = std::fs::remove_file(&tmp);
                 let mut file = std::fs::OpenOptions::new();
-                file.write(true).create(true).truncate(true);
+                file.write(true).create_new(true);
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::OpenOptionsExt;
