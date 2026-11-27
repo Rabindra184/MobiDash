@@ -90,10 +90,11 @@ export const WebhooksScreen = () => {
     error,
     refetch,
   } = useResource(fetchV1Webhooks, { enabled: allowed, pollMs: 10_000 });
-  const { data: events, error: eventsError } = useResource(fetchWebhookEvents, {
-    enabled: allowed,
-    pollMs: 0,
-  });
+  const {
+    data: events,
+    error: eventsError,
+    refetch: refetchEvents,
+  } = useResource(fetchWebhookEvents, { enabled: allowed, pollMs: 0 });
   const [open, setOpen] = useState<Open>(null);
   // A signing secret just created or rotated: shown once, dropped when its dialog closes.
   const [secret, setSecret] = useState<{ title: string; value: string } | null>(null);
@@ -162,7 +163,11 @@ export const WebhooksScreen = () => {
         ))}
       <Panel
         title="Endpoints"
-        subtitle={loading ? 'Loading…' : `${webhooks.length} of at most 50`}
+        subtitle={
+          loading
+            ? 'Loading…'
+            : `${webhooks.length} ${webhooks.length === 1 ? 'webhook' : 'webhooks'}`
+        }
         style={sectionStyle}
         noPad
         right={
@@ -353,6 +358,7 @@ export const WebhooksScreen = () => {
           webhook={open.kind === 'edit' ? open.webhook : null}
           events={events}
           eventsError={eventsError}
+          onLoadEvents={refetchEvents}
           onClose={() => setOpen(null)}
           onSaved={(saved, createdSecret) => {
             setOpen(null);
@@ -512,6 +518,7 @@ function WebhookFormDialog({
   webhook,
   events,
   eventsError,
+  onLoadEvents,
   onClose,
   onSaved,
 }: {
@@ -519,6 +526,8 @@ function WebhookFormDialog({
   webhook: WebhookView | null;
   events: readonly WebhookEventInfo[];
   eventsError: Error | null;
+  /** Asks for the event list again: it is fetched once, and that one request can fail. */
+  onLoadEvents: () => void;
   onClose: () => void;
   onSaved: (saved: WebhookView, secret?: string) => void;
 }) {
@@ -531,8 +540,13 @@ function WebhookFormDialog({
   const set = (patch: Partial<WebhookForm>) => setForm((f) => ({ ...f, ...patch }));
 
   // An event this webhook already has but the Hub no longer lists stays visible and removable.
+  // Only once the list is here: before that every event would look withdrawn.
   const known = new Set(events.map((e) => e.name));
-  const extra = (webhook?.events ?? []).filter((e) => !known.has(e));
+  const extra = events.length > 0 ? (webhook?.events ?? []).filter((e) => !known.has(e)) : [];
+  useEffect(() => {
+    if (events.length === 0) onLoadEvents();
+    // Once, when the form opens.
+  }, []);
   const choices: WebhookEventInfo[] = [
     ...events,
     ...extra.map((name) => ({ name, when: 'No longer offered by this Hub', fields: [] })),
@@ -674,9 +688,19 @@ function WebhookFormDialog({
           >
             Events
           </legend>
-          {eventsError && choices.length === 0 && (
-            <FieldError>Could not load the events this Hub sends: {eventsError.message}</FieldError>
-          )}
+          {choices.length === 0 &&
+            (eventsError ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <FieldError>
+                  Could not load the events this Hub sends: {eventsError.message}
+                </FieldError>
+                <Btn type="button" variant="secondary" size="sm" onClick={onLoadEvents}>
+                  Retry
+                </Btn>
+              </div>
+            ) : (
+              <span style={caption}>Loading the events this Hub sends…</span>
+            ))}
           {choices.map((ev) => (
             <label key={ev.name} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
               <input
@@ -693,7 +717,9 @@ function WebhookFormDialog({
               </span>
             </label>
           ))}
-          {touched && problems.events && <FieldError>{problems.events}</FieldError>}
+          {touched && choices.length > 0 && problems.events && (
+            <FieldError>{problems.events}</FieldError>
+          )}
         </fieldset>
         <Field
           label="Template"
@@ -798,6 +824,10 @@ function DeliveriesPanel({
     setRowError(null);
     try {
       const queued = await redeliver(webhook.id, d.id);
+      // A refresh still on its way holds the row as it was: drop its answer. The row is now in
+      // flight, so the next refresh comes by itself.
+      request.current += 1;
+      setLoading(false);
       setRows((old) => old.map((r) => (r.id === queued.id ? queued : r)));
     } catch (err) {
       setRowError(actionFailure(err));
@@ -809,7 +839,7 @@ function DeliveriesPanel({
   return (
     <Panel
       title={`Deliveries to ${webhook.name}`}
-      subtitle="Newest first. The Hub deletes finished deliveries after its retention period (7 days by default)."
+      subtitle="Newest first. The Hub deletes finished deliveries after its retention period."
       style={sectionStyle}
       noPad
       right={
@@ -823,7 +853,9 @@ function DeliveriesPanel({
             <option value="">All statuses</option>
             {DELIVERY_STATUSES.map((s) => (
               <option key={s} value={s}>
-                {deliveryStatus({ status: s, attempts: 0 }).label}
+                {s === 'pending'
+                  ? 'Queued or retrying'
+                  : deliveryStatus({ status: s, attempts: 0 }).label}
               </option>
             ))}
           </select>
@@ -918,18 +950,23 @@ function DeliveriesPanel({
                     </td>
                     <td className="actions">
                       {(d.status === 'delivered' || d.status === 'failed') && (
-                        <Btn
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={busyId === d.id || !canRedeliver(webhook, d)}
+                        // A disabled button shows no tooltip, so the reason sits on the wrapper.
+                        <span
                           title={
                             webhook.active ? undefined : 'Turn the webhook on before sending again'
                           }
-                          onClick={() => void again(d)}
+                          style={{ display: 'inline-flex' }}
                         >
-                          {busyId === d.id ? 'Queuing…' : 'Send again'}
-                        </Btn>
+                          <Btn
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={busyId === d.id || !canRedeliver(webhook, d)}
+                            onClick={() => void again(d)}
+                          >
+                            {busyId === d.id ? 'Queuing…' : 'Send again'}
+                          </Btn>
+                        </span>
                       )}
                     </td>
                   </tr>

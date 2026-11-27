@@ -93,8 +93,14 @@ describe('dashboard webhooks (web/src/webhookModel)', () => {
 
     it('needs an address and an event to create, but no address to edit', () => {
       expect(formProblems(emptyForm(), 'create')).to.have.keys(['url', 'events']);
-      const edit = formProblems({ ...emptyForm(), events: ['lab_alert'] }, 'edit');
+      const edit = formProblems({ ...emptyForm(), name: 'CI', events: ['lab_alert'] }, 'edit');
       expect(hasProblems(edit)).to.equal(false);
+    });
+
+    it('lets the Hub name a new webhook, but not an existing one go without a name', () => {
+      const form = { ...emptyForm(), url: 'https://a.example/x', events: ['lab_alert'] };
+      expect(formProblems(form, 'create')).to.deep.equal({});
+      expect(formProblems(form, 'edit')).to.deep.equal({ name: 'Enter a name' });
     });
 
     it('refuses an address that is not http(s)', () => {

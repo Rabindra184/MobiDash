@@ -215,6 +215,8 @@ export function formProblems(form: WebhookForm, mode: 'create' | 'edit'): FormPr
   const problems: FormProblems = {};
   const url = form.url.trim();
   if (form.name.trim().length > MAX_NAME) problems.name = `At most ${MAX_NAME} characters`;
+  // A new webhook may leave the name to the Hub; an existing one cannot be left without one.
+  else if (mode === 'edit' && form.name.trim() === '') problems.name = 'Enter a name';
   if (url === '') {
     if (mode === 'create') problems.url = 'Enter the address events are posted to';
   } else if (url.length > MAX_URL || !isHttpUrl(url)) {

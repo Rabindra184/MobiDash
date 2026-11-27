@@ -260,7 +260,8 @@ function NewTokenDialog({ onClose, onCreated }: { onClose: () => void; onCreated
     const commands = installCommands(window.location.origin);
     return (
       // `busy` here means only the Done button closes it: a stray click must not lose the token.
-      <Dialog title="Enroll a Node" width={640} onClose={onClose} busy>
+      // Its own key, so it mounts afresh and takes focus (the form's buttons are gone).
+      <Dialog key="reveal" title="Enroll a Node" width={640} onClose={onClose} busy>
         <RevealOnce
           title={`Enrollment token “${created.name}”`}
           value={created.token}

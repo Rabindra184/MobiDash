@@ -107,7 +107,7 @@ export function App() {
   const [tweaksOpen, setTweaksOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Instance-wide counts and sessions would only 403 without `legacy:access`.
-  const counts = useSidebarCounts(undefined, legacy);
+  const counts = useSidebarCounts(undefined, legacy, can('webhooks:manage'));
 
   // Sessions used to compute live active/queue in Topbar.
   const { data: sessions } = useResource(fetchSessions, { enabled: legacy });

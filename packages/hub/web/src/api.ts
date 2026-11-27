@@ -1188,7 +1188,12 @@ async function countOf<T>(fetcher: () => Promise<T[]>): Promise<number | null> {
 }
 
 /** `enabled` false (no `legacy:access`) skips the instance-wide endpoints, which would only 403. */
-export function useSidebarCounts(pollMs = POLL_INTERVAL_MS, enabled = true): SidebarCounts {
+export function useSidebarCounts(
+  pollMs = POLL_INTERVAL_MS,
+  enabled = true,
+  /** False without `webhooks:manage`: the v1 webhook list would only answer 403. */
+  webhookCount = true,
+): SidebarCounts {
   const [counts, setCounts] = useState<SidebarCounts>(EMPTY_COUNTS);
 
   useEffect(() => {
@@ -1205,7 +1210,7 @@ export function useSidebarCounts(pollMs = POLL_INTERVAL_MS, enabled = true): Sid
         countOf(fetchNodes),
         countOf(fetchReservations),
         countOf(fetchApps),
-        countOf(fetchWebhookList),
+        webhookCount ? countOf(fetchWebhookList) : Promise.resolve(null),
       ]);
       if (!cancelled) setCounts({ sessions, builds, devices, nodes, reservations, apps, webhooks });
     };
@@ -1217,7 +1222,7 @@ export function useSidebarCounts(pollMs = POLL_INTERVAL_MS, enabled = true): Sid
       window.removeEventListener(REFRESH_EVENT, load);
       if (t) clearInterval(t);
     };
-  }, [pollMs, enabled]);
+  }, [pollMs, enabled, webhookCount]);
 
   return counts;
 }
