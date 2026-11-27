@@ -74,12 +74,13 @@ export class LabService {
     devices: { id: string; udid: string; name: string | null; platform: string | null }[],
   ) {
     const snapshot = this.streams();
-    if (!snapshot) return { available: false as const, open: [], lastHour: null };
+    if (!snapshot) return { available: false as const, since: null, open: [], lastHour: null };
     const byId = new Map(devices.map((d) => [d.id, d]));
     const name = (id: string) => byId.get(id)?.name || byId.get(id)?.udid || id;
     const lastHour = summarise(snapshot.events, new Set(byId.keys()));
     return {
       available: true as const,
+      since: new Date(snapshot.since).toISOString(),
       open: snapshot.open
         .filter((o) => byId.has(o.deviceId))
         .map((o) => ({

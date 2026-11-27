@@ -6058,9 +6058,13 @@ components:
             protocol v1 path); then `open` is empty and `lastHour` null. A device hidden from the
             caller (team pools) is left out of `open` and `failingDevices`; totals keep it.
             Frame rate and last frame are information only: a still screen may send no frames.
-          required: [available, open, lastHour]
+          required: [available, since, open, lastHour]
           properties:
             available: { type: boolean }
+            since:
+              type: [string, 'null']
+              format: date-time
+              description: When the answering Hub began counting; with several Hubs, each counts its own
             open:
               type: array
               items:

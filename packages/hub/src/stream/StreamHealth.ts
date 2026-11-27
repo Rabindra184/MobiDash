@@ -47,6 +47,8 @@ export interface OpenStreamHealth {
 
 export interface StreamHealthSnapshot {
   at: number;
+  /** When this Hub began counting (its relay started): tells one Hub's figures from another's. */
+  since: number;
   open: OpenStreamHealth[];
   /** The last hour's events, oldest first. */
   events: StreamEvent[];
@@ -74,8 +76,11 @@ interface Tracked {
 export class StreamHealth {
   private readonly open = new Map<string, Tracked>();
   private events: StreamEvent[] = [];
+  private readonly since: number;
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(private readonly now: () => number = Date.now) {
+    this.since = now();
+  }
 
   /** The relay asked a Node for `streamId`. */
   requested(streamId: string, deviceId: string, udid: string): void {
@@ -167,7 +172,7 @@ export class StreamHealth {
         lastFrameAt: s.lastFrameAt,
       };
     });
-    return { at: t, open, events: [...this.events] };
+    return { at: t, since: this.since, open, events: [...this.events] };
   }
 
   /** Clears the buckets of the seconds that passed since the stream last moved on. */

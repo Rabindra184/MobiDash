@@ -232,7 +232,11 @@ function ScreensPanel({ streams, at }: { streams: LabStreams; at: number }) {
   return (
     <Panel
       title="Device screens"
-      subtitle="Live views of devices through this Hub, since it started, up to the last hour"
+      subtitle={
+        streams.since
+          ? `Counted by the Hub that answered, since ${fmtDate(streams.since)}, up to the last hour. With several Hubs, each counts its own.`
+          : 'Live views of devices through this Hub'
+      }
       style={sectionStyle}
       noPad
     >

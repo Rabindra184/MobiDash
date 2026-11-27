@@ -1812,6 +1812,8 @@ export interface LabHealth {
 export interface LabStreams {
   /** False when the Hub runs no stream relay. */
   available: boolean;
+  /** When the Hub that answered began counting; with several Hubs, each counts its own. */
+  since: string | null;
   open: {
     deviceId: string;
     name: string;
