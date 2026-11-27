@@ -4,7 +4,20 @@
  * fixed, waiting for three clean builds), fixed and muted.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Btn, Dialog, EmptyState, FieldError, Panel, Skeleton, Status } from '../primitives';
+import {
+  Btn,
+  Dialog,
+  EmptyState,
+  FieldError,
+  IconCopy,
+  Menu,
+  Panel,
+  Skeleton,
+  Status,
+} from '../primitives';
+import { locatorCode } from '../inspector/source';
+import type { CodeLanguage } from '../inspector/source';
+import { copyWithToast } from '../toast';
 import type { StateTone } from '../primitives';
 import { Page, errText, fieldStyle, fmtDate, sectionStyle } from './Account';
 import { actOnSelector, fetchHealingSummary, fetchSelectorDetail, fetchSelectors } from '../api';
@@ -321,6 +334,13 @@ export const SelectorHealthScreen = () => {
   );
 };
 
+/** The client languages a healed-to locator can be copied in. */
+const COPY_AS: [CodeLanguage, string][] = [
+  ['java', 'Java'],
+  ['python', 'Python'],
+  ['javascript', 'WebdriverIO'],
+];
+
 function SelectorDialog({
   item,
   days,
@@ -393,6 +413,18 @@ function SelectorDialog({
                     <span className="mono" style={{ wordBreak: 'break-all', flex: 1 }}>
                       {s.selector}
                     </span>
+                    <Menu
+                      label={`Copy ${s.selector} as code`}
+                      icon={<IconCopy size={16} />}
+                      items={COPY_AS.map(([lang, name]) => ({
+                        label: `Copy as ${name}`,
+                        onSelect: () =>
+                          void copyWithToast(
+                            locatorCode({ ...s, label: s.selector }, lang),
+                            `the ${name} locator`,
+                          ),
+                      }))}
+                    />
                   </div>
                 ))}
               </div>

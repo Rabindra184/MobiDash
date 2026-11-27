@@ -18,6 +18,7 @@ import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
+import { Toaster } from './toast';
 import type { DashboardBuild, Density } from './types';
 
 type RouteKey =
@@ -124,12 +125,25 @@ export function App() {
   const activeCount = sessions.filter((s) => s.status === 'running').length;
   const queueCount = sessions.filter((s) => s.status === 'pending').length;
 
-  // Global ⌘K / Ctrl-K opens palette.
+  // ⌘K / Ctrl-K opens the palette; "/" moves to the page's search field, unless the user is
+  // typing or a dialog is open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((o) => !o);
+        return;
+      }
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      const at = e.target as HTMLElement | null;
+      if (at?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const search = document.querySelector<HTMLInputElement>(
+        'main input[placeholder^="Search" i], main input[placeholder^="Filter" i]',
+      );
+      if (search) {
+        e.preventDefault();
+        search.focus();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -221,6 +235,7 @@ export function App() {
         onClose={() => setPaletteOpen(false)}
         onJump={(k) => (k === 'wall' ? openWall() : goTo(k as RouteKey))}
       />
+      <Toaster />
       <TweaksPanel
         open={tweaksOpen}
         onClose={() => setTweaksOpen(false)}

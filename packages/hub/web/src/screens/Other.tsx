@@ -7,6 +7,7 @@ import {
   Status,
   StatusBadge,
   Tag,
+  IconX,
   Btn,
   Input,
   Panel,
@@ -126,10 +127,10 @@ export const DevicesScreen = () => {
 
   // Selection holds tile ids; the Hub routes take a udid, and one udid can sit on two hosts.
   const targets = useMemo(() => {
-    const byUdid = new Map<string, { udid: string; name: string }>();
+    const byUdid = new Map<string, { udid: string; name: string; tags: string[] }>();
     for (const d of devices) {
       if (selected.has(d.id) && !byUdid.has(d.udid))
-        byUdid.set(d.udid, { udid: d.udid, name: d.name });
+        byUdid.set(d.udid, { udid: d.udid, name: d.name, tags: d.tags ?? [] });
     }
     return [...byUdid.values()];
   }, [devices, selected]);
@@ -314,8 +315,9 @@ export const DevicesScreen = () => {
                   setBulk(null);
                   setDialog('tag');
                 }}
+                title="Add or remove tags on the selected devices"
               >
-                Tag
+                Tags
               </Btn>
               <Btn
                 variant="outline"
@@ -491,19 +493,23 @@ const BulkResults = ({
   );
 };
 
-/** Adds tags to each device, keeping the tags it already has (the Hub's route replaces them). */
+/**
+ * Adds and removes tags on the selected devices. The Hub's route replaces a device's whole list,
+ * so each device's current tags are read first and only the named ones change.
+ */
 const TagDialog = ({
   devices,
   onClose,
   onDone,
 }: {
-  devices: { udid: string; name: string }[];
+  devices: { udid: string; name: string; tags: string[] }[];
   onClose: () => void;
   onDone: (results: BulkResult[]) => void;
 }) => {
   const [text, setText] = useState('');
+  const [remove, setRemove] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
-  const tags = [
+  const add = [
     ...new Set(
       text
         .split(',')
@@ -511,17 +517,22 @@ const TagDialog = ({
         .filter(Boolean),
     ),
   ];
+  // Every tag any selected device has, so one can be taken off all of them at once.
+  const present = [...new Set(devices.flatMap((d) => d.tags))].sort();
+  const changed = add.length > 0 || remove.size > 0;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (tags.length === 0) return;
+    if (!changed) return;
     setBusy(true);
     const results = await runBulk(
       devices,
       (d) => d.name,
       async (d) => {
         const current = await fetchDeviceTags(d.udid);
-        await setDeviceTags(d.udid, [...new Set([...current, ...tags])]);
+        await setDeviceTags(d.udid, [
+          ...new Set([...current.filter((t) => !remove.has(t)), ...add]),
+        ]);
       },
     );
     onDone(results);
@@ -529,7 +540,7 @@ const TagDialog = ({
 
   return (
     <Dialog
-      title={`Tag ${devices.length === 1 ? devices[0].name : `${devices.length} devices`}`}
+      title={`Tags of ${devices.length === 1 ? devices[0].name : `${devices.length} devices`}`}
       onClose={onClose}
       busy={busy}
       onSubmit={submit}
@@ -538,13 +549,56 @@ const TagDialog = ({
           <Btn type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>
             Cancel
           </Btn>
-          <Btn type="submit" variant="primary" size="lg" disabled={busy || tags.length === 0}>
-            {busy ? 'Adding…' : 'Add tags'}
+          <Btn type="submit" variant="primary" size="lg" disabled={busy || !changed}>
+            {busy ? 'Saving…' : 'Save tags'}
           </Btn>
         </>
       }
     >
-      <Field label="Tags" help="Comma-separated. Added to each device; its existing tags stay.">
+      {present.length > 0 && (
+        <fieldset style={{ border: 0, margin: 0, padding: 0 }}>
+          <legend style={{ fontSize: 14, lineHeight: '20px', fontWeight: 500, marginBottom: 6 }}>
+            Current tags
+          </legend>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {present.map((t) => {
+              const off = remove.has(t);
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={off}
+                  onClick={() =>
+                    setRemove((r) => {
+                      const n = new Set(r);
+                      if (off) n.delete(t);
+                      else n.add(t);
+                      return n;
+                    })
+                  }
+                  title={off ? `Keep ${t}` : `Remove ${t}`}
+                  className="inline-flex items-center gap-1 h-6 px-2 rounded border border-line text-xs hover:border-line-strong"
+                  style={{
+                    color: off ? 'var(--text-faint)' : 'var(--text-secondary)',
+                    textDecoration: off ? 'line-through' : undefined,
+                  }}
+                >
+                  {t}
+                  <IconX size={12} />
+                </button>
+              );
+            })}
+          </div>
+          <span
+            style={{ display: 'block', marginTop: 6, fontSize: 12, color: 'var(--text-muted)' }}
+          >
+            {remove.size > 0
+              ? `${remove.size} to remove. Select one again to keep it.`
+              : 'Select a tag to remove it.'}
+          </span>
+        </fieldset>
+      )}
+      <Field label="Add tags" help="Comma-separated. Each device keeps the tags not removed above.">
         <input
           value={text}
           placeholder="e.g. smoke, lab-2"

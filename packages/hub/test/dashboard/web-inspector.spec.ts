@@ -3,6 +3,7 @@ import {
   absoluteXpath,
   flatten,
   javaFor,
+  locatorCode,
   nodeAt,
   parseSource,
   suggestLocators,
@@ -122,5 +123,44 @@ describe('Live inspector: page source, picking and locators (ADR-0042)', () => {
         { width: 220, height: 478 },
       ),
     ).to.deep.equal({ x: 22, y: 48, width: 44, height: 24 });
+  });
+
+  describe('locatorCode', () => {
+    const at = (strategy: string, selector: string) => ({ strategy, selector, label: selector });
+
+    it('writes a find in each client with its own constant for the strategy', () => {
+      const l = at('accessibility id', 'Log in');
+      expect(locatorCode(l, 'java')).to.equal(
+        'driver.findElement(AppiumBy.accessibilityId("Log in"));',
+      );
+      expect(locatorCode(l, 'python')).to.equal(
+        'driver.find_element(AppiumBy.ACCESSIBILITY_ID, "Log in")',
+      );
+      expect(locatorCode(l, 'javascript')).to.equal(
+        'await driver.findElement("accessibility id", "Log in");',
+      );
+    });
+
+    it('keeps class name and name instead of turning them into an XPath', () => {
+      expect(locatorCode(at('class name', 'android.widget.Button'), 'java')).to.equal(
+        'driver.findElement(AppiumBy.className("android.widget.Button"));',
+      );
+      expect(locatorCode(at('name', 'Done'), 'python')).to.equal(
+        'driver.find_element(AppiumBy.NAME, "Done")',
+      );
+    });
+
+    it('escapes quotes in the selector', () => {
+      expect(locatorCode(at('xpath', '//*[@text="Hi"]'), 'java')).to.equal(
+        'driver.findElement(AppiumBy.xpath("//*[@text=\\"Hi\\"]"));',
+      );
+    });
+
+    it('names an unknown strategy rather than writing Java that would not compile', () => {
+      expect(locatorCode(at('-custom:ai-text', 'Pay'), 'java')).to.match(/^\/\/ java-client has no By/);
+      expect(locatorCode(at('-custom:ai-text', 'Pay'), 'python')).to.equal(
+        'driver.find_element("-custom:ai-text", "Pay")',
+      );
+    });
   });
 });
