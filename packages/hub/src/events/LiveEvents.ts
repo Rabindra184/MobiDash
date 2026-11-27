@@ -1,0 +1,245 @@
+import { createLogger } from '@xenon/core';
+import type { Principal } from '../auth/principal';
+
+const log = createLogger('LiveEvents');
+
+/**
+ * What happened in an organisation, as it happens (docs/adr/0040): device state changes and
+ * sessions starting and ending, read from Postgres (`device_events`, the `Session` table), so a
+ * viewer sees what every Hub process did, not only this one. One poll per organisation with
+ * viewers, every second; each viewer gets only what it may see.
+ */
+export type LiveEvent =
+  | {
+      type: 'device.state';
+      at: string;
+      deviceId: string;
+      udid: string;
+      name: string | null;
+      platform: string;
+      host: string;
+      /** `lifecycle` or `connection`. */
+      kind: string;
+      from: string | null;
+      to: string;
+      cause: string | null;
+    }
+  | {
+      type: 'session.started' | 'session.ended';
+      at: string;
+      sessionId: string;
+      name: string | null;
+      build: string | null;
+      udid: string;
+      deviceName: string | null;
+      platform: string;
+      status: string;
+      failureReason: string | null;
+    };
+
+/** What a viewer may not see: udids hidden from it by team pools (ADR-0038, `TeamVisibility`). */
+export interface HiddenDevices {
+  hiddenUdids(p: Principal): Promise<Set<string>>;
+}
+
+export interface LiveViewer {
+  principal: Principal;
+  /** False when the viewer cannot keep up: it is then dropped. */
+  send(event: LiveEvent): boolean;
+  /** Called when the stream drops the viewer. */
+  close(reason: string): void;
+}
+
+interface OrgPoll {
+  viewers: Set<LiveViewer>;
+  timer: NodeJS.Timeout;
+  deviceCursor: bigint;
+  sessionCursor: Date;
+  /** When the poll began: sessions that started before it are not announced as starting. */
+  openedAt: Date;
+  /** What was already said about each session in flight; dropped once it ended. */
+  reported: Map<string, { started: boolean; ended: boolean; updatedAt: Date }>;
+  polling: boolean;
+}
+
+const BATCH = 500;
+
+export class LiveEvents {
+  private readonly orgs = new Map<string, OrgPoll>();
+
+  constructor(
+    private readonly db: any,
+    private readonly visibility?: HiddenDevices,
+    private readonly intervalMs = 1_000,
+  ) {}
+
+  /** Start delivering to `viewer`; returns the function that stops it. Events from now on only. */
+  async subscribe(viewer: LiveViewer): Promise<() => void> {
+    const orgId = viewer.principal.orgId;
+    let poll = this.orgs.get(orgId);
+    if (!poll) {
+      const [cursor] = await this.db.$queryRawUnsafe(
+        `SELECT COALESCE(max(id), 0) AS id FROM device_events WHERE organization_id = $1`,
+        orgId,
+      );
+      poll = {
+        viewers: new Set(),
+        timer: setInterval(() => void this.poll(orgId), this.intervalMs),
+        deviceCursor: BigInt(cursor?.id ?? 0),
+        sessionCursor: new Date(),
+        openedAt: new Date(),
+        reported: new Map(),
+        polling: false,
+      };
+      poll.timer.unref();
+      this.orgs.set(orgId, poll);
+    }
+    poll.viewers.add(viewer);
+    return () => this.leave(orgId, viewer);
+  }
+
+  private leave(orgId: string, viewer: LiveViewer): void {
+    const poll = this.orgs.get(orgId);
+    if (!poll) return;
+    poll.viewers.delete(viewer);
+    if (poll.viewers.size === 0) {
+      clearInterval(poll.timer);
+      this.orgs.delete(orgId);
+    }
+  }
+
+  /** Stop every poll and drop every viewer. */
+  close(): void {
+    for (const [orgId, poll] of this.orgs) {
+      for (const v of poll.viewers) v.close('the Hub is stopping');
+      clearInterval(poll.timer);
+      this.orgs.delete(orgId);
+    }
+  }
+
+  /** One round for an organisation; exposed for tests. */
+  async poll(orgId: string): Promise<void> {
+    const poll = this.orgs.get(orgId);
+    if (!poll || poll.polling) return;
+    poll.polling = true;
+    try {
+      const events = await this.read(orgId, poll);
+      if (events.length === 0) return;
+      for (const viewer of [...poll.viewers]) await this.deliver(orgId, viewer, events);
+    } catch (err) {
+      log.warn(`Live events of ${orgId} not read: ${(err as Error)?.message ?? err}`);
+    } finally {
+      poll.polling = false;
+    }
+  }
+
+  private async read(
+    orgId: string,
+    poll: OrgPoll,
+  ): Promise<{ event: LiveEvent; creator?: { type: string; id: string } }[]> {
+    const out: { event: LiveEvent; creator?: { type: string; id: string } }[] = [];
+    const devices: any[] = await this.db.$queryRawUnsafe(
+      `SELECT e.id, e.kind, e.from_state, e.to_state, e.cause, e.occurred_at,
+              d.id AS device_id, d.udid, d.name, d.platform, d.host
+         FROM device_events e JOIN "Device" d ON d.id = e.device_id
+        WHERE e.organization_id = $1 AND e.id > $2
+        ORDER BY e.id LIMIT ${BATCH}`,
+      orgId,
+      poll.deviceCursor,
+    );
+    for (const r of devices) {
+      poll.deviceCursor = BigInt(r.id);
+      out.push({
+        event: {
+          type: 'device.state',
+          at: new Date(r.occurred_at).toISOString(),
+          deviceId: r.device_id,
+          udid: r.udid,
+          name: r.name ?? null,
+          platform: r.platform,
+          host: r.host,
+          kind: r.kind,
+          from: r.from_state ?? null,
+          to: r.to_state,
+          cause: r.cause ?? null,
+        },
+      });
+    }
+    const since = poll.sessionCursor;
+    const sessions: any[] = await this.db.$queryRawUnsafe(
+      `SELECT s.id, s.name, s.status, s.failure_reason, s.device_udid, s.device_name,
+              s.device_platform, s."startTime", s."endTime", s."updatedAt", b.name AS build,
+              r.created_by_type, r.created_by_id
+         FROM "Session" s
+         LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+         LEFT JOIN session_requests r ON r.id = s.id
+        WHERE s.organization_id = $1 AND s."updatedAt" >= $2
+        ORDER BY s."updatedAt" LIMIT ${BATCH}`,
+      orgId,
+      since,
+    );
+    // From the cursor inclusive, so a row written in the cursor's millisecond after the last read
+    // is still seen; what was already said about a session is never said twice.
+    for (const s of sessions) {
+      if (s.updatedAt > poll.sessionCursor) poll.sessionCursor = s.updatedAt;
+      const said = poll.reported.get(s.id) ?? {
+        started: false,
+        ended: false,
+        updatedAt: s.updatedAt,
+      };
+      said.updatedAt = s.updatedAt;
+      const creator =
+        s.created_by_type && s.created_by_id
+          ? { type: s.created_by_type, id: s.created_by_id }
+          : undefined;
+      const base = {
+        sessionId: s.id,
+        name: s.name ?? null,
+        build: s.build ?? null,
+        udid: s.device_udid,
+        deviceName: s.device_name ?? null,
+        platform: s.device_platform,
+        status: s.status,
+        failureReason: s.failure_reason ?? null,
+      };
+      if (!said.started && s.startTime >= poll.openedAt) {
+        said.started = true;
+        out.push({
+          event: { type: 'session.started', at: s.startTime.toISOString(), ...base },
+          creator,
+        });
+      }
+      if (!said.ended && s.endTime && s.endTime >= poll.openedAt) {
+        said.ended = true;
+        out.push({
+          event: { type: 'session.ended', at: s.endTime.toISOString(), ...base },
+          creator,
+        });
+      }
+      poll.reported.set(s.id, said);
+    }
+    // An ended session can be read again only while it sits at the cursor; after that it is gone.
+    for (const [id, said] of poll.reported) {
+      if (said.ended && said.updatedAt < poll.sessionCursor) poll.reported.delete(id);
+    }
+    return out;
+  }
+
+  private async deliver(
+    orgId: string,
+    viewer: LiveViewer,
+    events: { event: LiveEvent; creator?: { type: string; id: string } }[],
+  ): Promise<void> {
+    const p = viewer.principal;
+    const hidden = (await this.visibility?.hiddenUdids(p)) ?? new Set<string>();
+    for (const { event, creator } of events) {
+      const theirs = creator?.type === p.actor.type && creator?.id === p.actor.id;
+      if (hidden.has(event.udid) && !theirs) continue;
+      if (!viewer.send(event)) {
+        viewer.close('viewer too slow');
+        this.leave(orgId, viewer);
+        return;
+      }
+    }
+  }
+}

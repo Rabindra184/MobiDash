@@ -1,3 +1,18 @@
+import { ROOT_CONTEXT, SpanStatusCode, type Context, type Span } from '@opentelemetry/api';
+import {
+  ATTR,
+  countCommand,
+  countHeal,
+  countSessionEnd,
+  countSessionStart,
+  endWithReply,
+  inboundContext,
+  routeOf,
+  startCommandSpan,
+  startSessionCreate,
+  startSessionSpan,
+  traceIdOf,
+} from '../telemetry/tracing';
 import { randomUUID } from 'crypto';
 import type http from 'http';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -99,6 +114,9 @@ export interface WebDriverReply {
 export interface CommandContext {
   /** The client's own request id (`X-Request-Id`, `traceparent`), kept with the timeline entry. */
   clientRequestId?: string | null;
+  /** The request's W3C trace context, so the Hub's spans join the test's trace (ADR-0040). */
+  traceparent?: unknown;
+  tracestate?: unknown;
 }
 
 export interface AutomationOptions {
@@ -164,6 +182,9 @@ interface AutomationSession {
   network: NetworkState;
   /** Whether its traffic is captured (docs/adr/0034). */
   capturing: boolean;
+  /** Its span (ADR-0040), ended with the session, and the context its commands start under. */
+  span?: Span;
+  spanContext?: Context;
 }
 
 /** A network profile the device could not take. */
@@ -412,7 +433,57 @@ export class AutomationService {
   }
 
   /** POST /session */
+  /**
+   * Create an Appium session, traced (ADR-0040): the create is a span, and a started session
+   * gets a span of its own that lasts until it ends, both in the test's trace when the request
+   * carried a `traceparent`. The trace id is kept with the session's history.
+   */
   async newSession(
+    principal: Principal,
+    body: any,
+    context: CommandContext = {},
+  ): Promise<WebDriverReply> {
+    const parent = inboundContext(context.traceparent, context.tracestate);
+    const create = startSessionCreate(parent);
+    create.setAttribute(ATTR.ORG_ID, principal.orgId);
+    const began = Date.now();
+    let reply: WebDriverReply;
+    try {
+      reply = await this.createSession(principal, body, context);
+    } catch (err) {
+      endWithReply(create, 500, 'session not created');
+      throw err;
+    }
+    const appiumId = reply.status < 400 ? sessionIdOf(reply) : null;
+    const session = appiumId ? this.active.get(appiumId) : undefined;
+    const platform = String(
+      session?.leaseSession.device.platform ?? mergeCapabilities(body).platformName ?? 'unknown',
+    ).toLowerCase();
+    if (session) {
+      const attributes = {
+        [ATTR.SESSION_ID]: session.leaseSession.sessionId,
+        [ATTR.APPIUM_SESSION_ID]: session.appiumId,
+        [ATTR.ORG_ID]: session.orgId,
+        [ATTR.DEVICE_UDID]: session.leaseSession.device.udid,
+        [ATTR.DEVICE_PLATFORM]: platform,
+      };
+      create.setAttributes(attributes);
+      const { span, context: sessionContext } = startSessionSpan(parent, attributes);
+      session.span = span;
+      session.spanContext = sessionContext;
+      const traceId = traceIdOf(span);
+      if (traceId) {
+        await this.db.session
+          .updateMany({ where: { id: session.leaseSession.sessionId }, data: { traceId } })
+          .catch(() => undefined);
+      }
+    }
+    endWithReply(create, reply.status, errorOf(reply.status, reply.body)?.error);
+    countSessionStart(platform, session ? 'started' : 'failed', Date.now() - began);
+    return reply;
+  }
+
+  private async createSession(
     principal: Principal,
     body: any,
     context: CommandContext = {},
@@ -758,6 +829,38 @@ export class AutomationService {
    * act on others' sessions (`auth/sessionOwnership.ts`).
    */
   async command(
+    principal: Principal,
+    method: 'GET' | 'POST' | 'DELETE',
+    appiumId: string,
+    rest: string,
+    body?: string,
+    context: CommandContext = {},
+  ): Promise<WebDriverReply> {
+    // A span per command (ADR-0040): under the command's own traceparent when it sends one,
+    // else under its session's span. Another organisation's session lends no parent.
+    const inbound = inboundContext(context.traceparent, context.tracestate);
+    const known = this.active.get(appiumId);
+    const parent =
+      inbound !== ROOT_CONTEXT
+        ? inbound
+        : known && known.orgId === principal.orgId
+          ? (known.spanContext ?? ROOT_CONTEXT)
+          : ROOT_CONTEXT;
+    const span = startCommandSpan(parent, method, routeOf(rest));
+    span.setAttribute(ATTR.APPIUM_SESSION_ID, appiumId);
+    const began = Date.now();
+    try {
+      const reply = await this.runCommand(principal, method, appiumId, rest, body, context);
+      endWithReply(span, reply.status, errorOf(reply.status, reply.body)?.error);
+      countCommand(reply.status, Date.now() - began);
+      return reply;
+    } catch (err) {
+      endWithReply(span, 500, 'unknown error');
+      throw err;
+    }
+  }
+
+  private async runCommand(
     principal: Principal,
     method: 'GET' | 'POST' | 'DELETE',
     appiumId: string,
@@ -1133,6 +1236,11 @@ export class AutomationService {
     healed: NonNullable<Awaited<ReturnType<SelfHealing['heal']>>>,
     commandId: string | null,
   ): void {
+    countHeal('xpath');
+    session.span?.addEvent('xenon.heal', {
+      [ATTR.HEALED]: true,
+      [ATTR.HEALING_STRATEGY]: 'xpath',
+    });
     this.record(session.timeline, {
       kind: 'heal',
       name: 'healed',
@@ -1368,6 +1476,19 @@ export class AutomationService {
     byClient = false,
   ) {
     if (!this.active.delete(session.appiumId)) return;
+    if (session.span) {
+      session.span.setAttributes({
+        [ATTR.STOP_REASON]: reason.slice(0, 200),
+        [ATTR.RESULT]: result,
+      });
+      if (result === 'failed')
+        session.span.setStatus({ code: SpanStatusCode.ERROR, message: reason.slice(0, 200) });
+      session.span.end();
+    }
+    countSessionEnd(
+      String(session.leaseSession.device.platform ?? 'unknown').toLowerCase(),
+      result,
+    );
     if (session.networkChannelId)
       this.networkTunnels?.closeChannel(session.networkChannelId, reason);
     if (!byClient) {

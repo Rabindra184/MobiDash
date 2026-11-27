@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { authState, clearApiKeyAndSignalUnauth } from './api';
+import { authState, clearApiKeyAndSignalUnauth, hubFetch } from './api';
 
 // Event name constants — must match server DashboardEvents enum.
 export const DashboardEvents = {
@@ -79,6 +79,84 @@ function ensureSocket(): Socket {
   return socket;
 }
 
+// ────────── The v1 path's live events (docs/adr/0040) ──────────
+// `GET /v1/events` streams what the v1 path does (device states, sessions); its events join the
+// same stream as the socket's, under the names the views already read.
+let v1Started = false;
+
+function emit(event: DashboardEvent, payload: unknown) {
+  const env: DashboardEnvelope = { event, payload, receivedAt: Date.now() };
+  eventListeners.forEach((l) => l(env));
+}
+
+function toDashboard(e: any): void {
+  if (e?.type === 'device.state') {
+    if (e.kind === 'connection' && e.to === 'CONNECTED') {
+      emit(DashboardEvents.DEVICE_ADDED, { udid: e.udid, platform: e.platform, host: e.host });
+    } else if (e.kind === 'connection' && e.to === 'DISCONNECTED') {
+      emit(DashboardEvents.DEVICE_REMOVED, { udid: e.udid, host: e.host });
+    } else if (e.kind === 'lifecycle') {
+      emit(DashboardEvents.DEVICE_STATUS_CHANGED, { udid: e.udid, status: e.to });
+    }
+  } else if (e?.type === 'session.started') {
+    emit(DashboardEvents.SESSION_STARTED, {
+      id: e.sessionId,
+      device_name: e.deviceName,
+      deviceUdid: e.udid,
+      build_name: e.build ?? '',
+    });
+  } else if (e?.type === 'session.ended') {
+    emit(DashboardEvents.SESSION_STOPPED, {
+      id: e.sessionId,
+      status: e.status,
+      failure_reason: e.failureReason ?? '',
+    });
+  }
+}
+
+/** Follow `/v1/events` for as long as the page lives; reconnect after a drop, not after a refusal. */
+function startV1Events(): void {
+  if (v1Started) return;
+  v1Started = true;
+  let delay = 1_000;
+  const run = async (): Promise<void> => {
+    let res: Response;
+    try {
+      res = await hubFetch('/v1/events', { headers: { Accept: 'application/x-ndjson' } });
+    } catch {
+      setTimeout(run, (delay = Math.min(delay * 2, 30_000)));
+      return;
+    }
+    // Not this Hub (no v1 path), or not this caller: nothing to follow.
+    if (res.status === 401 || res.status === 403 || res.status === 404 || !res.body) return;
+    delay = 1_000;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffered = '';
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffered += decoder.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buffered.indexOf('\n')) >= 0) {
+          const line = buffered.slice(0, nl);
+          buffered = buffered.slice(nl + 1);
+          try {
+            toDashboard(JSON.parse(line));
+          } catch {
+            /* not a JSON line */
+          }
+        }
+      }
+    } catch {
+      /* the stream dropped */
+    }
+    setTimeout(run, (delay = Math.min(delay * 2, 30_000)));
+  };
+  void run();
+}
+
 // ────────── Hook: connection status + subscribe ──────────
 export interface UseRealtimeResult {
   connected: boolean;
@@ -90,6 +168,7 @@ export function useRealtime(): UseRealtimeResult {
 
   useEffect(() => {
     ensureSocket();
+    startV1Events();
     setConnected(socket?.connected ?? false);
     const onStatus = (c: boolean) => setConnected(c);
     statusListeners.add(onStatus);

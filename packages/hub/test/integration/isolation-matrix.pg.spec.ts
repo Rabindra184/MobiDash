@@ -765,6 +765,62 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       ...teamRows(),
       // ── v1 webhooks (ADR-0028) ───
       ...webhookRows(),
+      // The live event stream (ADR-0040): B never hears what A's devices do.
+      {
+        method: 'get',
+        path: `${V1}/events`,
+        kind: 'collection',
+        check: async () => {
+          const port = (server.address() as any).port;
+          const listen = (headers: Headers) =>
+            new Promise<{ lines: any[]; stop: () => void }>((resolve, reject) => {
+              const lines: any[] = [];
+              const req = http.get(
+                { host: '127.0.0.1', port, path: `${V1}/events`, headers },
+                (res) => {
+                  if (res.statusCode !== 200) return reject(new Error(`status ${res.statusCode}`));
+                  let buf = '';
+                  res.on('data', (chunk) => {
+                    buf += chunk;
+                    let nl: number;
+                    while ((nl = buf.indexOf('\n')) >= 0) {
+                      lines.push(JSON.parse(buf.slice(0, nl)));
+                      buf = buf.slice(nl + 1);
+                    }
+                  });
+                  resolve({ lines, stop: () => req.destroy() });
+                },
+              );
+              req.on('error', () => undefined);
+            });
+          const a = await listen(asA);
+          const b = await listen(asB);
+          try {
+            // Let both subscriptions start before the change.
+            await new Promise((r) => setTimeout(r, 300));
+            const device = await db.device.findFirst({ where: { udid: 'pixel-a' } });
+            await db.device.update({
+              where: { id: device.id },
+              data: { connectionState: 'NOT_READY' },
+            });
+            await db.device.update({
+              where: { id: device.id },
+              data: { connectionState: 'CONNECTED' },
+            });
+            const seen = () =>
+              a.lines.filter((l) => l.type === 'device.state' && l.udid === 'pixel-a');
+            for (let i = 0; i < 40 && seen().length < 2; i++) {
+              await new Promise((r) => setTimeout(r, 100));
+            }
+            expect(seen().length).to.be.at.least(2);
+            expect(b.lines.some((l) => l.udid === 'pixel-a')).to.equal(false);
+            expect(b.lines[0]).to.deep.equal({ type: 'hello' });
+          } finally {
+            a.stop();
+            b.stop();
+          }
+        },
+      },
       ...deviceSetRows('groups'),
       // Private-network tunnels (ADR-0025); the client upgrade has its own row below.
       {

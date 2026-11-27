@@ -9,6 +9,12 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { DeviceState } from '@xenon/core';
+import { trace } from '@opentelemetry/api';
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from '@opentelemetry/sdk-trace-base';
 import {
   AutomationService,
   capabilitiesForDevice,
@@ -165,6 +171,50 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         'DELETE /session/appium-1',
       ]);
       await wd().get(`/wd/hub/session/${sessionId}/source`).set('Authorization', BASIC).expect(404);
+    });
+
+    it("traces a session and its commands in the test's own trace (ADR-0040)", async () => {
+      const exporter = new InMemorySpanExporter();
+      const provider = new BasicTracerProvider();
+      provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+      trace.setGlobalTracerProvider(provider);
+      try {
+        await start();
+        const trace0 = '4bf92f3577b34da6a3ce929d0e0e4736';
+        const created = await wd()
+          .post('/wd/hub/session')
+          .set('Authorization', BASIC)
+          .set('traceparent', `00-${trace0}-00f067aa0ba902b7-01`)
+          .send(ANDROID)
+          .expect(200);
+        const id = created.body.value.sessionId;
+        await wd().get(`/wd/hub/session/${id}/source`).set('Authorization', BASIC).expect(200);
+        await wd()
+          .post(`/wd/hub/session/${id}/element`)
+          .set('Authorization', BASIC)
+          .send({ using: 'id', value: 'nope' })
+          .expect(404);
+        await wd().delete(`/wd/hub/session/${id}`).set('Authorization', BASIC).expect(200);
+        const spans = exporter.getFinishedSpans();
+        const named = (n: string) => spans.filter((s) => s.name === n);
+        const [session] = named('xenon.session');
+        const [create] = named('xenon.session.create');
+        expect(session.spanContext().traceId).to.equal(trace0);
+        expect(create.spanContext().traceId).to.equal(trace0);
+        expect(session.attributes).to.include({
+          'xenon.device.udid': 'pixel',
+          'xenon.session.result': 'success',
+        });
+        const [source] = named('xenon.command /source');
+        const [element] = named('xenon.command /element');
+        expect(source.parentSpanId).to.equal(session.spanContext().spanId);
+        expect(element.attributes['xenon.webdriver.error']).to.equal('no such element');
+        // The session's history keeps the trace it joined.
+        const history = await db.session.findFirst({ where: { deviceUdid: 'pixel' } });
+        expect(history.traceId).to.equal(trace0);
+      } finally {
+        trace.disable();
+      }
     });
 
     it("follows the device log of a WebDriver session, by the session's Xenon id", async () => {

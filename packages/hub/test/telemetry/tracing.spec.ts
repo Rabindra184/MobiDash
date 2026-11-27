@@ -1,0 +1,76 @@
+/**
+ * The v1 path's tracing helpers (ADR-0040): W3C trace context read by OpenTelemetry's own rules,
+ * WebDriver routes named without ids, spans parented as a trace viewer expects.
+ */
+import { expect } from 'chai';
+import { ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from '@opentelemetry/sdk-trace-base';
+import {
+  endWithReply,
+  inboundContext,
+  routeOf,
+  startCommandSpan,
+  startSessionSpan,
+  traceIdOf,
+} from '../../src/telemetry/tracing';
+
+const TRACE = '0af7651916cd43dd8448eb211c80319c';
+const PARENT = 'b7ad6b7169203331';
+const TP = `00-${TRACE}-${PARENT}-01`;
+
+describe('tracing on the v1 path', () => {
+  const exporter = new InMemorySpanExporter();
+  const provider = new BasicTracerProvider();
+  provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
+  before(() => trace.setGlobalTracerProvider(provider));
+  after(() => trace.disable());
+  beforeEach(() => exporter.reset());
+
+  it('joins a valid traceparent and ignores anything malformed', () => {
+    expect(trace.getSpanContext(inboundContext(TP))?.traceId).to.equal(TRACE);
+    expect(trace.getSpanContext(inboundContext([TP]))?.traceId).to.equal(TRACE);
+    for (const bad of [
+      undefined,
+      '',
+      'nonsense',
+      `ff-${TRACE}-${PARENT}-01`,
+      `00-${'0'.repeat(32)}-${PARENT}-01`,
+      [TP, TP],
+      42,
+    ]) {
+      expect(inboundContext(bad)).to.equal(ROOT_CONTEXT);
+    }
+  });
+
+  it('names WebDriver routes without ids', () => {
+    expect(routeOf('/element/0D4C2B3A-ffff-1111-2222-aaaaaaaaaaaa/click')).to.equal(
+      '/element/:id/click',
+    );
+    expect(routeOf('/source')).to.equal('/source');
+    expect(routeOf('')).to.equal('/');
+    expect(routeOf('/execute/sync?x=1')).to.equal('/execute/sync');
+    expect(routeOf('/window/CDwindow-1234567890')).to.equal('/window/:id');
+  });
+
+  it("puts a session in the test's trace and its commands under it", () => {
+    const parent = inboundContext(TP);
+    const { span, context } = startSessionSpan(parent, { 'xenon.session_id': 's1' });
+    expect(traceIdOf(span)).to.equal(TRACE);
+    const command = startCommandSpan(context, 'POST', '/element');
+    endWithReply(command, 404, 'no such element');
+    span.end();
+    const [cmd, session] = exporter.getFinishedSpans();
+    expect(cmd.name).to.equal('xenon.command /element');
+    expect(cmd.parentSpanId).to.equal(session.spanContext().spanId);
+    expect(session.parentSpanId).to.equal(PARENT);
+    expect(cmd.status.code).to.equal(SpanStatusCode.ERROR);
+    expect(cmd.attributes).to.include({
+      'http.response.status_code': 404,
+      'xenon.webdriver.error': 'no such element',
+    });
+  });
+});
