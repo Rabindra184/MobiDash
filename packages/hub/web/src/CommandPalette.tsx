@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { GROUP_LABEL, ROUTES } from './shell';
+import { useFocusTrap } from './primitives';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -14,6 +15,8 @@ export function CommandPalette({ open, onClose, onJump }: CommandPaletteProps) {
   const [q, setQ] = useState('');
   const [cursor, setCur] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  useFocusTrap(box, open);
 
   useEffect(() => {
     if (!open) return;
@@ -73,11 +76,14 @@ export function CommandPalette({ open, onClose, onJump }: CommandPaletteProps) {
       }}
     >
       <div
+        ref={box}
         onClick={(e) => e.stopPropagation()}
         role="dialog"
+        aria-modal="true"
         aria-label="Command palette"
         style={{
           width: 520,
+          maxWidth: 'calc(100vw - 32px)',
           background: 'var(--surface-raised)',
           border: '1px solid var(--line-menu)',
           borderRadius: 12,

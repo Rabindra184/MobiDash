@@ -8,7 +8,7 @@ import type {
   ChangeEventHandler,
 } from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, RefObject } from 'react';
 import type { Platform as PlatformOS } from './types';
 import { isLegacyForbidden } from './api';
 
@@ -923,6 +923,51 @@ export const Skeleton = ({ width = '100%', height = 14, style }: SkeletonProps) 
   />
 );
 
+// ======================== FOCUS TRAP ========================
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+// Open traps, newest last: only the top one handles Tab, so a dialog opened over another keeps
+// focus in itself.
+const trapStack: RefObject<HTMLElement>[] = [];
+
+/**
+ * Keeps Tab and Shift+Tab inside `ref` while `active` (default: while mounted): for modals
+ * (Dialog, the navigation drawer, the command palette), whose page behind is covered.
+ */
+export function useFocusTrap(ref: RefObject<HTMLElement>, active = true) {
+  useEffect(() => {
+    if (!active) return;
+    trapStack.push(ref);
+    const onKey = (e: KeyboardEvent) => {
+      const box = ref.current;
+      if (e.key !== 'Tab' || !box || trapStack[trapStack.length - 1] !== ref) return;
+      const items = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+        (el) => el.getClientRects().length > 0,
+      );
+      if (items.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      const at = document.activeElement;
+      if (e.shiftKey && (at === first || !box.contains(at))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (at === last || !box.contains(at))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      trapStack.splice(trapStack.indexOf(ref), 1);
+    };
+  }, [ref, active]);
+}
+
 // ======================== DIALOG ========================
 export interface DialogProps {
   title: string;
@@ -939,7 +984,8 @@ export interface DialogProps {
 
 /**
  * A modal dialog: raised surface, menu border and shadow, 12px radius. Escape and a backdrop click
- * close it; focus moves into it on open and back to where it was on close.
+ * close it; focus moves into it on open, Tab stays inside it, and focus goes back to where it was
+ * on close.
  */
 export const Dialog = ({
   title,
@@ -952,6 +998,7 @@ export const Dialog = ({
 }: DialogProps) => {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
+  useFocusTrap(box);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const first = box.current?.querySelector<HTMLElement>(

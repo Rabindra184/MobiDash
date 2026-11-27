@@ -33,7 +33,7 @@ import {
   Menu,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { STATE_COLOR, Status, StatusDot, Btn, Kbd } from './primitives';
+import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
 import { getApiKey, refreshAll, setApiKey } from './api';
 import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
@@ -278,6 +278,7 @@ const SidebarNav = ({ visible, route, setRoute, counts }: SidebarNavProps) => (
  */
 const NavDrawer = ({ onClose, children }: { onClose: () => void; children: ReactNode }) => {
   const panel = useRef<HTMLDivElement>(null);
+  useFocusTrap(panel);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const nav = panel.current;
@@ -287,19 +288,6 @@ const NavDrawer = ({ onClose, children }: { onClose: () => void; children: React
     )?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
-      if (e.key !== 'Tab' || !nav) return;
-      // Keep Tab inside the drawer: the page behind it is covered.
-      const items = [...nav.querySelectorAll<HTMLElement>('button:not([disabled])')];
-      const first = items[0];
-      const last = items[items.length - 1];
-      const at = document.activeElement;
-      if (e.shiftKey && (at === first || !nav.contains(at))) {
-        e.preventDefault();
-        last?.focus();
-      } else if (!e.shiftKey && (at === last || !nav.contains(at))) {
-        e.preventDefault();
-        first?.focus();
-      }
     };
     // Close if the window grows past the breakpoint, where the sidebar takes over.
     const wide = window.matchMedia('(min-width: 1024px)');
