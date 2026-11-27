@@ -46,7 +46,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | 3   | XEN-182 ✅ | v1 webhooks and Slack on device and session events (done 2026-11-26, ADR-0028)                          | INT-002, INT-010        | —                                   |
 | 4   | XEN-183 ✅ | Live device-log view; clipboard read (done 2026-11-26, ADR-0029)                                        | DBG-004–006, CTRL-014   | protocol, Node, device run          |
 | 5   | XEN-184 ✅ | Sessions and builds pages: totals, build page, CSV export, tags (done 2026-11-26)                       | EXE-012/019             | Hub and dashboard                   |
-| 6   | XEN-185 🟡 | MCP server and SDK leases (2026-11-26, ADR-0030; left: OAuth, recording tools, `xenon_execute_script`)  | INT-018, SCH-008        | Hub only                            |
+| 6   | XEN-185 🟡 | MCP server and SDK leases (ADR-0030; left: OAuth; recording tools refuse, no on-demand recording)       | INT-018, SCH-008        | Hub only                            |
 | 7   | XEN-186 🟡 | Self-healing, Selector health (2026-11-27, ADR-0031); left: OCR and AI locators, inspector, smart tap   | AUT-005/013/031/032/034 | page source and screenshot per find |
 | 8   | XEN-133 🟡 | Network profiles (2026-11-27, ADR-0032); left: real-phone throttling (on-device VPN), loss, airplane    | CFG-005–009             | Node, device run                    |
 | 9   | XEN-136 🟡 | Network capture, mocks and HAR (2026-11-27, ADR-0034); left: live view, emulator CA, iOS                | DBG-009/010/025         | XEN-142 proxy path, device run      |

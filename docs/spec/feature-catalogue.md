@@ -398,7 +398,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | INT-015 | OpenAPI documentation             | P0  | 🟡     | `packages/cli/openapi/xenon-v1.yaml`, checked against the routes; not Hub-served  |
 | INT-016 | Build-to-execution traceability   | P1  | ⬜     |                                                                                   |
 | INT-017 | Private-network testing tunnel    | P1  | 🟡     | Android, under Appium (ADR-0025); iOS ⬜                                          |
-| INT-018 | MCP server for AI agents          | P1  | 🟡     | `/xenon/mcp` with API keys (ADR-0030); OAuth sign-in ⬜                           |
+| INT-018 | MCP server for AI agents          | P1  | 🟡     | `/xenon/mcp`, API keys (ADR-0030); OAuth ⬜; no on-demand recording               |
 | INT-019 | Xenon plugin suites run unchanged | P1  | 🟡     | capabilities and session commands (ADR-0027); refused ones listed under Prior art |
 
 ## 15. Identity and access management
@@ -523,7 +523,7 @@ feature users have today without a port planned.
 | STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | built: ADR-0015                                |
 | IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | built: ADR-0014                                |
 | IAM-004, SCH-012          | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          |                                                |
-| INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | built with API keys: ADR-0030; no OAuth        |
+| INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | ADR-0030 (keys); no OAuth, on-demand recording |
 | INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  | built: ADR-0028; no healing events             |
 | INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027                                |
 | SCH-008, MLT-001          | SDK leases: several phones leased with a heartbeat, sessions run on a lease   | `services/lease`, `app/routers/sdk-leases.ts`    | built: ADR-0030                                |
