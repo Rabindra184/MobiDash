@@ -5,7 +5,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createLogger, nodeProtocol } from '@xenon/core';
 import { DeviceRegistry } from './DeviceRegistry';
 import { NodeEnrollmentService, nodeActor } from './NodeEnrollment';
-import { sanitizeDevice, sanitizeHost } from './health';
+import { NODE_STALE_MS, sanitizeDevice, sanitizeHost } from './health';
 import { admitNodeChannel, type NodeChannelMode } from './NodeTls';
 import type { AuditSink } from '../audit/AuditService';
 import { upgradeIp } from '../audit/context';
@@ -37,6 +37,10 @@ export interface NodeGatewayOptions {
   /** How long a Node may take to acknowledge a command. */
   ackTimeoutMs?: number;
   helloTimeoutMs?: number;
+  /** A Node not connected here that no Hub heard from this long is offline (default 2 minutes). */
+  silentNodeAfterMs?: number;
+  /** How often that is checked (default 30 s). */
+  silentNodeSweepMs?: number;
   /** Answers artifact upload requests (docs/adr/0012); without it Nodes get storage_unavailable. */
   artifacts?: ArtifactUploads;
   /** Answers app.reinstall_request during cleanup (docs/adr/0013); without it Nodes get `none`. */
@@ -174,6 +178,8 @@ export class NodeGateway extends EventEmitter {
   private readonly deadAfterMs: number;
   private readonly ackTimeoutMs: number;
   private readonly helloTimeoutMs: number;
+  private readonly silentNodeAfterMs: number;
+  private readonly silentNodeSweepMs: number;
   private readonly artifacts: ArtifactUploads | null;
   private readonly reinstalls: CleanupReinstalls | null;
   private readonly metrics: SessionMetricsIngest | null;
@@ -183,6 +189,8 @@ export class NodeGateway extends EventEmitter {
   private readonly sockets = new Set<Connection>();
   private readonly pending = new Map<string, PendingCommand>();
   private livenessTimer: NodeJS.Timeout | null = null;
+  private silentNodeTimer: NodeJS.Timeout | null = null;
+  private silentSweep: Promise<void> | null = null;
   private readonly upgradeListeners: Array<[http.Server, (...args: any[]) => void]> = [];
 
   private upgradeHandler(mode: NodeChannelMode) {
@@ -211,6 +219,8 @@ export class NodeGateway extends EventEmitter {
     this.deadAfterMs = options.deadAfterMs ?? 15_000;
     this.ackTimeoutMs = options.ackTimeoutMs ?? 3_000;
     this.helloTimeoutMs = options.helloTimeoutMs ?? 5_000;
+    this.silentNodeAfterMs = options.silentNodeAfterMs ?? NODE_STALE_MS;
+    this.silentNodeSweepMs = options.silentNodeSweepMs ?? 30_000;
     this.artifacts = options.artifacts ?? null;
     this.reinstalls = options.reinstalls ?? null;
     this.metrics = options.metrics ?? null;
@@ -230,6 +240,35 @@ export class NodeGateway extends EventEmitter {
       Math.max(50, Math.floor(this.deadAfterMs / 3)),
     );
     this.livenessTimer.unref();
+    // Once now, for the Nodes this process held before it died, and then for Nodes whose Hub died.
+    this.sweepSilentNodes();
+    this.silentNodeTimer = setInterval(() => this.sweepSilentNodes(), this.silentNodeSweepMs);
+    this.silentNodeTimer.unref();
+  }
+
+  /**
+   * Disconnect the devices of Nodes no Hub has heard from for NODE_STALE_MS (the lab's offline
+   * rule, docs/adr/0033). The Nodes connected here are this gateway's own business (dropSilentNodes).
+   * Resolves when the sweep is done; never rejects.
+   */
+  sweepSilentNodes(): Promise<void> {
+    if (this.silentSweep) return this.silentSweep;
+    const cutoff = new Date(Date.now() - this.silentNodeAfterMs);
+    this.silentSweep = this.registry
+      .disconnectSilentNodes(cutoff, [...this.connections.keys()])
+      .then((swept) => {
+        for (const { nodeId, name, devices } of swept) {
+          log.warn(
+            `Node ${name} (${nodeId}) silent since before ${cutoff.toISOString()}; ${devices} device(s) unreachable`,
+          );
+          this.emit('node:down', { nodeId, name, devices });
+        }
+      })
+      .catch((err: unknown) => log.warn(`Silent Node sweep failed: ${(err as Error).message}`))
+      .finally(() => {
+        this.silentSweep = null;
+      });
+    return this.silentSweep;
   }
 
   private listen(server: http.Server, mode: NodeChannelMode): void {
@@ -241,6 +280,9 @@ export class NodeGateway extends EventEmitter {
   async close(): Promise<void> {
     if (this.livenessTimer) clearInterval(this.livenessTimer);
     this.livenessTimer = null;
+    if (this.silentNodeTimer) clearInterval(this.silentNodeTimer);
+    this.silentNodeTimer = null;
+    await this.silentSweep;
     for (const [server, handler] of this.upgradeListeners.splice(0)) server.off('upgrade', handler);
     const open = [...this.sockets];
     await Promise.all(

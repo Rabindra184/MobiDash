@@ -99,6 +99,7 @@ is used only once its Node also reports it `CONNECTED`.
 | Hub restarts with queued requests              | requests survive in `session_requests` and are served                                         | `session-queue.pg.spec.ts`                       |
 | Hub dies mid-allocation                        | claim older than 60 s is requeued; its lease is released                                      | `session-queue.pg.spec.ts`                       |
 | Node crashes                                   | devices' connection `DISCONNECTED`, lifecycle kept, Node `OFFLINE`, leases kept until expiry  | `node-gateway.pg.spec.ts`, real hardware         |
+| Hub dies; a Node does not come back            | swept after 2 min without a heartbeat: Node `OFFLINE`, devices `DISCONNECTED`, leases kept    | `silent-nodes.pg.spec.ts`                        |
 | Node returns                                   | devices `CONNECTED` again; leased ones still `LEASED`                                         | `node-gateway.pg.spec.ts`, real hardware         |
 | Device unplugged                               | connection `DISCONNECTED`, lifecycle kept; not leasable until reported ready                  | `node-gateway.pg.spec.ts`; real replug Planned   |
 | Device attached but not ready                  | connection `NOT_READY`; not leasable                                                          | `node-gateway.pg.spec.ts`                        |
@@ -142,6 +143,17 @@ XEN-105.
 Every event is accepted from every connection state: the Node's latest report is the truth about
 reachability. An operator cannot set the connection state.
 
+A Node's close is handled only by the Hub process that held its socket, so a Hub that dies (killed,
+crashed, its container host gone) handles none: its Nodes' rows stay `ONLINE` and their devices
+`CONNECTED`. Every gateway therefore sweeps, when it starts and every 30 s, the Nodes that are not
+connected to it and that no Hub has heard from for the lab's offline rule (`NODE_STALE_MS`, 2
+minutes, ADR-0033): each such Node goes `OFFLINE` and its devices `LOST` (cause `node.silent`, actor
+the Hub), in one transaction that locks the Node rows, so a Node saying hello meanwhile is skipped.
+Every Hub writes each heartbeat it receives, so a Node connected to another Hub is never swept. A
+Node that comes back reports its inventory, which sets its devices back. Leases are left to expire
+on their own clock. Without the sweep, a phone moved from such a Node to another one was never
+granted, because its stale twin row still looked like a claim (Duplicate identity, below).
+
 ## Duplicate identity (XEN-104, DEV-013)
 
 A device row is keyed by `(udid, host)`, so one phone reported by two Nodes is two rows. A real
@@ -166,7 +178,7 @@ row is granted meanwhile, uncleaned), and the legacy allocator does not apply th
 
 Every change of either state is a row in `device_events`: `kind` (`lifecycle` or `connection`),
 `from_state`, `to_state`, `event` (several applied in one write are joined, e.g.
-`REGISTER+READY`), `cause` (`inventory`, `inventory.missing`, `node.disconnected`,
+`REGISTER+READY`), `cause` (`inventory`, `inventory.missing`, `node.disconnected`, `node.silent`,
 `lease.acquired`, `lease.released`, `lease.expired`, `reservation.*`, `cleanup.succeeded`,
 `cleanup.failed`, `grant.failures`, or the audit action of an operator change), `actor_type` /
 `actor_id` (the request's principal, the Node, or `system:hub` for sweeps and cleanup), `ref`

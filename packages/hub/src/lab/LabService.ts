@@ -3,7 +3,7 @@
  * time, and Prometheus metrics. Every read is one organisation's, straight from Postgres, so any
  * Hub answers the same.
  */
-import { deviceHealthWarnings, nodeStatus } from '../node-gateway/health';
+import { deviceHealthWarnings, nodeIsUp, nodeStatus } from '../node-gateway/health';
 import type { RunHistory } from '../session/RunHistory';
 import { STATUS_BUCKETS } from '../session/RunHistory';
 import {
@@ -15,24 +15,13 @@ import {
   type StateChange,
 } from './utilisation';
 
-/** A Node is offline when its row says so, or when it has not heartbeated for this long. */
-export const NODE_STALE_MS = 2 * 60_000;
 /** A device in cleanup this long is shown as needing attention. */
 const CLEANUP_STUCK_MS = 10 * 60_000;
 const METRICS_CACHE_MS = 5_000;
 const DAY_MS = 86_400_000;
 
-/** The one rule for "this Node is up", for the page, the metrics and the alerts. */
-export function nodeIsUp(
-  node: { status: string; lastHeartbeatAt: Date | null },
-  now = Date.now(),
-): boolean {
-  return (
-    node.status === 'ONLINE' &&
-    node.lastHeartbeatAt !== null &&
-    now - node.lastHeartbeatAt.getTime() <= NODE_STALE_MS
-  );
-}
+// Defined beside the gateway, which also disconnects the devices of a Node that stopped heartbeating.
+export { NODE_STALE_MS, nodeIsUp } from '../node-gateway/health';
 
 export interface Attention {
   kind:

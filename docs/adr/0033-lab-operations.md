@@ -44,6 +44,9 @@ settings needs `devices:maintain`.
 **When a Node is offline.** One rule, the same for the page, the metrics and the alerts, and good
 for several Hubs: `nodes.status <> 'ONLINE'`, or no heartbeat for `NODE_STALE_MS` (2 minutes; a
 Node heartbeats every 5 s by default). Degraded is worked out from its host health as before (ADR-0023).
+The Node gateway applies the same rule to Nodes not connected to it, at start and every 30 s, and
+disconnects their devices (`node.silent`, `device-lifecycle.md`), so a Node whose Hub died does not
+keep its devices `CONNECTED`. `nodeIsUp` and `NODE_STALE_MS` live in `node-gateway/health.ts`.
 
 **The queue** counts requests in `QUEUED` or `DISPATCHING` whose deadline has not passed, sessions
 and SDK leases alike, a group once.
