@@ -3268,6 +3268,66 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
       security: []
 
+  /xenon/api/v1/auth/options:
+    get:
+      operationId: getAuthOptions
+      tags: [Auth]
+      summary: What the sign-in page may offer
+      description: |
+        `passwordResetByEmail` is true when the Hub emails reset links (`XENON_SMTP_URL` and
+        `XENON_PUBLIC_URL` both set), so the sign-in page offers "Forgot your password?".
+      x-xenon-permissions: []
+      x-xenon-open: true
+      responses:
+        '200':
+          description: The sign-in options
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [passwordResetByEmail]
+                properties:
+                  passwordResetByEmail: { type: boolean }
+      security: []
+
+  /xenon/api/v1/auth/forgot-password:
+    post:
+      operationId: forgotPassword
+      tags: [Auth]
+      summary: Ask for a password-reset link by email
+      description: |
+        Emails a one-hour reset link to the account with this address, if there is an active one
+        that signs in with a password. The answer is `202` with the same body whether or not
+        there is, and comes before anything is looked up. `503 reset_by_email_unavailable` when
+        the Hub does not email links; `429` with `Retry-After` past a few requests per address or
+        per email.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, maxLength: 320, description: Must contain `@` }
+      responses:
+        '202':
+          description: Accepted; a link is on its way if the address has an account
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message]
+                properties:
+                  ok: { type: boolean, const: true }
+                  message: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security: []
+
   /xenon/api/v1/auth/logout:
     post:
       operationId: signOut
@@ -6357,16 +6417,25 @@ components:
       properties:
         email: { type: string, description: Must contain `@` }
         role: { $ref: '#/components/schemas/AuthMembershipRole' }
+        deliver:
+          type: string
+          enum: [link]
+          description: Hand the link back even when the Hub emails links (XEN-188)
 
     AuthLink:
       type: object
-      required: [url, expiresAt]
+      description: |
+        The link itself, or, when the Hub emails links (XEN-188) and `deliver: "link"` was not
+        asked for, `sent: true` and the address it went to, with no `url`.
+      required: [expiresAt]
       properties:
         url:
           type: string
           description: |
             `<base>/xenon/#/invite/<token>` or `<base>/xenon/#/reset/<token>`. Secret: the token
             after `#` is the credential
+        sent: { type: boolean, description: The link was emailed to `to` }
+        to: { type: string }
         expiresAt: { type: string, format: date-time }
 
     AuthServiceAccount:
