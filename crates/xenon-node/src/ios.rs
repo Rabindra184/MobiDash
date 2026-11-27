@@ -767,6 +767,94 @@ pub async fn simulator_input_task(
     }
 }
 
+/// The bundle id in WebDriverAgent's `/wda/activeAppInfo` reply, unless it is one a session's end
+/// must leave running: the home screen and the farm's own helpers.
+pub fn stoppable_foreground(reply: &Value) -> Option<String> {
+    let bundle = reply.get("value")?.get("bundleId")?.as_str()?;
+    let stoppable = crate::apps::valid_package_id(xenon_proto::Platform::Ios, bundle)
+        && bundle != "com.apple.springboard"
+        && !crate::cleanup::is_kept(bundle, &[]);
+    stoppable.then(|| bundle.to_string())
+}
+
+/// The app in front, as WebDriverAgent on `port` sees it, when a session's end may stop it.
+/// Through its session: the sessionless route always answers the home screen.
+pub async fn foreground_app(port: u16) -> Result<Option<String>> {
+    let (_, status) = http(port, "GET", "/status", None).await?;
+    let Some(sid) = status
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let (_, info) = http(
+        port,
+        "GET",
+        &format!("/session/{sid}/wda/activeAppInfo"),
+        None,
+    )
+    .await?;
+    Ok(stoppable_foreground(&info))
+}
+
+/// Stop the app an Appium session ran, through that session's WebDriverAgent (on `port`), before
+/// Appium is stopped: `bundle` when the Hub named it, else the app in front. Returns what was
+/// stopped; nothing when the home screen or a helper is in front.
+pub async fn stop_session_app(port: u16, bundle: Option<&str>) -> Result<Option<String>> {
+    let bundle = match bundle {
+        Some(b) => b.to_string(),
+        None => match foreground_app(port).await? {
+            Some(b) => b,
+            None => return Ok(None),
+        },
+    };
+    // Appium's own WebDriverAgent session while it is open; after a test's quit there is none,
+    // and a session of our own, opened on no app, is deleted again.
+    let (_, status) = http(port, "GET", "/status", None).await?;
+    let held = status
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let sid = match &held {
+        Some(sid) => sid.clone(),
+        None => {
+            let (_, created) = http(
+                port,
+                "POST",
+                "/session",
+                Some(json!({ "capabilities": { "alwaysMatch": {} } })),
+            )
+            .await?;
+            created
+                .get("sessionId")
+                .or_else(|| created.get("value").and_then(|v| v.get("sessionId")))
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("WebDriverAgent opened no session"))?
+                .to_string()
+        }
+    };
+    let stopped = http(
+        port,
+        "POST",
+        &format!("/session/{sid}/wda/apps/terminate"),
+        Some(json!({ "bundleId": bundle })),
+    )
+    .await;
+    if held.is_none() {
+        let _ = http(port, "DELETE", &format!("/session/{sid}"), None).await;
+    }
+    let (code, reply) = stopped?;
+    if code >= 400 {
+        bail!(
+            "WebDriverAgent refused to stop {bundle}: {}",
+            reply["value"]
+        );
+    }
+    Ok(Some(bundle))
+}
+
 /// The WebDriverAgent's current session id and the screen size in points.
 async fn wda_session(port: u16) -> Result<(String, (f64, f64))> {
     let (_, status) = http(port, "GET", "/status", None).await?;
@@ -789,6 +877,30 @@ async fn wda_session(port: u16) -> Result<(String, (f64, f64))> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stops_the_app_in_front_but_never_the_home_screen_or_a_helper() {
+        let info = |b: &str| json!({ "value": { "bundleId": b, "pid": 1 } });
+        assert_eq!(
+            stoppable_foreground(&info("com.example.apple-samplecode.Food-TruckJM7967FMBS")),
+            Some("com.example.apple-samplecode.Food-TruckJM7967FMBS".to_string())
+        );
+        assert_eq!(
+            stoppable_foreground(&info("com.apple.Preferences")),
+            Some("com.apple.Preferences".to_string())
+        );
+        assert_eq!(stoppable_foreground(&info("com.apple.springboard")), None);
+        assert_eq!(
+            stoppable_foreground(&info("dev.xenon.InputAgent.xctrunner")),
+            None
+        );
+        assert_eq!(
+            stoppable_foreground(&info("com.facebook.WebDriverAgentRunner.xctrunner")),
+            None
+        );
+        assert_eq!(stoppable_foreground(&info("a;rm -rf")), None);
+        assert_eq!(stoppable_foreground(&json!({ "value": {} })), None);
+    }
 
     #[test]
     fn lists_usb_udids_and_marks_untrusted_devices_not_ready() {

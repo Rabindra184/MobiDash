@@ -448,3 +448,24 @@ did not bring it to the front. Now:
   system UI or the farm's own helpers.
 
 Stopping an app clears nothing: `XENON_CLEANUP_KEEP` decides data, as before.
+
+## Addendum, 2026-11-27: the session's iOS app is stopped too
+
+The same suite on an iPhone: a test ended on its app's first screen, and the next test with
+`noReset` found the app where the last one left it. Appium's session reply does not name the
+bundle id of an app installed from a path, so:
+
+- the Hub names an iOS session's `appium:bundleId` in `app_package` when it is a bundle id;
+- when the session ends the Node terminates that app through the session's WebDriverAgent,
+  before Appium stops. With no bundle id it terminates the app in front instead, unless that is
+  the home screen or one of the farm's helpers (`dev.xenon.`, WebDriverAgent, `*.xctrunner`);
+- the app in front is read through WebDriverAgent's session (`/session/:id/wda/activeAppInfo`):
+  the sessionless route always answers the home screen. A test's quit deletes that session, so
+  the Node reads it just before passing the quit on, and at the end otherwise;
+- after a quit there is no WebDriverAgent session left, so the Node opens one on no app for the
+  terminate and deletes it again.
+
+Checked on an iPhone with the plugin suite: each session's end stopped the app, and the next
+`noReset` session started it fresh.
+
+An app the test sent to the background without naming its bundle id is not stopped.
