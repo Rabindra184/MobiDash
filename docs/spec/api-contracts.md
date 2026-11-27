@@ -2,6 +2,10 @@
 
 External APIs of the Hub. Hub↔Node messages are in `docs/spec/node-protocol.md`.
 
+The machine-readable form of everything under `/xenon/api/v1` (and the reservation routes) is
+`packages/cli/openapi/xenon-v1.yaml` (OpenAPI 3.1). A test compares it with the Hub's real routes,
+so where this page and that document disagree, the document is the one that was checked.
+
 ## Authentication
 
 Every request resolves to a **principal** (organisation, actor, role, scopes) through one
