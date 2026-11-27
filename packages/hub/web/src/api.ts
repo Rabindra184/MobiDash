@@ -144,6 +144,19 @@ export function hubFetch(path: string, opts: RequestInit = {}): Promise<Response
   return fetch(`${API_BASE}${path}`, { credentials: 'same-origin', ...opts, headers });
 }
 
+/**
+ * `fetch` against the Hub's WebDriver endpoint (`/wd/hub`) with the current credential: the
+ * cookie and CSRF token, or the key. The live inspector's Appium session goes through it
+ * (docs/adr/0042).
+ */
+export function wdFetch(path: string, opts: RequestInit = {}): Promise<Response> {
+  const headers = authHeaders(auth, opts.method, {
+    'Content-Type': 'application/json',
+    ...((opts.headers as Record<string, string> | undefined) ?? {}),
+  });
+  return fetch(`/wd/hub${path}`, { credentials: 'same-origin', ...opts, headers });
+}
+
 /** Throws an `ApiError` for a failed response; a 401 also signals the sign-in form. */
 export async function failureOf(res: Response, quietUnauthorized = false): Promise<ApiError> {
   const raw = await res.text().catch(() => '');

@@ -35,6 +35,7 @@ import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
+import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
 
 // Android key codes.
 const KEY_BACK = 4;
@@ -237,6 +238,22 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   // Control leases a session and sends input: hidden without both permissions (the Hub enforces).
   const { can } = useMe();
   const mayControl = can('devices:control') && can('sessions:create');
+  // The live inspector's own Appium session (docs/adr/0042); input goes under it while it runs.
+  const inspector = useInspector(device.udid, device.platform === 'ios' ? 'ios' : 'android');
+  const inspecting = !!inspector.session;
+  const inputSession = control ?? inspector.session?.sessionId ?? null;
+  const selecting = inspecting && inspector.mode === 'select';
+  /** The canvas as shown, for the inspector's outlines. */
+  const [shown, setShown] = useState<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() =>
+      setShown({ width: canvas.clientWidth, height: canvas.clientHeight }),
+    );
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
 
   // The stream: reconnects when control is taken or released, so the Hub knows the session.
   useEffect(() => {
@@ -261,7 +278,7 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
     };
 
     // Key sign-in first mints a view-only stream token, so opening is asynchronous.
-    openScreen(device.udid, control).then(
+    openScreen(device.udid, inputSession).then(
       (socket) => {
         if (closed) {
           socket.close();
@@ -291,7 +308,7 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
       ws?.close();
       screen?.close();
     };
-  }, [device.udid, control, supported, attempt]);
+  }, [device.udid, inputSession, supported, attempt]);
 
   // Keep the lease alive while in control; give it back when leaving the screen.
   useEffect(() => {
@@ -389,7 +406,19 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   const lastSent = useRef<{ x: number; y: number } | null>(null);
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!control) return;
+    if (selecting) {
+      // A click picks the element under it instead of touching the device.
+      const canvas = canvasRef.current!;
+      const at = point(e);
+      if (inspector.window) {
+        inspector.selectAt(
+          (at.x * inspector.window.width) / canvas.width,
+          (at.y * inspector.window.height) / canvas.height,
+        );
+      }
+      return;
+    }
+    if (!inputSession) return;
     pressed.current = true;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -417,10 +446,11 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
       send({ t: 'touch', a: 2, ...at });
     }
     send({ t: 'touch', a: 1, ...at });
+    inspector.screenChanged();
     lastSent.current = null;
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (!control || e.metaKey || e.ctrlKey) return;
+    if (!inputSession || selecting || e.metaKey || e.ctrlKey) return;
     if (e.key.length === 1) send({ t: 'text', s: e.key });
     else if (e.key === 'Backspace') send({ t: 'key', code: KEY_DEL });
     else if (e.key === 'Enter') send({ t: 'key', code: KEY_ENTER });
@@ -442,13 +472,19 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   // Only Nodes that report these offer them (ADR-0029).
   const canClipboard = deviceCan(device, 'device.clipboard', false);
   const canLogs = deviceCan(device, 'device.logs.open', false);
-  const hint = control
-    ? canInput
-      ? 'You are in control. Click and drag on the screen; type to send text.'
-      : 'You hold this device. Its Node cannot send touches or keys to it.'
-    : mayControl
-      ? 'View only. Take control to interact.'
-      : 'View only. Your role can watch but not control devices.';
+  const hint = inspector.starting
+    ? 'Starting an Appium session on the device. A first session can take a minute or more.'
+    : inspecting
+      ? selecting
+        ? 'Inspecting. Click the screen to pick an element.'
+        : 'Inspecting. Clicks and keys go to the device.'
+      : control
+        ? canInput
+          ? 'You are in control. Click and drag on the screen; type to send text.'
+          : 'You hold this device. Its Node cannot send touches or keys to it.'
+        : mayControl
+          ? 'View only. Take control to interact.'
+          : 'View only. Your role can watch but not control devices.';
 
   return (
     <Panel
@@ -500,12 +536,22 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
             )}
           </span>
           {can('streams:share') && <ShareViewLink udid={device.udid} />}
-          {mayControl && (
+          {mayControl && !control && !inspecting && (
+            <Btn
+              variant="secondary"
+              size="md"
+              onClick={() => void inspector.start()}
+              disabled={busy || inspector.starting}
+            >
+              {inspector.starting ? 'Starting…' : 'Inspect'}
+            </Btn>
+          )}
+          {mayControl && !inspecting && (
             <Btn
               variant={control ? 'secondary' : 'primary'}
               size="md"
               onClick={toggleControl}
-              disabled={busy}
+              disabled={busy || inspector.starting}
             >
               {control ? 'Release control' : 'Take control'}
             </Btn>
@@ -520,203 +566,224 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
           or Safari.
         </FieldError>
       ) : (
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: 16,
-          }}
-        >
+        <div style={{ display: 'flex', gap: 24, alignItems: 'flex-start', flexWrap: 'wrap' }}>
           <div
-            role={message ? 'status' : undefined}
             style={{
               display: 'flex',
+              flexDirection: 'column',
               alignItems: 'center',
-              gap: 8,
-              fontSize: 14,
-              color: 'var(--text-secondary)',
-              minHeight: 20,
+              gap: 16,
+              flex: '0 1 360px',
+              minWidth: 0,
             }}
           >
-            {message && <IconAlert size={16} style={{ color: 'var(--state-warn)' }} />}
-            <span>{message ?? hint}</span>
-            {(state === 'ended' || state === 'error') && (
-              <Btn
-                type="button"
-                variant="secondary"
-                size="md"
-                onClick={() => setAttempt((n) => n + 1)}
-              >
-                Reconnect
-              </Btn>
-            )}
-          </div>
-          {/* The inset frame lives on this wrapper: a border or padding on the canvas itself
-              would skew the pointer-to-device mapping in point(). */}
-          <div
-            style={{
-              padding: 12,
-              background: 'var(--surface-inset)',
-              border: '1px solid var(--line)',
-              borderRadius: 12,
-              outline: control ? '2px solid var(--text-primary)' : 'none',
-              outlineOffset: 2,
-              lineHeight: 0,
-              maxWidth: '100%',
-            }}
-          >
-            {/* Constant width/height attributes give a phone-shaped placeholder before the first
-                frame; React never rewrites them, so the decoder's own sizing wins afterwards. */}
-            <canvas
-              ref={canvasRef}
-              width={360}
-              height={780}
-              tabIndex={0}
-              aria-label={`Screen of ${device.name ?? device.udid}${control ? ', you are in control' : ''}`}
-              onPointerDown={onPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-              onPointerCancel={onPointerUp}
-              onKeyDown={onKeyDown}
-              style={{
-                display: 'block',
-                maxHeight: 'calc(100vh - 380px)',
-                maxWidth: '100%',
-                borderRadius: 8,
-                background: 'var(--surface-raised)',
-                cursor: control ? 'crosshair' : 'default',
-                touchAction: 'none',
-              }}
-            />
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
-            {(!canInput
-              ? []
-              : device.platform === 'ios'
-                ? // iOS has no Back key; Recents opens the app switcher.
-                  [
-                    ['Home', KEY_HOME],
-                    ['App switcher', KEY_RECENTS],
-                  ]
-                : [
-                    ['Back', KEY_BACK],
-                    ['Home', KEY_HOME],
-                    ['Recents', KEY_RECENTS],
-                  ]
-            ).map(([label, code]) => (
-              <Btn
-                key={label}
-                variant="secondary"
-                size="md"
-                disabled={!control}
-                onClick={() => send({ t: 'key', code })}
-              >
-                {label}
-              </Btn>
-            ))}
-            {canScreenshot && (
-              <Btn
-                variant="secondary"
-                size="md"
-                icon={<IconCamera size={16} />}
-                disabled={!control || shooting}
-                onClick={screenshot}
-              >
-                {shooting ? 'Taking…' : 'Screenshot'}
-              </Btn>
-            )}
-            {canClipboard && (
-              <Btn
-                variant="secondary"
-                size="md"
-                icon={<IconCopy size={16} />}
-                disabled={!control || reading}
-                onClick={clipboard}
-              >
-                {reading ? 'Reading…' : 'Read clipboard'}
-              </Btn>
-            )}
-          </div>
-          {clip && (
             <div
-              role="status"
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: 8,
-                padding: 12,
-                border: '1px solid var(--line)',
-                borderRadius: 8,
-                background: 'var(--surface-raised)',
-                fontSize: 14,
-              }}
-            >
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ color: 'var(--text-secondary)', marginBottom: 4 }}>
-                  Device clipboard{clip.truncated ? ' (first 64 KB)' : ''}
-                </div>
-                {clip.text ? (
-                  <pre
-                    className="mono"
-                    style={{
-                      margin: 0,
-                      fontSize: 12,
-                      lineHeight: '18px',
-                      whiteSpace: 'pre-wrap',
-                      wordBreak: 'break-word',
-                      maxHeight: 160,
-                      overflow: 'auto',
-                    }}
-                  >
-                    {clip.text}
-                  </pre>
-                ) : (
-                  <span style={{ color: 'var(--text-muted)' }}>The clipboard is empty.</span>
-                )}
-              </div>
-              {clip.text && (
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => void navigator.clipboard?.writeText(clip.text)}
-                >
-                  Copy
-                </Btn>
-              )}
-              <Btn variant="ghost" size="sm" onClick={() => setClip(null)}>
-                Hide
-              </Btn>
-            </div>
-          )}
-          {control && canLogs && (
-            <DeviceLogPanel sessionId={control} platform={device.platform ?? 'android'} />
-          )}
-          {shot && (
-            <div
-              role="status"
+              role={message ? 'status' : undefined}
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
                 fontSize: 14,
                 color: 'var(--text-secondary)',
+                minHeight: 20,
               }}
             >
+              {(message || (!inspecting && inspector.error)) && (
+                <IconAlert size={16} style={{ color: 'var(--state-warn)' }} />
+              )}
               <span>
-                Saved <span className="mono">{shot.name}</span> to this session
+                {message ?? (!inspecting && inspector.error ? inspector.error : null) ?? hint}
               </span>
-              <Btn
-                variant="ghost"
-                size="sm"
-                icon={<IconDownload size={16} />}
-                onClick={downloadShot}
-              >
-                Download
-              </Btn>
+              {(state === 'ended' || state === 'error') && (
+                <Btn
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  onClick={() => setAttempt((n) => n + 1)}
+                >
+                  Reconnect
+                </Btn>
+              )}
             </div>
-          )}
+            {/* The inset frame lives on this wrapper: a border or padding on the canvas itself
+              would skew the pointer-to-device mapping in point(). */}
+            <div
+              style={{
+                padding: 12,
+                background: 'var(--surface-inset)',
+                border: '1px solid var(--line)',
+                borderRadius: 12,
+                outline: inputSession ? '2px solid var(--text-primary)' : 'none',
+                outlineOffset: 2,
+                lineHeight: 0,
+                maxWidth: '100%',
+              }}
+            >
+              {/* Constant width/height attributes give a phone-shaped placeholder before the first
+                frame; React never rewrites them, so the decoder's own sizing wins afterwards. */}
+              <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%' }}>
+                <canvas
+                  ref={canvasRef}
+                  width={360}
+                  height={780}
+                  tabIndex={0}
+                  aria-label={`Screen of ${device.name ?? device.udid}${
+                    selecting
+                      ? ', click to pick an element'
+                      : inputSession
+                        ? ', you are in control'
+                        : ''
+                  }`}
+                  onPointerDown={onPointerDown}
+                  onPointerMove={onPointerMove}
+                  onPointerUp={onPointerUp}
+                  onPointerCancel={onPointerUp}
+                  onKeyDown={onKeyDown}
+                  style={{
+                    display: 'block',
+                    maxHeight: 'calc(100vh - 380px)',
+                    maxWidth: '100%',
+                    borderRadius: 8,
+                    background: 'var(--surface-raised)',
+                    cursor: selecting ? 'pointer' : inputSession ? 'crosshair' : 'default',
+                    touchAction: 'none',
+                  }}
+                />
+                {inspecting && <InspectorOverlay inspector={inspector} shown={shown} />}
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
+              {(!canInput
+                ? []
+                : device.platform === 'ios'
+                  ? // iOS has no Back key; Recents opens the app switcher.
+                    [
+                      ['Home', KEY_HOME],
+                      ['App switcher', KEY_RECENTS],
+                    ]
+                  : [
+                      ['Back', KEY_BACK],
+                      ['Home', KEY_HOME],
+                      ['Recents', KEY_RECENTS],
+                    ]
+              ).map(([label, code]) => (
+                <Btn
+                  key={label}
+                  variant="secondary"
+                  size="md"
+                  disabled={!inputSession}
+                  onClick={() => {
+                    send({ t: 'key', code });
+                    inspector.screenChanged();
+                  }}
+                >
+                  {label}
+                </Btn>
+              ))}
+              {canScreenshot && (
+                <Btn
+                  variant="secondary"
+                  size="md"
+                  icon={<IconCamera size={16} />}
+                  disabled={!control || shooting}
+                  onClick={screenshot}
+                >
+                  {shooting ? 'Taking…' : 'Screenshot'}
+                </Btn>
+              )}
+              {canClipboard && (
+                <Btn
+                  variant="secondary"
+                  size="md"
+                  icon={<IconCopy size={16} />}
+                  disabled={!control || reading}
+                  onClick={clipboard}
+                >
+                  {reading ? 'Reading…' : 'Read clipboard'}
+                </Btn>
+              )}
+            </div>
+            {clip && (
+              <div
+                role="status"
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: 12,
+                  border: '1px solid var(--line)',
+                  borderRadius: 8,
+                  background: 'var(--surface-raised)',
+                  fontSize: 14,
+                }}
+              >
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ color: 'var(--text-secondary)', marginBottom: 4 }}>
+                    Device clipboard{clip.truncated ? ' (first 64 KB)' : ''}
+                  </div>
+                  {clip.text ? (
+                    <pre
+                      className="mono"
+                      style={{
+                        margin: 0,
+                        fontSize: 12,
+                        lineHeight: '18px',
+                        whiteSpace: 'pre-wrap',
+                        wordBreak: 'break-word',
+                        maxHeight: 160,
+                        overflow: 'auto',
+                      }}
+                    >
+                      {clip.text}
+                    </pre>
+                  ) : (
+                    <span style={{ color: 'var(--text-muted)' }}>The clipboard is empty.</span>
+                  )}
+                </div>
+                {clip.text && (
+                  <Btn
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void navigator.clipboard?.writeText(clip.text)}
+                  >
+                    Copy
+                  </Btn>
+                )}
+                <Btn variant="ghost" size="sm" onClick={() => setClip(null)}>
+                  Hide
+                </Btn>
+              </div>
+            )}
+            {control && canLogs && (
+              <DeviceLogPanel sessionId={control} platform={device.platform ?? 'android'} />
+            )}
+            {shot && (
+              <div
+                role="status"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  fontSize: 14,
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <span>
+                  Saved <span className="mono">{shot.name}</span> to this session
+                </span>
+                <Btn
+                  variant="ghost"
+                  size="sm"
+                  icon={<IconDownload size={16} />}
+                  onClick={downloadShot}
+                >
+                  Download
+                </Btn>
+              </div>
+            )}
+          </div>
+          {inspecting && <InspectorPanel inspector={inspector} />}
         </div>
       )}
     </Panel>

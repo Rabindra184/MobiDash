@@ -1,0 +1,794 @@
+/**
+ * The live inspector on Remote control (docs/adr/0042): its own Appium session on the device, the
+ * element tree beside the live screen, an element picked by a click on the screen or in the tree,
+ * its attributes and locators checked live, and actions on it through the same session.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Btn, IconChevDown, IconChevRight, IconCopy, IconRefresh, Status } from '../primitives';
+import type { StateTone } from '../primitives';
+import {
+  findByKey,
+  javaFor,
+  labelOf,
+  nodeAt,
+  parseSource,
+  suggestLocators,
+  type InspectorNode,
+  type Locator,
+  type Platform,
+} from '../inspector/source';
+import {
+  back,
+  elementText,
+  endInspection,
+  keepAlive,
+  pageSource,
+  pointer,
+  startInspection,
+  verifyLocator,
+  windowSize,
+  type InspectorSession,
+  type VerifyResult,
+} from '../inspector/webdriver';
+
+export type InspectMode = 'select' | 'interact';
+
+type Check =
+  | { state: 'checking' }
+  | { state: 'done'; result: VerifyResult }
+  | { state: 'error'; message: string };
+
+const locatorKey = (l: Locator) => `${l.strategy}\u0000${l.selector}`;
+
+/** What says two nodes of two reads are the same element: type and identifying attributes. */
+const identityOf = (n: InspectorNode) =>
+  [
+    n.type,
+    ...['resource-id', 'content-desc', 'text', 'name', 'label'].map((k) => n.attributes[k] ?? ''),
+  ].join('\u0000');
+const KEEP_ALIVE_MS = 30_000;
+/** After an action the screen settles before the tree is read again. */
+const SETTLE_MS = 700;
+
+/** The inspector's state and actions, shared by the panel and the overlay on the screen. */
+export function useInspector(udid: string, platform: Platform) {
+  const [session, setSession] = useState<InspectorSession | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [tree, setTree] = useState<InspectorNode | null>(null);
+  const [window, setWindow] = useState<{ width: number; height: number } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [mode, setMode] = useState<InspectMode>('select');
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [checks, setChecks] = useState<Record<string, Check>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const sessionRef = useRef<InspectorSession | null>(null);
+  sessionRef.current = session;
+  const treeRef = useRef<InspectorNode | null>(null);
+  treeRef.current = tree;
+
+  const refresh = useCallback(async (s: InspectorSession | null = sessionRef.current) => {
+    if (!s) return;
+    setLoading(true);
+    try {
+      const [xml, size] = await Promise.all([pageSource(s), windowSize(s)]);
+      const root = parseSource(xml, new DOMParser());
+      if (!root) throw new Error('The page source could not be read');
+      // A key is a path of child positions: after the screen changed, the same path may be
+      // another element. The pick survives only if it is still the same element.
+      setSelectedKey((key) => {
+        const before = key && treeRef.current ? findByKey(treeRef.current, key) : null;
+        const after = key ? findByKey(root, key) : null;
+        return before && after && identityOf(before) === identityOf(after) ? key : null;
+      });
+      setTree(root);
+      setWindow(size.width > 0 && size.height > 0 ? size : null);
+      setError(null);
+    } catch (err: any) {
+      setError(err?.message ?? 'The page source could not be read');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const start = useCallback(async () => {
+    setStarting(true);
+    setError(null);
+    setNote(null);
+    try {
+      const s = await startInspection(udid, platform);
+      setSession(s);
+      await refresh(s);
+    } catch (err: any) {
+      setError(err?.message ?? 'The inspector session could not start');
+    } finally {
+      setStarting(false);
+    }
+  }, [udid, platform, refresh]);
+
+  const stop = useCallback(async () => {
+    const s = sessionRef.current;
+    setSession(null);
+    setTree(null);
+    setSelectedKey(null);
+    setHovered(null);
+    setChecks({});
+    setNote(null);
+    if (s) await endInspection(s);
+  }, []);
+
+  // Alive while open; ended when the viewer leaves the page or the device.
+  useEffect(() => {
+    if (!session) return;
+    const timer = setInterval(() => {
+      keepAlive(session).catch((err: any) => {
+        setError(err?.message ?? 'The inspector session ended');
+        setSession(null);
+      });
+    }, KEEP_ALIVE_MS);
+    const onHide = () => void endInspection(session);
+    globalThis.addEventListener('pagehide', onHide);
+    return () => {
+      clearInterval(timer);
+      globalThis.removeEventListener('pagehide', onHide);
+    };
+  }, [session]);
+  useEffect(() => () => void (sessionRef.current && endInspection(sessionRef.current)), []);
+
+  const selected = useMemo(
+    () => (tree && selectedKey ? findByKey(tree, selectedKey) : null),
+    [tree, selectedKey],
+  );
+  const locators = useMemo(
+    () => (selected ? suggestLocators(selected, platform) : []),
+    [selected, platform],
+  );
+
+  // Every suggested locator is run for real, one at a time, when an element is picked or its
+  // locators change; a re-read that leaves them as they were runs nothing.
+  const locatorSignature = locators.map(locatorKey).join('\n');
+  useEffect(() => {
+    const s = sessionRef.current;
+    if (!s || locators.length === 0) return;
+    let cancelled = false;
+    setChecks(
+      Object.fromEntries(locators.map((l) => [locatorKey(l), { state: 'checking' } as Check])),
+    );
+    void (async () => {
+      for (const l of locators) {
+        if (cancelled) return;
+        let check: Check;
+        try {
+          check = { state: 'done', result: await verifyLocator(s, l) };
+        } catch (err: any) {
+          check = { state: 'error', message: err?.message ?? 'not checked' };
+        }
+        if (!cancelled) setChecks((c) => ({ ...c, [locatorKey(l)]: check }));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [locatorSignature]);
+
+  /** Pick the element under a point in the driver's units. */
+  const selectAt = useCallback(
+    (x: number, y: number) => {
+      if (!tree) return;
+      const node = nodeAt(tree, x, y);
+      setSelectedKey(node?.key ?? null);
+      setNote(null);
+    },
+    [tree],
+  );
+
+  /** The first locator that matched exactly one element: what actions go through. */
+  const unique = locators.find((l) => {
+    const c = checks[locatorKey(l)];
+    return c?.state === 'done' && c.result.count === 1;
+  });
+
+  const act = useCallback(
+    async (label: string, run: (s: InspectorSession) => Promise<string | void>) => {
+      const s = sessionRef.current;
+      if (!s) return;
+      setBusy(label);
+      setNote(null);
+      try {
+        const said = await run(s);
+        setNote(said || `${label}: done`);
+        await new Promise((r) => setTimeout(r, SETTLE_MS));
+        await refresh(s);
+      } catch (err: any) {
+        setNote(`${label}: ${err?.message ?? 'failed'}`);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [refresh],
+  );
+
+  // Input through the live stream changes the screen behind the tree: read it again once the
+  // screen has settled, and only once for a burst of touches.
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const screenChanged = useCallback(() => {
+    if (!sessionRef.current) return;
+    if (settleTimer.current) clearTimeout(settleTimer.current);
+    settleTimer.current = setTimeout(() => void refresh(), SETTLE_MS * 2);
+  }, [refresh]);
+  useEffect(() => () => void (settleTimer.current && clearTimeout(settleTimer.current)), []);
+
+  return {
+    session,
+    screenChanged,
+    starting,
+    error,
+    tree,
+    window,
+    loading,
+    mode,
+    setMode,
+    hovered,
+    setHovered,
+    selected,
+    setSelectedKey,
+    selectAt,
+    locators,
+    checks,
+    unique,
+    busy,
+    note,
+    start,
+    stop,
+    refresh: () => refresh(),
+    act,
+  };
+}
+
+export type Inspector = ReturnType<typeof useInspector>;
+
+const centreOf = (n: InspectorNode) =>
+  n.rect ? { x: n.rect.x + n.rect.width / 2, y: n.rect.y + n.rect.height / 2 } : null;
+
+function checkStatus(check: Check | undefined): { tone: StateTone; label: string } {
+  if (!check || check.state === 'checking') return { tone: 'off', label: 'Checking' };
+  if (check.state === 'error') return { tone: 'error', label: 'Not checked' };
+  const { count, error } = check.result;
+  if (error) return { tone: 'error', label: 'Refused' };
+  if (count === 1) return { tone: 'ok', label: 'Unique' };
+  if (count === 0) return { tone: 'error', label: 'No match' };
+  return { tone: 'warn', label: `Matches ${count}` };
+}
+
+const sectionTitle: React.CSSProperties = {
+  margin: 0,
+  fontSize: 14,
+  lineHeight: '20px',
+  fontWeight: 600,
+  color: 'var(--text-primary)',
+};
+
+/** The tree, the picked element and its locators and actions. */
+export function InspectorPanel({ inspector }: { inspector: Inspector }) {
+  const { tree, selected, locators, checks, unique, busy, mode, setMode, session } = inspector;
+  const [text, setText] = useState('');
+  const platform = session?.platform ?? 'android';
+  const disabled = !!busy || !selected;
+  const swipe = (dx: number, dy: number, label: string) =>
+    inspector.act(label, async (s) => {
+      const from = selected && centreOf(selected);
+      if (!from || !inspector.window) throw new Error('The element has no position');
+      const span = Math.min(inspector.window.width, inspector.window.height) * 0.3;
+      const w = inspector.window;
+      // Kept on the screen: a swipe that ends off it is refused by the driver.
+      const to = {
+        x: Math.min(w.width - 1, Math.max(1, from.x + dx * span)),
+        y: Math.min(w.height - 1, Math.max(1, from.y + dy * span)),
+      };
+      await pointer(s, from, to, 100);
+    });
+
+  return (
+    <section
+      aria-label="Inspector"
+      style={{
+        flex: '1 1 320px',
+        minWidth: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 24,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <Status tone="busy" size="sm">
+          Inspecting
+        </Status>
+        <span style={{ flex: 1 }} />
+        <div
+          role="group"
+          aria-label="What a click on the screen does"
+          style={{ display: 'inline-flex', gap: 4 }}
+        >
+          <Btn
+            variant="secondary"
+            size="md"
+            active={mode === 'select'}
+            aria-pressed={mode === 'select'}
+            onClick={() => setMode('select')}
+          >
+            Select elements
+          </Btn>
+          <Btn
+            variant="secondary"
+            size="md"
+            active={mode === 'interact'}
+            aria-pressed={mode === 'interact'}
+            onClick={() => setMode('interact')}
+          >
+            Interact
+          </Btn>
+        </div>
+        <Btn
+          variant="secondary"
+          size="md"
+          icon={<IconRefresh size={16} />}
+          disabled={inspector.loading}
+          onClick={() => void inspector.refresh()}
+        >
+          {inspector.loading ? 'Reading…' : 'Refresh'}
+        </Btn>
+        <Btn variant="secondary" size="md" onClick={() => void inspector.stop()}>
+          Stop inspecting
+        </Btn>
+      </div>
+
+      <div>
+        <h3 style={sectionTitle}>Elements</h3>
+        <p
+          style={{
+            margin: '4px 0 8px',
+            fontSize: 12,
+            lineHeight: '16px',
+            color: 'var(--text-muted)',
+          }}
+        >
+          {mode === 'select'
+            ? 'Click the screen or a row to pick an element.'
+            : 'Clicks on the screen go to the device. Switch to Select elements to pick one.'}
+        </p>
+        <div
+          data-tree
+          style={{
+            maxHeight: 320,
+            overflow: 'auto',
+            border: '1px solid var(--line)',
+            borderRadius: 8,
+            background: 'var(--surface-raised)',
+            padding: '4px 0',
+          }}
+        >
+          {tree ? (
+            <TreeRow node={tree} depth={0} inspector={inspector} />
+          ) : (
+            <div style={{ padding: 12, fontSize: 14, color: 'var(--text-muted)' }}>
+              Reading the page source…
+            </div>
+          )}
+        </div>
+      </div>
+
+      {selected ? (
+        <>
+          <div>
+            <h3 style={sectionTitle}>
+              {labelOf(selected).type}
+              {selected.rect && (
+                <span
+                  className="tabnum"
+                  style={{
+                    marginLeft: 8,
+                    fontSize: 12,
+                    fontWeight: 400,
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  {selected.rect.x}, {selected.rect.y} · {selected.rect.width}×
+                  {selected.rect.height}
+                </span>
+              )}
+            </h3>
+            <table
+              style={{ width: '100%', marginTop: 8, borderCollapse: 'collapse', fontSize: 14 }}
+            >
+              <tbody>
+                {Object.entries(selected.attributes).map(([k, v]) => (
+                  <tr key={k} style={{ borderTop: '1px solid var(--line)' }}>
+                    <th
+                      scope="row"
+                      style={{
+                        textAlign: 'left',
+                        fontWeight: 400,
+                        color: 'var(--text-secondary)',
+                        padding: '6px 12px 6px 0',
+                        verticalAlign: 'top',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {k}
+                    </th>
+                    <td
+                      className="mono"
+                      style={{
+                        padding: '6px 0',
+                        fontSize: 13,
+                        wordBreak: 'break-all',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      {v}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div>
+            <h3 style={sectionTitle}>Locators</h3>
+            <p
+              style={{
+                margin: '4px 0 8px',
+                fontSize: 12,
+                lineHeight: '16px',
+                color: 'var(--text-muted)',
+              }}
+            >
+              Each runs on the device. Actions use the first one that matches only this element.
+            </p>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
+              <tbody>
+                {locators.map((l) => {
+                  const st = checkStatus(checks[locatorKey(l)]);
+                  const isUsed = unique && locatorKey(unique) === locatorKey(l);
+                  return (
+                    <tr key={locatorKey(l)} style={{ borderTop: '1px solid var(--line)' }}>
+                      <td style={{ padding: '8px 12px 8px 0', verticalAlign: 'top', width: '30%' }}>
+                        <div style={{ fontWeight: isUsed ? 500 : 400 }}>{l.label}</div>
+                        <div style={{ marginTop: 4 }}>
+                          <Status tone={st.tone} size="sm">
+                            {st.label}
+                          </Status>
+                        </div>
+                      </td>
+                      <td
+                        className="mono"
+                        style={{
+                          padding: '8px 8px 8px 0',
+                          fontSize: 13,
+                          wordBreak: 'break-all',
+                          verticalAlign: 'top',
+                        }}
+                      >
+                        {l.selector}
+                      </td>
+                      <td style={{ padding: '8px 0', verticalAlign: 'top', textAlign: 'right' }}>
+                        <Btn
+                          variant="ghost"
+                          size="sm"
+                          icon={<IconCopy size={16} />}
+                          aria-label={`Copy ${l.label} as Java`}
+                          onClick={() => void navigator.clipboard?.writeText(javaFor(l))}
+                        >
+                          Java
+                        </Btn>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <div>
+            <h3 style={sectionTitle}>Actions</h3>
+            <p
+              style={{
+                margin: '4px 0 8px',
+                fontSize: 12,
+                lineHeight: '16px',
+                color: 'var(--text-muted)',
+              }}
+            >
+              {unique ? (
+                <>
+                  Through <span className="mono">{unique.strategy}</span>; the tree is read again
+                  after each.
+                </>
+              ) : (
+                'Tap, clear and type need a locator that matches only this element.'
+              )}
+            </p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <Btn
+                variant="secondary"
+                size="md"
+                disabled={disabled || !unique}
+                onClick={() => inspector.act('Tap', async (s) => runVerified(s, unique!, 'tap'))}
+              >
+                Tap
+              </Btn>
+              <Btn
+                variant="secondary"
+                size="md"
+                disabled={disabled || !selected.rect}
+                onClick={() =>
+                  inspector.act('Long press', async (s) => {
+                    await pointer(s, centreOf(selected)!, null, 1_000);
+                  })
+                }
+              >
+                Long press
+              </Btn>
+              <Btn
+                variant="secondary"
+                size="md"
+                disabled={disabled || !unique}
+                onClick={() =>
+                  inspector.act('Clear', async (s) => runVerified(s, unique!, 'clear'))
+                }
+              >
+                Clear
+              </Btn>
+              <Btn
+                variant="secondary"
+                size="md"
+                disabled={disabled || !unique}
+                onClick={() =>
+                  inspector.act('Read text', async (s) => {
+                    const value = await elementText(s, unique!);
+                    return value ? `Text: ${value}` : 'The element has no text';
+                  })
+                }
+              >
+                Read text
+              </Btn>
+              {(['up', 'down', 'left', 'right'] as const).map((dir) => (
+                <Btn
+                  key={dir}
+                  variant="secondary"
+                  size="md"
+                  disabled={disabled || !selected.rect || !inspector.window}
+                  onClick={() =>
+                    swipe(
+                      dir === 'left' ? -1 : dir === 'right' ? 1 : 0,
+                      dir === 'up' ? -1 : dir === 'down' ? 1 : 0,
+                      `Swipe ${dir}`,
+                    )
+                  }
+                >
+                  Swipe {dir}
+                </Btn>
+              ))}
+              {platform === 'android' && (
+                <Btn
+                  variant="secondary"
+                  size="md"
+                  disabled={!!busy}
+                  onClick={() => inspector.act('Back', async (s) => back(s))}
+                >
+                  Back
+                </Btn>
+              )}
+            </div>
+            <form
+              style={{ display: 'flex', gap: 8, marginTop: 12 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!unique) return;
+                const value = text;
+                void inspector.act('Type', async (s) => runVerified(s, unique, 'sendKeys', value));
+              }}
+            >
+              <label style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 14, fontWeight: 500 }}>Text to type</span>
+                <input
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  className="h-8 px-2.5 bg-raised border border-line rounded-control text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  style={{ fontSize: 14 }}
+                />
+              </label>
+              <Btn
+                type="submit"
+                variant="secondary"
+                size="md"
+                disabled={disabled || !unique}
+                style={{ alignSelf: 'flex-end' }}
+              >
+                Type
+              </Btn>
+            </form>
+          </div>
+        </>
+      ) : (
+        <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>
+          {tree ? 'No element picked. Click the screen or a row above.' : null}
+        </p>
+      )}
+
+      {(inspector.note || inspector.error) && (
+        <p role="status" style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>
+          {busy ? `${busy}…` : (inspector.error ?? inspector.note)}
+        </p>
+      )}
+    </section>
+  );
+}
+
+async function runVerified(
+  s: InspectorSession,
+  locator: Locator,
+  action: 'tap' | 'clear' | 'sendKeys',
+  text?: string,
+): Promise<string | void> {
+  const result = await verifyLocator(s, locator, action, text);
+  if (result.actionError) throw new Error(result.actionError);
+  if (result.error) throw new Error(result.error);
+  if (!result.found) throw new Error('The element is no longer on the screen');
+}
+
+/** One row of the tree, with its children when open. Rows on the picked element's path open. */
+function TreeRow({
+  node,
+  depth,
+  inspector,
+}: {
+  node: InspectorNode;
+  depth: number;
+  inspector: Inspector;
+}) {
+  const selectedKey = inspector.selected?.key ?? null;
+  const onPath =
+    !!selectedKey && (selectedKey === node.key || selectedKey.startsWith(`${node.key}.`));
+  const [open, setOpen] = useState(depth < 3);
+  const expanded = open || (onPath && selectedKey !== node.key);
+  const ref = useRef<HTMLButtonElement>(null);
+  const { type, detail } = labelOf(node);
+  const isSelected = selectedKey === node.key;
+  // A row picked on the screen is brought into view inside the tree only, never the page.
+  useEffect(() => {
+    const row = ref.current;
+    const box = row?.closest('[data-tree]') as HTMLElement | null;
+    if (!isSelected || !row || !box) return;
+    const top = row.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    if (top < box.scrollTop || top + row.offsetHeight > box.scrollTop + box.clientHeight) {
+      box.scrollTop = Math.max(0, top - box.clientHeight / 2);
+    }
+  }, [isSelected]);
+  return (
+    <>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          paddingLeft: 4 + depth * 14,
+          background: isSelected ? 'var(--surface-inset)' : undefined,
+        }}
+        onMouseEnter={() => inspector.setHovered(node.key)}
+        onMouseLeave={() => inspector.setHovered(null)}
+      >
+        <button
+          type="button"
+          aria-label={expanded ? `Collapse ${type}` : `Expand ${type}`}
+          aria-expanded={expanded}
+          disabled={node.children.length === 0}
+          onClick={() => setOpen(!expanded)}
+          style={{
+            width: 20,
+            height: 24,
+            display: 'grid',
+            placeItems: 'center',
+            color: 'var(--text-muted)',
+            visibility: node.children.length ? 'visible' : 'hidden',
+          }}
+        >
+          {expanded ? <IconChevDown size={14} /> : <IconChevRight size={14} />}
+        </button>
+        <button
+          ref={ref}
+          type="button"
+          aria-pressed={isSelected}
+          onClick={() => inspector.setSelectedKey(node.key)}
+          className="hover:bg-inset"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: 'flex',
+            gap: 8,
+            alignItems: 'baseline',
+            padding: '2px 8px 2px 2px',
+            textAlign: 'left',
+            fontSize: 13,
+            lineHeight: '20px',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          <span style={{ fontWeight: isSelected ? 500 : 400, color: 'var(--text-primary)' }}>
+            {type}
+          </span>
+          {detail && (
+            <span
+              className="mono"
+              style={{
+                fontSize: 12,
+                color: 'var(--text-muted)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {detail}
+            </span>
+          )}
+        </button>
+      </div>
+      {expanded &&
+        node.children.map((c) => (
+          <TreeRow key={c.key} node={c} depth={depth + 1} inspector={inspector} />
+        ))}
+    </>
+  );
+}
+
+/** The hovered and picked elements, outlined over the live screen. */
+export function InspectorOverlay({
+  inspector,
+  shown,
+}: {
+  inspector: Inspector;
+  shown: { width: number; height: number } | null;
+}) {
+  const { tree, window } = inspector;
+  if (!tree || !window || !shown) return null;
+  const hovered = inspector.hovered ? findByKey(tree, inspector.hovered) : null;
+  const boxes = [
+    hovered && hovered.key !== inspector.selected?.key
+      ? { node: hovered, kind: 'hover' as const }
+      : null,
+    inspector.selected ? { node: inspector.selected, kind: 'selected' as const } : null,
+  ].filter(Boolean) as Array<{ node: InspectorNode; kind: 'hover' | 'selected' }>;
+  const sx = shown.width / window.width;
+  const sy = shown.height / window.height;
+  return (
+    <div aria-hidden style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+      {boxes.map(({ node, kind }) =>
+        node.rect ? (
+          <div
+            key={kind}
+            style={{
+              position: 'absolute',
+              left: node.rect.x * sx,
+              top: node.rect.y * sy,
+              width: node.rect.width * sx,
+              height: node.rect.height * sy,
+              // Two tones, so the box shows on a light and on a dark screen alike.
+              outline:
+                kind === 'selected'
+                  ? '2px solid var(--text-primary)'
+                  : '1px dashed var(--text-primary)',
+              border:
+                kind === 'selected'
+                  ? '2px solid var(--surface-raised)'
+                  : '1px dashed var(--surface-raised)',
+              boxSizing: 'border-box',
+              borderRadius: 2,
+            }}
+          />
+        ) : null,
+      )}
+    </div>
+  );
+}
