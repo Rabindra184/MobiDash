@@ -169,6 +169,18 @@ export function App() {
     setBuildsKey((k) => k + 1);
     setRoute('builds');
   };
+  // A device picked in the palette opens on Remote control; the key remounts the screen so it
+  // reads the choice even when it is already showing.
+  const [remoteKey, setRemoteKey] = useState(0);
+  const openDevice = (udid: string) => {
+    try {
+      localStorage.setItem('xenon.remote.udid', udid);
+    } catch {
+      /* the screen then opens on its last device */
+    }
+    setRemoteKey((k) => k + 1);
+    goTo('remote');
+  };
   // The legacy Overview's builds carry a name as well as their legacy id.
   const openBuild = (b: DashboardBuild) => openBuildByName(b.name || b.id);
 
@@ -187,7 +199,7 @@ export function App() {
           healing: <SelectorHealthScreen />,
           recordings: <RecordingsScreen />,
           devices: <DevicesScreen />,
-          remote: <RemoteControlScreen />,
+          remote: <RemoteControlScreen key={remoteKey} />,
           nodes: <NodesScreen />,
           webhooks: <WebhooksScreen />,
           reservations: <ReservationsScreen />,
@@ -233,7 +245,12 @@ export function App() {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        onJump={(k) => (k === 'wall' ? openWall() : goTo(k as RouteKey))}
+        onJump={(k) => {
+          if (k === 'wall') openWall();
+          else if (k.startsWith('device:')) openDevice(k.slice('device:'.length));
+          else if (k.startsWith('build:')) openBuildByName(k.slice('build:'.length));
+          else goTo(k as RouteKey);
+        }}
       />
       <Toaster />
       <TweaksPanel
