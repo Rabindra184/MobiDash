@@ -247,6 +247,7 @@ export function App() {
           queue={legacy ? queueCount : undefined}
           onOpenNav={() => setNavOpen(true)}
           onOpenApi={() => goTo('account')}
+          onOpenLab={() => goTo('lab')}
           right={<AccountMenu route={route} onNav={(k) => goTo(k as RouteKey)} />}
         />
         {screen}
