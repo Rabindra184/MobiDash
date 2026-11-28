@@ -500,6 +500,9 @@ model Organization {
   recordingBookmarks   RecordingBookmark[]
   teams                Team[]
   aiSettings           AiSettings?
+  ssoConfig            SsoConfig?
+  ssoLoginStates       SsoLoginState[]
+  userIdentities       UserIdentity[]
 
   @@map("organizations")
 }
@@ -521,6 +524,7 @@ model User {
   memberships  Membership[]
   userSessions UserSession[]
   userTokens   UserToken[]
+  identities   UserIdentity[]
 
   @@map("users")
 }
@@ -530,12 +534,76 @@ model Membership {
   organizationId String       @map("organization_id")
   /// org_admin, engineer or viewer.
   role           String
+  /// local or sso: whether sign-in through the organisation's identity provider manages the role.
+  source         String       @default("local")
+  /// A local-password account that stays able to sign in when SSO turns local passwords off.
+  breakGlass     Boolean      @default(false) @map("break_glass")
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@id([userId, organizationId])
   @@index([organizationId])
   @@map("memberships")
+}
+
+model SsoConfig {
+  organizationId    String    @id @map("organization_id")
+  /// The Microsoft Entra directory (tenant) id.
+  tenantId          String    @unique @map("tenant_id")
+  clientId          String    @map("client_id")
+  /// `v1.<iv>.<tag>.<ciphertext>`, base64url; never returned.
+  clientSecretEnc   String    @map("client_secret_enc")
+  /// The last four characters of the secret, to tell which one is stored.
+  clientSecretHint  String?   @map("client_secret_hint")
+  /// Entra group id to Xenon role.
+  roleMap           Json      @map("role_map")
+  enabled           Boolean   @default(false)
+  localPasswords    Boolean   @default(true) @map("local_passwords")
+  sessionMaxMinutes Int       @default(480) @map("session_max_minutes")
+  apiKeyMaxDays     Int       @default(90) @map("api_key_max_days")
+  testedAt          DateTime? @map("tested_at")
+  updatedBy         String?   @map("updated_by")
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("sso_configs")
+}
+
+model SsoLoginState {
+  id                String    @id @default(uuid())
+  organizationId    String    @map("organization_id")
+  nonce             String
+  codeVerifier      String    @map("code_verifier")
+  /// Hash of the browser binding cookie that started this sign-in.
+  bindingHash       String    @map("binding_hash")
+  /// login or test.
+  mode              String
+  testUserSessionId String?   @map("test_user_session_id")
+  expiresAt         DateTime  @map("expires_at")
+  usedAt            DateTime? @map("used_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("sso_login_states")
+}
+
+model UserIdentity {
+  id             String   @id @default(uuid())
+  userId         String   @map("user_id")
+  organizationId String   @map("organization_id")
+  tenantId       String   @map("tenant_id")
+  /// The Entra object id, stable for a person within a tenant.
+  oid            String
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, oid])
+  @@index([userId])
+  @@map("user_identities")
 }
 
 model ServiceAccount {
