@@ -1,6 +1,6 @@
 import type { AuditSink } from '../audit/AuditService';
 import type { Request } from 'express';
-import { isSsoManaged, passwordUsable } from '../sso/localPasswords';
+import { isSsoManaged, passwordUsable, passwordsOff, ssoPolicyOf } from '../sso/localPasswords';
 import { normalizeEmail } from './passwords';
 import { randomToken, sha256Hex } from './secrets';
 import { MEMBERSHIP_ROLES, UserService, type MembershipRole } from './UserService';
@@ -59,6 +59,23 @@ export class LinkRefusedError extends Error {
 }
 
 export const INVITE_REFUSED = 'This address cannot be invited';
+
+/**
+ * The organisation signs people in through Entra only (SSO enabled, local passwords off): an
+ * invitation could neither set a password nor be completed by SSO (the user row it makes would
+ * hold the address against the person's Entra sign-in), so none is made. Access comes from an app
+ * role in Entra instead.
+ */
+export class InviteSsoOnlyError extends Error {
+  readonly code = 'sso_only';
+  constructor() {
+    super(
+      'This organisation signs in through Microsoft Entra only: assign the person an app role ' +
+        'in Entra instead of inviting them',
+    );
+    this.name = 'InviteSsoOnlyError';
+  }
+}
 export const RESET_REFUSED = 'A password cannot be set for this account';
 
 /** The origin a request arrived on (`trust proxy` decides whether X-Forwarded-* count). */
@@ -72,7 +89,7 @@ export function requestOrigin(req: Pick<Request, 'protocol' | 'get'>): string | 
  * inside the URL and stored only as its SHA-256 hex.
  *
  * `user_tokens.user_id` is required, so an invite to an email with no account creates that user
- * up front: no password, no membership. Such a user cannot sign in (no password fails login with
+ * up front: no password, no membership (never in an organisation that signs in through SSO only). Such a user cannot sign in (no password fails login with
  * the generic 401) and sees no organisation until the invite is accepted.
  */
 export class UserTokenService {
@@ -95,7 +112,8 @@ export class UserTokenService {
   /**
    * An invite link for `email` into `orgId` with `role`. Earlier unused invites for the same
    * email and organisation stop working. `invitedBy` is the inviting user (for the caller's audit
-   * trail; the token row does not keep it).
+   * trail; the token row does not keep it). Refused (InviteSsoOnlyError) before anything is
+   * written when the organisation's SSO is enabled with local passwords off.
    */
   async createInvite(
     orgId: string,
@@ -111,6 +129,7 @@ export class UserTokenService {
     if (!(await this.db.organization.findUnique({ where: { id: orgId } }))) {
       throw new Error(`Organisation "${orgId}" does not exist`);
     }
+    if (passwordsOff(await ssoPolicyOf(this.db, orgId))) throw new InviteSsoOnlyError();
     const address = normalizeEmail(email);
     let user = await this.users.findByEmail(address);
     // An SSO-managed user is someone's Entra account, possibly of another organisation (its email

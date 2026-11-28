@@ -20,7 +20,12 @@ import {
   type UserService,
 } from '../auth/UserService';
 import type { UserSessionService } from '../auth/UserSessionService';
-import { LinkRefusedError, requestOrigin, type UserTokenService } from '../auth/UserTokenService';
+import {
+  InviteSsoOnlyError,
+  LinkRefusedError,
+  requestOrigin,
+  type UserTokenService,
+} from '../auth/UserTokenService';
 import type { LinkMailer } from '../auth/LinkMailer';
 import { organizationsOf } from './auth.router';
 
@@ -459,6 +464,10 @@ export function makeIdentityRouter({
         }
         res.json(link);
       } catch (err) {
+        if (err instanceof InviteSsoOnlyError) {
+          res.status(409).json({ error: err.code, message: err.message });
+          return;
+        }
         if (/already a member/.test((err as Error)?.message ?? '')) {
           res.status(409).json({ error: 'User is already a member of this organisation' });
           return;

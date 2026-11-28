@@ -438,29 +438,76 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
       ).to.equal(false);
     });
 
-    it('invitations create passwordless users when local passwords are off', async () => {
+    it('an invitation is refused sso_only when local passwords are off, and nothing is made', async () => {
       const o = await org();
       await configure(o);
       const admin = await person(o, 'org_admin', { breakGlass: true });
       const adminKey = await keyOf(o, admin.id);
       const email = `invitee${++n}@example.com`;
+      // Without deliver: 'link' the Hub would email the link (and fail on the dead SMTP port with
+      // a 500): the 409 says no mail was attempted.
       const res = await request(server)
         .post(`${V1}/members/invite`)
         .set(asKey(adminKey))
-        .send({ email, role: 'engineer', deliver: 'link' })
-        .expect(200);
-      const token = res.body.url.split('/').pop();
-      const user = await db.user.findUnique({ where: { email } });
-      expect(user.passwordHash).to.equal(null);
+        .send({ email, role: 'engineer' })
+        .expect(409);
+      expect(res.body.error).to.equal('sso_only');
+      expect(res.body.message).to.match(/app role in Entra/);
+      expect(await db.user.findUnique({ where: { email } })).to.equal(null);
+      // An existing account (of another organisation) is refused the same, with no token.
+      const elsewhere = await org('elsewhere');
+      const other = await person(elsewhere, 'viewer');
+      const before = await db.auditEvent.count({ where: { action: 'member.invite' } });
+      await request(server)
+        .post(`${V1}/members/invite`)
+        .set(asKey(adminKey))
+        .send({ email: other.email, role: 'viewer', deliver: 'link' })
+        .expect(409);
+      expect(await db.userToken.count({ where: { userId: other.id } })).to.equal(0);
+      expect(await db.auditEvent.count({ where: { action: 'member.invite' } })).to.equal(before);
+      const err = await rejection(
+        tokens.createInvite(o, `svc${++n}@example.com`, 'viewer', admin.id),
+      );
+      expect((err as any).code).to.equal('sso_only');
+    });
 
-      // The link sets no password and starts no password session.
+    it('invitations still work when SSO is off or local passwords are allowed', async () => {
+      for (const over of [null, { enabled: false }, { localPasswords: true }]) {
+        const o = await org();
+        if (over) await configure(o, over);
+        const admin = await person(o, 'org_admin');
+        const email = `ok${++n}@example.com`;
+        const res = await request(server)
+          .post(`${V1}/members/invite`)
+          .set(asKey(await keyOf(o, admin.id)))
+          .send({ email, role: 'engineer', deliver: 'link' })
+          .expect(200);
+        const token = res.body.url.split('/').pop();
+        await request(server)
+          .post(`${V1}/auth/accept-invite`)
+          .send({ token, password: 'invitee chosen password' })
+          .expect(200);
+        const user = await db.user.findUnique({ where: { email } });
+        expect(user.passwordHash).to.be.a('string');
+      }
+    });
+
+    it('an invitation made before local passwords went off sets no password', async () => {
+      const o = await org();
+      await configure(o, { localPasswords: true });
+      const admin = await person(o, 'org_admin', { breakGlass: true });
+      const email = `early${++n}@example.com`;
+      const link = await tokens.createInvite(o, email, 'engineer', admin.id);
+      const token = link.url.split('/').pop();
+      await db.ssoConfig.update({ where: { organizationId: o }, data: { localPasswords: false } });
       await request(server).post(`${V1}/auth/token`).send({ token }).expect(404);
       const accept = await request(server)
         .post(`${V1}/auth/accept-invite`)
         .send({ token, password: 'invitee chosen password' })
         .expect(404);
       expect(accept.headers['set-cookie']).to.equal(undefined);
-      expect((await db.user.findUnique({ where: { email } })).passwordHash).to.equal(null);
+      const user = await db.user.findUnique({ where: { email } });
+      expect(user.passwordHash).to.equal(null);
       expect(await db.userSession.count({ where: { userId: user.id } })).to.equal(0);
     });
 

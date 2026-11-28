@@ -4161,7 +4161,10 @@ paths:
         No email is sent: the caller passes the link on. An email with no account gets a user
         created up front (no password, no membership until accepted). The role cannot grant more
         than the caller holds (403). Already a member is 409, and so is an address that cannot be
-        invited (an SSO-managed account; the answer does not say why). Invite links last 7 days and work
+        invited (an SSO-managed account; the answer does not say why). When the organisation's SSO
+        is enabled with local passwords off the answer is 409 `{ error: "sso_only", message }`
+        and nothing is created (no user, no link, no email): access comes from an app role in
+        Entra instead. Invite links last 7 days and work
         once. The link is built on XENON_PUBLIC_URL, else on the request's own origin.
       x-xenon-permissions: ['members:manage']
       requestBody:
