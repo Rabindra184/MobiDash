@@ -443,6 +443,22 @@ function DeviceViewer({
   const inspecting = !!inspector.session;
   const inputSession = control ?? inspector.session?.sessionId ?? null;
   const selecting = inspecting && inspector.mode === 'select';
+  /**
+   * The room the phone has (the stage minus its padding), from 1024px up where the stage has a
+   * height of its own; null below, where the page scrolls and the viewport decides.
+   */
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageH, setStageH] = useState<number | null>(null);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const h = entries[0]?.contentRect.height ?? 0;
+      setStageH(window.innerWidth >= 1024 && h > 0 ? h : null);
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
   /** The canvas as shown, for the inspector's outlines. */
   const [shown, setShown] = useState<{ width: number; height: number } | null>(null);
   useEffect(() => {
@@ -990,6 +1006,7 @@ function DeviceViewer({
           </div>
         ) : (
           <div
+            ref={stageRef}
             className={`relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-hidden bg-rail px-4 pt-4 sm:flex-row transition-shadow duration-200 ${
               mode === 'view' && mayControl && !ended ? 'pb-16' : 'pb-4'
             }`}
@@ -1029,8 +1046,13 @@ function DeviceViewer({
                   onKeyDown={onKeyDown}
                   style={{
                     display: 'block',
-                    maxHeight: `calc(100vh - ${focus ? 300 : 360}px)`,
-                    minHeight: 240,
+                    // The frame around the canvas adds 22px; the phone fits the stage, so nothing
+                    // above or below it is covered.
+                    maxHeight:
+                      stageH !== null
+                        ? Math.max(160, stageH - 22)
+                        : `calc(100vh - ${focus ? 300 : 360}px)`,
+                    minHeight: stageH !== null ? 160 : 240,
                     maxWidth: '100%',
                     borderRadius: 20,
                     background: 'var(--rail)',
