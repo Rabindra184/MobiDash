@@ -6,18 +6,30 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, ReactNode, RefObject } from 'react';
-import { Circle, MoveUpRight, Pencil, Square, Undo2 } from 'lucide-react';
 import {
-  Btn,
+  Circle,
+  Download,
+  Eye,
+  Flag,
+  Maximize2,
+  MonitorPlay,
+  MousePointer2,
+  MoveUpRight,
+  Pencil,
+  Square,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
+import {
   EmptyState,
   IconCheck,
   IconDevices,
-  IconDownload,
   IconSearch,
-  IconX,
   Input,
   LoadError,
   Platform,
+  STATE_COLOR,
   Status,
 } from '../primitives';
 import { deviceCan, fetchFarmDevices, useResource } from '../api';
@@ -29,11 +41,11 @@ import { PageTitle } from './Sessions';
 
 type Layout = '1' | '2x1' | '2x2' | '3x2' | 'auto';
 const LAYOUTS: { key: Layout; label: string; cols: number; rows: number }[] = [
-  { key: '1', label: '1', cols: 1, rows: 1 },
-  { key: '2x1', label: '2×1', cols: 2, rows: 1 },
-  { key: '2x2', label: '2×2', cols: 2, rows: 2 },
-  { key: '3x2', label: '3×2', cols: 3, rows: 2 },
-  { key: 'auto', label: 'Auto', cols: 0, rows: 0 },
+  { key: '1', label: 'Single', cols: 1, rows: 1 },
+  { key: '2x1', label: '2 × 1', cols: 2, rows: 1 },
+  { key: '2x2', label: '2 × 2', cols: 2, rows: 2 },
+  { key: '3x2', label: '3 × 2', cols: 3, rows: 2 },
+  { key: 'auto', label: 'Fit all', cols: 0, rows: 0 },
 ];
 
 const LAYOUT_KEY = 'xenon.live.layout';
@@ -196,131 +208,66 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
     );
   }
 
-  return (
-    <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
-      <div className="flex items-center gap-3 flex-wrap flex-none">
-        <PageTitle>Live devices</PageTitle>
-        <div
-          role="group"
-          aria-label="Grid"
-          className="inline-flex items-center gap-0.5 p-0.5 rounded-control border border-line bg-inset"
-        >
-          {LAYOUTS.map((l) => (
-            <button
-              key={l.key}
-              type="button"
-              aria-pressed={layout === l.key}
-              onClick={() => setLayout(l.key)}
-              title={l.key === 'auto' ? 'Fit every chosen device' : `${l.label} grid`}
-              className={`h-7 px-2.5 rounded text-[13px] tabnum transition-colors duration-150 ease-out ${
-                layout === l.key
-                  ? 'bg-raised text-ink font-medium'
-                  : 'text-text-secondary hover:text-ink'
-              }`}
-              style={layout === l.key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
-            >
-              {l.label}
-            </button>
-          ))}
-        </div>
-        {/* Interact leaves the tiles alone; Annotate draws over them, into the recording too. */}
-        <div
-          role="group"
-          aria-label="Pointer"
-          className="inline-flex items-center gap-0.5 p-0.5 rounded-control border border-line bg-inset"
-        >
-          {(['interact', 'annotate'] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              aria-pressed={mode === m}
-              onClick={() => setMode(m)}
-              title={
-                m === 'annotate'
-                  ? 'Draw on the grid, for example around an error; it is recorded too'
-                  : 'Use the tiles: drag, remove, open Control'
-              }
-              className={`h-7 px-2.5 rounded text-[13px] transition-colors duration-150 ease-out ${
-                mode === m ? 'bg-raised text-ink font-medium' : 'text-text-secondary hover:text-ink'
-              }`}
-              style={mode === m ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
-            >
-              {m === 'interact' ? 'Interact' : 'Annotate'}
-            </button>
-          ))}
-        </div>
-        {mode === 'annotate' && (
-          <div
-            role="group"
-            aria-label="Shape"
-            className="inline-flex items-center gap-0.5 p-0.5 rounded-control border border-line bg-inset"
-          >
-            {TOOLS.map(({ key, label, icon: Ic, hint }) => (
-              <button
-                key={key}
-                type="button"
-                aria-pressed={tool === key}
-                onClick={() => setTool(key)}
-                title={hint}
-                className={`h-7 px-2 rounded inline-flex items-center gap-1.5 text-[13px] transition-colors duration-150 ease-out ${
-                  tool === key
-                    ? 'bg-raised text-ink font-medium'
-                    : 'text-text-secondary hover:text-ink'
-                }`}
-                style={tool === key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
-              >
-                <Ic size={14} aria-hidden="true" />
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
-        {inkCount > 0 && (
-          <>
-            <Btn
-              variant="ghost"
-              size="sm"
-              icon={<Undo2 size={14} aria-hidden="true" />}
-              onClick={undoInk}
-              title="Take back the last drawing (⌘Z or Ctrl+Z)"
-            >
-              Undo
-            </Btn>
-            <Btn variant="ghost" size="sm" onClick={clearInk} title="Remove every drawing">
-              Clear drawings
-            </Btn>
-          </>
-        )}
-        <div className="ml-auto flex items-center gap-2 flex-wrap">
-          <RecordControls recorder={recorder} canRecord={shown.length > 0} />
-        </div>
-      </div>
+  const tally = { live: 0, idle: 0, off: 0 };
+  for (const d of devices) {
+    if (streamable(d)) {
+      if (d.state === 'LEASED' || d.state === 'EXECUTING') tally.live += 1;
+      else tally.idle += 1;
+    } else tally.off += 1;
+  }
+  const marking = recorder.state === 'recording' || recorder.url !== null;
 
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4">
+  return (
+    <div className="flex-1 flex flex-col min-h-0 overflow-y-auto lg:overflow-hidden px-4 py-6 sm:px-8 gap-5">
+      <header className="flex flex-wrap items-end gap-4 flex-none">
+        <div className="min-w-0 flex-1">
+          <PageTitle>Live devices</PageTitle>
+          <p className="m-0 mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-text-muted">
+            <Status tone="ok" size="sm">
+              {tally.live} in use
+            </Status>
+            <Status tone="off" size="sm">
+              {tally.idle} idle
+            </Status>
+            <Status tone="warn" size="sm">
+              {tally.off} without a live screen
+            </Status>
+          </p>
+        </div>
+        <RecordControls recorder={recorder} canRecord={shown.length > 0} />
+      </header>
+
+      {/* The console: devices, the wall and the marks as one workspace. */}
+      <div className="flex-none lg:flex-1 lg:min-h-0 flex flex-col lg:flex-row overflow-hidden rounded-card border border-line bg-raised">
         <aside
           aria-label="Devices"
-          className="flex-none lg:w-[240px] max-h-[40vh] lg:max-h-none flex flex-col min-h-0 rounded-card border border-line bg-raised"
+          className="flex-none lg:w-[264px] max-h-[44vh] lg:max-h-none flex flex-col min-h-0 border-b lg:border-b-0 lg:border-r border-line"
         >
-          <div className="p-3 border-b border-line flex-none">
+          <div className="flex h-14 flex-none items-center justify-between gap-2 border-b border-line px-4">
+            <h2 className="m-0 text-sm font-semibold text-ink">Devices</h2>
+            <span className="text-xs tabnum text-text-muted">{shown.length} on the wall</span>
+          </div>
+          <div className="p-3 pb-0 flex-none">
             <Input
-              placeholder="Filter devices…"
+              placeholder="Filter by name or node"
+              aria-label="Filter devices"
               icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
               value={q}
               onChange={(e) => setQ(e.target.value)}
             />
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto p-2">
+          <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 pt-3">
             {error ? (
               <LoadError error={error} />
             ) : (
               groups.map(
                 (g) =>
                   g.items.length > 0 && (
-                    <section key={g.os} className="mb-2">
-                      <h2 className="m-0 px-2 py-1 text-xs leading-4 font-medium text-text-muted flex justify-between">
+                    <section key={g.os} className="mb-3">
+                      <h3 className="m-0 px-2 pb-1 text-xs leading-4 font-medium text-text-muted flex justify-between">
                         <span>{g.os === 'ios' ? 'iOS' : 'Android'}</span>
-                        <span className="tabnum">{g.items.length}</span>
-                      </h2>
+                        <span className="tabnum text-text-faint">{g.items.length}</span>
+                      </h3>
                       <ul className="m-0 p-0 list-none">
                         {g.items.map((d) => (
                           <DeviceRow
@@ -341,56 +288,218 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
               </p>
             )}
           </div>
-          {/* Marks sit here, not above the grid, so marking never moves the tiles being recorded. */}
-          {recorder.marks.length > 0 && (recorder.state === 'recording' || recorder.url) ? (
-            <MarkList recorder={recorder} />
-          ) : (
-            <p className="m-0 p-3 border-t border-line text-xs leading-4 text-text-muted flex-none">
-              Select a device, or drag it onto a tile. Each one on the grid streams its screen until
-              you take it off. While recording, Mark error (M) notes the moment.
-            </p>
-          )}
+          <p className="m-0 hidden lg:block flex-none border-t border-line px-4 py-3 text-xs leading-4 text-text-muted">
+            Click a device to add it, or drag it onto a tile.
+          </p>
         </aside>
 
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2">
-          <div className="flex-1 min-h-[420px] relative flex flex-col">
+        <section
+          aria-label="Wall"
+          className="flex-1 min-w-0 min-h-[460px] lg:min-h-0 flex flex-col"
+        >
+          <div className="flex min-h-14 flex-none flex-wrap items-center gap-2 border-b border-line px-3 py-2 sm:px-4">
             <div
-              ref={gridRef}
-              className="flex-1 min-h-0 grid gap-3"
-              style={{
-                gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
-              }}
+              role="group"
+              aria-label="Wall layout"
+              className="inline-flex h-9 items-center rounded-control border border-line bg-inset p-0.5"
             >
-              {Array.from({ length: slots }, (_, i) => {
-                const id = shown[i];
-                const d = id ? byId.get(id) : undefined;
-                return (
-                  <Slot key={id ?? `empty-${i}`} index={i} onDrop={place}>
-                    {id ? (
-                      <Tile id={id} d={d} onRemove={() => toggle(id)} onOpenDevice={onOpenDevice} />
-                    ) : null}
-                  </Slot>
-                );
-              })}
+              {LAYOUTS.map((l) => (
+                <button
+                  key={l.key}
+                  type="button"
+                  aria-pressed={layout === l.key}
+                  aria-label={l.label}
+                  onClick={() => setLayout(l.key)}
+                  title={l.key === 'auto' ? 'Fit every chosen device' : `${l.label} grid`}
+                  className={`flex h-full items-center gap-2 whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
+                    layout === l.key ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
+                  }`}
+                  style={layout === l.key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+                >
+                  <LayoutIcon cols={l.cols} rows={l.rows} on={layout === l.key} />
+                  <span className="hidden xl:inline">{l.label}</span>
+                </button>
+              ))}
             </div>
-            <InkLayer
-              active={mode === 'annotate'}
-              tool={tool}
-              ink={ink}
-              version={inkCount}
-              onStroke={() => setInkCount(ink.current.length)}
-            />
+            {/* Interact leaves the tiles alone; Annotate draws over them, into the recording too. */}
+            <div
+              role="group"
+              aria-label="Pointer"
+              className="inline-flex h-9 items-center rounded-control border border-line bg-inset p-0.5"
+            >
+              {(
+                [
+                  ['interact', MousePointer2, 'Interact'],
+                  ['annotate', Pencil, 'Annotate'],
+                ] as const
+              ).map(([m, Ic, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={mode === m}
+                  onClick={() => setMode(m)}
+                  title={
+                    m === 'annotate'
+                      ? 'Draw on the wall, for example around an error; it is recorded too'
+                      : 'Use the tiles: drag, remove, open Remote control'
+                  }
+                  className={`flex h-full items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
+                    mode === m ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
+                  }`}
+                  style={mode === m ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+                >
+                  <Ic size={14} aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="ml-auto hidden md:inline text-xs tabnum text-text-muted">
+              {Math.min(shown.length, slots)} of {slots} tiles filled
+            </span>
           </div>
-          {hidden > 0 && (
-            <p className="m-0 text-xs leading-4 text-text-muted flex-none">
-              {hidden} more {hidden === 1 ? 'device is' : 'devices are'} chosen but not shown: pick
-              Auto or a larger grid.
-            </p>
-          )}
-        </div>
+
+          <div
+            className={`relative flex-1 min-h-0 flex flex-col bg-rail transition-shadow duration-200 ${
+              recorder.state === 'recording' ? 'shadow-[inset_0_0_0_2px_var(--state-error)]' : ''
+            }`}
+          >
+            {mode === 'annotate' && (
+              <div
+                role="group"
+                aria-label="Shape"
+                className="absolute left-1/2 top-3 z-10 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-nowrap items-center gap-0.5 rounded-card border border-rail-line bg-rail-2 p-1 text-rail-ink shadow-lg"
+              >
+                {TOOLS.map(({ key, label, icon: Ic, hint }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={tool === key}
+                    aria-label={label}
+                    title={`${label}: ${hint}`}
+                    onClick={() => setTool(key)}
+                    className={`grid h-8 w-8 place-items-center rounded-control transition-colors duration-150 ease-out ${
+                      tool === key
+                        ? 'bg-rail-ink text-rail'
+                        : 'text-rail-muted hover:bg-rail-line hover:text-white'
+                    }`}
+                  >
+                    <Ic size={16} aria-hidden="true" />
+                  </button>
+                ))}
+                <span className="mx-1 h-5 w-px bg-rail-line" />
+                <button
+                  type="button"
+                  disabled={inkCount === 0}
+                  onClick={undoInk}
+                  aria-label="Undo"
+                  title="Take back the last drawing (⌘Z or Ctrl+Z)"
+                  className="grid h-8 w-8 place-items-center rounded-control text-rail-muted transition-colors duration-150 ease-out hover:bg-rail-line hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
+                >
+                  <Undo2 size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled={inkCount === 0}
+                  onClick={clearInk}
+                  title="Remove every drawing"
+                  className="h-8 whitespace-nowrap rounded-control px-2.5 text-xs font-medium text-rail-muted transition-colors duration-150 ease-out hover:bg-rail-line hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
+                >
+                  Clear
+                </button>
+                <span className="hidden whitespace-nowrap px-2 text-xs text-rail-muted xl:inline">
+                  Drawings are recorded
+                </span>
+              </div>
+            )}
+
+            <div
+              className={`relative flex-1 min-h-0 flex flex-col p-3 sm:p-4 ${
+                mode === 'annotate' ? 'pt-16 sm:pt-16' : ''
+              }`}
+            >
+              {shown.length === 0 && (
+                <div className="absolute inset-0 z-[1] grid place-items-center p-8 text-center pointer-events-none">
+                  <div>
+                    <div className="mx-auto grid h-11 w-11 place-items-center rounded-full bg-rail-2 text-rail-muted">
+                      <Eye size={20} aria-hidden="true" />
+                    </div>
+                    <div className="mt-3 text-sm font-medium text-white">The wall is empty</div>
+                    <div className="mt-1 text-xs text-rail-muted">
+                      Pick devices from the list to watch them side by side.
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <div
+                  ref={gridRef}
+                  className="flex-1 min-h-0 grid gap-3"
+                  style={{
+                    gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                    gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {Array.from({ length: slots }, (_, i) => {
+                    const id = shown[i];
+                    const d = id ? byId.get(id) : undefined;
+                    return (
+                      <Slot key={id ?? `empty-${i}`} index={i} onDrop={place}>
+                        {id ? (
+                          <Tile
+                            id={id}
+                            d={d}
+                            onRemove={() => toggle(id)}
+                            onOpenDevice={onOpenDevice}
+                          />
+                        ) : null}
+                      </Slot>
+                    );
+                  })}
+                </div>
+                <InkLayer
+                  active={mode === 'annotate'}
+                  tool={tool}
+                  ink={ink}
+                  version={inkCount}
+                  onStroke={() => setInkCount(ink.current.length)}
+                />
+              </div>
+            </div>
+
+            {hidden > 0 && (
+              <div className="flex flex-none items-center gap-2 border-t border-rail-line px-4 py-2.5 text-xs text-rail-muted">
+                <span className="font-medium text-white">{hidden} hidden</span>
+                <span>
+                  — this layout holds {slots}. Pick a larger layout or “Fit all” to see{' '}
+                  {hidden === 1 ? 'it' : 'them'}.
+                </span>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {marking && <MarkList recorder={recorder} />}
       </div>
     </div>
+  );
+}
+
+/** A tiny drawing of the grid each layout makes. */
+function LayoutIcon({ cols, rows, on }: { cols: number; rows: number; on: boolean }) {
+  if (!cols) return <Maximize2 size={14} aria-hidden="true" />;
+  return (
+    <span
+      aria-hidden="true"
+      className="grid h-3.5 w-[18px] gap-[2px]"
+      style={{
+        gridTemplateColumns: `repeat(${cols}, 1fr)`,
+        gridTemplateRows: `repeat(${rows}, 1fr)`,
+      }}
+    >
+      {Array.from({ length: cols * rows }, (_, i) => (
+        <span key={i} className={`rounded-[1.5px] ${on ? 'bg-ink' : 'bg-text-faint'}`} />
+      ))}
+    </span>
   );
 }
 
@@ -413,25 +522,49 @@ function DeviceRow({ d, on, onToggle }: { d: FarmDevice; on: boolean; onToggle: 
           e.dataTransfer.effectAllowed = 'copyMove';
         }}
         onClick={onToggle}
-        title={`${nameOf(d)} on ${d.nodeName ?? 'no Node'}: ${can ? (on ? 'take off the grid' : 'show on the grid') : st.label}`}
-        className={`w-full flex items-center gap-2 h-8 px-2 rounded-control text-[13px] text-left transition-colors duration-150 ease-out disabled:opacity-50 disabled:cursor-not-allowed ${
-          on ? 'bg-inset text-ink font-medium' : 'text-text-secondary hover:bg-inset hover:text-ink'
+        title={`${nameOf(d)} on ${d.nodeName ?? 'no Node'}: ${can ? (on ? 'take off the wall' : 'show on the wall') : st.label}`}
+        className={`w-full flex items-center gap-3 rounded-control px-2 py-2 text-left transition-colors duration-150 ease-out disabled:opacity-50 disabled:cursor-not-allowed ${
+          on ? 'bg-brand-soft' : 'hover:bg-inset'
         }`}
       >
+        <span
+          className={`relative grid h-8 w-8 flex-none place-items-center rounded-control border ${
+            on
+              ? 'border-brand/30 bg-raised text-brand-ink'
+              : 'border-line bg-inset text-text-secondary'
+          }`}
+        >
+          {d.platform === 'ios' || d.platform === 'android' ? (
+            <Platform os={d.platform} size={14} />
+          ) : null}
+          <span
+            aria-hidden="true"
+            className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-raised"
+            style={{ background: STATE_COLOR[st.tone] }}
+          />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-medium text-ink">{nameOf(d)}</span>
+          <span className="block truncate text-xs leading-4 text-text-muted">
+            {st.label}
+            {d.nodeName ? (
+              <>
+                {' · '}
+                <span className="mono text-[11px]">{d.nodeName}</span>
+              </>
+            ) : null}
+          </span>
+        </span>
         {/* A drawn box: the button itself is the control (aria-pressed), and a button may not
             hold an input. */}
         <span
           aria-hidden="true"
-          className={`flex-none inline-grid place-items-center w-3.5 h-3.5 rounded-[3px] border ${
-            on ? 'bg-brand border-brand text-on-brand' : 'border-line-strong'
+          className={`flex-none inline-grid place-items-center w-4 h-4 rounded-[4px] border transition-colors duration-150 ease-out ${
+            on ? 'bg-brand border-brand text-on-brand' : 'border-line-strong bg-raised'
           }`}
         >
           {on && <IconCheck size={10} />}
         </span>
-        <span className="flex-1 min-w-0 truncate">{nameOf(d)}</span>
-        <Status tone={st.tone} size="sm">
-          {st.label}
-        </Status>
       </button>
     </li>
   );
@@ -465,17 +598,16 @@ function Slot({
       }}
       className={`min-w-0 min-h-0 rounded-card border flex flex-col overflow-hidden ${
         over
-          ? 'border-ink border-dashed'
+          ? 'border-white border-dashed'
           : children
-            ? 'border-line bg-raised'
-            : 'border-line border-dashed'
+            ? 'border-rail-line bg-rail-2'
+            : 'border-rail-line border-dashed'
       }`}
     >
       {children ?? (
         <div className="flex-1 grid place-items-center p-4 text-center">
           <div>
-            <div className="text-[13px] font-medium text-ink">Drag a device here</div>
-            <div className="text-xs leading-4 text-text-muted mt-1">or select one in the list</div>
+            <div className="text-[13px] text-rail-muted">Drop a device here</div>
           </div>
         </div>
       )}
@@ -497,7 +629,9 @@ function Tile({
   const name = d ? nameOf(d) : 'Device';
   const st = d ? statusOf(d) : null;
   const live = d ? streamable(d) : false;
-  const os = d?.platform === 'ios' ? 'ios' : d?.platform === 'android' ? 'android' : null;
+  const os = d?.platform === 'ios' ? 'iOS' : d?.platform === 'android' ? 'Android' : null;
+  const iconBtn =
+    'inline-flex items-center justify-center w-7 h-7 rounded-control text-rail-muted transition-colors duration-150 ease-out hover:bg-rail-line hover:text-white';
   return (
     <div
       className="flex-1 min-h-0 flex flex-col"
@@ -510,46 +644,66 @@ function Tile({
         e.dataTransfer.effectAllowed = 'move';
       }}
     >
-      <div className="flex items-center gap-2 px-3 h-10 border-b border-line flex-none cursor-grab">
-        {os && <Platform os={os} size={12} />}
-        <span className="flex-1 min-w-0 truncate text-[13px] font-medium text-ink">{name}</span>
+      <div className="flex items-center gap-2 px-3 h-12 border-b border-rail-line flex-none cursor-grab">
+        <span className="flex-1 min-w-0">
+          <span className="block truncate text-[13px] font-medium text-white">{name}</span>
+          <span className="block truncate text-[11px] leading-4 text-rail-muted">
+            {os}
+            {d?.osVersion ? ` ${d.osVersion}` : ''}
+            {d?.nodeName ? (
+              <>
+                {' · '}
+                <span className="mono">{d.nodeName}</span>
+              </>
+            ) : null}
+          </span>
+        </span>
         {st && (
-          <Status tone={st.tone} size="sm">
+          <span className="inline-flex flex-none items-center gap-1.5 rounded-control bg-white/5 px-1.5 py-0.5 text-[11px] font-medium text-rail-ink">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ background: STATE_COLOR[st.tone] }}
+            />
             {st.label}
-          </Status>
+          </span>
         )}
-        {onOpenDevice && live && (
-          <Btn
-            variant="ghost"
-            size="sm"
-            onClick={() => d && onOpenDevice(d.udid)}
-            title={`Open ${name} on Remote control`}
-          >
-            Control
-          </Btn>
-        )}
-        <button
-          type="button"
-          onClick={onRemove}
-          aria-label={`Take ${name} off the grid`}
-          title="Take off the grid"
-          className="inline-flex items-center justify-center w-7 h-7 rounded-control text-text-muted hover:text-ink hover:bg-inset"
-        >
-          <IconX size={14} />
-        </button>
       </div>
       {/* The canvas is pinned to this box, so a tall phone letterboxes instead of overflowing. */}
       <div
-        className="flex-1 min-h-0 relative grid place-items-center bg-inset overflow-hidden [&>canvas]:absolute [&>canvas]:inset-0"
+        className="flex-1 min-h-0 relative grid place-items-center bg-rail overflow-hidden [&>canvas]:absolute [&>canvas]:inset-0"
         data-live-screen=""
       >
         {live ? (
           <LiveScreen udid={d!.udid} name={name} />
         ) : (
-          <span className="text-xs leading-4 text-text-muted px-4 text-center">
+          <span className="text-xs leading-4 text-rail-muted px-4 text-center">
             {st ? `${st.label}: no live screen until its Node can reach it.` : 'Loading…'}
           </span>
         )}
+      </div>
+      <div className="flex items-center justify-end gap-1 border-t border-rail-line px-2 py-1.5 flex-none">
+        {onOpenDevice && live && (
+          <button
+            type="button"
+            onClick={() => d && onOpenDevice(d.udid)}
+            aria-label={`Open ${name} on Remote control`}
+            title={`Open ${name} on Remote control`}
+            className={`${iconBtn} mr-auto w-auto gap-1.5 px-2 text-xs`}
+          >
+            <MonitorPlay size={14} aria-hidden="true" />
+            <span className="hidden whitespace-nowrap sm:inline">Remote control</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label={`Take ${name} off the wall`}
+          title="Take off the wall"
+          className={iconBtn}
+        >
+          <X size={14} aria-hidden="true" />
+        </button>
       </div>
     </div>
   );
@@ -756,7 +910,7 @@ const clock = (ms: number) =>
 
 /** The marks of the recording running or just made, each with its time and an editable note. */
 function MarkList({ recorder }: { recorder: Recorder }) {
-  const { marks, setNote, state, url, marksUrl, fileName } = recorder;
+  const { marks, setNote, removeMark, state, url, marksUrl, fileName, elapsedMs } = recorder;
   const last = useRef<HTMLInputElement>(null);
   // From zero: the list first appears with the first mark, which must take the focus too.
   const count = useRef(0);
@@ -765,48 +919,83 @@ function MarkList({ recorder }: { recorder: Recorder }) {
     if (marks.length > count.current) last.current?.focus();
     count.current = marks.length;
   }, [marks.length]);
-  if (marks.length === 0 || (state !== 'recording' && !url)) return null;
+  if (state !== 'recording' && !url) return null;
   return (
-    <section
+    <aside
       aria-label="Marks"
-      className="flex-none max-h-[50%] overflow-y-auto border-t border-line px-3 py-2 flex flex-col gap-1.5"
+      className="flex-none flex flex-col max-h-[44vh] lg:max-h-none lg:w-[300px] border-t lg:border-t-0 lg:border-l border-line"
     >
-      <div className="flex items-center gap-2 text-xs leading-4 text-text-muted">
-        <span className="font-medium text-ink text-[13px]">Marks</span>
-        <span>{marks.length}</span>
+      <div className="flex h-14 flex-none items-center gap-2 border-b border-line px-4">
+        <h2 className="m-0 text-sm font-semibold text-ink">Marks</h2>
+        <span className="rounded-control bg-inset px-1.5 text-xs font-medium tabnum text-text-secondary">
+          {marks.length}
+        </span>
+        <span className="ml-auto text-xs tabnum text-text-muted">
+          {state === 'recording' ? 'Recording' : 'Recorded'} {clock(elapsedMs)}
+        </span>
+      </div>
+      <ol className="m-0 flex-1 min-h-0 overflow-y-auto list-none px-4 py-3">
+        {marks.length === 0 && (
+          <li className="py-8 text-center text-xs leading-5 text-text-muted">
+            Press{' '}
+            <kbd className="rounded border border-line bg-canvas px-1 mono text-[10px]">M</kbd> or{' '}
+            <span className="font-medium text-text-secondary">Mark error</span> the moment something
+            goes wrong, then say what.
+          </li>
+        )}
+        {marks.map((m, i) => (
+          <li key={i} className="relative flex gap-3 pb-4 last:pb-0">
+            {i < marks.length - 1 && (
+              <span
+                aria-hidden="true"
+                className="absolute left-[11px] top-7 bottom-0 w-px bg-line"
+              />
+            )}
+            <span className="relative mt-0.5 grid h-6 w-6 flex-none place-items-center rounded-full bg-inset text-state-error">
+              <Flag size={12} aria-hidden="true" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="mono text-xs font-medium tabnum text-ink">{clock(m.t)}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove the mark at ${clock(m.t)}`}
+                  onClick={() => removeMark(i)}
+                  className="ml-auto grid h-6 w-6 place-items-center rounded-control text-text-faint transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
+              <input
+                ref={i === marks.length - 1 ? last : undefined}
+                value={m.note}
+                onChange={(e) => setNote(i, e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
+                }}
+                placeholder="What went wrong?"
+                aria-label={`Note for the mark at ${clock(m.t)}`}
+                maxLength={140}
+                className="mt-1.5 h-8 w-full rounded-control border border-line bg-raised px-2.5 text-[13px] text-ink placeholder:text-text-faint outline-none transition-colors duration-150 focus:border-brand focus:ring-2 focus:ring-brand/15"
+              />
+            </div>
+          </li>
+        ))}
+      </ol>
+      <div className="flex-none border-t border-line px-4 py-3 text-xs leading-4 text-text-muted">
         {marksUrl && (
           <a
             href={marksUrl}
             download={fileName.replace(/\.(webm|mp4)$/, '-marks.txt')}
-            className="ml-auto inline-flex items-center gap-1 text-[13px] text-ink hover:underline"
+            className="mb-1.5 inline-flex items-center gap-1 text-[13px] text-ink hover:underline"
           >
-            <IconDownload size={14} />
+            <Download size={14} aria-hidden="true" />
             Marks as text
           </a>
         )}
+        <p className="m-0">The video stays in this browser until you download it.</p>
       </div>
-      <ol className="m-0 p-0 list-none flex flex-col gap-1">
-        {marks.map((m, i) => (
-          <li key={i} className="flex items-center gap-2 text-[13px]">
-            <Status tone="error" size="sm">
-              <span className="tabnum mono">{clock(m.t)}</span>
-            </Status>
-            <input
-              ref={i === marks.length - 1 ? last : undefined}
-              value={m.note}
-              onChange={(e) => setNote(i, e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur();
-              }}
-              placeholder="What went wrong? (optional)"
-              aria-label={`Note for the mark at ${clock(m.t)}`}
-              maxLength={140}
-              className="flex-1 min-w-0 h-7 px-2 rounded-control border border-line bg-canvas text-[13px] text-ink placeholder:text-text-faint focus:border-line-strong outline-none"
-            />
-          </li>
-        ))}
-      </ol>
-    </section>
+    </aside>
   );
 }
 
@@ -816,67 +1005,89 @@ type Recorder = ReturnType<typeof useGridRecorder>;
 
 function RecordControls({ recorder, canRecord }: { recorder: Recorder; canRecord: boolean }) {
   const { state, elapsedMs, url, fileName, error, start, stop, discard } = recorder;
-  const mmss = `${Math.floor(elapsedMs / 60000)}:${String(Math.floor(elapsedMs / 1000) % 60).padStart(2, '0')}`;
+  const mmss = `${String(Math.floor(elapsedMs / 60000)).padStart(2, '0')}:${String(Math.floor(elapsedMs / 1000) % 60).padStart(2, '0')}`;
+  const base =
+    'inline-flex h-9 items-center gap-2 whitespace-nowrap rounded-control px-3.5 text-[13px] font-medium transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40';
   if (state === 'recording') {
     return (
-      <>
-        <span role="status" className="text-[13px] tabnum text-text-secondary">
-          <Status tone="error" size="sm">
-            Recording {mmss}
-          </Status>
+      <div
+        role="status"
+        className="flex items-center gap-1 rounded-control border border-line bg-raised p-1"
+      >
+        <span className="inline-flex h-7 items-center gap-2 rounded px-2.5 text-[13px] font-medium text-state-error">
+          <span
+            aria-hidden="true"
+            className="h-2 w-2 animate-pulse rounded-full bg-state-error motion-reduce:animate-none"
+          />
+          <span className="tabnum">{mmss}</span>
         </span>
-        <Btn
-          variant="outline"
-          size="sm"
+        <button
+          type="button"
           onClick={recorder.mark}
           title="Mark this moment in the video (M), then say what went wrong"
+          className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-[13px] font-medium text-text-secondary transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
         >
+          <Flag size={14} aria-hidden="true" />
           Mark error
-        </Btn>
-        <Btn variant="outline" size="sm" onClick={stop}>
+          <kbd className="rounded border border-line bg-canvas px-1 mono text-[10px] text-text-muted">
+            M
+          </kbd>
+        </button>
+        <button
+          type="button"
+          onClick={stop}
+          className="inline-flex h-7 items-center gap-1.5 rounded bg-ink px-2.5 text-[13px] font-medium text-on-primary transition-colors duration-150 ease-out hover:opacity-90"
+        >
+          <span aria-hidden="true" className="h-2 w-2 rounded-[2px] bg-on-primary" />
           Stop
-        </Btn>
-      </>
+        </button>
+      </div>
     );
   }
   return (
-    <>
+    <div className="flex flex-wrap items-center gap-2">
       {error && <span className="text-xs leading-4 text-state-error">{error}</span>}
       {url && (
         <>
+          <button
+            type="button"
+            onClick={discard}
+            className={`${base} border border-line bg-raised text-text-secondary hover:bg-inset hover:text-ink`}
+          >
+            <Trash2 size={14} aria-hidden="true" />
+            Discard
+          </button>
           <a
             href={url}
             download={fileName}
-            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-control border border-line bg-raised text-[13px] text-ink hover:border-line-strong"
+            className={`${base} bg-brand text-on-brand hover:bg-brand-ink`}
           >
-            <IconDownload size={14} />
-            Download video ({mmss})
+            <Download size={16} aria-hidden="true" />
+            Download video <span className="tabnum opacity-80">{mmss}</span>
           </a>
-          <Btn variant="ghost" size="sm" onClick={discard}>
-            Discard
-          </Btn>
         </>
       )}
       {recorder.supported ? (
-        <Btn
-          variant="outline"
-          size="sm"
+        <button
+          type="button"
           onClick={start}
           disabled={!canRecord}
           title={
             canRecord
               ? 'Record every tile into one video, kept in this browser until you download it'
-              : 'Put a device on the grid first'
+              : 'Put a device on the wall first'
           }
+          className={`${base} ${url ? 'border border-line bg-raised text-ink hover:bg-inset' : 'bg-ink text-on-primary hover:opacity-90'}`}
         >
-          Record
-        </Btn>
+          <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full bg-state-error" />
+          {url ? 'Record again' : 'Start recording'}
+        </button>
       ) : (
         <span className="text-xs leading-4 text-text-muted">
           This browser cannot record the grid.
         </span>
       )}
-    </>
+    </div>
   );
 }
 
@@ -1071,6 +1282,10 @@ function useGridRecorder(gridRef: RefObject<HTMLDivElement | null>, strokes: Ref
     marksRef.current.push({ t: Date.now() - began.current, note: '' });
     publishMarks();
   }, []);
+  const removeMark = (i: number) => {
+    marksRef.current.splice(i, 1);
+    publishMarks();
+  };
   const setNote = (i: number, note: string) => {
     const m = marksRef.current[i];
     if (!m) return;
@@ -1100,6 +1315,7 @@ function useGridRecorder(gridRef: RefObject<HTMLDivElement | null>, strokes: Ref
     marksUrl,
     mark,
     setNote,
+    removeMark,
     start,
     stop: () => run.current?.stop(),
     discard: () => {
