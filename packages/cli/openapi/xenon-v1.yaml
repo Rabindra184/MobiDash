@@ -6571,7 +6571,7 @@ components:
         detail: { type: [string, 'null'] }
     LabHealth:
       type: object
-      required: [generatedAt, nodes, devices, attention, queue, last24h, alerts, streams]
+      required: [generatedAt, nodes, devices, attention, queue, last24h, alerts, streams, proxy]
       properties:
         generatedAt: { type: string, format: date-time }
         nodes:
@@ -6617,6 +6617,17 @@ components:
           type: array
           description: The open alerts
           items: { $ref: '#/components/schemas/LabAlert' }
+        proxy:
+          type: [object, 'null']
+          description: |
+            What this Hub has seen of its HTTPS proxy: null when the public URL is not https or
+            no proxy is trusted. `warning` is set when trust proxy is on but no request has ever
+            carried `X-Forwarded-Proto`, so every request would look like plain HTTP.
+          required: [expectsForwardedProto, forwardedProtoSeen, warning]
+          properties:
+            expectsForwardedProto: { type: boolean }
+            forwardedProtoSeen: { type: boolean }
+            warning: { type: [string, 'null'] }
         streams:
           type: object
           description: |

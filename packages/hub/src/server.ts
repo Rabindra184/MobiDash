@@ -1,4 +1,10 @@
 import http from 'http';
+import {
+  ProxyWatch,
+  PUBLIC_HTTPS_SETTING,
+  enforceHttps,
+  publicUrlIsHttps,
+} from './http/enforceHttps';
 import type { StreamHealthSnapshot } from './stream/StreamHealth';
 import type https from 'https';
 import path from 'path';
@@ -86,6 +92,26 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // XENON_TRUST_PROXY: only then are X-Forwarded-For/-Proto believed (req.ip, req.secure).
   app.set('trust proxy', trustProxySetting(config.trustProxy === true));
   app.use(helmet({ contentSecurityPolicy: false }));
+  // HTTPS behind a proxy: after helmet so our HSTS value wins, before any router. Node channels and
+  // /wd/hub, MCP and health have their own TLS model or are probed directly: left alone.
+  const proxyWatch = new ProxyWatch(
+    publicUrlIsHttps(config.publicUrl) && config.trustProxy === true,
+  );
+  if (publicUrlIsHttps(config.publicUrl)) app.set(PUBLIC_HTTPS_SETTING, true);
+  app.use(
+    enforceHttps({
+      publicUrl: config.publicUrl ?? null,
+      trustProxy: config.trustProxy === true,
+      exclude: [
+        /^\/xenon\/health(\/|$)/,
+        /^\/wd\/hub(\/|$)/,
+        /^\/xenon\/mcp(\/|$)/,
+        /^\/ws\/nodes(\/|$)/,
+      ],
+      watch: proxyWatch,
+      warn: (m) => log.warn(m),
+    }),
+  );
   // The WebDriver endpoint parses its own bodies with a much larger limit (apps, files).
   const jsonBody = express.json();
   app.use((req, res, next) => (req.path.startsWith('/wd/hub') ? next() : jsonBody(req, res, next)));
@@ -888,8 +914,11 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         const { RunHistory } = await import('./session/RunHistory');
         const { makeLabRouter, makeMetricsRouter } = await import('./routers/v1-lab.router');
         // Stream health comes from the relay when the v1 Node path built one (STR-012).
-        const lab = new LabService(db, new RunHistory(db), () =>
-          streamRelay ? streamRelay.healthSnapshot() : null,
+        const lab = new LabService(
+          db,
+          new RunHistory(db),
+          () => (streamRelay ? streamRelay.healthSnapshot() : null),
+          () => (proxyWatch.expectsForwardedProto ? proxyWatch.status() : null),
         );
         const labAlerts = new AlertService(db, audit);
         labAlerts.start();

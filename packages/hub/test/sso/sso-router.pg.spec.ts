@@ -37,6 +37,7 @@ const ROLE_MAP = {
   async function boot(
     limiter: LoginRateLimiter,
     ssoLimiter?: LoginRateLimiter,
+    publicUrl = 'http://localhost:4723',
   ): Promise<http.Server> {
     const s = await createHubServer({
       port: 0,
@@ -47,7 +48,7 @@ const ROLE_MAP = {
       allowedOrigins: [],
       isMultiNode: false,
       devMode: false,
-      publicUrl: 'http://localhost:4723',
+      publicUrl,
       loginLimiter: limiter,
       ssoLimiter,
       ssoAuthorityBase: base,
@@ -172,6 +173,36 @@ const ROLE_MAP = {
       expect(me.body.role).to.equal('engineer');
       // Spent: the binding cookie is cleared.
       expect(cookiesOf(cb).some((c) => /^xenon_sso_bind=;/.test(c))).to.equal(true);
+    });
+
+    it('callback sets the session cookie Secure when the public URL is https', async () => {
+      const o = await org();
+      await configure(o.id);
+      // Trust proxy is off and no X-Forwarded-Proto arrives: the public URL alone decides.
+      const https = await boot(
+        new LoginRateLimiter({ emailLimit: 1000 }),
+        undefined,
+        'https://hub.example.com',
+      );
+      const start = await request(https).get(`${V1}/auth/sso/start`).query({ org: o.slug });
+      const bindCookie = cookiesOf(start).find((c) => c.startsWith('xenon_sso_bind='))!;
+      expect(bindCookie).to.match(/;\s*Secure/i);
+      const target = new URL(start.headers.location);
+      entra.nextIdToken = await entra.issue({
+        nonce: target.searchParams.get('nonce')!,
+        oid: randomUUID(),
+        email: `sec.${randomUUID().slice(0, 6)}@contoso.com`,
+        name: 'Secure Person',
+        roles: ['Xenon.Engineer'],
+      });
+      const cb = await request(https)
+        .get(`${V1}/auth/sso/callback`)
+        .query({ state: target.searchParams.get('state')!, code: CODE })
+        .set('Cookie', bindCookie.split(';')[0]);
+      expect(cb.status).to.equal(302);
+      const session = cookiesOf(cb).find((c) => c.startsWith('xenon_session='))!;
+      expect(session).to.match(/;\s*Secure/i);
+      expect(cookiesOf(cb).find((c) => /^xenon_sso_bind=;/.test(c))).to.match(/;\s*Secure/i);
     });
 
     it('the binding cookie is HttpOnly and SameSite=Lax', async () => {

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { PUBLIC_HTTPS_SETTING } from '../http/enforceHttps';
 import type { CookieOptions, NextFunction, Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@xenon/core';
 import { SESSION_COOKIE } from '../auth/credentials';
@@ -50,10 +51,12 @@ function first(v: string | string[] | undefined): string | undefined {
 /**
  * `Secure` follows the connection: set when the request is HTTPS (a TLS socket, or
  * `X-Forwarded-Proto: https` when `trust proxy` is on, which Express folds into `req.secure`).
- * Plain HTTP on any host gets no Secure flag, so a Hub without TLS can still sign people in.
+ * An https XENON_PUBLIC_URL forces it. Plain HTTP on any host otherwise gets no Secure flag, so a Hub without TLS can still sign people in.
  */
 export function cookieIsSecure(req: Request): boolean {
-  return req.secure === true;
+  // An https public URL makes every cookie Secure even when the proxy drops X-Forwarded-Proto
+  // (server.ts sets it); http://localhost development keeps the connection rule.
+  return req.secure === true || req.app?.get?.(PUBLIC_HTTPS_SETTING) === true;
 }
 
 export function cookieOptions(req: Request): CookieOptions {
