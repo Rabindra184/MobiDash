@@ -352,6 +352,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   themes; color only for data or state, always beside a word or shape; Geist Sans, with Geist Mono
   only for identifiers; borders before shadows; no gradients, glows, eyebrows or label pills. Use
   tokens, never hard-coded colors. Never use Vercel's logos, wordmark or brand stylesheet.
+  The theme is the person's choice (`web/src/theme.ts`: Light, Dark or System, `data-theme` on
+  `<html>`, set from the account menu); System follows `prefers-color-scheme`. The brand role
+  (`--brand*`) is ink, with no hue. The sidebar uses `--nav*` (the page's own surfaces); `--rail*`
+  stays dark in both themes for the Live devices wall. Admin pages (Account, Organisation,
+  Webhooks, AI settings, Audit log) are in the account menu, not the sidebar (`shell.tsx`,
+  `ROUTES` group `admin`). The top bar's bell reads the lab's open alerts; side panels close on
+  Escape through `useEscapeToClose`, which leaves a dialog opened from them alone.
 
 ## Commands
 
@@ -502,6 +509,10 @@ real device; say so if you could not do one.
   crashing. Don't turn these into top-level imports without checking every transitive dependency.
 - **Tailwind content discovery** fails silently unless `packages/hub/web/postcss.config.js` resolves
   the config by absolute path. Symptom: utilities like `bg-card` are missing.
+- **Wide tables and sideways page scroll**: `tokens.css` makes every `table` `position: relative`.
+  A visually hidden label (`sr-only` is absolutely positioned) in a wide table's cell otherwise
+  sits at the table's far edge and the whole page scrolls sideways on a phone. After a layout
+  change, compare `document.documentElement.scrollWidth` with the viewport at 375 and 768 px.
 - **Dashboard caching**: the Hub serves `/xenon/` HTML with `Cache-Control: no-store` and no ETag;
   otherwise browsers keep HTML pointing at bundle hashes that no longer exist.
 - **Auth** is mounted once on `/xenon/api` in `createHubServer`, before and outside the lazy-import
