@@ -226,6 +226,8 @@ export class SsoConfigService {
         this.db.$transaction(async (tx: any) => {
           await lockOrganization(tx, orgId);
           const current = await tx.ssoConfig.findUnique({ where: { organizationId: orgId } });
+          // Deleted (the organisation removed) since the read above.
+          if (!current) throw new SsoConfigError('not_configured');
           // The break-glass account may have been removed since the setting was saved.
           if (!current.localPasswords) await requireBreakGlass(tx, orgId);
           const written = await tx.ssoConfig.update({

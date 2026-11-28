@@ -17,7 +17,11 @@ import { UserSessionService } from '../../src/auth/UserSessionService';
 import type { UserTokenService } from '../../src/auth/UserTokenService';
 import { LOGIN_FAILED } from '../../src/routers/auth.router';
 import { createHubServer } from '../../src/server';
-import { SsoConfigService, localPasswordsAllowed } from '../../src/sso/SsoConfigService';
+import {
+  SsoConfigError,
+  SsoConfigService,
+  localPasswordsAllowed,
+} from '../../src/sso/SsoConfigService';
 import { FAKE_CLIENT_ID, FakeEntra } from '../support/FakeEntra';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -531,6 +535,184 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
       await request(server).get(`${V1}/me`).set(asKey(accountKey)).expect(200);
       await request(server).get(`${V1}/me`).set(asKey(BOOTSTRAP)).expect(200);
       await request(server).get(`${V1}/me`).set('Authorization', `Bearer ${userKey}`).expect(200);
+    });
+
+    describe('the break-glass invariant under concurrency', () => {
+      const ssoConfig = (client: any = db) =>
+        new SsoConfigService(
+          client,
+          secretsFromEnv({ XENON_SECRETS_KEY: SECRET_KEY } as any),
+          'https://hub.example.com',
+          undefined,
+          undefined,
+          base,
+        );
+
+      /**
+       * Holds the organisation's row lock (the lock every break-glass decision takes), starts the
+       * racers, waits until `waiters` of them are blocked on a lock in Postgres, then lets them go:
+       * both are past their unlocked reads before either decides, whatever the timing.
+       */
+      async function race(orgId: string, waiters: number, racers: Array<() => Promise<unknown>>) {
+        let release!: () => void;
+        const gate = new Promise<void>((r) => (release = r));
+        let held!: () => void;
+        const holding = new Promise<void>((r) => (held = r));
+        const holder = db.$transaction(
+          async (tx: any) => {
+            await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${orgId} FOR UPDATE`;
+            held();
+            await gate;
+          },
+          { timeout: 30_000 },
+        );
+        await holding;
+        const finished: Array<PromiseSettledResult<unknown>> = [];
+        const running = racers.map((run) => run());
+        for (const p of running) {
+          p.then(
+            (value) => void finished.push({ status: 'fulfilled', value }),
+            (reason) => void finished.push({ status: 'rejected', reason }),
+          );
+        }
+        const settled = Promise.allSettled(running);
+        try {
+          const deadline = Date.now() + 10_000;
+          for (;;) {
+            const [{ n }] = await db.$queryRaw`
+              SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+            if (n >= waiters) break;
+            // A racer that ended before the barrier never raced: say why, not "timed out".
+            if (finished.length > 0) {
+              const first = finished[0];
+              throw new Error(
+                `a racer finished before reaching the lock: ${
+                  first.status === 'rejected' ? String(first.reason) : 'fulfilled'
+                }`,
+              );
+            }
+            if (Date.now() > deadline) {
+              throw new Error(`only ${n} of ${waiters} racers reached a lock`);
+            }
+            await new Promise((r) => setTimeout(r, 20));
+          }
+        } finally {
+          release();
+          await holder;
+        }
+        return settled;
+      }
+
+      const usableBreakGlass = (orgId: string) =>
+        db.membership.count({
+          where: {
+            organizationId: orgId,
+            breakGlass: true,
+            role: 'org_admin',
+            user: { status: 'active', passwordHash: { not: null } },
+          },
+        });
+
+      /** Local passwords off with two break-glass admins and a third, ordinary org admin. */
+      async function twoBreakGlass() {
+        const o = await org();
+        await configure(o);
+        const bg1 = await person(o, 'org_admin', { breakGlass: true });
+        const bg2 = await person(o, 'org_admin', { breakGlass: true });
+        await person(o, 'org_admin');
+        return { o, bg1, bg2 };
+      }
+
+      const outcome = (results: PromiseSettledResult<unknown>[]) => {
+        expect(results.map((r) => r.status).sort()).to.deep.equal(['fulfilled', 'rejected']);
+        const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+        return lost.reason as Error;
+      };
+
+      it('two break-glass admins demoted at once: exactly one succeeds', async () => {
+        const { o, bg1, bg2 } = await twoBreakGlass();
+        const results = await race(o, 2, [
+          () => users.changeRole(o, bg1.id, 'engineer'),
+          () => users.changeRole(o, bg2.id, 'engineer'),
+        ]);
+        const lost = outcome(results);
+        expect(lost).to.be.instanceOf(LastAdminError);
+        expect(lost.message).to.match(/break-glass/);
+        expect(await usableBreakGlass(o)).to.equal(1);
+      });
+
+      it('two break-glass admins disabled at once: exactly one succeeds', async () => {
+        const { o, bg1, bg2 } = await twoBreakGlass();
+        // The first holds the platform-admin lock while it waits on the organisation; the second
+        // waits on the platform-admin lock: two waiters.
+        const results = await race(o, 2, [
+          () => users.setStatus(bg1.id, 'disabled'),
+          () => users.setStatus(bg2.id, 'disabled'),
+        ]);
+        const lost = outcome(results);
+        expect(lost).to.be.instanceOf(LastAdminError);
+        expect(lost.message).to.match(/break-glass/);
+        expect(await usableBreakGlass(o)).to.equal(1);
+      });
+
+      it('turning local passwords off while the last break-glass admin is demoted never leaves none', async () => {
+        for (const attempt of [1, 2]) {
+          const o = await org(`save${attempt}`);
+          const tenantId = entra.tenantId;
+          await db.ssoConfig.deleteMany({ where: { tenantId } });
+          await configure(o, { tenantId, localPasswords: true });
+          const bg = await person(o, 'org_admin', { breakGlass: true });
+          await person(o, 'org_admin');
+          const save = () =>
+            ssoConfig().save(o, adminOf(o, bg.id), {
+              tenantId,
+              clientId: FAKE_CLIENT_ID,
+              roleMap: ROLE_MAP,
+              localPasswords: false,
+              sessionMaxMinutes: 60,
+              apiKeyMaxDays: 90,
+            });
+          const demote = () => users.changeRole(o, bg.id, 'engineer');
+          // Both orders of arrival at the lock.
+          const results = await race(o, 2, attempt === 1 ? [save, demote] : [demote, save]);
+          const settled = results.map((r) => r.status);
+          expect(settled).to.include('fulfilled');
+          const row = await db.ssoConfig.findUnique({ where: { organizationId: o } });
+          expect(row.enabled).to.equal(true);
+          if (!row.localPasswords) expect(await usableBreakGlass(o)).to.be.greaterThan(0);
+          // Exactly one won; the loser was refused by the rule, not by anything else.
+          const lost = outcome(results);
+          expect(
+            (lost instanceof SsoConfigError && lost.code === 'no_break_glass') ||
+              (lost instanceof LastAdminError && /break-glass/.test(lost.message)),
+            String(lost),
+          ).to.equal(true);
+          await db.ssoConfig.delete({ where: { organizationId: o } });
+        }
+      });
+
+      it('enable refuses not_configured when the settings vanish after the first read', async () => {
+        const o = await org();
+        await configure(o, { enabled: false });
+        await person(o, 'org_admin', { breakGlass: true });
+        // The settings row is deleted just before enable's transaction starts.
+        const racing = new Proxy(db, {
+          get(target, prop) {
+            if (prop === '$transaction') {
+              return async (fn: any, opts?: any) => {
+                await target.ssoConfig.deleteMany({ where: { organizationId: o } });
+                return target.$transaction(fn, opts);
+              };
+            }
+            const value = target[prop];
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        const err = await rejection(ssoConfig(racing).enable(o, adminOf(o, 'x')));
+        expect(err).to.be.instanceOf(SsoConfigError);
+        expect((err as SsoConfigError).code).to.equal('not_configured');
+      });
     });
 
     describe('SSO-managed users and other organisations', () => {
