@@ -2878,8 +2878,17 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
             );
           await until('A sees its stream', async () => (await open(asA)).includes(idA));
           expect(await open(asB)).to.not.include(idA);
-          const metricsA: string = (await call('get', `${V1}/metrics`, asA).expect(200)).text;
-          expect(metricsA).to.match(/^xenon_streams_open [1-9]/m);
+          // A scrape is cached for a few seconds (METRICS_CACHE_MS), so one made before this
+          // stream opened may still say 0: wait for a fresh one instead of reading once.
+          let metricsA = '';
+          await until(
+            'A’s metrics count its stream',
+            async () => {
+              metricsA = (await call('get', `${V1}/metrics`, asA).expect(200)).text;
+              return /^xenon_streams_open [1-9]/m.test(metricsA);
+            },
+            400,
+          );
           expect(metricsA).to.not.include('pixel-a');
         } finally {
           ws.close();
