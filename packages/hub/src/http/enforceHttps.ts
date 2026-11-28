@@ -64,7 +64,7 @@ export const HTTPS_EXCLUDE: RegExp[] = [
  * `//` or `/\\`, no control characters) is kept; anything else (`@evil.com`, absolute-form) goes to
  * the root, so the Location can never leave the public origin.
  */
-function safeTarget(target: string): string {
+export function safeTarget(target: string): string {
   if (
     !target.startsWith('/') ||
     /^\/[/\\]/.test(target) ||

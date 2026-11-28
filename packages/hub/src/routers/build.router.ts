@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router }        from 'express';
 import type { BuildService } from '../build/BuildService';
 
 export function makeBuildRouter(buildService: BuildService): Router {
@@ -15,7 +15,7 @@ export function makeBuildRouter(buildService: BuildService): Router {
 
   router.post('/', async (req, res) => {
     try {
-      const name = req.body?.name ?? 'Default Build';
+      const name  = req.body?.name ?? 'Default Build';
       const build = await buildService.getOrCreateBuild(name);
       res.status(200).json(build);
     } catch (err: any) {

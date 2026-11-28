@@ -25,11 +25,22 @@ export const ERROR_PATTERNS = [
   },
   {
     category: 'TIMEOUT',
-    patterns: ['timeout', 'timed out', 'TimeoutException', 'New Command Timeout', 'socket hang up'],
+    patterns: [
+      'timeout',
+      'timed out',
+      'TimeoutException',
+      'New Command Timeout',
+      'socket hang up',
+    ],
   },
   {
     category: 'PERMISSION_BLOCKED',
-    patterns: ['Permission alert', 'Security alert', 'Always Allow', 'Allow while using app'],
+    patterns: [
+      'Permission alert',
+      'Security alert',
+      'Always Allow',
+      'Allow while using app',
+    ],
   },
   {
     category: 'WDA_FAILURE',
@@ -49,7 +60,12 @@ export const ERROR_PATTERNS = [
   },
   {
     category: 'SYSTEM_OVERLOAD',
-    patterns: ['OutOfMemory', 'MemoryLimit', 'thermal throttling', 'too many open files'],
+    patterns: [
+      'OutOfMemory',
+      'MemoryLimit',
+      'thermal throttling',
+      'too many open files',
+    ],
   },
 ];
 
@@ -92,9 +108,13 @@ export class FailureAnalysisService {
       if (!session) return;
 
       // --- Step 1: Regex pattern matching ---
-      const reason: string = session.failureReason ?? (session as any).failure_reason ?? '';
-      const logs: any[] = (session as any).sessionLogs ?? (session as any).SessionLog ?? [];
-      const logsText = logs.map((l: any) => `${l.title ?? ''} ${l.response ?? ''}`).join(' ');
+      const reason: string =
+        session.failureReason ?? (session as any).failure_reason ?? '';
+      const logs: any[] =
+        (session as any).sessionLogs ?? (session as any).SessionLog ?? [];
+      const logsText = logs
+        .map((l: any) => `${l.title ?? ''} ${l.response ?? ''}`)
+        .join(' ');
       const combinedText = (reason + ' ' + logsText).toLowerCase();
 
       let identifiedCategory = 'UNKNOWN';
@@ -134,7 +154,10 @@ export class FailureAnalysisService {
             commandLogs: lastCommands.map((c: any) => ({
               command: c.commandName ?? c.command_name,
               success: c.isSuccess ?? c.is_success,
-              response: typeof c.response === 'string' ? c.response.slice(0, 500) : c.response,
+              response:
+                typeof c.response === 'string'
+                  ? c.response.slice(0, 500)
+                  : c.response,
             })),
             deviceLogs: lastDeviceLogs.map((l: any) => l.message),
             screenshotPath: lastScreenshotLog?.screenshot || undefined,

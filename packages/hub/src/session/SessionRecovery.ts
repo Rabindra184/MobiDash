@@ -3,22 +3,22 @@ import { createLogger } from '@xenon/core';
 const log = createLogger('SessionRecovery');
 
 export interface RecoverableSession {
-  id: string;
-  nodeId: string;
+  id:         string;
+  nodeId:     string;
   deviceUdid: string;
-  status: string;
+  status:     string;
 }
 
 export interface RecoverySummary {
-  total: number;
+  total:     number;
   recovered: number;
-  failed: number;
+  failed:    number;
 }
 
 interface SessionRecoveryDeps {
-  findRunningSessions: () => Promise<RecoverableSession[]>;
-  pingNodeForSession: (nodeId: string, sessionId: string) => Promise<boolean>;
-  markSessionFailed: (sessionId: string, reason: string) => Promise<void>;
+  findRunningSessions:  () => Promise<RecoverableSession[]>;
+  pingNodeForSession:   (nodeId: string, sessionId: string) => Promise<boolean>;
+  markSessionFailed:    (sessionId: string, reason: string) => Promise<void>;
   markSessionRecovered: (sessionId: string) => Promise<void>;
 }
 
@@ -38,7 +38,7 @@ export class SessionRecovery {
     log.info(`Found ${activeSessions.length} active sessions in database.`);
 
     let recovered = 0;
-    let failed = 0;
+    let failed    = 0;
 
     for (const session of activeSessions) {
       try {

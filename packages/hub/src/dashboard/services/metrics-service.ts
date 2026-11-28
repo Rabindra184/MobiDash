@@ -78,13 +78,14 @@ export class MetricsService {
    * Produces Prometheus-compatible text output for /metrics scraping.
    */
   async getMetrics(ctx: MetricsContext): Promise<string> {
-    const [starts, successes, failures, healAttempts, healSuccesses] = await Promise.all([
-      this.getMetric('metric_session_starts'),
-      this.getMetric('metric_session_successes'),
-      this.getMetric('metric_session_failures'),
-      this.getMetric('metric_healing_attempts'),
-      this.getMetric('metric_healing_successes'),
-    ]);
+    const [starts, successes, failures, healAttempts, healSuccesses] =
+      await Promise.all([
+        this.getMetric('metric_session_starts'),
+        this.getMetric('metric_session_successes'),
+        this.getMetric('metric_session_failures'),
+        this.getMetric('metric_healing_attempts'),
+        this.getMetric('metric_healing_successes'),
+      ]);
 
     const lines = [
       '# HELP xenon_sessions_total Total number of sessions across all time',

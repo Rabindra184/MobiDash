@@ -8,6 +8,7 @@ import {
   ProxyWatch,
   enforceHttps,
   hstsHeader,
+  safeTarget,
 } from '../../src/http/enforceHttps';
 import { cookieIsSecure, cookieOptions } from '../../src/routers/auth.router';
 import { LabService } from '../../src/lab/LabService';
@@ -193,5 +194,23 @@ describe('enforceHttps', () => {
       }
     }
     expect(handled).to.deep.equal([]);
+  });
+
+  it('safeTarget keeps a plain path and sends anything else to the root', () => {
+    expect(safeTarget('/xenon/api/v1/me?a=1')).to.equal('/xenon/api/v1/me?a=1');
+    expect(safeTarget('/a%0d%0a')).to.equal('/a%0d%0a'); // percent-encoded stays inert text
+    for (const bad of [
+      '/a\r\nX: y',
+      '/a\tb',
+      '/a\u007fb',
+      '/a\u0000b',
+      '/a b',
+      '@evil.com',
+      '//evil.com',
+      '/\\evil.com',
+      'http://evil.com/',
+    ]) {
+      expect(safeTarget(bad), JSON.stringify(bad)).to.equal('/');
+    }
   });
 });
