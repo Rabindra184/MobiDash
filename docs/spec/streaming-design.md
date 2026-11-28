@@ -25,6 +25,10 @@ device ◀──USB── Node input sink    ◀── media channel input ◀�
   is hidden, so a forgotten tab does not keep restarting a device's capture. Remote control, the
   wall view and share links all do this; a share link stops once it expires or the Hub refuses it
   (`4401`).
+- **Health (STR-012):** the relay counts each stream's time to first picture, frames and bytes,
+  viewers, failed starts, drops under watching viewers and slow viewers (ADR-0033, "Stream
+  health"); the Lab page's "Device screens" and the `xenon_stream*` metrics show them. A still
+  screen may send no frames, so frame rate is never treated as a fault.
 
 ## Android (Built)
 

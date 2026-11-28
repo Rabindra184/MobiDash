@@ -1867,6 +1867,43 @@ export interface LabHealth {
     cleanupFailures: number;
   };
   alerts: LabAlert[];
+  /** Device screen streams as this Hub saw them (STR-012); per Hub, reset at restart. */
+  streams: LabStreams;
+}
+
+export interface LabStreams {
+  /** False when the Hub runs no stream relay. */
+  available: boolean;
+  /** When the Hub that answered began counting; with several Hubs, each counts its own. */
+  since: string | null;
+  open: {
+    deviceId: string;
+    name: string;
+    udid: string;
+    platform: string | null;
+    viewers: number;
+    requestedAt: string;
+    startupMs: number | null;
+    fps: number;
+    kbps: number;
+    lastFrameAt: string | null;
+  }[];
+  lastHour: {
+    starts: number;
+    failedStarts: number;
+    failedByCause: { node_refused: number; open_timeout: number };
+    startupMsMedian: number | null;
+    startupMsP95: number | null;
+    dropped: number;
+    slowViewers: number;
+    failingDevices: {
+      deviceId: string;
+      name: string;
+      failures: number;
+      lastCause: 'node_refused' | 'open_timeout';
+      lastAt: string;
+    }[];
+  } | null;
 }
 
 export interface UtilisationRow {

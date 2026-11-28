@@ -44,6 +44,9 @@ settings needs `devices:maintain`.
 **When a Node is offline.** One rule, the same for the page, the metrics and the alerts, and good
 for several Hubs: `nodes.status <> 'ONLINE'`, or no heartbeat for `NODE_STALE_MS` (2 minutes; a
 Node heartbeats every 5 s by default). Degraded is worked out from its host health as before (ADR-0023).
+The Node gateway applies the same rule to Nodes not connected to it, at start and every 30 s, and
+disconnects their devices (`node.silent`, `device-lifecycle.md`), so a Node whose Hub died does not
+keep its devices `CONNECTED`. `nodeIsUp` and `NODE_STALE_MS` live in `node-gateway/health.ts`.
 
 **The queue** counts requests in `QUEUED` or `DISPATCHING` whose deadline has not passed, sessions
 and SDK leases alike, a group once.
@@ -132,6 +135,29 @@ So several Hubs sweeping at once open and resolve an incident once. The payload 
 **After a restart.** The sweep waits `ALERT_GRACE_MS` (3 minutes) after the Hub starts. Nodes need
 that long to reconnect, and every heartbeat looks stale until they do. A restart therefore raises
 no alert storm.
+
+### Stream health (STR-012, 2026-11-27)
+
+The one part not read from Postgres. The stream relay keeps, in the Hub's memory, what it saw of
+device screen streams (`stream/StreamHealth.ts`): each open stream's viewers, time to its first
+picture, frames and bytes over the last 5 s and last frame; and for the last hour, each start,
+each start that failed (`node_refused`, `open_timeout`), each stream that stopped while someone
+watched, and each viewer cut off as too slow (`1013`). Causes are the relay's own names, never
+the Node's message.
+
+- `GET /lab/health` adds `streams`: `available` (false when the Hub runs no relay), `open`, and
+  `lastHour` with start quantiles, failures by cause, drops, slow viewers and the devices whose
+  screens failed to start. A device hidden from the caller is left out of the lists, like
+  attention items; totals keep it.
+- `/metrics` adds gauges: `xenon_streams_open`, `xenon_stream_viewers`,
+  `xenon_stream_starts_last_hour{outcome}`, `xenon_streams_dropped_last_hour`,
+  `xenon_stream_slow_viewers_last_hour`. OpenTelemetry gets counters and a histogram
+  (`xenon.streams.starts`, `xenon.stream.start_ms`, `xenon.streams.dropped`,
+  `xenon.streams.slow_viewers`).
+- **Per Hub, reset at restart.** Each Hub reports its own streams; scrape every Hub. No alert,
+  webhook or table is built on it: alerts need Postgres so several Hubs agree.
+- **Frame rate is information, not a fault.** A screen that does not change may send no frames,
+  so a low rate or an old last frame raises nothing; failed starts and drops do.
 
 ### The dashboard
 

@@ -15,12 +15,13 @@ import {
   Panel,
   STATE_COLOR,
   Skeleton,
+  Status,
   StatusDot,
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import { Page, errText, fieldStyle, fmtDate, sectionStyle } from './Account';
 import { fetchAlertSettings, fetchLabHealth, fetchUtilisation, saveAlertSettings } from '../api';
-import type { AlertSettings, LabHealth, UtilisationRow } from '../api';
+import type { AlertSettings, LabHealth, LabStreams, UtilisationRow } from '../api';
 
 const REFRESH_MS = 30_000;
 
@@ -391,11 +392,176 @@ export const LabScreen = () => {
         </Panel>
       </div>
 
+      {health && <ScreensPanel streams={health.streams} at={Date.parse(health.generatedAt)} />}
+
       <UtilisationPanel />
       <AlertRulesPanel />
     </Page>
   );
 };
+
+const secs = (ms: number | null) => (ms === null ? '—' : `${(ms / 1000).toFixed(1)} s`);
+const rate = (kbps: number) => (kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mb/s` : `${kbps} kb/s`);
+const CAUSE_WORDS: Record<string, string> = {
+  node_refused: 'Node refused',
+  open_timeout: 'No picture in time',
+};
+
+/**
+ * Device screens (STR-012): starts, failures and drops in the last hour, and the screens open
+ * now. From this Hub's memory, unlike the rest of the page, which reads the database.
+ */
+function Figure({ label, value, note }: { label: string; value: string; note?: string }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 120 }}>
+      <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>{label}</span>
+      <span className="tabnum" style={{ fontSize: 20, lineHeight: '28px', fontWeight: 600 }}>
+        {value}
+      </span>
+      {note && (
+        <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>{note}</span>
+      )}
+    </div>
+  );
+}
+
+function ScreensPanel({ streams, at }: { streams: LabStreams; at: number }) {
+  const h = streams.lastHour;
+  return (
+    <Panel
+      title="Device screens"
+      subtitle={
+        streams.since
+          ? `Counted by the Hub that answered, since ${fmtDate(streams.since)}, up to the last hour. With several Hubs, each counts its own.`
+          : 'Live views of devices through this Hub'
+      }
+      style={sectionStyle}
+      noPad
+    >
+      {!streams.available || !h ? (
+        <EmptyState
+          title="This Hub relays no device screens"
+          note="Screens are relayed when Nodes connect over protocol v1 (XENON_NODE_TOKEN or the Node TLS listener)."
+          compact
+        />
+      ) : (
+        <>
+          <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap', padding: 20 }}>
+            <Figure
+              label="Open now"
+              value={`${streams.open.length} ${streams.open.length === 1 ? 'screen' : 'screens'}`}
+              note={`${streams.open.reduce((n, o) => n + o.viewers, 0)} watching`}
+            />
+            <Figure
+              label="Started, last hour"
+              value={String(h.starts)}
+              note={
+                h.starts
+                  ? `first picture in ${secs(h.startupMsMedian)}, 95% within ${secs(h.startupMsP95)}`
+                  : undefined
+              }
+            />
+            <Figure
+              label="Failed to start"
+              value={String(h.failedStarts)}
+              note={
+                h.failedStarts
+                  ? `${h.failedByCause.node_refused} refused, ${h.failedByCause.open_timeout} timed out`
+                  : undefined
+              }
+            />
+            <Figure
+              label="Dropped while watched"
+              value={String(h.dropped)}
+              note={h.slowViewers ? `${h.slowViewers} viewers cut off as too slow` : undefined}
+            />
+          </div>
+          {h.failingDevices.length > 0 && (
+            <div style={{ overflowX: 'auto', borderTop: '1px solid var(--line)' }}>
+              <table className="ds-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Screen failed to start</th>
+                    <th scope="col" className="num">
+                      Times
+                    </th>
+                    <th scope="col">Last reason</th>
+                    <th scope="col">Last</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {h.failingDevices.map((f) => (
+                    <tr key={f.deviceId}>
+                      <td className="primary">{f.name}</td>
+                      <td className="num">{f.failures}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <Status tone="error" size="sm">
+                          {CAUSE_WORDS[f.lastCause] ?? f.lastCause}
+                        </Status>
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(f.lastAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {streams.open.length > 0 && (
+            <div style={{ overflowX: 'auto', borderTop: '1px solid var(--line)' }}>
+              <table className="ds-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Open screen</th>
+                    <th scope="col" className="num">
+                      Watching
+                    </th>
+                    <th scope="col" className="num">
+                      First picture
+                    </th>
+                    <th scope="col" className="num">
+                      Frame rate
+                    </th>
+                    <th scope="col" className="num">
+                      Bitrate
+                    </th>
+                    <th scope="col" className="num">
+                      Last frame
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {streams.open.map((o) => (
+                    <tr key={o.deviceId}>
+                      <td className="primary">
+                        {o.name}
+                        {o.startupMs === null && (
+                          <span style={{ color: 'var(--text-muted)' }}> starting</span>
+                        )}
+                      </td>
+                      <td className="num">{o.viewers}</td>
+                      <td className="num">{secs(o.startupMs)}</td>
+                      <td className="num">{`${o.fps} fps`}</td>
+                      <td className="num">{rate(o.kbps)}</td>
+                      <td className="num">
+                        {o.lastFrameAt ? `${ago(at - Date.parse(o.lastFrameAt))} ago` : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p
+                style={{ margin: 0, padding: '8px 12px', fontSize: 12, color: 'var(--text-muted)' }}
+              >
+                Rates are over the last 5 seconds. A screen that is not changing may send no frames,
+                so a low rate alone is not a fault.
+              </p>
+            </div>
+          )}
+        </>
+      )}
+    </Panel>
+  );
+}
 
 function UtilisationPanel() {
   const [days, setDays] = useState('7');

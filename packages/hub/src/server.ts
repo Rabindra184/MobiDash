@@ -1,4 +1,5 @@
 import http from 'http';
+import type { StreamHealthSnapshot } from './stream/StreamHealth';
 import type https from 'https';
 import path from 'path';
 import express from 'express';
@@ -291,7 +292,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // The root namespace has no handlers; guard it anyway so nothing is reachable without a principal.
   io.use(socketGuard);
   // The stream relay (multi-node only) fills this in; revocation closes its viewers through it.
-  let streamRelay: { closeForActor: StreamRelayCloser } | undefined;
+  let streamRelay:
+    | { closeForActor: StreamRelayCloser; healthSnapshot: () => StreamHealthSnapshot }
+    | undefined;
   revocationRef.current = new Revocation({
     sessions: userSessions,
     streams: { closeForActor: (...args) => streamRelay?.closeForActor(...args) ?? 0 },
@@ -843,7 +846,10 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         const { AlertService } = await import('./lab/AlertService');
         const { RunHistory } = await import('./session/RunHistory');
         const { makeLabRouter, makeMetricsRouter } = await import('./routers/v1-lab.router');
-        const lab = new LabService(db, new RunHistory(db));
+        // Stream health comes from the relay when the v1 Node path built one (STR-012).
+        const lab = new LabService(db, new RunHistory(db), () =>
+          streamRelay ? streamRelay.healthSnapshot() : null,
+        );
         const labAlerts = new AlertService(db, audit);
         labAlerts.start();
         closers.push(() => labAlerts.stop());

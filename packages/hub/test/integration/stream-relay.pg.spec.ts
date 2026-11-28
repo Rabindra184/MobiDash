@@ -354,6 +354,43 @@ class Viewer {
     );
   });
 
+  it('records stream health: a start and its time, frames, viewers, a drop and failed starts', async () => {
+    const watcher = viewer(`apiKey=${API_KEY}`);
+    const media = await stream();
+    await watcher.until(() => watcher.messages.some((m) => m.type === 'meta'));
+    media.frame(CONFIG, 0, [0, 0, 0, 1, 0x67]); // codec setup: not a picture
+    media.frame(KEY, 1, [0, 0, 0, 1, 0x65]);
+    media.frame(0, 2, [0, 0, 0, 1, 0x41]);
+    await watcher.until(() => watcher.frames.length === 3);
+
+    const { id: deviceId } = await db.device.findFirst({ where: { udid: 'pixel' } });
+    let snap = relay.healthSnapshot();
+    expect(snap.open).to.have.length(1);
+    expect(snap.open[0]).to.include({ deviceId, udid: 'pixel', viewers: 1 });
+    expect(snap.open[0]!.startupMs).to.be.a('number').and.at.least(0);
+    expect(snap.open[0]!.lastFrameAt).to.be.a('number');
+    expect(snap.events.map((e) => e.kind)).to.deep.equal(['started']);
+
+    // The device's stream stops while someone watches: a drop.
+    media.socket.close();
+    await watcher.closed;
+    // The Node refuses, then never connects: two failed starts, named by the relay.
+    node.streamBehaviour = 'fail';
+    await viewer(`apiKey=${API_KEY}`).closed;
+    node.streamBehaviour = 'never-connect';
+    await viewer(`apiKey=${API_KEY}`).closed;
+
+    snap = relay.healthSnapshot();
+    expect(snap.open).to.deep.equal([]);
+    expect(snap.events.map((e) => [e.kind, 'cause' in e ? e.cause : null])).to.deep.equal([
+      ['started', null],
+      ['dropped', null],
+      ['start_failed', 'node_refused'],
+      ['start_failed', 'open_timeout'],
+    ]);
+    expect(snap.events.every((e) => e.deviceId === deviceId)).to.equal(true);
+  });
+
   it('refuses media channels with a wrong credential or for a stream it did not ask for', async () => {
     const watcher = viewer(`apiKey=${API_KEY}`);
     const media = await stream();

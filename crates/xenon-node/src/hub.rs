@@ -15,7 +15,7 @@ use crate::health;
 use crate::ios_device::Usb;
 use crate::ios_location::{IosLocations, LocationSim};
 use crate::leases::{LeaseBook, Verdict};
-use crate::live_logs::LiveLogs;
+use crate::live_logs::{LiveLogs, LogClears};
 use crate::net_tunnel::{self, Network};
 use crate::network_profile::NetworkProfiles;
 use crate::recording::{self, Recorder};
@@ -126,6 +126,8 @@ impl Agent {
                 None
             }
         };
+        // Grant clears of the log buffer, shared by live logs and the session device logs.
+        let log_clears: Arc<LogClears> = Arc::default();
         let mut automation = Automation::new(
             config.appium.clone(),
             config.appium_args.clone(),
@@ -140,7 +142,8 @@ impl Agent {
         .with_evidence(EvidenceConfig {
             adb: config.adb.clone(),
             uploads: uploads.clone(),
-            logs: DeviceLogs::from_env(&config.adb, &config.state_path),
+            logs: DeviceLogs::from_env(&config.adb, &config.state_path)
+                .with_clears(log_clears.clone()),
         })
         .with_network(network.clone());
         if let (Some(ca), Some(client)) = (capture_ca.clone(), capture_client) {
@@ -189,11 +192,9 @@ impl Agent {
             Box::new(Usb),
             locations,
         ));
-        let live_logs = Arc::new(LiveLogs::new(
-            &config.adb,
-            &config.hub_url,
-            config.tls.clone(),
-        ));
+        let live_logs = Arc::new(
+            LiveLogs::new(&config.adb, &config.hub_url, config.tls.clone()).with_clears(log_clears),
+        );
         let clipboard = Arc::new(Clipboard::new(
             config.adb.clone(),
             config.android_settings_apk.clone(),
@@ -680,9 +681,14 @@ impl Agent {
                                 let udid = command.device_udid.clone();
                                 let token = command.fencing_token();
                                 let live_logs = live_logs.clone();
+                                // Marked before the grant is answered: the lease's session
+                                // device log waits for this clear before it starts reading.
+                                let clearing = live_logs.begin_clear(&udid);
                                 tokio::spawn(async move {
                                     // First: a live view opened meanwhile starts from now.
-                                    live_logs.clear_for_grant(platform, &udid, token).await;
+                                    live_logs
+                                        .clear_for_grant(platform, &udid, token, clearing)
+                                        .await;
                                     cleaner.remember_baseline(platform, &udid).await;
                                     cleaner.remember_settings(platform, &udid).await;
                                     drop(device);

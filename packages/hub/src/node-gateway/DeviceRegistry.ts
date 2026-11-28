@@ -217,19 +217,71 @@ export class DeviceRegistry {
    * leases are left to expire on their own clock.
    */
   async markNodeDisconnected(nodeId: string): Promise<number> {
-    return this.db.$transaction(async (tx: any) => {
-      await deviceCauseTx(tx, {
+    return this.db.$transaction((tx: any) =>
+      disconnectNodeDevicesTx(tx, nodeId, {
         cause: 'node.disconnected',
-        connectionEvent: ConnectionEvent.LOST,
         actor: { type: 'node', id: nodeId },
-        ref: nodeId,
-      });
-      await tx.device.updateMany({ where: { nodeId }, data: { reportedReady: false } });
-      const result = await tx.device.updateMany({
-        where: { nodeId, connectionState: { not: ConnectionState.DISCONNECTED } },
-        data: { connectionState: ConnectionState.DISCONNECTED },
-      });
-      return result.count;
+      }),
+    );
+  }
+
+  /**
+   * Nodes whose row still says ONLINE (or that still have reachable devices) but that no Hub has
+   * heard from since `cutoff`, other than
+   * those connected to this Hub (`exclude`): marked OFFLINE and their devices DISCONNECTED, as if
+   * their close had been handled. A close is never handled when the Hub process dies, so without
+   * this a Node that does not come back keeps its devices CONNECTED forever, and a twin row of the
+   * same phone on another Node is never granted (XEN-104). Every Hub writes each heartbeat it
+   * receives, so a Node connected to another Hub is never swept.
+   */
+  async disconnectSilentNodes(
+    cutoff: Date,
+    exclude: string[],
+  ): Promise<{ nodeId: string; name: string; devices: number }[]> {
+    return this.db.$transaction(async (tx: any) => {
+      // FOR UPDATE: a hello racing this sweep either waits for it or, once committed, makes the
+      // row fail the re-checked condition and be skipped (READ COMMITTED re-evaluates WHERE).
+      const stale: { id: string; name: string }[] = await tx.$queryRawUnsafe(
+        `SELECT id, name FROM nodes
+          WHERE (status = 'ONLINE'
+                 -- A Hub that died between onClose's two writes left the row OFFLINE.
+                 OR EXISTS (SELECT 1 FROM "Device" d
+                             WHERE d.node_id = nodes.id AND d.connection_state <> $3))
+            AND (last_heartbeat_at IS NULL OR last_heartbeat_at < $1)
+            AND NOT (id = ANY($2::text[]))
+          ORDER BY id
+          FOR UPDATE`,
+        cutoff,
+        exclude,
+        ConnectionState.DISCONNECTED,
+      );
+      const swept: { nodeId: string; name: string; devices: number }[] = [];
+      for (const { id, name } of stale) {
+        await tx.node.updateMany({ where: { id, status: 'ONLINE' }, data: { status: 'OFFLINE' } });
+        const devices = await disconnectNodeDevicesTx(tx, id, { cause: 'node.silent' });
+        swept.push({ nodeId: id, name, devices });
+      }
+      return swept;
     });
   }
+}
+
+/** Every device of the Node unreachable, in the caller's transaction; the lifecycle is untouched. */
+async function disconnectNodeDevicesTx(
+  tx: any,
+  nodeId: string,
+  cause: { cause: string; actor?: { type: string; id: string } },
+): Promise<number> {
+  await deviceCauseTx(tx, {
+    cause: cause.cause,
+    connectionEvent: ConnectionEvent.LOST,
+    actor: cause.actor,
+    ref: nodeId,
+  });
+  await tx.device.updateMany({ where: { nodeId }, data: { reportedReady: false } });
+  const result = await tx.device.updateMany({
+    where: { nodeId, connectionState: { not: ConnectionState.DISCONNECTED } },
+    data: { connectionState: ConnectionState.DISCONNECTED },
+  });
+  return result.count;
 }

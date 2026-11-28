@@ -44,6 +44,10 @@ export const METRIC = {
   COMMANDS: 'xenon.commands',
   COMMAND_MS: 'xenon.command.duration_ms',
   HEALS: 'xenon.healing.heals',
+  STREAM_STARTS: 'xenon.streams.starts',
+  STREAM_START_MS: 'xenon.stream.start_ms',
+  STREAMS_DROPPED: 'xenon.streams.dropped',
+  STREAM_SLOW_VIEWERS: 'xenon.streams.slow_viewers',
 } as const;
 
 const tracer = () => trace.getTracer('xenon-hub');
@@ -72,6 +76,19 @@ function makeInstruments() {
       unit: 'ms',
     }),
     heals: m.createCounter(METRIC.HEALS, { description: 'Finds answered by self-healing' }),
+    streamStarts: m.createCounter(METRIC.STREAM_STARTS, {
+      description: 'Device screen streams asked of a Node, by outcome',
+    }),
+    streamStartMs: m.createHistogram(METRIC.STREAM_START_MS, {
+      description: 'Time from asking a Node for a screen stream to its first picture',
+      unit: 'ms',
+    }),
+    streamsDropped: m.createCounter(METRIC.STREAMS_DROPPED, {
+      description: 'Screen streams that stopped while someone was watching',
+    }),
+    slowViewers: m.createCounter(METRIC.STREAM_SLOW_VIEWERS, {
+      description: 'Screen viewers disconnected for falling too far behind',
+    }),
   };
 }
 const meters = () => (instruments ??= makeInstruments());
@@ -197,4 +214,21 @@ export function countCommand(status: number, ms: number) {
 
 export function countHeal(strategy: string) {
   meters().heals.add(1, { strategy });
+}
+
+/** A screen stream's start (STR-012): `started` with its time to the first picture, or why not. */
+export function recordStreamStart(
+  outcome: 'started' | 'node_refused' | 'open_timeout',
+  ms?: number,
+) {
+  meters().streamStarts.add(1, { outcome });
+  if (outcome === 'started' && ms !== undefined) meters().streamStartMs.record(ms);
+}
+
+export function recordStreamDropped() {
+  meters().streamsDropped.add(1);
+}
+
+export function recordSlowViewer() {
+  meters().slowViewers.add(1);
 }
