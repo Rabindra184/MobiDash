@@ -50,10 +50,13 @@ export function Labeled({ label, children }: { label: string; children: ReactNod
 export function Page({
   title,
   subtitle,
+  right,
   children,
 }: {
   title: ReactNode;
   subtitle?: ReactNode;
+  /** Controls at the right of the title, such as a period and an export. */
+  right?: ReactNode;
   children: ReactNode;
 }) {
   return (
@@ -67,33 +70,38 @@ export function Page({
           gap: 16,
         }}
       >
-        <h1
-          style={{
-            margin: 0,
-            fontSize: 24,
-            lineHeight: '32px',
-            fontWeight: 600,
-            letterSpacing: '-0.96px',
-            color: 'var(--text-primary)',
-          }}
-        >
-          {title}
-          {subtitle && (
-            <span
-              style={{
-                display: 'block',
-                marginTop: 4,
-                fontSize: 14,
-                lineHeight: '20px',
-                fontWeight: 400,
-                letterSpacing: 0,
-                color: 'var(--text-secondary)',
-              }}
-            >
-              {subtitle}
-            </span>
-          )}
-        </h1>
+        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
+          <h1
+            style={{
+              margin: 0,
+              flex: '1 1 240px',
+              minWidth: 0,
+              fontSize: 24,
+              lineHeight: '32px',
+              fontWeight: 600,
+              letterSpacing: '-0.96px',
+              color: 'var(--text-primary)',
+            }}
+          >
+            {title}
+            {subtitle && (
+              <span
+                style={{
+                  display: 'block',
+                  marginTop: 4,
+                  fontSize: 14,
+                  lineHeight: '20px',
+                  fontWeight: 400,
+                  letterSpacing: 0,
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {subtitle}
+              </span>
+            )}
+          </h1>
+          {right}
+        </div>
         {children}
       </div>
     </div>
