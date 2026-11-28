@@ -772,6 +772,8 @@ interface RawReservation {
   platform?: string | null;
   version?: string | null;
   reservedBy: string;
+  reservedByName?: string | null;
+  reservedAt?: number | null;
   reservedUntil: number;
   reservationReason?: string | null;
   remainingMs?: number | null;
@@ -788,6 +790,9 @@ function adaptReservation(raw: RawReservation): Reservation {
     platform,
     version: raw.version ?? null,
     reservedBy: raw.reservedBy,
+    reservedByName: raw.reservedByName ?? null,
+    // An older Hub does not say: the reservation then starts "now" as far as the page can tell.
+    reservedAt: raw.reservedAt ?? Date.now(),
     reservedUntil: raw.reservedUntil,
     remainingMs,
     reservationReason: raw.reservationReason ?? null,

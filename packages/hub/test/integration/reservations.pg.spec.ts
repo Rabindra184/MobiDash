@@ -104,6 +104,37 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await reservations.listReservations(ORG)).to.have.length(1);
   });
 
+  it('names the holder, says when it began, and keeps both when the holder extends', async () => {
+    await addDevice('a');
+    const user = await db.user.create({ data: { email: 'riya@acme.dev', name: 'Riya Bose' } });
+    await db.membership.create({
+      data: { userId: user.id, organizationId: ORG, role: 'engineer' },
+    });
+    const first = await reservations.reserve(ORG, 'a', user.id, '1h', 'checkout crash');
+    const [listed] = await reservations.listReservations(ORG);
+    expect(listed).to.include({
+      reservedBy: user.id,
+      reservedByName: 'Riya Bose',
+      reservationReason: 'checkout crash',
+      version: '14',
+    });
+    expect(listed.reservedAt).to.be.closeTo(Date.now(), 10_000);
+
+    await sleep(50);
+    // Extending sends no reason: the note stays, the start stays, the end moves to now + 4 hours.
+    const again = await reservations.reserve(ORG, 'a', user.id, '4h');
+    expect(again.reservedAt).to.equal(first.reservedAt);
+    expect(again.reservationReason).to.equal('checkout crash');
+    expect(again.reservedUntil).to.be.closeTo(Date.now() + 4 * 3_600_000, 10_000);
+    expect(
+      await db.deviceLease.count({ where: { kind: 'RESERVATION', state: 'ACTIVE' } }),
+    ).to.equal(1);
+    // Someone else cannot extend it.
+    expect(await failure(reservations.reserve(ORG, 'a', 'alice', '8h'))).to.contain(
+      'already reserved',
+    );
+  });
+
   it('lets the holder run sessions, returning the device to RESERVED between them', async () => {
     await addDevice('a');
     await addDevice('free');

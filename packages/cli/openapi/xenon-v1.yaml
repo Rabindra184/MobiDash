@@ -416,6 +416,7 @@ paths:
                     properties:
                       udid: { type: string }
                       reservedBy: { type: string, description: The owner's actor id }
+                      reservedAt: { type: integer, description: Epoch milliseconds when it began }
                       reservedUntil: { type: integer, description: Epoch milliseconds }
                       reservationReason: { type: [string, 'null'] }
                       expiresAt: { type: string, format: date-time }
@@ -4691,7 +4692,14 @@ components:
         host: { type: string }
         name: { type: [string, 'null'] }
         platform: { type: [string, 'null'] }
+        version: { type: [string, 'null'], description: The device's OS version }
         reservedBy: { type: string, description: The owner's actor id }
+        reservedByName:
+          type: [string, 'null']
+          description: The holder's name (a user, a service account or the bootstrap key); null for a free-text owner
+        reservedAt:
+          type: integer
+          description: Epoch milliseconds when the reservation began; extending it does not change this
         reservedUntil: { type: integer, description: Epoch milliseconds }
         reservationReason: { type: [string, 'null'] }
         remainingMs: { type: integer }

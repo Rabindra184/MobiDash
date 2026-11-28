@@ -34,6 +34,9 @@ export function createReservationRouter(
           name: d.name,
           platform: d.platform,
           reservedBy: d.reservedBy,
+          version: d.version,
+          reservedByName: d.reservedByName,
+          reservedAt: d.reservedAt,
           reservedUntil: d.reservedUntil,
           reservationReason: d.reservationReason,
           remainingMs: d.reservedUntil ? d.reservedUntil - Date.now() : 0,
@@ -75,6 +78,7 @@ export function createReservationRouter(
         reservation: {
           udid: device.udid,
           reservedBy: device.reservedBy,
+          reservedAt: device.reservedAt,
           reservedUntil: device.reservedUntil,
           reservationReason: device.reservationReason,
           expiresAt: new Date(device.reservedUntil).toISOString(),

@@ -25,6 +25,16 @@ export interface Reservation {
   /** Epoch milliseconds. */
   reservedUntil: number;
   reservationReason: string | null;
+  /** The device's OS version, as the Node reported it. */
+  version: string | null;
+  /** When the reservation began (epoch milliseconds); an extension does not change it. */
+  reservedAt: number;
+  /**
+   * The holder's name: a user's name, a service account's name, or "Bootstrap key". Null when the
+   * owner is a free-text name (`ci-bot`) or is no longer in the organisation; `reservedBy` still
+   * says who it is.
+   */
+  reservedByName: string | null;
 }
 
 /**
@@ -207,9 +217,40 @@ export class ReservationManager {
   }
 
   async listReservations(orgId: string): Promise<Reservation[]> {
-    return (await this.leases.listActive(orgId, 'RESERVATION', undefined, 'reservation')).map(
+    const rows = (await this.leases.listActive(orgId, 'RESERVATION', undefined, 'reservation')).map(
       toReservation,
     );
+    const names = await this.namesOf(orgId, [...new Set(rows.map((r) => r.reservedBy))]);
+    return rows.map((r) => ({ ...r, reservedByName: names.get(r.reservedBy) ?? null }));
+  }
+
+  /**
+   * The names of reservation owners that are people or service accounts of `orgId`. A failure to
+   * look them up never fails the list: the owner's id is shown instead.
+   */
+  private async namesOf(orgId: string, ids: string[]): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    if (ids.length === 0) return names;
+    if (ids.includes('bootstrap')) names.set('bootstrap', 'Bootstrap key');
+    if (typeof this.prisma?.$queryRawUnsafe !== 'function') return names;
+    try {
+      const users: { id: string; name: string }[] = await this.prisma.$queryRawUnsafe(
+        `SELECT u.id, u.name FROM users u
+           JOIN memberships m ON m.user_id = u.id
+          WHERE m.organization_id = $1 AND u.id = ANY($2::text[])`,
+        orgId,
+        ids,
+      );
+      const accounts: { id: string; name: string }[] = await this.prisma.$queryRawUnsafe(
+        `SELECT id, name FROM service_accounts WHERE organization_id = $1 AND id = ANY($2::text[])`,
+        orgId,
+        ids,
+      );
+      for (const r of [...users, ...accounts]) names.set(r.id, r.name);
+    } catch (err: any) {
+      log.warn(`Could not read the names of reservation owners: ${err.message}`);
+    }
+    return names;
   }
 
   /** End every lease past its TTL. Returns how many ended. */
@@ -288,5 +329,8 @@ function toReservation({ lease, device }: AcquireResult): Reservation {
     reservedBy: lease.ownerId,
     reservedUntil: lease.expiresAt.getTime(),
     reservationReason: lease.note,
+    version: device.sdk ?? null,
+    reservedAt: lease.acquiredAt.getTime(),
+    reservedByName: null,
   };
 }

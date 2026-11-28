@@ -66,7 +66,7 @@ const SOON_MS = HOUR;
 const LOW_MS = 30 * 60_000;
 const muted = { color: 'var(--text-muted)' } as const;
 
-type Row = Reservation & { left: number };
+type Row = Reservation & { left: number; pct: number };
 
 export const ReservationsScreen = () => {
   const { data: reservations, refetch, loading, error } = useResource(fetchReservations);
@@ -85,7 +85,15 @@ export const ReservationsScreen = () => {
 
   const isMine = (r: Reservation) => r.reservedBy === me.email || r.reservedBy === me.actor.id;
   const all: Row[] = reservations
-    .map((r) => ({ ...r, left: r.reservedUntil - now }))
+    .map((r) => ({
+      ...r,
+      left: r.reservedUntil - now,
+      // How much of the hold has gone, from when it began to when it ends.
+      pct: Math.min(
+        100,
+        Math.max(0, ((now - r.reservedAt) / Math.max(1, r.reservedUntil - r.reservedAt)) * 100),
+      ),
+    }))
     .sort((a, b) => a.left - b.left);
   const mine = all.filter(isMine);
   const counts = {
@@ -96,12 +104,37 @@ export const ReservationsScreen = () => {
   const rows = all.filter(
     (r) =>
       (tab === 'all' || (tab === 'mine' && isMine(r)) || (tab === 'soon' && r.left < SOON_MS)) &&
-      `${r.name} ${r.reservedBy} ${r.reservationReason ?? ''}`
+      `${r.name} ${r.reservedByName ?? ''} ${r.reservedBy} ${r.reservationReason ?? ''}`
         .toLowerCase()
         .includes(q.toLowerCase()),
   );
   const free = devices.filter((d) => d.status === 'free');
   const nextFree = all.find((r) => !isMine(r));
+
+  // Your own, or anyone's with devices:maintain: the Hub refuses the rest.
+  const mayRelease = (r: Reservation) => canReserve && (isMine(r) || can('devices:maintain'));
+  const who = (r: Reservation) => r.reservedByName ?? r.reservedBy;
+
+  /**
+   * One more hour from the end of the hold. The Hub extends when its owner reserves again, from
+   * now, so the length asked for is what is left plus the hour; no reason is sent, so the note
+   * stays.
+   */
+  const extend = async (r: Row) => {
+    setBusy(r.udid);
+    setActionErr(null);
+    try {
+      await reserveDevice(r.udid, {
+        reservedBy: me.email ?? me.actor.id,
+        duration: Math.max(0, r.reservedUntil - Date.now()) + HOUR,
+      });
+      refetch();
+    } catch (err: any) {
+      setActionErr(err?.message ?? 'Could not extend the reservation');
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const release = async (udid: string) => {
     setBusy(udid);
@@ -128,7 +161,11 @@ export const ReservationsScreen = () => {
       <span className="min-w-0">
         <span className="block truncate text-[13px] font-medium text-ink">
           {r.name}{' '}
-          {r.version && <span className="text-xs font-normal text-text-muted">{r.version}</span>}
+          {r.version && (
+            <span className="text-xs font-normal text-text-muted">
+              {r.platform === 'ios' ? 'iOS' : 'Android'} {r.version}
+            </span>
+          )}
         </span>
         <span className="mono block truncate text-[11px] text-text-faint">{r.udid}</span>
       </span>
@@ -191,26 +228,52 @@ export const ReservationsScreen = () => {
                         </div>
                       )}
                     </div>
-                    <div className="text-right">
-                      <div
-                        className="tabnum text-xl leading-none font-semibold tracking-[-0.4px]"
-                        style={low ? { color: 'var(--state-warn)' } : undefined}
-                      >
-                        {formatRemaining(r.left)}
+                    <div className="w-full sm:w-44">
+                      <div className="flex items-baseline justify-between">
+                        <span
+                          className="tabnum text-xl leading-none font-semibold tracking-[-0.4px]"
+                          style={low ? { color: 'var(--state-warn)' } : undefined}
+                        >
+                          {formatRemaining(r.left)}
+                        </span>
+                        <span className="tabnum text-xs text-text-muted">
+                          until {clock(r.reservedUntil)}
+                        </span>
                       </div>
-                      <div className="tabnum mt-1 text-xs text-text-muted">
-                        until {clock(r.reservedUntil)}
+                      <div
+                        className="mt-2 h-1.5 overflow-hidden rounded-full bg-inset"
+                        role="img"
+                        aria-label={`${Math.round(r.pct)}% of the reservation has passed`}
+                      >
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${r.pct}%`,
+                            background: low ? 'var(--state-warn)' : 'var(--state-held)',
+                          }}
+                        />
                       </div>
                     </div>
                     {canReserve && (
-                      <Btn
-                        variant="ghost"
-                        size="sm"
-                        disabled={busy === r.udid}
-                        onClick={() => void release(r.udid)}
-                      >
-                        {busy === r.udid ? '…' : 'Release'}
-                      </Btn>
+                      <div className="flex gap-1.5">
+                        <Btn
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy === r.udid}
+                          onClick={() => void extend(r)}
+                          title="Hold it one hour longer"
+                        >
+                          +1 hour
+                        </Btn>
+                        <Btn
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy === r.udid}
+                          onClick={() => void release(r.udid)}
+                        >
+                          {busy === r.udid ? '…' : 'Release'}
+                        </Btn>
+                      </div>
                     )}
                   </li>
                 );
@@ -379,9 +442,16 @@ export const ReservationsScreen = () => {
                             className="grid h-6 w-6 place-items-center rounded-full bg-inset text-[10px] font-semibold text-text-secondary"
                             style={{ boxShadow: '0 0 0 1px var(--line)' }}
                           >
-                            {initialsOf(r.reservedBy)}
+                            {initialsOf(who(r))}
                           </span>
-                          <span>{r.reservedBy}</span>
+                          <span className="min-w-0">
+                            <span className="block">{who(r)}</span>
+                            {r.reservedByName && r.reservedBy.includes('@') && (
+                              <span className="block text-xs leading-4 text-text-muted">
+                                {r.reservedBy}
+                              </span>
+                            )}
+                          </span>
                           {mineRow && (
                             <span style={muted} className="text-xs">
                               (you)
@@ -403,10 +473,24 @@ export const ReservationsScreen = () => {
                         <div className="text-xs leading-4 text-text-muted">
                           until {clock(r.reservedUntil)}
                         </div>
+                        <div
+                          className="mt-1.5 h-1 w-28 overflow-hidden rounded-full bg-inset"
+                          role="img"
+                          aria-label={`${Math.round(r.pct)}% of the reservation has passed`}
+                        >
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${r.pct}%`,
+                              background: low ? 'var(--state-warn)' : 'var(--state-held)',
+                              opacity: low ? 1 : 0.7,
+                            }}
+                          />
+                        </div>
                       </td>
                       <td style={{ maxWidth: 260 }}>{r.reservationReason ?? '—'}</td>
                       <td className="actions">
-                        {canReserve &&
+                        {mayRelease(r) &&
                           (confirm === r.udid ? (
                             <span className="inline-flex items-center gap-1.5">
                               <Btn variant="ghost" size="sm" onClick={() => setConfirm(null)}>
@@ -422,9 +506,22 @@ export const ReservationsScreen = () => {
                               </Btn>
                             </span>
                           ) : (
-                            <Btn variant="outline" size="sm" onClick={() => setConfirm(r.udid)}>
-                              Release
-                            </Btn>
+                            <span className="inline-flex items-center gap-1.5">
+                              {mineRow && (
+                                <Btn
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={busy === r.udid}
+                                  onClick={() => void extend(r)}
+                                  title="Hold it one hour longer"
+                                >
+                                  +1 hour
+                                </Btn>
+                              )}
+                              <Btn variant="outline" size="sm" onClick={() => setConfirm(r.udid)}>
+                                Release
+                              </Btn>
+                            </span>
                           ))}
                       </td>
                     </tr>
@@ -461,8 +558,8 @@ export const ReservationsScreen = () => {
 };
 
 /**
- * Today's reservations on one clock, each bar running from now to the time the device frees up.
- * (The Hub keeps when a reservation ends, not when it began.)
+ * The reservations on one clock, each bar running from when the hold began to when the device
+ * frees up, with now marked.
  */
 function ReservationTimeline({
   rows,
@@ -473,7 +570,10 @@ function ReservationTimeline({
   now: number;
   isMine: (r: Reservation) => boolean;
 }) {
-  const start = Math.floor(now / HOUR) * HOUR;
+  // From when the earliest hold began (at most six hours back), so a long one shows its length.
+  const start =
+    Math.floor(Math.max(Math.min(now, ...rows.map((r) => r.reservedAt)), now - 6 * HOUR) / HOUR) *
+    HOUR;
   const end = Math.max(
     start + 3 * HOUR,
     Math.ceil(Math.max(...rows.map((r) => r.reservedUntil)) / HOUR) * HOUR,
@@ -532,7 +632,7 @@ function ReservationTimeline({
                       {r.name}
                     </span>
                     <span className="block truncate text-xs leading-4 text-text-muted">
-                      {r.reservedBy}
+                      {r.reservedByName ?? r.reservedBy}
                       {isMine(r) ? ' · you' : ''}
                     </span>
                   </span>
@@ -541,17 +641,17 @@ function ReservationTimeline({
                   <div
                     className="absolute inset-y-0 flex items-center overflow-hidden rounded-control px-2.5 text-xs font-medium"
                     style={{
-                      left: pos(now),
+                      left: pos(r.reservedAt),
                       right: `calc(100% - ${pos(r.reservedUntil)})`,
                       background: isMine(r)
                         ? 'color-mix(in srgb, var(--state-held) 14%, var(--surface-raised))'
                         : 'var(--surface-inset)',
                       boxShadow: `inset 0 0 0 1px ${isMine(r) ? 'color-mix(in srgb, var(--state-held) 30%, transparent)' : 'var(--line)'}`,
                     }}
-                    title={`Until ${clock(r.reservedUntil)}`}
+                    title={`${clock(r.reservedAt)} to ${clock(r.reservedUntil)}`}
                   >
                     <span className="truncate">
-                      until {clock(r.reservedUntil)}
+                      {clock(r.reservedAt)}–{clock(r.reservedUntil)}
                       <span className="ml-2 font-normal opacity-75">
                         {formatRemaining(r.left)} left
                       </span>
