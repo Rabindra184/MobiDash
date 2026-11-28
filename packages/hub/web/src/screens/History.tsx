@@ -34,7 +34,7 @@ import {
   fetchV1Build,
   fetchV1Builds,
 } from '../api';
-import type { BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
+import type { BuildDevice, BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
 import { formatDur, relTime } from '../format';
 
 type Period = '24h' | '7d' | '30d' | 'all';
@@ -770,7 +770,10 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
   const [build, setBuild] = useState<BuildSummary | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [status, setStatus] = useState('');
+  const [device, setDevice] = useState('');
   const [tag, setTag] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [q, setQ] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
   useEffect(() => {
@@ -782,20 +785,47 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
       live = false;
     };
   }, [name]);
-  const filter: RunFilter = {
+  useEffect(() => {
+    const t = setTimeout(() => setQ(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  // A test on several phones runs one session per phone: the device is what tells them apart.
+  const devices = build?.devices ?? [];
+  const unfiltered: RunFilter = {
     build: name,
-    ...(status ? { status: status as RunFilter['status'] } : {}),
+    ...(device ? { device } : {}),
     ...(tag ? { tag } : {}),
+    ...(q ? { q } : {}),
   };
-  const summary = useSummary({ build: name });
+  const filter: RunFilter = {
+    ...(status ? { status: status as RunFilter['status'] } : {}),
+    ...unfiltered,
+  };
+  // The status chips count every status of what the device and search leave in.
+  const all = useSummary(unfiltered);
+  const narrowed = useSummary(status ? filter : null);
+  const summary = status ? narrowed : all;
+  const statusCounts: Record<string, number | undefined> = all
+    ? {
+        '': all.current.total,
+        passed: all.current.passed,
+        failed: all.current.failed,
+        running: all.current.running,
+        other: all.current.other,
+      }
+    : {};
+  const deviceTone = (d: BuildDevice): StateTone =>
+    d.failed > 0 ? 'error' : d.running > 0 ? 'warn' : d.passed > 0 ? 'ok' : 'off';
 
   /** Every failed session of the build, not just the loaded page: one per line, with its reason. */
   const copyFailed = async () => {
     setCopying(true);
     try {
-      const { sessions, truncated } = await fetchFailedRuns({ build: name });
+      const { sessions, truncated } = await fetchFailedRuns(unfiltered);
       if (sessions.length === 0) {
-        setMessage('No failed sessions in this build.');
+        setMessage(
+          device || q || tag ? 'No failed sessions match.' : 'No failed sessions in this build.',
+        );
         return;
       }
       const text = sessions
@@ -822,7 +852,13 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
           )}
         </span>
       }
-      subtitle={build ? `Started ${new Date(build.startedAt).toLocaleString()}` : undefined}
+      subtitle={
+        build
+          ? `Started ${new Date(build.startedAt).toLocaleString()}${
+              devices.length > 1 ? ` · ${devices.length} devices` : ''
+            }`
+          : undefined
+      }
     >
       <div>
         <Btn variant="ghost" size="sm" onClick={onBack}>
@@ -833,19 +869,52 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
       <SummaryTiles summary={summary} periodWords={null} />
       <Panel noPad style={sectionStyle}>
         <div style={toolbar}>
-          <FilterPill label="status" value={status} setValue={setStatus} options={STATUS_OPTIONS} />
+          <CountChips
+            label="Status"
+            value={status}
+            onChange={setStatus}
+            options={STATUS_OPTIONS.map(([key, label]) => ({
+              key,
+              label,
+              count: statusCounts[key],
+              tone: STATUS_CHIP_TONE[key],
+            }))}
+          />
+          {devices.length > 1 && (
+            <CountChips
+              label="Device"
+              value={device}
+              onChange={setDevice}
+              options={[
+                { key: '', label: 'All devices', count: build?.total },
+                ...devices.map((d) => ({
+                  key: d.udid,
+                  label: d.name,
+                  count: d.total,
+                  tone: deviceTone(d),
+                })),
+              ]}
+            />
+          )}
           {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
+          <Input
+            icon={<IconSearch size={14} />}
+            placeholder="Search name, device, failure"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
+          />
           <span style={{ flex: 1 }} />
           <Btn
             variant="secondary"
             size="md"
             icon={<IconCopy size={16} />}
-            disabled={copying || (summary?.current.failed ?? 0) === 0}
+            disabled={copying || (all?.current.failed ?? 0) === 0}
             onClick={copyFailed}
           >
             Copy failed sessions
           </Btn>
-          <ExportButtons filter={{ build: name }} onMessage={setMessage} />
+          <ExportButtons filter={filter} onMessage={setMessage} />
         </div>
         {message && (
           <div

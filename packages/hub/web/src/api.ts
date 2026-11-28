@@ -922,6 +922,8 @@ export interface RunFilter {
   status?: 'passed' | 'failed' | 'running' | 'other';
   build?: string;
   tag?: string;
+  /** One device, by udid. */
+  device?: string;
   q?: string;
   since?: string;
 }
@@ -940,11 +942,19 @@ export interface RunSummary {
   runningNow: number;
 }
 
+export interface BuildDevice extends RunCounts {
+  udid: string;
+  name: string;
+  platform: string;
+}
+
 export interface BuildSummary extends RunCounts {
   name: string;
   status: 'running' | 'failed' | 'passed' | 'other';
   startedAt: string;
   lastActivityAt: string;
+  /** Only for one build read by name: the devices it ran on. */
+  devices?: BuildDevice[];
 }
 
 const runQuery = (filter: RunFilter, extra: Record<string, string> = {}): string => {

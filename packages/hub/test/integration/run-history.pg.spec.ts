@@ -52,6 +52,7 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
         tags?: string | null;
         failure?: string;
         caps?: string;
+        device?: { udid: string; name: string; platform?: string };
       } = {},
     ) {
       const org = o.org ?? A;
@@ -76,10 +77,10 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
           startTime: o.start ?? T0,
           endTime: o.end === undefined ? at(1) : o.end,
           failureReason: o.failure ?? null,
-          deviceUdid: 'pixel',
-          devicePlatform: 'android',
+          deviceUdid: o.device?.udid ?? 'pixel',
+          devicePlatform: o.device?.platform ?? 'android',
           deviceVersion: '17',
-          deviceName: 'Pixel 9',
+          deviceName: o.device?.name ?? 'Pixel 9',
           tags: o.tags === undefined ? null : o.tags,
         },
       });
@@ -175,6 +176,32 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
         'pr-12',
         'pr-11',
       ]);
+    });
+
+    it("lists a build's devices with their results, and narrows sessions to one of them", async () => {
+      const pixel = { udid: 'pixel', name: 'Pixel 9' };
+      const iphone = { udid: 'iph-1', name: 'iPhone 15', platform: 'ios' };
+      await session('m1', { build: 'checkout', device: pixel, status: 'success', start: at(1) });
+      await session('m2', { build: 'checkout', device: pixel, status: 'failed', start: at(2) });
+      await session('m3', { build: 'checkout', device: iphone, status: 'success', start: at(3) });
+      await session('other', { build: 'nightly', device: iphone, start: at(4) });
+      const build = await runs.build(A, 'checkout');
+      expect(
+        build!.devices!.map((d) => [d.udid, d.name, d.total, d.failed, d.passed]),
+      ).to.deep.equal([
+        ['pixel', 'Pixel 9', 2, 1, 1],
+        ['iph-1', 'iPhone 15', 1, 0, 1],
+      ]);
+      expect(
+        (await runs.list(A, { build: 'checkout', device: 'iph-1' })).sessions.map((s) => s.id),
+      ).to.deep.equal(['m3']);
+      expect(
+        (await runs.summary(A, { build: 'checkout', device: 'pixel' })).current,
+      ).to.deep.include({ total: 2, failed: 1, passed: 1 });
+      // The list of builds stays light: devices only come with one build.
+      expect((await runs.builds(A)).builds[0].devices).to.equal(undefined);
+      // Another organisation sees none of it.
+      expect(await runs.build(B, 'checkout')).to.equal(null);
     });
 
     it('filters by an exact tag, and a row with malformed tags only reads as untagged', async () => {

@@ -33,6 +33,8 @@ export interface RunFilter {
   build?: string;
   /** One tag, exactly. */
   tag?: string;
+  /** One device, by udid exactly: what a multi-device build is narrowed by. */
+  device?: string;
   /** Text in the name, id, failure reason, device or build name. Never the capabilities. */
   q?: string;
   /** Sessions that started at or after `since` and before `until`. */
@@ -80,6 +82,7 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
     ...(status ? { status: status as StatusBucket } : {}),
     ...(text('build') ? { build: text('build') } : {}),
     ...(text('tag') ? { tag: text('tag') } : {}),
+    ...(text('device') ? { device: text('device') } : {}),
     ...(text('q') ? { q: text('q') } : {}),
     ...(time('since') ? { since: time('since') } : {}),
     ...(time('until') ? { until: time('until') } : {}),
@@ -120,6 +123,7 @@ class Where {
     // The JSON-encoded tag as a substring of the stored array: exact, and no cast that one
     // malformed row could make fail for every row.
     if (f.tag !== undefined) this.add('strpos(s.tags, ?) > 0', JSON.stringify(f.tag));
+    if (f.device !== undefined) this.add('s.device_udid = ?', f.device);
     if (f.q !== undefined) {
       const pattern = `%${likeLiteral(f.q)}%`;
       this.add(
@@ -175,12 +179,21 @@ export interface RunSummary {
   runningNow: number;
 }
 
+/** One device a build ran on, with its sessions' results. */
+export interface BuildDevice extends RunCounts {
+  udid: string;
+  name: string;
+  platform: string;
+}
+
 export interface BuildSummary extends RunCounts {
   name: string;
   /** `running` while a session runs, else `failed` if any failed, else `passed` (or `other`). */
   status: 'running' | 'failed' | 'passed' | 'other';
   startedAt: string;
   lastActivityAt: string;
+  /** Only for one build (`build()`): its devices, most sessions first. A test on several phones has several. */
+  devices?: BuildDevice[];
 }
 
 const counts = (row: any): RunCounts => ({
@@ -398,7 +411,29 @@ export class RunHistory {
         GROUP BY b.id, b.name`,
       ...where.params,
     );
-    return row ? buildOf(row) : null;
+    if (!row) return null;
+    const perDevice: any[] = await this.db.$queryRawUnsafe(
+      `SELECT s.device_udid AS udid, max(s.device_name) AS name, max(s.device_platform) AS platform,
+              ${COUNTS}
+         FROM "Session" s
+         JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+        WHERE ${where.sql}
+        GROUP BY s.device_udid
+        ORDER BY count(*) DESC, s.device_udid`,
+      ...where.params,
+    );
+    return {
+      ...buildOf(row),
+      devices: perDevice.map((d) => {
+        const c = counts(d);
+        return {
+          udid: d.udid,
+          name: d.name ?? d.udid,
+          platform: d.platform ?? '',
+          ...c,
+        };
+      }),
+    };
   }
 }
 

@@ -937,6 +937,10 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
           description: One tag, exactly
+        - name: device
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One device, by udid exactly
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -1038,6 +1042,10 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
           description: One tag, exactly
+        - name: device
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One device, by udid exactly
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -1097,6 +1105,10 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
           description: One tag, exactly
+        - name: device
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One device, by udid exactly
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -4905,6 +4917,23 @@ components:
           type: string
           format: date-time
           description: The latest end (or start, while running) of its sessions
+        devices:
+          type: array
+          description: >-
+            Only when one build is read by name: the devices it ran on, most sessions first, each
+            with its sessions' results. A test on several phones has several.
+          items:
+            type: object
+            required: [udid, name, platform, total, passed, failed, running, other]
+            properties:
+              udid: { type: string }
+              name: { type: string }
+              platform: { type: string }
+              total: { type: integer }
+              passed: { type: integer }
+              failed: { type: integer }
+              running: { type: integer }
+              other: { type: integer }
 
     RunBuildList:
       type: object
