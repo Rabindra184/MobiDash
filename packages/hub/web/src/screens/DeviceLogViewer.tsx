@@ -1,4 +1,4 @@
-// A session's device log on the page (docs/adr/0026): its end, read through the Hub, with a
+// A session's device log, or its Appium log, on the page (docs/adr/0026): its end, read through the Hub, with a
 // search, a level filter and, on Android, the lines around the first failed command, which is
 // usually where the bug is.
 
@@ -39,10 +39,15 @@ function parse(text: string): Line[] {
     if (m) {
       at = Date.parse(`${m[1].replace(' ', 'T')}Z`);
       sev = 'EFA'.includes(m[2]) ? 'error' : m[2] === 'W' ? 'warn' : 'other';
-    } else if (/<(Error|Fault)>|\bFATAL\b|\bCRASH/i.test(raw)) {
-      // An iPhone's syslog (`<Error>`, `<Fault>`) and anything else that says it crashed.
+    } else if (
+      /<(Error|Fault)>|\bFATAL\b|\bCRASH|\bERROR\b|\bException\b|\[HTTP\] <-- .* [45]\d\d /i.test(
+        raw,
+      )
+    ) {
+      // An iPhone's syslog (`<Error>`, `<Fault>`), Appium's failed replies and errors, and
+      // anything else that says it crashed.
       sev = 'error';
-    } else if (/<Warning>/.test(raw)) {
+    } else if (/<Warning>|\bWARN(ING)?\b/.test(raw)) {
       sev = 'warn';
     }
     return [{ n: i + 1, text: raw, sev, at }];

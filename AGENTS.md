@@ -213,6 +213,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `GET /xenon/api/v1/sessions/:id/commands`; `xenon: step` / `xenon: status` scripts are answered by
   the Hub. The Node (`crates/xenon-node/src/evidence.rs`) screenshots a failed command before it
   replies and uploads the session's logcat or iOS syslog as a `device_log` artifact at its end.
+  `xenon:screenshotOnEveryCommand` makes the Hub ask for a screenshot after each command that
+  changes the screen, filed on its timeline entry (`StepShots`); `xenon:debugLog` makes the Node
+  upload Appium's own log, masked, as a second `device_log` named `appium-server.log`.
 - **Private-network tunnels** (ADR-0025, `packages/hub/src/network/`,
   `crates/xenon-node/src/net_tunnel.rs`, client `packages/tunnel`): a tester's `xenon-tunnel`
   attaches to `/xenon/api/v1/network-tunnels/:id/connect` with its key and dials only its own

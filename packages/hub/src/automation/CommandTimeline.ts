@@ -280,6 +280,32 @@ export class CommandTimeline {
     return id;
   }
 
+  /**
+   * Files a screenshot taken after the entry was recorded (a step's, docs/adr/0026): on the entry
+   * while it is still queued, else on its row. Never fails the session.
+   */
+  async attachScreenshot(
+    cursor: TimelineCursor,
+    entryId: string,
+    artifactId: string,
+  ): Promise<void> {
+    const queued = this.queue.find((r) => r.id === entryId);
+    if (queued) {
+      queued.screenshotArtifactId = artifactId;
+      return;
+    }
+    // A flush may be writing it now: wait for the write, then update the row.
+    await this.flushing;
+    try {
+      await this.db.sessionCommand.updateMany({
+        where: { id: entryId, organizationId: cursor.orgId, sessionId: cursor.sessionId },
+        data: { screenshotArtifactId: artifactId },
+      });
+    } catch (err) {
+      log.warn(`Could not file a step screenshot: ${(err as Error).message}`);
+    }
+  }
+
   /** Write everything queued so far; resolves once it is in the database (or dropped). */
   flush(): Promise<void> {
     if (this.timer) {

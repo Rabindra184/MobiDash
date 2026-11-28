@@ -33,6 +33,9 @@ export const sectionHead = (title: string, note?: ReactNode) => (
   </div>
 );
 
+/** Appium's own log (docs/adr/0026), kept next to the device log when a session asks for it. */
+export const isAppiumLog = (name: string | null | undefined) => name === 'appium-server.log';
+
 export function formatSize(bytes: number): string {
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + ' GB';
   if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1) + ' MB';
@@ -582,21 +585,26 @@ export function SessionEvidence({
           {shots !== null && shots.length > 0 && <ScreenshotGallery shots={shots} />}
         </section>
 
-        <section aria-label="Device logs">
-          {sectionHead('Device log')}
+        <section aria-label="Logs">
+          {sectionHead('Logs')}
           {logs === null && !failure && <Skeleton height={20} />}
           {logs !== null && logs.length === 0 && (
             <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
               {running
                 ? 'The device log is stored when the session ends.'
-                : 'No device log has arrived for this session. It is uploaded shortly after the session ends, unless the session turned it off (xenon:deviceLogs).'}
+                : 'No log has arrived for this session. The device log is uploaded shortly after the session ends, unless the session turned it off (xenon:deviceLogs).'}
             </p>
           )}
           {logs !== null && logs.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {logs.map((l) => (
                 <div key={l.id} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span className="mono">{l.name}</span>
+                  <span style={{ fontWeight: 500 }}>
+                    {isAppiumLog(l.name) ? 'Appium log' : 'Device log'}
+                  </span>
+                  <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                    {l.name}
+                  </span>
                   <span className="tabnum" style={{ color: 'var(--text-muted)' }}>
                     {formatSize(l.size)}
                   </span>
@@ -619,6 +627,13 @@ export function SessionEvidence({
                   </Btn>
                 </div>
               ))}
+              {!running && !logs.some((l) => isAppiumLog(l.name)) && (
+                <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+                  Appium&apos;s own log is kept when a session sets{' '}
+                  <span className="mono">xenon:debugLog</span> to true. Typed text, page sources and
+                  credentials are masked.
+                </p>
+              )}
               {openLog && (
                 <DeviceLogViewer key={openLog} artifactId={openLog} failedAt={firstFailed?.at} />
               )}

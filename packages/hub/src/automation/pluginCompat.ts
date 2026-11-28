@@ -118,9 +118,10 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   const deviceLogs = setting(caps, options, ['save_device_logs']);
   if (deviceLogs !== undefined) add('xenon:deviceLogs', switchOf(deviceLogs));
 
-  if (switchOf(setting(caps, options, ['screenshot_on_every_command']))) {
-    ignored.push('xe:screenshotOnEveryCommand (failures and `xenon: step` take screenshots)');
-  }
+  const debugLog = setting(caps, options, ['debug_log', 'save_debug_logs']);
+  if (debugLog !== undefined) add('xenon:debugLog', switchOf(debugLog));
+  const everyCommand = setting(caps, options, ['screenshot_on_every_command']);
+  if (everyCommand !== undefined) add('xenon:screenshotOnEveryCommand', switchOf(everyCommand));
   // The timeline never keeps what a session types (CommandTimeline), asked or not.
   if (
     options.maskInput !== undefined ||
