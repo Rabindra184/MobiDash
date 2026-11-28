@@ -1,6 +1,8 @@
 # Microsoft Entra SSO and enforced HTTPS — design
 
-Status: proposed, approved in conversation 2026-11-28; this document awaits review before a plan.
+Status: implemented (2026-11-29, ADR-0044). Corrected after implementation: passages marked
+**[As built]** replace what this design first said where the code differs; the code is the truth.
+Nothing has been run against a real Entra tenant (`docs/sso-manual-acceptance.md`).
 Catalogue: IAM-006 (OIDC), part of XEN-061. Related: ADR-0011, ADR-0015, `docs/spec/security.md`
 gaps 3 and 14, `docs/deployment-enterprise-mac-mini.md`.
 
@@ -61,10 +63,11 @@ For HTTPS: **TLS at the proxy with the Hub enforcing it (chosen)** versus **TLS 
 
 ### Sign-in flow
 
-1. `GET /xenon/api/v1/auth/oidc/start?org=<slug>` creates `state`, `nonce` and a PKCE verifier,
-   stores them in a short-lived, `HttpOnly`, `SameSite=Lax` cookie (or a server row, builder's
-   choice) and redirects to Entra's authorization endpoint for the organisation's tenant.
-2. `GET /xenon/api/v1/auth/oidc/callback` checks `state`, exchanges the code with the client secret
+1. `GET /xenon/api/v1/auth/sso/start?org=<slug>` **[As built: the path is `/auth/sso/*`, not
+   `/auth/oidc/*`]** creates `state`, `nonce` and a PKCE verifier, stores them in a server row
+   (`sso_login_states`, keyed by the hash of `state`, 10-minute expiry, bound to the starting browser
+   by an `HttpOnly` `SameSite=Lax` `xenon_sso_bind` cookie whose hash the row holds) and redirects to Entra's authorization endpoint for the organisation's tenant.
+2. `GET /xenon/api/v1/auth/sso/callback` checks `state`, exchanges the code with the client secret
    and verifier, and verifies the ID token: signature against the tenant's JWKS (cached, rotated),
    `iss` equal to `https://login.microsoftonline.com/<tenantId>/v2.0`, `tid` equal to the
    configured tenant, `aud` equal to the client id, `nonce`, `exp`, `iat`.
@@ -98,10 +101,11 @@ Several roles: the highest wins. `platform_admin` is never granted by SSO.
 A new organisation SSO configuration (tenant id, client id, client secret encrypted and bound to the
 organisation, role mapping, "local passwords allowed for people" flag, session maximum). Admin
 routes under `/xenon/api/v1/auth/sso` with a new permission (for example `sso:manage`, org admin
-only), a "Test sign-in" action that runs the flow without creating a session, audit on every
+only), a "Test sign-in" action that runs the flow without creating a session **[As built: `POST /sso/config/test`, needs the
+admin's own browser session, not a key]**, audit on every
 change, the secret never returned. The sign-in page shows "Sign in with Microsoft" when an
-organisation has SSO enabled (organisation chosen by slug, domain hint or a single-organisation
-Hub).
+organisation has SSO enabled **[As built: organisation chosen by `?org=<slug>` on the dashboard
+URL, `default` when absent; no domain hint]**.
 
 ### Local passwords and break-glass
 
@@ -112,14 +116,17 @@ API keys, service accounts, stream tokens and the MCP endpoint are not affected.
 
 ### HTTPS enforcement and proxy behaviour
 
-- The settings route refuses to save SSO, and `/start` refuses to run, unless `XENON_PUBLIC_URL` is
-  `https://` (or localhost). The Hub itself always starts; it only warns at boot (see call 6). Redirect URIs are built from `XENON_PUBLIC_URL`, never from
+- The settings route refuses to save or enable SSO, and `/start` refuses to run, unless
+  `XENON_PUBLIC_URL` is `https://` (or localhost). The Hub itself always starts. **[As built: the
+  boot warning for an enabled SSO organisation with a non-https public URL was not built; only the
+  refusals are.]** Redirect URIs are built from `XENON_PUBLIC_URL`, never from
   request headers.
 - `Strict-Transport-Security` is sent when the request is HTTPS (directly or via
   `XENON_TRUST_PROXY`); the cookie is `Secure` whenever the public URL is HTTPS, even if a
   misconfigured proxy drops `X-Forwarded-Proto`.
-- A plain-HTTP request to the API when `XENON_PUBLIC_URL` is HTTPS is refused or redirected, with
-  health checks excepted.
+- A plain-HTTP request when `XENON_PUBLIC_URL` is HTTPS is refused or redirected **[As built: every
+  path except health, `/wd/hub`, `/xenon/mcp` and `/ws/nodes*`, not only dashboard and API; and
+  WebSocket upgrades bypass the middleware entirely]**.
 - Forwarded host: the Hub's own origin check continues to honour `X-Forwarded-Host` only with
   `XENON_TRUST_PROXY`. Path prefix support (`XENON_BASE_PATH`): the dashboard build and the Hub
   honour a configured prefix for assets, API calls and cookie `Path`, defaulting to `/xenon/`
@@ -129,16 +136,21 @@ API keys, service accounts, stream tokens and the MCP endpoint are not affected.
 ### Audit
 
 New events: `auth.sso.login`, `auth.sso.denied` (reason code, no token content),
-`auth.sso.config_changed`, `auth.sso.break_glass_login`. Never record tokens, codes, the secret or a
+`auth.sso.break_glass_login` **[As built: configuration changes are `sso.update`, `sso.enable` and
+`sso.disable`, and `member.break_glass` records a flag change, not `auth.sso.config_changed`]**. Never record tokens, codes, the secret or a
 query string.
 
 ### Routes and guards
 
-`/auth/oidc/start` and `/callback` are unauthenticated by nature: they take the same exemption
-from the auth guard and from the cookie CSRF check that `POST /auth/login` has today (builder: reuse
-that mechanism, do not add a new one). They are rate limited per client address like sign-in and
-share a cap on outbound discovery and JWKS fetches (cached, so a request never forces a fetch). Each
-new `/xenon/api/v1` route (start, callback, SSO settings, test) gets an operation in
+`/auth/sso/start` and `/callback` (and `/auth/sso/options`, which tells the sign-in page whether to
+show the button) are unauthenticated by nature: they take the same exemption from the auth guard and
+from the cookie CSRF check that `POST /auth/login` has today. **[As built: they are rate limited per
+client address by a limiter instance of their own (`emailLimit` 20, as the token routes do), never
+`/login`'s, so SSO probing cannot lock out password sign-in; every start counts, a callback counts
+only for a state nobody started or a crash, and a success does not reset the count. There is no
+separate cap on outbound discovery and JWKS fetches: `jose` caches keys, discovery is fetched at
+save only.]** Each
+new `/xenon/api/v1` route (options, start, callback, SSO settings, test) gets an operation in
 `packages/cli/openapi/xenon-v1.yaml`, a row in `isolation-matrix.pg.spec.ts` and coverage in
 `route-inventory.spec.ts`; the unauthenticated two are listed there as public.
 
@@ -146,7 +158,8 @@ new `/xenon/api/v1` route (start, callback, SSO settings, test) gets an operatio
 
 Storage of `state`/`nonce`/verifier; the identity table shape (provider, `oid`, tenant) and
 migration; the JWKS cache and clock-skew tolerance; the OIDC library choice versus a small
-verified implementation (prefer a maintained library such as `openid-client`, pinned);
+verified implementation (prefer a maintained library such as `openid-client`, pinned) **[As built:
+`jose` for token verification and JWKS, the rest written in `sso/oidc.ts`]**;
 organisation selection on the sign-in page; the exact break-glass UX; whether `XENON_BASE_PATH`
 is a first-release item or a second; test approach (a fake OIDC provider plus real-Postgres
 suites for the new routes, the isolation matrix, and a manual run against a real Entra tenant).
@@ -171,42 +184,69 @@ New ADR (next number after 0043); `docs/spec/security.md` (gaps 3 and 14); `feat
 3. **Break-glass.** A flag on the membership (per organisation), set by org admins only, never by
    SSO. The account needs a local password set through the existing reset-link flow. It uses the
    existing sign-in rate limiting. The "at least one must exist" rule is also enforced when the
-   last one is demoted, disabled or deleted.
+   last one is demoted, disabled or deleted **[As built: "usable" means flagged, `org_admin`, active
+   and with a local password; enforced under the organisation's row lock at save, enable and every
+   change to a member; flag route `PUT /xenon/api/v1/users/:userId/break-glass`; SSO never changes
+   or deletes a break-glass membership; a platform admin with no membership is not break-glass.
+   A break-glass password session keeps the 7-day local lifetime. Adding a new break-glass admin
+   while the rule is on needs local passwords allowed again for a while]**.
 4. **Linking local users: deferred (architect decision).** Not in release 1. Existing local
    admins stay as break-glass accounts; everyone else starts fresh in Entra. A collision between an
    Entra email and an existing local account is resolved by an admin changing the local account's
-   email. When linking is added (with SCIM), it uses a one-time link token bound to the admin's
+   email **[As built: first sign-in is denied `email_taken`]**. When linking is added (with SCIM), it uses a one-time link token bound to the admin's
    request and the user's own signed-in session; no claim string (`preferred_username`, email) may
    complete a link, and there is no automatic email matching.
 5. **Local passwords off.** Password sign-in, forgot-password and reset are refused for people who
-   are not break-glass; invitations create SSO-expecting users with no password. The bootstrap
+   are not break-glass; **[As built, corrected: invitations are refused with 409 `sso_only` when SSO
+   is enabled and local passwords are off, and nothing is created. The first design had them create
+   passwordless users; that is a dead end, because the user row would hold the address against the
+   person's own Entra sign-in (`email_taken`). An invitation, accept-invite or reset also never
+   attaches to or sets a password on a user who has an identity row (SSO-managed).]** The bootstrap
    `XENON_API_KEY`, API keys, service accounts and the CLI are unaffected. Existing password
-   sessions of non-break-glass users are revoked when the setting is turned off.
+   sessions of non-break-glass users are revoked when the setting is turned off **[As built:
+   revoked when the rule turns on, by save or enable; "password session" means a session of a user
+   with no identity row in that organisation]**.
 6. **HTTPS check timing.** Per-organisation SSO is validated when the settings are saved and at
    `/start`, not by scanning at boot; the Hub only warns at boot if an enabled SSO organisation
-   exists while `XENON_PUBLIC_URL` is not `https://`. `http://localhost` is allowed for development
+   exists while `XENON_PUBLIC_URL` is not `https://` **[As built: that boot warning does not exist;
+   enabling, saving and `/start` refuse instead]**. `http://localhost` is allowed for development
    (Entra permits it).
-7. **Plain-HTTP refusal.** A 308 redirect of dashboard and `/xenon/api` GET/HEAD requests; any
+7. **Plain-HTTP refusal.** A 308 redirect of GET/HEAD requests **[As built: of every path not excluded below]**; any
    other method on the plain-HTTP side is refused with 403 and an explicit message (never
    redirected or served, so credentials are not accepted over HTTP). Active only when
    `XENON_PUBLIC_URL` is HTTPS and `XENON_TRUST_PROXY` is on (otherwise every request behind a
    TLS-terminating proxy looks plain and would loop; the Hub warns instead). With trust-proxy on
    and no `X-Forwarded-Proto` ever seen, the Hub logs a start-up warning and `lab/health` reports
    it, rather than looping. Health,
-   `/wd/hub`, the MCP endpoint and Node channels are excluded in this release and documented.
+   `/wd/hub`, the MCP endpoint and Node channels are excluded in this release and documented
+   **[As built: `/xenon/health*`, `/wd/hub`, `/xenon/mcp`, `/ws/nodes*`; the redirect target is built
+   from the public URL and a one-slash path only; helmet's HSTS is off so the Hub's is the only one]**.
 8. **Base path: deferred (architect decision).** Enterprises give an internal tool its own hostname.
    Redirect URIs and cookie `Path` derive from one configured base so a prefix can be added later.
 9. **Test sign-in.** Same redirect URI; `state` records `mode=test` bound to the admin's session;
    it shows the mapped role and the claim names (never token values) and creates no session. Allowed
-   before SSO is enabled; enabling requires one successful test.
+   before SSO is enabled; enabling requires one successful test **[As built: a test counts only when
+   it maps a role; changing the tenant or the secret clears the test and turns SSO off; enable
+   rechecks the break-glass rule and the https public URL]**.
 10. **Config validity.** Tenant must be a specific GUID (`common` and `organizations` are refused;
     multi-tenant registrations are unsupported). Saving fetches OIDC discovery for the tenant.
 11. **Session lifetime.** Absolute, no sliding renewal, no refresh tokens, no `offline_access`; the
-    user signs in again. API keys the user created are unaffected by the session cap.
+    user signs in again. API keys the user created are unaffected by the session cap. **[As built, corrected: password
+    sessions keep the local 7 days at direct sign-in; only SSO sign-in applies the cap, and
+    `selectOrganization` into an SSO-enabled organisation cuts the session's expiry to that
+    organisation's maximum (and, with local passwords off, admits only break-glass members and
+    people who signed in there through SSO). This closes a cross-organisation path: an SSO-created
+    user is global, so without these rules an admin of another organisation could invite that
+    address, set a password and switch into the SSO organisation.]**
     **Stated limitation:** removal in Entra only takes effect at that user's next sign-in, so a
     leaver who never signs in again keeps their membership, live session and API keys. Compensating
-    controls: user-owned API keys of SSO users get a mandatory expiry (default 90 days, a setting);
-    org admins can disable a user at once; admins review the user list periodically; SCIM
+    controls: user-owned API keys of SSO users get a mandatory expiry (default 90 days, a setting) **[As built:
+    applied at creation to a user-owned key whose owner's membership in that organisation has source
+    `sso`, while SSO is enabled there: no expiry asked gives the maximum, a later one is refused
+    (400), a later change of the setting does not shorten existing keys; service-account keys
+    minted by an SSO admin never expire]**; org admins can remove a member at once **[As built:
+    there is no disable-user route; `DELETE /members/:userId` ends their sessions and stops their
+    keys]**; admins review the user list periodically; SCIM
     (IAM-008) is the proper fix and should follow soon after.
 12. **Roles claim.** App Roles in `roles` are sufficient (group-assigned app roles still arrive
     there); no group-overage fallback.

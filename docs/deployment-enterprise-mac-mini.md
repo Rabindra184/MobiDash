@@ -321,9 +321,9 @@ shared token also enrolls Nodes into the default organisation, so a value no Nod
 state. Additionally, if your proxy can match paths, refuse `/socket.io/` requests that you do not
 need (the dashboard's own Socket.io use is separate; test the dashboard after adding the rule).
 
-Single sign-on (SAML or OIDC) is not in the repository. People sign in with email and password
-(`POST /xenon/api/v1/auth/login`); plan password policy and rotation accordingly, and put the
-dashboard behind your corporate zero-trust proxy or VPN if you need SSO in front of it.
+People sign in with email and password (`POST /xenon/api/v1/auth/login`) until you turn on
+Microsoft Entra sign-in (Section 8.1; SAML is not built). Keep local administrators for break-glass
+either way, and plan their password policy and rotation.
 
 ## 4. Network design
 
@@ -518,6 +518,102 @@ Set these in the dashboard once the Hub is up (sign in as `org_admin`).
   `devices:control` only. Decide whether your policy permits it on production-like data, and keep
   `devices:control` narrow.
 
+### 8.1 SSO with Microsoft Entra [Hub host, dashboard, Entra admin center]
+
+People sign in through your Entra tenant (OpenID Connect, ADR-0044) and get the same session as a
+password user. Access and role come from Entra App Roles; a person with no Xenon role is refused.
+Do this after Section 5 works, because the Hub refuses SSO without an `https://` public URL.
+Entra access is yours to grant; nothing here has been run against a real tenant by the project, so
+finish with `docs/sso-manual-acceptance.md`.
+
+**Entra app registration**
+
+1. Register a new application in the tenant, **single tenant** (accounts in this organizational
+   directory only). The Hub refuses `common`, `organizations` and multi-tenant registrations: the
+   tenant must be a specific GUID, and one tenant serves one Xenon organisation.
+2. Add a **Web** redirect URI: `https://<host>/xenon/api/v1/auth/sso/callback` (the dashboard shows
+   it as "Redirect URI to register", built from `XENON_PUBLIC_URL`). Not a single-page-application
+   or mobile platform: the Hub is a confidential client.
+3. Create one **client secret** and copy its value once (note its expiry date: sign-in stops when it
+   expires, and you must paste a new one on the dashboard).
+4. Under App roles, create three roles whose values are exactly `Xenon.Admin`, `Xenon.Engineer` and
+   `Xenon.Viewer` (the defaults; the dashboard lets you rename them, which changes what the Hub
+   looks for). Allowed member types: users and groups.
+5. In Enterprise applications, set "Assignment required" (recommended; the Hub denies anyone
+   without a role anyway) and assign people or groups to a role.
+   Group-assigned roles arrive in the `roles` claim; group membership itself is never read. If
+   someone holds several roles the highest wins. Never grants `platform_admin`.
+6. Copy the Directory (tenant) ID and the Application (client) ID. Enforce MFA with Conditional
+   Access on this application: the Hub has no second factor of its own.
+
+**In the dashboard** (account menu, Single sign-on; needs `org_admin`)
+
+1. Paste tenant ID, client ID and the client secret; check the three role names; set the session
+   maximum (default 480 minutes) and the API-key maximum (default 90 days). **Save.** The Hub fetches
+   the tenant's discovery document; saving also stores the secret encrypted (needs
+   `XENON_SECRETS_KEY`) and never shows it again.
+2. **Test sign-in.** You go to Entra and come back to a page naming the role the Hub mapped and the
+   claim names (never values). It creates no session. Your own account must hold an App Role, or
+   the test does not count.
+3. **Enable.** Refused until one test succeeded. Changing the tenant or the secret clears the test
+   and turns SSO off.
+
+**Break-glass first, then turn local passwords off**
+
+Until you do this, "Allow local passwords for people" stays on and password sign-in keeps working
+next to SSO. To make Entra the only way in:
+
+1. Keep "Allow local passwords" on. Flag at least one (better, two) org admins as break-glass:
+   the Organisation page's Break-glass column, or `PUT /xenon/api/v1/users/<userId>/break-glass {"value": true}`. The account
+   needs a local password, an org-admin membership and an active user, and must not be an
+   SSO-created user.
+2. Then turn "Allow local passwords" off. The Hub refuses while no usable break-glass admin exists.
+   People who are not break-glass can no longer sign in with a password, reset one or be invited
+   (409 `sso_only`: assign an App Role in Entra instead), and their live password sessions are
+   revoked. API keys, service accounts and the bootstrap key are unaffected.
+3. Adding another break-glass admin later needs local passwords allowed again for a while (their
+   password is set through a reset link, which the rule refuses). Each break-glass sign-in is audited
+   as `auth.sso.break_glass_login`; a break-glass password session lasts the local 7 days.
+
+**Proxy requirements**
+
+- `XENON_PUBLIC_URL=https://<host>` and `XENON_TRUST_PROXY=1` (Section 3.3's compose file sets both).
+  The redirect URI comes from `XENON_PUBLIC_URL`, never from request headers.
+- The proxy must send `X-Forwarded-Proto` (and `X-Forwarded-For`). If trust-proxy is on and no
+  request ever carried it, the Hub logs a warning once and `GET /xenon/api/v1/lab/health` shows it;
+  without it every request looks like plain HTTP.
+- With both set, a plain `http://` `GET`/`HEAD` is redirected (308) to the public origin; any other
+  method over plain HTTP gets 403 `https_required` and is never handled. HTTPS responses carry
+  `Strict-Transport-Security`. Without trust-proxy the Hub warns at start and does
+  not enforce, because it cannot tell proxied traffic from plain.
+- Not covered: `/xenon/health*`, `/wd/hub`, `/xenon/mcp` and the Node channels are left alone, and
+  plain-HTTP WebSocket upgrades (`/socket.io`, stream sockets) are neither redirected nor refused.
+  Close port 80 and 4723 to users at the proxy and firewall; that is the real protection.
+
+**Which organisation people sign in to**
+
+The sign-in page asks the Hub about one organisation by slug: `https://<host>/xenon/?org=<slug>`.
+Without `?org=` it uses `default`, which is right for a single-organisation Hub whose organisation
+slug is `default`. On a Hub with several organisations, give each organisation's people its own
+link; an unknown slug and an organisation without SSO look the same.
+
+**Limits to know**
+
+- Role removal in Entra takes effect at that person's next sign-in: their sessions in this
+  organisation are revoked and the membership SSO created is deleted then. A leaver who never signs
+  in again keeps their membership, live session (up to the session maximum) and API keys (until
+  expiry). Remove them in the Hub (`DELETE /xenon/api/v1/members/<userId>`) to cut access at once.
+- User-owned API keys of SSO members expire within the API-key maximum; service-account keys made by
+  an SSO admin never expire. Review service accounts when an admin leaves.
+- An SSO account is keyed on Entra's `(tenant, oid)`. If a local account already has the person's
+  email, their first sign-in is refused (`email_taken`) until an admin changes the local account's
+  email; there is no link step. Email and `preferred_username` are unverified claims.
+- Entra can demote or remove the only org admin whose membership SSO created; break-glass remains.
+- Password sessions are local sessions: the SSO session cap applies at SSO sign-in and when a session
+  switches organisation, not at direct password sign-in. A sign-in racing the policy change can keep
+  one session. Live connections end within about 2 seconds of revocation, not at once.
+- No SCIM, SAML or `XENON_BASE_PATH`: give the Hub its own hostname.
+
 ## 9. iOS signing in an enterprise
 
 The repository currently signs the capture helper with the Mac's own Apple Development
@@ -591,7 +687,11 @@ From `docs/spec/security.md`, still open at the time of writing:
 
 - One Hub process only; no high availability (sign-in rate limiting and revocation are in memory).
 - No built-in TLS for people: the proxy in Section 5 is required.
-- No SSO; email and password sign-in.
+- SSO is Microsoft Entra only (OIDC), and has not been exercised against a real tenant by the
+  project: run `docs/sso-manual-acceptance.md` first. No SAML or SCIM. Removal in Entra applies at
+  that person's next sign-in: they keep their membership, live session (8 hours by default) and API
+  keys (90 days by default) until then, so remove the member in the Hub at once for a leaver. Review
+  service accounts when an admin leaves: their keys never expire. Details in Section 8.1.
 - mTLS opt-in, no Node revocation route (re-enroll), Node key is a file, not in the keychain.
 - Free-team iOS signing and un-notarized helpers (Section 9).
 - The legacy Socket.io `/nodes` namespace still exists until the legacy path is retired. It is
@@ -621,6 +721,19 @@ Run this before the lab takes real work, and keep the output with the change rec
 - [ ] The Hub log shows no warning about Node channels running without TLS client certificates
       (the exact wording is not verified; check the start-up log for any such warning).
 - [ ] A backup restores into a scratch Postgres and MinIO, and an artifact downloads.
+
+**SSO** (skip if you did not enable it; record results in `docs/sso-manual-acceptance.md`)
+
+- [ ] A person holding `Xenon.Admin` signs in with Microsoft and gets the admin role; one holding
+      `Xenon.Viewer` gets viewer.
+- [ ] A person with no Xenon App Role is refused and no user is created for them.
+- [ ] After a role is removed in Entra, that person's next sign-in is denied and their sessions in
+      the organisation are revoked.
+- [ ] Password sign-in is refused (the same answer as a wrong password) for a person who is not
+      break-glass, once local passwords are off.
+- [ ] `http://xenon.corp.example/xenon/` is redirected (308) or refused, and a plain-HTTP `POST` gets 403.
+- [ ] A break-glass admin still signs in with a password.
+- [ ] An API key created by an SSO user has an expiry no later than the API-key maximum.
 
 **Mac mini Node**
 

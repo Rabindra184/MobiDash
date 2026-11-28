@@ -122,7 +122,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 
 | Id         | Task                                                                          | Catalogue                      |
 | ---------- | ----------------------------------------------------------------------------- | ------------------------------ |
-| XEN-061    | OIDC and SAML SSO, MFA, session management                                    | IAM-006/007/009/012            |
+| XEN-061    | OIDC and SAML SSO, MFA, session management                                    | OIDC (Entra) done, ADR-0044; SAML, Hub MFA, SCIM, session mgmt left           |
 | XEN-064 ✅ | Audit log and export (ADR-0014)                                               | IAM-013, SEC-006/016, CTRL-012 |
 | XEN-150    | Project and device-group permissions, fine-grained policies, IP allowlists    | IAM-004/005/014/015            |
 | XEN-151    | SCIM provisioning                                                             | IAM-008                        |

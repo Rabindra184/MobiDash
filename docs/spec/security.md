@@ -58,10 +58,18 @@ This document states what protects that today, what does not yet, and the target
 2. ~~API key in query strings~~ — closed: no API key is read from any URL. Media paths take a
    signed, view-only stream token bound to one path (XEN-065, ADR-0015); the dashboard mints one
    under key sign-in, and a key-mode viewer that takes control sends its key over the socket.
-3. **No TLS termination built in for people.** Deploy the dashboard and API behind a TLS proxy.
-   The Hub warns once when a sign-in succeeds over plain HTTP from another machine. Nodes use the
-   Hub's own mutual-TLS listener (ADR-0016), which must be reached directly or through a TCP
-   passthrough: a TLS-terminating proxy strips client certificates.
+3. **No TLS termination built in for people, but the Hub now enforces HTTPS behind a proxy**
+   (ADR-0044). Deploy the dashboard and API behind a TLS proxy. With an `https://`
+   `XENON_PUBLIC_URL` and `XENON_TRUST_PROXY` on, plain-HTTP `GET`/`HEAD` is redirected (308) and
+   any other method refused (403), cookies are `Secure` and HSTS is sent on HTTPS requests; SSO
+   refuses to be saved, enabled or started without an `https://` public URL. Still open: the Hub
+   has no TLS of its own, `/wd/hub`, `/xenon/mcp`, `/xenon/health*` and `/ws/nodes*` are excluded
+   from the check, and plain-HTTP WebSocket upgrades (`/socket.io`, stream sockets) bypass the
+   middleware: the proxy is the real protection. The Hub warns once when a sign-in succeeds over
+   plain HTTP from another machine and, with trust-proxy on and no `X-Forwarded-Proto` ever seen,
+   once in the log and in `lab/health`. Nodes use the Hub's own mutual-TLS listener (ADR-0016),
+   which must be reached directly or through a TCP passthrough: a TLS-terminating proxy strips
+   client certificates.
 4. ~~No audit log~~ — closed: an append-only, organisation-scoped `audit_events` trail with read
    and NDJSON export for org admins (ADR-0014). Not yet recorded: failed sign-ins for unknown
    emails (no organisation owns them), and leases or reservations ended by their sweeps. Legacy use
@@ -102,8 +110,13 @@ This document states what protects that today, what does not yet, and the target
     /dashboard socket's re-check does not count as use, so an idle dashboard tab still reaches the
     12-hour idle limit; a stream viewer's re-check does count, so a session with a viewer open does
     not idle out while it stays open.
-14. **No self-service sign-out of other sessions, no MFA, no OIDC** (IAM-006/009/012); no route to
-    disable a user (service level and revocation exist).
+14. **No self-service sign-out of other sessions; MFA is Entra's, not the Hub's; OIDC is built for
+    Microsoft Entra only** (IAM-006, ADR-0044; IAM-007 SAML, IAM-008 SCIM and IAM-009 are not).
+    Entra Conditional Access enforces MFA at sign-in; the Hub has no second factor of its own, so
+    people who may use a local password (break-glass, or an organisation that allows them) have
+    only the password. No route to disable a user (service level and revocation exist).
+    Nothing of the SSO path has been run against a real Entra tenant yet
+    (`docs/sso-manual-acceptance.md`).
 15. ~~Same-organisation session takeover~~ — closed: `/wd/hub` commands and session delete, and v1
     `POST /sessions/:id/renew` and `DELETE /sessions/:id`, are bound to the session's creator like
     stream control (`auth/sessionOwnership.ts`); org admins, platform admins and the bootstrap key may
@@ -150,6 +163,32 @@ This document states what protects that today, what does not yet, and the target
     requests refuse cloud metadata and link-local addresses always, and loopback and private
     networks unless `XENON_WEBHOOK_ALLOW_PRIVATE` is set; a Hub that allows them lets every
     organisation admin reach its own network through a webhook.
+
+22. **Entra sign-in limits** (ADR-0044), all accepted for release 1:
+    - **Removal in Entra takes effect at that user's next sign-in.** A leaver who never signs in
+      again keeps their membership, their live session up to the organisation's session maximum
+      (default 8 hours) and their API keys until expiry (default 90 days for user-owned keys of
+      SSO members). Remove the member in the Hub (`DELETE /xenon/api/v1/members/:userId`) to cut them off at
+      once; SCIM (IAM-008) is the fix.
+    - **Service-account keys minted by an SSO admin never expire.** Review service accounts when
+      an admin leaves.
+    - **Break-glass password sessions keep the 7-day local lifetime**, and password sessions are
+      local sessions: the SSO cap applies at SSO sign-in and when a session switches organisation
+      (`selectOrganization`), not at direct password sign-in. A non-break-glass user in an SSO
+      organisation that allows local passwords keeps up to 7 days.
+    - **A sign-in racing a change of the local-password rule can keep one session** the new rule
+      would have refused.
+    - **Adding a break-glass admin later needs local passwords allowed for a while**; flag at
+      least two accounts before turning them off.
+    - **Entra may demote or remove the only org admin whose membership SSO created**; break-glass
+      admins remain and SSO never changes their membership.
+    - **`email` and `preferred_username` are unverified claims.** They only name a new user;
+      identity is `(tenant, oid)`. An existing account with the same email blocks the first
+      sign-in (`email_taken`) until an admin changes the local email. No link flow, no SCIM.
+    - **Plain-HTTP WebSocket upgrades** (`/socket.io`, stream) are neither redirected nor
+      refused; `/xenon/mcp` and `/wd/hub` are outside the HTTPS check (see gap 3).
+    - **Live connections end at the next re-check** after revocation (about 2 s), as in gap 13.
+    - The SSO rate limiter is in-process like gap 11.
 
 ## Target model (Planned)
 

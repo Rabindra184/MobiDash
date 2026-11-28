@@ -251,7 +251,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Auth and tenancy** (ADR-0011, `packages/hub/src/auth/`): every surface resolves a `Principal`
   (organisation, actor, role, scopes) through one `PrincipalResolver`; no principal → 401. People
   sign in at `POST /xenon/api/v1/auth/login` and get the `xenon_session` cookie (`Path=/`, `Secure`
-  only over HTTPS); machines use `xk_…` API keys owned by a user or service account of one
+  over HTTPS or when `XENON_PUBLIC_URL` is `https://`); machines use `xk_…` API keys owned by a user or service account of one
   organisation. Cookie `POST/PUT/PATCH/DELETE` need `X-Xenon-CSRF`, cookie upgrades an allowed
   `Origin`; keys are exempt. Roles `viewer` < `engineer` < `org_admin` per membership, plus a
   `platform_admin` user flag; the permission table is `auth/principal.ts`, checked by
@@ -262,6 +262,28 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `org_default`), so old installs keep working. A new `/xenon/api/v1` route must get a row in
   `test/integration/isolation-matrix.pg.spec.ts` (its guard fails otherwise) and stay covered by
   `test/auth/route-inventory.spec.ts`.
+- **Entra sign-in and HTTPS** (ADR-0044, `packages/hub/src/sso/`, `http/enforceHttps.ts`,
+  `routers/v1-sso.router.ts`, dashboard `web/src/screens/SsoSettings.tsx`): per organisation
+  (`sso_configs`, `sso:manage`, org admins), OIDC code + PKCE with `jose`, one Entra tenant (a GUID,
+  unique) per organisation, secret sealed like the AI key. `GET /xenon/api/v1/auth/sso/options|start|callback`
+  are public (like `POST /login`; a binding cookie ties a `sso_login_states` row to the starting
+  browser); `GET|PUT /sso/config`, `POST /sso/config/enable|disable|test` need the permission. The
+  `roles` claim of the ID token is the only source of access (App Roles through the stored map, the
+  highest wins, never `platform_admin`); no role is a denial, never a default. People are keyed on
+  `(tenant, oid)` (`user_identities`), never on email (unverified claims; an existing account with the
+  address is `email_taken`); an `sso` membership follows the claim at every sign-in, and a role
+  removed in Entra is felt at that user's next sign-in only. A session is an ordinary one capped at
+  the organisation's `sessionMaxMinutes` (8 h); a user-owned key of an SSO member expires within
+  `apiKeyMaxDays`. With SSO enabled and local passwords off (`sso/localPasswords.ts`, the one
+  rule), only a `break_glass` member (`PUT /users/:userId/break-glass`) can use a password; at
+  least one usable one must always exist (checked under the organisation's lock); invitations are
+  refused 409 `sso_only`. SSO has its own `LoginRateLimiter` (20 per address, not `/login`'s).
+  `XENON_PUBLIC_URL` must be `https://` (or a local host) to save, enable or start SSO and is where
+  the redirect URI comes from; with it https and `XENON_TRUST_PROXY` on, `enforceHttps` redirects
+  plain `GET`/`HEAD` (308) and refuses other methods (403), health, `/wd/hub`, `/xenon/mcp` and
+  `/ws/nodes*` excepted; cookies are `Secure` and HSTS is sent. Plain-HTTP WebSocket upgrades bypass
+  it. Only Entra, and only against a fake in tests (`test/support/FakeEntra.ts`); a real tenant is
+  `docs/sso-manual-acceptance.md`.
 - **OpenAPI and the `xenon` CLI** (XEN-139, `packages/cli`, `docs/cli.md`):
   `packages/cli/openapi/xenon-v1.yaml` describes every `/xenon/api/v1` route and the reservation
   routes, with each operation's permissions in `x-xenon-permissions`; it is a file, not served by
@@ -416,8 +438,9 @@ refuses to start unless an admin key or user exists, and dev mode is open until 
 enrollment into the default organisation, turns on the v1 path), `XENON_NODE_TLS_PORT` /
 `XENON_NODE_TLS_CERT` / `XENON_NODE_TLS_KEY` / `XENON_NODE_TLS_HOST` (mutual-TLS Node listener,
 ADR-0016; also turns on the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
-hop: client address for rate limiting, HTTPS for the cookie; default off), `XENON_PUBLIC_URL` (base
-of invite, reset and share links), `XENON_STREAM_TOKEN_SECRET` (signs stream tokens, comma-separated
+hop: client address for rate limiting, HTTPS for the cookie; with an https public URL also the plain-HTTP redirect and HSTS; default off), `XENON_PUBLIC_URL` (base of invite, reset and share links, and of the Entra
+redirect URI; an `https://` value makes cookies `Secure` and, with `XENON_TRUST_PROXY`, turns on the
+plain-HTTP redirect/refusal and HSTS, ADR-0044), `XENON_STREAM_TOKEN_SECRET` (signs stream tokens, comma-separated
 for rotation, each ≥ 32 characters; unset, a random one per process and share links end at
 restart). Artifact storage (ADR-0012), on when `XENON_S3_BUCKET` is set:
 `XENON_S3_ENDPOINT` (the Hub's own address for the store; unset for AWS),
