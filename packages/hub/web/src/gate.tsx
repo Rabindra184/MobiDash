@@ -30,10 +30,7 @@ export function GateFrame({ children }: { children: ReactNode }) {
           {children}
         </main>
       </div>
-      <aside className="relative hidden flex-col justify-between overflow-hidden bg-rail p-10 text-rail-ink lg:flex xl:p-14">
-        <h2 className="m-0 max-w-[440px] text-[30px] font-semibold leading-[1.15] tracking-[-0.03em] text-white xl:text-[34px]">
-          Every real device your team tests on, in one place.
-        </h2>
+      <aside className="relative hidden flex-col justify-center overflow-hidden bg-rail p-10 text-rail-ink lg:flex xl:p-14">
         <div className="my-8 flex min-h-0 flex-1 items-center justify-center">
           <div className="aspect-square w-full max-w-[460px]">
             <HubIllustration />
