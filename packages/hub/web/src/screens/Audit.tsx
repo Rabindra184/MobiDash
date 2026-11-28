@@ -867,7 +867,7 @@ function RecordDrawer({
                 <button
                   type="button"
                   onClick={() => onActor(r.actor.id)}
-                  className="ml-3 text-xs font-medium text-brand-ink hover:underline"
+                  className="mt-1 block text-xs font-medium text-brand-ink hover:underline"
                 >
                   Show only this actor
                 </button>
