@@ -460,7 +460,7 @@ export interface BtnProps {
 }
 
 const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
-  primary: 'bg-ink text-on-primary border border-ink hover:bg-ink/85',
+  primary: 'bg-brand text-on-brand border border-brand hover:bg-brand-ink hover:border-brand-ink',
   secondary: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
   outline: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
   ghost:

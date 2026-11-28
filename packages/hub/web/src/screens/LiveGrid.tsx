@@ -423,7 +423,7 @@ function DeviceRow({ d, on, onToggle }: { d: FarmDevice; on: boolean; onToggle: 
         <span
           aria-hidden="true"
           className={`flex-none inline-grid place-items-center w-3.5 h-3.5 rounded-[3px] border ${
-            on ? 'bg-ink border-ink text-on-primary' : 'border-line-strong'
+            on ? 'bg-brand border-brand text-on-brand' : 'border-line-strong'
           }`}
         >
           {on && <IconCheck size={10} />}

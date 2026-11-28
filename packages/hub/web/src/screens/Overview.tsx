@@ -3,7 +3,7 @@
 // state color only as a dot beside a word, still (no entrance or streaming animation).
 
 import type { ComponentType } from 'react';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 
 import {
   STATE_COLOR,
@@ -60,14 +60,28 @@ export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
   const completed = counts.success + counts.failed;
   const passRate = completed > 0 ? +((counts.success / completed) * 100).toFixed(1) : 0;
 
+  const heals = sessions.reduce((n, x) => n + (x.healing_count ?? 0), 0);
+  const healedSessions = sessions.filter((x) => (x.healing_count ?? 0) > 0).length;
+  // Pass rate leads: it is the number a lab is judged by.
   const kpis: KpiCardProps[] = [
+    {
+      label: 'Pass rate',
+      value: completed > 0 ? passRate : '—',
+      unit: completed > 0 ? '%' : '',
+      color: STATE_COLOR.ok,
+      deltaGood: passRate >= 90,
+      sub:
+        completed > 0
+          ? `${counts.success} of ${completed} finished sessions`
+          : 'No finished sessions yet',
+    },
     {
       label: 'Active sessions',
       value: counts.running,
       unit: '',
       color: STATE_COLOR.busy,
       deltaGood: true,
-      sub: `${sessions.length} total in DB`,
+      sub: `${sessions.length} sessions recorded`,
     },
     {
       label: 'Queue depth',
@@ -78,20 +92,12 @@ export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
       sub: counts.pending > 0 ? 'Awaiting capacity' : 'Queue clear',
     },
     {
-      label: 'Pass rate',
-      value: completed > 0 ? passRate : '—',
-      unit: completed > 0 ? '%' : '',
-      color: STATE_COLOR.ok,
-      deltaGood: passRate >= 90,
-      sub: `${counts.success} / ${completed} sessions`,
-    },
-    {
-      label: 'Healing rate',
-      value: '—',
+      label: 'Self-healed finds',
+      value: heals,
       unit: '',
       color: STATE_COLOR.held,
       deltaGood: true,
-      sub: 'No heals captured yet',
+      sub: heals > 0 ? `in ${healedSessions} sessions` : 'None needed',
     },
   ];
 
@@ -176,6 +182,9 @@ export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
     return list;
   }, [nodes, counts.pending, devices]);
 
+  const topAlert = alerts.find((x) => x.level === 'error') ?? alerts[0];
+  const [tab, setTab] = useState<'all' | 'failed' | 'running'>('all');
+
   return (
     // From 1280px the health and activity rail sits beside the page, each scrolling on its own;
     // narrower, it follows the page in one scroll.
@@ -186,12 +195,28 @@ export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
             Overview
           </h1>
 
-          {/* KPI row */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {topAlert && (
+            <AlertBanner
+              alert={topAlert}
+              more={alerts.length - 1}
+              onNodes={() => onNav?.('nodes')}
+            />
+          )}
+
+          {/* Key numbers, one strip: pass rate is wider because it is the one with a target */}
+          <div className="grid grid-cols-2 xl:grid-cols-[1.4fr_1fr_1fr_1fr] gap-px bg-line border border-line rounded-card overflow-hidden">
             {kpis.map((k, i) => (
               <KpiCard key={k.label} {...k} loading={initialLoading} index={i} />
             ))}
           </div>
+
+          <RecentSessionsPanel
+            sessions={sessions}
+            tab={tab}
+            onTab={setTab}
+            loading={sessLoad}
+            onViewAll={() => onNav?.('sessions')}
+          />
 
           <FleetDevicesPanel
             devices={devices}
@@ -223,6 +248,174 @@ export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
   );
 };
 
+// ====== ALERT BANNER ======
+
+/** The most serious alert, above the numbers; the rest are in the rail. State color, with words. */
+const AlertBanner = ({
+  alert,
+  more,
+  onNodes,
+}: {
+  alert: Alert;
+  more: number;
+  onNodes: () => void;
+}) => {
+  const tone = ALERT_TONE[alert.level];
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-3 rounded-card border px-4 py-3"
+      style={{
+        borderColor: `color-mix(in srgb, ${STATE_COLOR[tone]} 40%, var(--line))`,
+        background: `color-mix(in srgb, ${STATE_COLOR[tone]} 7%, var(--surface-raised))`,
+      }}
+    >
+      <span className="mt-1.5 flex-none">
+        <StatusDot color={STATE_COLOR[tone]} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-sm leading-5 font-semibold text-ink">{alert.title}</div>
+        <div className="text-sm leading-5 text-text-secondary">
+          {alert.sub}
+          {more > 0 && (
+            <span className="text-text-muted"> · and {more} more in the health rail</span>
+          )}
+        </div>
+      </div>
+      <Btn variant="outline" size="sm" onClick={onNodes}>
+        View nodes
+      </Btn>
+    </div>
+  );
+};
+
+// ====== RECENT SESSIONS ======
+
+const RecentSessionsPanel = ({
+  sessions,
+  tab,
+  onTab,
+  loading,
+  onViewAll,
+}: {
+  sessions: Session[];
+  tab: 'all' | 'failed' | 'running';
+  onTab: (t: 'all' | 'failed' | 'running') => void;
+  loading: boolean;
+  onViewAll: () => void;
+}) => {
+  const recent = [...sessions].sort((a, b) => b.started_at - a.started_at);
+  const failed = recent.filter((x) => x.status === 'failed');
+  const running = recent.filter((x) => x.status === 'running');
+  const rows = (tab === 'failed' ? failed : tab === 'running' ? running : recent).slice(0, 8);
+  const tabs = [
+    { id: 'all' as const, label: 'All', n: recent.length },
+    { id: 'failed' as const, label: 'Failed', n: failed.length },
+    { id: 'running' as const, label: 'Running', n: running.length },
+  ];
+  return (
+    <Panel
+      title="Recent sessions"
+      noPad
+      right={
+        <div className="flex items-center gap-2">
+          <div role="group" aria-label="Show" className="flex items-center gap-1">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={tab === t.id}
+                onClick={() => onTab(t.id)}
+                className={`h-7 px-2 rounded-control text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-150 ${
+                  tab === t.id ? 'bg-inset text-ink' : 'text-text-muted hover:text-ink'
+                }`}
+              >
+                {t.label}
+                <span
+                  className={`tabnum ${t.id === 'failed' && t.n > 0 ? 'text-state-error' : 'text-text-faint'}`}
+                >
+                  {t.n}
+                </span>
+              </button>
+            ))}
+          </div>
+          <Btn
+            variant="ghost"
+            size="sm"
+            onClick={onViewAll}
+            iconRight={<IconChevRight size={16} />}
+          >
+            View all
+          </Btn>
+        </div>
+      }
+    >
+      {loading && sessions.length === 0 ? (
+        <div className="p-4 space-y-3">
+          <Skeleton height={16} />
+          <Skeleton height={16} />
+          <Skeleton height={16} />
+        </div>
+      ) : rows.length === 0 ? (
+        <EmptyState
+          compact
+          title={tab === 'all' ? 'No sessions yet' : `No ${tab} sessions`}
+          note="Sessions appear here as soon as a test starts."
+        />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="ds-table">
+            <thead>
+              <tr>
+                <th scope="col">Status</th>
+                <th scope="col">Test</th>
+                <th scope="col">Device</th>
+                <th scope="col" className="num">
+                  Duration
+                </th>
+                <th scope="col" className="num">
+                  Started
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((x) => (
+                <tr key={x.id}>
+                  <td>
+                    <StatusBadge status={x.status} size="sm" />
+                  </td>
+                  <td className="primary">
+                    <div className="truncate max-w-[220px]" title={x.title}>
+                      {x.title}
+                    </div>
+                    {x.status === 'failed' && x.failure_reason ? (
+                      <div
+                        className="text-xs leading-4 text-state-error font-normal truncate max-w-[220px]"
+                        title={x.failure_reason}
+                      >
+                        {x.failure_reason}
+                      </div>
+                    ) : (
+                      x.build_name && (
+                        <div className="mono text-xs leading-4 text-text-muted font-normal truncate max-w-[220px]">
+                          {x.build_name}
+                        </div>
+                      )
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap">{x.device_name}</td>
+                  <td className="num">{x.status === 'running' ? '—' : formatDur(x.duration_ms)}</td>
+                  <td className="num whitespace-nowrap">{relTime(x.started_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+};
+
 // ====== KPI CARD ======
 export interface KpiCardProps {
   label: string;
@@ -240,7 +433,7 @@ export interface KpiCardProps {
 
 /** A label, a plain number and a caption on a raised card. No color, no animation. */
 export const KpiCard = ({ label, value, unit, sub, loading }: KpiCardProps) => (
-  <div className="bg-raised border border-line rounded-card p-4 min-h-[92px] flex flex-col">
+  <div className="bg-raised p-4 min-h-[92px] flex flex-col">
     <div className="text-sm leading-5 font-medium text-text-secondary">{label}</div>
     <div aria-live="polite" aria-atomic="true" className="flex items-baseline gap-1 mt-2 min-h-8">
       {loading ? (

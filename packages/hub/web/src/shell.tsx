@@ -117,7 +117,9 @@ export interface SidebarProps {
 
 const navItem = (active: boolean) =>
   `w-full flex items-center gap-2.5 h-8 px-2.5 rounded-control text-[13px] transition-colors duration-150 ease-out ${
-    active ? 'bg-inset text-ink font-medium' : 'text-text-secondary hover:text-ink hover:bg-inset'
+    active
+      ? 'bg-rail-2 text-white font-medium shadow-[inset_2px_0_0_var(--brand)]'
+      : 'text-rail-ink hover:text-white hover:bg-rail-2'
   }`;
 
 /** Routes that need a permission to be worth showing; the Hub refuses them anyway. */
@@ -149,13 +151,15 @@ export const Sidebar = ({
   return (
     <>
       {collapsed ? (
-        <aside className="hidden lg:flex w-14 flex-none bg-canvas border-r border-line flex-col z-20">
+        <aside className="hidden lg:flex w-14 flex-none bg-rail border-r border-rail-line flex-col z-20">
           <button
             onClick={() => setCollapsed(false)}
-            className="h-14 flex items-center justify-center border-b border-line text-ink"
+            className="h-14 flex items-center justify-center border-b border-rail-line text-white"
             aria-label="Expand sidebar"
           >
-            <XenonMark size={18} />
+            <span className="grid h-7 w-7 place-items-center rounded-control bg-brand text-on-brand">
+              <XenonMark size={14} />
+            </span>
           </button>
           <nav aria-label="Main" className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
             {visible.map((r) => {
@@ -178,12 +182,12 @@ export const Sidebar = ({
           <SidebarFooter collapsed />
         </aside>
       ) : (
-        <aside className="hidden lg:flex w-[216px] flex-none bg-canvas border-r border-line flex-col z-20">
+        <aside className="hidden lg:flex w-[216px] flex-none bg-rail border-r border-rail-line flex-col z-20">
           <SidebarBrand
             action={
               <button
                 onClick={() => setCollapsed(true)}
-                className="p-1.5 rounded-control hover:bg-inset transition-colors duration-150 text-text-muted hover:text-ink"
+                className="p-1.5 rounded-control hover:bg-rail-2 transition-colors duration-150 text-rail-muted hover:text-white"
                 aria-label="Collapse sidebar"
               >
                 <ChevronsLeft size={16} />
@@ -200,7 +204,7 @@ export const Sidebar = ({
             action={
               <button
                 onClick={onCloseDrawer}
-                className="p-1.5 rounded-control hover:bg-inset transition-colors duration-150 text-text-muted hover:text-ink"
+                className="p-1.5 rounded-control hover:bg-rail-2 transition-colors duration-150 text-rail-muted hover:text-white"
                 aria-label="Close navigation"
               >
                 <X size={16} />
@@ -224,9 +228,11 @@ export const Sidebar = ({
 };
 
 const SidebarBrand = ({ action }: { action: ReactNode }) => (
-  <div className="flex items-center justify-between pl-5 pr-3 h-14 flex-none border-b border-line">
-    <div className="flex items-center gap-2.5 text-ink">
-      <XenonMark size={16} />
+  <div className="flex items-center justify-between pl-4 pr-3 h-14 flex-none border-b border-rail-line">
+    <div className="flex items-center gap-2.5 text-white">
+      <span className="grid h-7 w-7 place-items-center rounded-control bg-brand text-on-brand">
+        <XenonMark size={14} />
+      </span>
       <span className="text-[16px] font-semibold tracking-[-0.32px]">Xenon</span>
     </div>
     {action}
@@ -244,7 +250,7 @@ const SidebarNav = ({ visible, route, setRoute, counts }: SidebarNavProps) => (
   <nav aria-label="Main" className="flex-1 py-3 px-2.5 space-y-4 overflow-y-auto">
     {['monitor', 'fleet', 'assets'].map((g) => (
       <div key={g}>
-        <div className="px-2.5 mb-1 text-xs leading-4 font-medium text-text-muted">
+        <div className="px-2.5 mb-1 text-xs leading-4 font-medium text-rail-muted">
           {GROUP_LABEL[g]}
         </div>
         <div className="space-y-0.5">
@@ -262,10 +268,10 @@ const SidebarNav = ({ visible, route, setRoute, counts }: SidebarNavProps) => (
                   aria-current={active ? 'page' : undefined}
                   className={navItem(active)}
                 >
-                  <Ic size={16} className={active ? 'text-ink' : 'text-text-muted'} />
+                  <Ic size={16} className={active ? 'text-white' : 'text-rail-muted'} />
                   <span>{r.label}</span>
                   {showCount && (
-                    <span className="ml-auto text-xs text-text-muted font-normal tabnum">{n}</span>
+                    <span className="ml-auto text-xs text-rail-muted font-normal tabnum">{n}</span>
                   )}
                 </button>
               );
@@ -318,7 +324,7 @@ const NavDrawer = ({ onClose, children }: { onClose: () => void; children: React
         role="dialog"
         aria-modal="true"
         aria-label="Navigation"
-        className="absolute inset-y-0 left-0 w-[280px] max-w-[85vw] bg-canvas border-r border-line-menu flex flex-col"
+        className="absolute inset-y-0 left-0 w-[280px] max-w-[85vw] bg-rail border-r border-rail-line flex flex-col"
         style={{ boxShadow: 'var(--shadow-menu)' }}
       >
         {children}
@@ -333,17 +339,16 @@ const SidebarFooter = ({ collapsed }: { collapsed: boolean }) => {
   const word = connected ? 'Hub connected' : 'Hub offline';
   if (collapsed) {
     return (
-      <div className="py-3 border-t border-line flex justify-center" title={word}>
+      <div className="py-3 border-t border-rail-line flex justify-center" title={word}>
         <StatusDot color={STATE_COLOR[tone]} />
         <span className="sr-only">{word}</span>
       </div>
     );
   }
   return (
-    <div className="px-5 py-3.5 border-t border-line">
-      <Status tone={tone} size="sm">
-        {word}
-      </Status>
+    <div className="px-5 py-3.5 border-t border-rail-line flex items-center gap-2 text-xs leading-4 text-rail-ink">
+      <StatusDot color={STATE_COLOR[tone]} size={6} />
+      {word}
     </div>
   );
 };

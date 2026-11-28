@@ -25,6 +25,19 @@
   --on-primary: #ffffff;
   --focus: #0070f3;
 
+  /* ---------- Brand: one indigo, for the primary action, the selected nav marker and links ---------- */
+  --brand: #4f46e5;
+  --brand-ink: #4338ca;
+  --on-brand: #ffffff;
+  --brand-soft: #eef0ff;
+
+  /* ---------- Navigation rail: dark in both themes ---------- */
+  --rail: #0f1218;
+  --rail-2: #1b2029;
+  --rail-ink: #d7dae3;
+  --rail-muted: #8b92a3;
+  --rail-line: #252b36;
+
   /* ---------- State: always beside a word or shape ---------- */
   --state-ok: #10b981;
   --state-busy: #0d9488;
@@ -66,6 +79,15 @@
     --line-strong: #3d3d3d;
     --on-primary: #0a0a0a;
     --focus: #3291ff;
+
+    --brand: #818cf8;
+    --brand-ink: #a5b4fc;
+    --on-brand: #0a0a0a;
+    --brand-soft: #1b1d36;
+
+    --rail: #0d0f14;
+    --rail-2: #181b23;
+    --rail-line: #232834;
 
     --state-ok: #34d399;
     --state-busy: #2dd4bf;
