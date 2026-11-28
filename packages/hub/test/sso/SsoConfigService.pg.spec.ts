@@ -110,6 +110,97 @@ const CLIENT_SECRET = 'super-secret-client-value-9876';
     expect(v.tenantId).to.equal(entra.tenantId);
   });
 
+  it('judges the public URL by its real host, not a look-alike', async () => {
+    for (const u of [
+      'http://localhost.evil.com',
+      'http://localhost@evil.com',
+      'http://127.0.0.1.evil.com',
+    ]) {
+      expect(await code(make(u).save(orgA, admin(orgA), input())), u).to.equal('not_https');
+    }
+    for (const u of ['http://[::1]:4723', 'http://x.localhost']) {
+      await make(u).save(orgA, admin(orgA), input());
+    }
+  });
+
+  describe('tenant changes and isolation', () => {
+    const TENANT_2 = '99999999-8888-7777-6666-555555555555';
+    // Discovery for any tenant: the issuer a real directory would answer with.
+    const anyTenant = (async (url: string) => {
+      const t = String(url).split('/')[3];
+      return new Response(
+        JSON.stringify({ issuer: `https://login.microsoftonline.com/${t}/v2.0` }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+    const makeAny = () =>
+      new SsoConfigService(
+        db,
+        secretsFromEnv({ XENON_SECRETS_KEY: SECRET_KEY } as any),
+        'https://hub.example.com',
+        undefined,
+        anyTenant,
+      );
+
+    it('a changed tenant clears the test and turns SSO off', async () => {
+      const s = makeAny();
+      await s.save(orgA, admin(orgA), input());
+      await s.markTested(orgA);
+      await s.enable(orgA, admin(orgA));
+      await s.save(
+        orgA,
+        admin(orgA),
+        input({ tenantId: TENANT_2, clientSecret: 'new-secret-value-2222' }),
+      );
+      const v = (await s.get(orgA))!;
+      expect(v.tenantId).to.equal(TENANT_2);
+      expect(v.testedAt).to.equal(null);
+      expect(v.enabled).to.equal(false);
+    });
+
+    it('refuses a tenant change without a new secret', async () => {
+      const s = makeAny();
+      await s.save(orgA, admin(orgA), input());
+      expect(
+        await code(
+          s.save(orgA, admin(orgA), input({ tenantId: TENANT_2, clientSecret: undefined })),
+        ),
+      ).to.equal('bad_input');
+    });
+
+    it('lets only one of two concurrent saves of the same tenant win', async () => {
+      const s = makeAny();
+      const r = await Promise.allSettled([
+        s.save(orgA, admin(orgA), input()),
+        s.save(orgB, admin(orgB), input()),
+      ]);
+      expect(r.filter((x) => x.status === 'fulfilled')).to.have.length(1);
+      const lost = r.find((x) => x.status === 'rejected') as PromiseRejectedResult;
+      expect((lost.reason as SsoConfigError).code).to.equal('tenant_taken');
+    });
+
+    it('answers not_configured for an organisation with no settings', async () => {
+      await svc.save(orgA, admin(orgA), input());
+      expect(await svc.get(orgB)).to.equal(null);
+      expect(await code(svc.enable(orgB, admin(orgB)))).to.equal('not_configured');
+    });
+
+    it('refuses enable when the break-glass admin was removed after saving', async () => {
+      const user = await db.user.create({
+        data: { email: `bg-${randomUUID()}@x.io`, name: 'BG', passwordHash: 'scrypt$1$1$1$s$h' },
+      });
+      await db.membership.create({
+        data: { userId: user.id, organizationId: orgA, role: 'org_admin', breakGlass: true },
+      });
+      await svc.save(orgA, admin(orgA), input({ localPasswords: false }));
+      await svc.markTested(orgA);
+      await db.membership.deleteMany({ where: { organizationId: orgA } });
+      expect(await code(svc.enable(orgA, admin(orgA)))).to.equal('no_break_glass');
+      // Disabling is never blocked.
+      await svc.disable(orgA, admin(orgA));
+    });
+  });
+
   it('fails with discovery_failed when the directory cannot be reached', async () => {
     const bad = new SsoConfigService(
       db,

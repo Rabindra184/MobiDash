@@ -176,6 +176,8 @@ export class SsoConfigService {
     if (!row) throw new SsoConfigError('not_configured');
     if (!row.testedAt) throw new SsoConfigError('not_tested');
     this.requireHttps();
+    // The break-glass account may have been removed since the setting was saved.
+    if (!row.localPasswords) await this.requireBreakGlass(orgId);
     await audited(
       this.audit,
       {
