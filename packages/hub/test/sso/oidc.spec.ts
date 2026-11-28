@@ -204,38 +204,85 @@ describe('Entra OIDC core', () => {
     expect(q.get('login_hint')).to.equal('a@example.com');
   });
 
-  it('exchanges a code at the token endpoint with the verifier and secret', async () => {
-    entra.nextIdToken = await entra.issue(claims);
-    const out = await exchangeCode({
-      tenantId: entra.tenantId,
-      clientId: FAKE_CLIENT_ID,
-      clientSecret: 's3cret',
-      redirectUri: 'https://hub.example.com/cb',
-      code: 'the-code',
-      verifier: 'the-verifier',
-      authorityBase: baseUrl,
-    });
-    expect(out.idToken).to.equal(entra.nextIdToken);
-    expect(entra.lastTokenRequest!.get('grant_type')).to.equal('authorization_code');
-    expect(entra.lastTokenRequest!.get('code_verifier')).to.equal('the-verifier');
-    expect(entra.lastTokenRequest!.get('client_secret')).to.equal('s3cret');
-  });
+  describe('code exchange', () => {
+    const REDIRECT = 'https://hub.example.com/cb';
+    const VERIFIER = 'the-verifier-0123456789-abcdefghijklmnopqrstuvwxyz';
+    const s256 = (v: string) => createHash('sha256').update(v).digest('base64url');
+    const freshCode = () =>
+      entra.issueCode({
+        clientId: FAKE_CLIENT_ID,
+        redirectUri: REDIRECT,
+        challenge: s256(VERIFIER),
+      });
+    const exchange = (over: Partial<Parameters<typeof exchangeCode>[0]> & { code: string }) =>
+      exchangeCode({
+        tenantId: entra.tenantId,
+        clientId: FAKE_CLIENT_ID,
+        clientSecret: 's3cret',
+        redirectUri: REDIRECT,
+        verifier: VERIFIER,
+        authorityBase: baseUrl,
+        ...over,
+      });
+    const refusal = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (e: unknown) => e as Error,
+      );
 
-  it('a refused code exchange throws without echoing the response body', async () => {
-    entra.nextIdToken = null;
-    const err = await exchangeCode({
-      tenantId: entra.tenantId,
-      clientId: FAKE_CLIENT_ID,
-      clientSecret: 's3cret',
-      redirectUri: 'https://hub.example.com/cb',
-      code: 'x',
-      verifier: 'y',
-      authorityBase: baseUrl,
-    }).then(
-      () => null,
-      (e: unknown) => e as Error,
-    );
-    expect(err).to.be.instanceOf(SsoError);
-    expect(err!.message).to.not.include('s3cret');
+    beforeEach(async () => {
+      entra.clientSecret = 's3cret';
+      entra.nextIdToken = await entra.issue(claims);
+    });
+
+    it('exchanges a code at the token endpoint with the verifier and secret', async () => {
+      const out = await exchange({ code: freshCode() });
+      expect(out.idToken).to.equal(entra.nextIdToken);
+      expect(entra.lastTokenRequest!.get('grant_type')).to.equal('authorization_code');
+      expect(entra.lastTokenRequest!.get('code_verifier')).to.equal(VERIFIER);
+      expect(entra.lastTokenRequest!.get('client_secret')).to.equal('s3cret');
+    });
+
+    it('a refused code exchange throws without echoing the response body', async () => {
+      entra.nextIdToken = null;
+      const err = await refusal(exchange({ code: freshCode() }));
+      expect(err).to.be.instanceOf(SsoError);
+      expect(err!.message).to.not.include('s3cret');
+    });
+
+    it('is refused, like Entra, for a wrong verifier, redirect URI or secret, an unknown or reused code', async () => {
+      const cases: Array<[string, () => Promise<unknown>]> = [
+        ['wrong PKCE verifier', () => exchange({ code: freshCode(), verifier: VERIFIER + 'x' })],
+        [
+          'different redirect_uri',
+          () => exchange({ code: freshCode(), redirectUri: 'https://hub.example.com/other' }),
+        ],
+        ['wrong client secret', () => exchange({ code: freshCode(), clientSecret: 'n0t-it' })],
+        ['code never issued', () => exchange({ code: 'made-up-code' })],
+        ['another client', () => exchange({ code: freshCode(), clientId: 'another-client' })],
+      ];
+      for (const [what, run] of cases) {
+        const err = await refusal(run());
+        expect(err, what).to.be.instanceOf(SsoError);
+        expect((err as SsoError).code, what).to.equal('exchange_failed');
+      }
+      const once = freshCode();
+      expect((await exchange({ code: once })).idToken).to.equal(entra.nextIdToken);
+      const reused = await refusal(exchange({ code: once }));
+      expect((reused as SsoError).code).to.equal('exchange_failed');
+    });
+
+    it('gives up on a token endpoint that does not answer', async () => {
+      const hang = (async (_url: string, init: RequestInit) => {
+        expect(init.signal).to.be.instanceOf(AbortSignal);
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+        });
+      }) as unknown as typeof fetch;
+      const t0 = Date.now();
+      const err = await refusal(exchange({ code: freshCode(), fetchFn: hang, timeoutMs: 50 }));
+      expect((err as SsoError).code).to.equal('exchange_failed');
+      expect(Date.now() - t0).to.be.lessThan(5_000);
+    });
   });
 });

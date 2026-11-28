@@ -77,15 +77,22 @@ const ROLE_MAP = {
     const state = url.searchParams.get('state')!;
     const nonce = url.searchParams.get('nonce')!;
     entra.nextIdToken = await entra.issue({ nonce, ...claims }, opts.issue);
+    const code = entra.authorize(started.redirectUrl);
     const result = await s.finish({
       state,
-      code: CODE,
+      code,
       bindingCookie:
         opts.cookie === null ? undefined : (opts.cookie ?? started.bindingCookie.value),
       ip: '10.0.0.7',
       userAgent: 'mocha',
     });
-    return { result, state, binding: started.bindingCookie.value, idToken: entra.nextIdToken };
+    return {
+      result,
+      state,
+      code,
+      binding: started.bindingCookie.value,
+      idToken: entra.nextIdToken,
+    };
   }
 
   const person = (over: Record<string, unknown> = {}) => ({
@@ -111,6 +118,7 @@ const ROLE_MAP = {
     audit = [];
     entra.nextIdToken = null;
     entra.lastTokenRequest = null;
+    entra.clientSecret = CLIENT_SECRET;
     await db.userSession.deleteMany({});
     await db.userIdentity.deleteMany({});
     await db.membership.deleteMany({});
@@ -184,7 +192,7 @@ const ROLE_MAP = {
   it('a valid sign-in creates the user, identity, sso membership and a session capped at the SSO maximum', async () => {
     const p = person({ roles: ['Xenon.Admin'] });
     const before = Date.now();
-    const { result } = await signIn(p);
+    const { result, code } = await signIn(p);
     expect(result.kind).to.equal('session');
     if (result.kind !== 'session') return;
     expect(result.orgId).to.equal(orgA);
@@ -215,7 +223,7 @@ const ROLE_MAP = {
     expect(principal?.platformAdmin).to.equal(false);
     expect(result.csrfToken).to.be.a('string').with.length.greaterThan(20);
     // The code went to the token endpoint with the PKCE verifier and the stored secret.
-    expect(entra.lastTokenRequest!.get('code')).to.equal(CODE);
+    expect(entra.lastTokenRequest!.get('code')).to.equal(code);
     expect(entra.lastTokenRequest!.get('client_secret')).to.equal(CLIENT_SECRET);
     expect(entra.lastTokenRequest!.get('code_verifier')).to.be.a('string');
   });
@@ -559,7 +567,7 @@ const ROLE_MAP = {
     expect(await sessionCount()).to.equal(1);
   });
 
-  it('two concurrent callbacks with one state give one session', async () => {
+  it('concurrent callbacks with one state never give more than one session', async () => {
     const started = await svc.start({ orgSlug: slugA });
     const url = new URL(started.redirectUrl);
     entra.nextIdToken = await entra.issue({
@@ -568,16 +576,21 @@ const ROLE_MAP = {
     });
     const args = {
       state: url.searchParams.get('state')!,
-      code: CODE,
+      code: entra.authorize(started.redirectUrl),
       bindingCookie: started.bindingCookie.value,
     };
     const results = await Promise.all([svc.finish(args), svc.finish(args), svc.finish(args)]);
-    expect(results.filter((r) => r.kind === 'session')).to.have.length(1);
+    // Entra redeems the code once, and each callback exchanges it before spending the state, so a
+    // callback whose exchange was refused may spend the state first: then nobody is signed in
+    // and the browser starts again. Never two sessions, and never a session without the state.
+    const sessionsMade = results.filter((r) => r.kind === 'session');
+    expect(sessionsMade).to.have.length.at.most(1);
     for (const r of results.filter((x) => x.kind !== 'session')) {
-      expect(r).to.deep.equal({ kind: 'denied', reason: 'bad_state' });
+      expect(['bad_state', 'bad_token']).to.include((r as any).reason);
     }
-    expect(await sessionCount()).to.equal(1);
-    expect(await userCount()).to.equal(1);
+    expect(await sessionCount()).to.equal(sessionsMade.length);
+    expect(await userCount()).to.equal(sessionsMade.length);
+    expect(await db.ssoLoginState.count({ where: { usedAt: null } })).to.equal(0);
   });
 
   it('expired state is refused', async () => {
@@ -612,7 +625,11 @@ const ROLE_MAP = {
     }
     // Nothing was exchanged, and the attempts did not spend the state of the real browser.
     expect(entra.lastTokenRequest).to.equal(null);
-    const r = await svc.finish({ state, code: CODE, bindingCookie: started.bindingCookie.value });
+    const r = await svc.finish({
+      state,
+      code: entra.authorize(started.redirectUrl),
+      bindingCookie: started.bindingCookie.value,
+    });
     expect(r.kind).to.equal('session');
   });
 
@@ -677,7 +694,7 @@ const ROLE_MAP = {
     entra.nextIdToken = null;
     const r = await svc.finish({
       state: new URL(started.redirectUrl).searchParams.get('state')!,
-      code: CODE,
+      code: entra.authorize(started.redirectUrl),
       bindingCookie: started.bindingCookie.value,
     });
     expect(r).to.deep.equal({ kind: 'denied', reason: 'bad_token' });
@@ -689,6 +706,27 @@ const ROLE_MAP = {
     });
     expect(r2).to.deep.equal({ kind: 'denied', reason: 'bad_token' });
     expect(await userCount()).to.equal(0);
+  });
+
+  it('a code Entra would not redeem for this sign-in is bad_token and creates nobody', async () => {
+    // A code issued to another start (its PKCE challenge is not this state's verifier).
+    const other = await svc.start({ orgSlug: slugA });
+    const stolen = entra.authorize(other.redirectUrl);
+    const mine = await svc.start({ orgSlug: slugA });
+    const url = new URL(mine.redirectUrl);
+    entra.nextIdToken = await entra.issue({ ...person(), nonce: url.searchParams.get('nonce') });
+    const r1 = await svc.finish({
+      state: url.searchParams.get('state')!,
+      code: stolen,
+      bindingCookie: mine.bindingCookie.value,
+    });
+    expect(r1).to.deep.equal({ kind: 'denied', reason: 'bad_token' });
+    // The stored secret is not the app registration's.
+    entra.clientSecret = 'rotated-in-entra-not-in-xenon';
+    const r2 = await signIn(person());
+    expect(r2.result).to.deep.equal({ kind: 'denied', reason: 'bad_token' });
+    expect(await userCount()).to.equal(0);
+    expect(await sessionCount()).to.equal(0);
   });
 
   it('SSO turned off between start and callback gives unavailable', async () => {
@@ -724,7 +762,7 @@ const ROLE_MAP = {
       entra.nextIdToken = await entra.issue({ nonce: url.searchParams.get('nonce'), ...claims });
       return svc.finish({
         state: url.searchParams.get('state')!,
-        code: CODE,
+        code: entra.authorize(started.redirectUrl),
         bindingCookie: started.bindingCookie.value,
       });
     }
@@ -805,7 +843,7 @@ const ROLE_MAP = {
     expect(denied[0].detail).to.deep.equal({ reason: 'no_role' });
     const all = JSON.stringify(audit);
     for (const secret of [
-      CODE,
+      ok.code,
       CLIENT_SECRET,
       ok.state,
       ok.binding,

@@ -111,6 +111,7 @@ const ROLE_MAP = {
     db = testDb.db;
     users = new UserService(db);
     entra = new FakeEntra();
+    entra.clientSecret = CLIENT_SECRET;
     base = (await entra.start()).baseUrl;
     server = await boot(new LoginRateLimiter({ emailLimit: 1000 }));
   });
@@ -155,7 +156,7 @@ const ROLE_MAP = {
       });
       const cb = await request(server)
         .get(`${V1}/auth/sso/callback`)
-        .query({ state, code: CODE })
+        .query({ state, code: entra.authorize(start.headers.location) })
         .set('Cookie', binding);
       expect(cb.status).to.equal(302);
       expect(cb.headers.location).to.equal('/xenon/');
@@ -197,7 +198,10 @@ const ROLE_MAP = {
       });
       const cb = await request(https)
         .get(`${V1}/auth/sso/callback`)
-        .query({ state: target.searchParams.get('state')!, code: CODE })
+        .query({
+          state: target.searchParams.get('state')!,
+          code: entra.authorize(start.headers.location),
+        })
         .set('Cookie', bindCookie.split(';')[0]);
       expect(cb.status).to.equal(302);
       const session = cookiesOf(cb).find((c) => c.startsWith('xenon_session='))!;
@@ -316,7 +320,10 @@ const ROLE_MAP = {
         });
         return request(s)
           .get(`${V1}/auth/sso/callback`)
-          .query({ state: target.searchParams.get('state')!, code: CODE })
+          .query({
+            state: target.searchParams.get('state')!,
+            code: entra.authorize(start.headers.location),
+          })
           .set('Cookie', binding);
       };
       for (let i = 0; i < 4; i++) {

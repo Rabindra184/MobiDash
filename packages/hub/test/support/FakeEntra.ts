@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'crypto';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet } from 'jose';
@@ -18,10 +19,22 @@ export interface IssueOptions {
   signWithOtherKey?: boolean;
 }
 
+/** What `/authorize` bound an authorization code to. */
+interface IssuedCode {
+  clientId: string;
+  redirectUri: string;
+  challenge: string;
+  used: boolean;
+}
+
 /**
  * A stand-in for Microsoft Entra: JWKS, discovery and a token endpoint on 127.0.0.1. Tokens carry
  * the issuer a real v2 token has (`https://login.microsoftonline.com/<tid>/v2.0`), because the
  * code under test fixes the issuer; only the endpoints it calls move to this server.
+ *
+ * Its token endpoint is as strict as Entra's: a code is the one `authorize` handed out, redeemed
+ * once, by the client it was issued to with that client's secret, with the same `redirect_uri`,
+ * and with the PKCE verifier whose S256 is the challenge `/authorize` received.
  */
 export class FakeEntra {
   readonly tenantId = '11111111-2222-3333-4444-555555555555';
@@ -29,6 +42,9 @@ export class FakeEntra {
   nextIdToken: string | null = null;
   /** The last form body the token endpoint received, for assertions. */
   lastTokenRequest: URLSearchParams | null = null;
+  /** The secret of the app registration; a token request with any other is `invalid_client`. */
+  clientSecret: string | null = null;
+  private readonly codes = new Map<string, IssuedCode>();
   private server: http.Server | null = null;
   private privateKey!: KeyLike;
   private otherKey!: KeyLike;
@@ -63,6 +79,27 @@ export class FakeEntra {
     return createLocalJWKSet({ keys: [this.publicJwk] });
   }
 
+  /**
+   * What Entra's `/authorize` does once the person signed in: reads the Hub's authorize URL and
+   * returns a fresh code bound to its client, redirect URI and PKCE challenge.
+   */
+  authorize(redirectUrl: string): string {
+    const q = new URL(redirectUrl).searchParams;
+    if (q.get('code_challenge_method') !== 'S256') throw new Error('authorize: S256 only');
+    return this.issueCode({
+      clientId: q.get('client_id') ?? '',
+      redirectUri: q.get('redirect_uri') ?? '',
+      challenge: q.get('code_challenge') ?? '',
+    });
+  }
+
+  /** A code as `/authorize` would bind it, for tests that call the token endpoint directly. */
+  issueCode(a: { clientId: string; redirectUri: string; challenge: string }): string {
+    const code = `code-${randomBytes(12).toString('hex')}`;
+    this.codes.set(code, { ...a, used: false });
+    return code;
+  }
+
   async issue(claims: Record<string, unknown>, opts: IssueOptions = {}): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
     const jwt = new SignJWT({ tid: this.tenantId, ...claims })
@@ -92,12 +129,38 @@ export class FakeEntra {
       const chunks: Buffer[] = [];
       req.on('data', (c) => chunks.push(c));
       req.on('end', () => {
-        this.lastTokenRequest = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+        const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+        this.lastTokenRequest = form;
+        const refused = this.refuse(form);
+        if (refused) return json(refused.status, { error: refused.error });
         if (!this.nextIdToken) return json(400, { error: 'invalid_grant' });
+        this.codes.get(form.get('code')!)!.used = true;
         json(200, { token_type: 'Bearer', id_token: this.nextIdToken });
       });
       return;
     }
     json(404, { error: 'not_found' });
+  }
+
+  /** Why Entra would refuse this token request, or null. */
+  private refuse(form: URLSearchParams): { status: number; error: string } | null {
+    if (form.get('grant_type') !== 'authorization_code') {
+      return { status: 400, error: 'unsupported_grant_type' };
+    }
+    const issued = this.codes.get(form.get('code') ?? '');
+    if (!issued || issued.clientId !== form.get('client_id')) {
+      return { status: 400, error: 'invalid_grant' };
+    }
+    if (this.clientSecret === null || form.get('client_secret') !== this.clientSecret) {
+      return { status: 401, error: 'invalid_client' };
+    }
+    if (issued.used) return { status: 400, error: 'invalid_grant' };
+    if (issued.redirectUri !== form.get('redirect_uri')) {
+      return { status: 400, error: 'invalid_grant' };
+    }
+    const verifier = form.get('code_verifier') ?? '';
+    const s256 = createHash('sha256').update(verifier).digest('base64url');
+    if (!verifier || s256 !== issued.challenge) return { status: 400, error: 'invalid_grant' };
+    return null;
   }
 }

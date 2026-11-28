@@ -69,6 +69,8 @@ export function authorizeUrl(a: {
   return u.toString();
 }
 
+const EXCHANGE_TIMEOUT_MS = 10_000;
+
 export async function exchangeCode(a: {
   tenantId: string;
   clientId: string;
@@ -78,6 +80,8 @@ export async function exchangeCode(a: {
   verifier: string;
   fetchFn?: typeof fetch;
   authorityBase?: string;
+  /** Tests shorten it; a token endpoint that never answers must not hold a callback open. */
+  timeoutMs?: number;
 }): Promise<{ idToken: string }> {
   const url = `${a.authorityBase ?? ENTRA_AUTHORITY}/${tenantGuid(a.tenantId)}/oauth2/v2.0/token`;
   const body = new URLSearchParams({
@@ -96,6 +100,7 @@ export async function exchangeCode(a: {
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body,
       redirect: 'error',
+      signal: AbortSignal.timeout(a.timeoutMs ?? EXCHANGE_TIMEOUT_MS),
     });
   } catch {
     throw new SsoError('exchange_failed');

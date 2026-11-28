@@ -548,12 +548,42 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
           base,
         );
 
+      /** Backends a racer's transaction ran on: the only lock waiters the barrier counts. */
+      const racerPids = new Set<number>();
+      /**
+       * The racers' database. Their transactions wait at the barrier, so they get longer than
+       * Prisma's 5 s interactive default, and each first records the backend it runs on.
+       */
+      const racerDb = (): any =>
+        new Proxy(db, {
+          get(target, prop) {
+            if (prop === '$transaction') {
+              return (fn: any, opts?: any) => {
+                if (typeof fn !== 'function') return target.$transaction(fn, opts);
+                return target.$transaction(
+                  async (tx: any) => {
+                    const [{ pid }] = await tx.$queryRaw`SELECT pg_backend_pid() AS pid`;
+                    racerPids.add(Number(pid));
+                    return fn(tx);
+                  },
+                  { maxWait: 30_000, timeout: 30_000, ...opts },
+                );
+              };
+            }
+            const value = target[prop];
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      const racing = () => new UserService(racerDb());
+
       /**
        * Holds the organisation's row lock (the lock every break-glass decision takes), starts the
-       * racers, waits until `waiters` of them are blocked on a lock in Postgres, then lets them go:
-       * both are past their unlocked reads before either decides, whatever the timing.
+       * racers, waits until `waiters` of the racers' own backends are blocked on a lock in
+       * Postgres (other suites' lock waiters do not count), then lets them go: both are past their
+       * unlocked reads before either decides, whatever the timing.
        */
       async function race(orgId: string, waiters: number, racers: Array<() => Promise<unknown>>) {
+        racerPids.clear();
         let release!: () => void;
         const gate = new Promise<void>((r) => (release = r));
         let held!: () => void;
@@ -579,9 +609,10 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
         try {
           const deadline = Date.now() + 10_000;
           for (;;) {
+            const pids = [...racerPids];
             const [{ n }] = await db.$queryRaw`
               SELECT count(*)::int AS n FROM pg_stat_activity
-              WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+              WHERE pid = ANY(${pids}::int[]) AND wait_event_type = 'Lock'`;
             if (n >= waiters) break;
             // A racer that ended before the barrier never raced: say why, not "timed out".
             if (finished.length > 0) {
@@ -633,8 +664,8 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
       it('two break-glass admins demoted at once: exactly one succeeds', async () => {
         const { o, bg1, bg2 } = await twoBreakGlass();
         const results = await race(o, 2, [
-          () => users.changeRole(o, bg1.id, 'engineer'),
-          () => users.changeRole(o, bg2.id, 'engineer'),
+          () => racing().changeRole(o, bg1.id, 'engineer'),
+          () => racing().changeRole(o, bg2.id, 'engineer'),
         ]);
         const lost = outcome(results);
         expect(lost).to.be.instanceOf(LastAdminError);
@@ -647,8 +678,8 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
         // The first holds the platform-admin lock while it waits on the organisation; the second
         // waits on the platform-admin lock: two waiters.
         const results = await race(o, 2, [
-          () => users.setStatus(bg1.id, 'disabled'),
-          () => users.setStatus(bg2.id, 'disabled'),
+          () => racing().setStatus(bg1.id, 'disabled'),
+          () => racing().setStatus(bg2.id, 'disabled'),
         ]);
         const lost = outcome(results);
         expect(lost).to.be.instanceOf(LastAdminError);
@@ -665,7 +696,7 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
           const bg = await person(o, 'org_admin', { breakGlass: true });
           await person(o, 'org_admin');
           const save = () =>
-            ssoConfig().save(o, adminOf(o, bg.id), {
+            ssoConfig(racerDb()).save(o, adminOf(o, bg.id), {
               tenantId,
               clientId: FAKE_CLIENT_ID,
               roleMap: ROLE_MAP,
@@ -673,7 +704,7 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
               sessionMaxMinutes: 60,
               apiKeyMaxDays: 90,
             });
-          const demote = () => users.changeRole(o, bg.id, 'engineer');
+          const demote = () => racing().changeRole(o, bg.id, 'engineer');
           // Both orders of arrival at the lock.
           const results = await race(o, 2, attempt === 1 ? [save, demote] : [demote, save]);
           const settled = results.map((r) => r.status);
