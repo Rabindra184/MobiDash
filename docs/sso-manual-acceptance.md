@@ -44,7 +44,7 @@ error: do not mark Pass on a guess.
 | B3  | Sign in as the person with no App Role: refused with the access-denied page; no user appears in the member list; an `auth.sso.denied` audit record exists with a reason and no token content. |                |
 | B4  | The session cookie `xenon_session` is `Secure`, `HttpOnly`, `SameSite=Lax`, and the session ends no later than the configured maximum (default 8 hours).                                      |                |
 | B5  | Several roles assigned to one person: the highest wins.                                                                                                                                       |                |
-| B6  | A person whose email already belongs to a local account is refused on first sign-in (`email_taken`) and nothing is attached.                                                                  |                |
+| B6  | A local account's email blocks first sign-in (`email_taken`), nothing attached; after `xenon-hub admin set-email` on it, sign-in works.                                                       |                |
 | B7  | Start a sign-in, cancel at Entra: a "cancelled" page, no session, no lockout of other addresses.                                                                                              |                |
 
 ## C. Role removal
@@ -77,7 +77,7 @@ error: do not mark Pass on a guess.
 | E2  | `curl -i -X POST http://<host>/xenon/api/v1/auth/login`: 403 `https_required`, credentials never processed.                                                            |                |
 | E3  | An HTTPS response carries one `Strict-Transport-Security` header, except on `/xenon/health*`, `/wd/hub`, `/xenon/mcp` and `/ws/nodes*`; a plain-HTTP one carries none. |                |
 | E4  | With `XENON_PUBLIC_URL` unset or `http://` (a non-local host), saving or enabling SSO is refused and `/sso/start` redirects to the "unavailable" page.                 |                |
-| E5  | Stop the proxy from sending `X-Forwarded-Proto` (staging only): the Hub logs the warning once and `GET /xenon/api/v1/lab/health` shows it under `proxy`; restore it.   |                |
+| E5  | Stop the proxy sending `X-Forwarded-Proto` and restart the Hub (staging only): no loop, one log warning, `lab/health` `proxy`; restore, restart.                       |                |
 | E6  | Health checks (`/xenon/health`) answer on plain HTTP; a plain-HTTP WebSocket upgrade to `/socket.io` is not redirected (known limit: block it at the proxy).           |                |
 
 ## F. API keys and sessions
