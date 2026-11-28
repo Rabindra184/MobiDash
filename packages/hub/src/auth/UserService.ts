@@ -18,6 +18,9 @@ export type MembershipRole = (typeof MEMBERSHIP_ROLES)[number];
 
 const log = createLogger('UserService');
 
+/** The longest address a user may have (RFC 5321's path limit). */
+const EMAIL_MAX = 320;
+
 /** Why a user's existing sign-ins are being ended; decides which live connections survive. */
 export type RevokeReason = 'password' | 'role' | 'membership' | 'status';
 
@@ -303,6 +306,51 @@ export class UserService {
 
   async findByEmail(email: string) {
     return (await this.db.user.findUnique({ where: { email: normalizeEmail(email) } })) ?? null;
+  }
+
+  /**
+   * Gives a local account another address (`xenon-hub admin set-email`): the way out when an
+   * Entra sign-in is denied `email_taken` because a local account holds the address Entra names.
+   * Refuses an address another account holds and a user Entra manages (their address comes from
+   * the first sign-in and is not Xenon's to change). Audited in each of the user's organisations.
+   */
+  async setEmail(userId: string, newEmail: string): Promise<string> {
+    const email = normalizeEmail(typeof newEmail === 'string' ? newEmail : '');
+    if (email.length > EMAIL_MAX || !/^[^\s@]+@[^\s@]+$/.test(email)) {
+      throw new Error('A valid email address is required');
+    }
+    let from = '';
+    try {
+      await this.db.$transaction(async (tx: any) => {
+        await lockUser(tx, userId);
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        if (!user) throw new Error('No such user');
+        if (await isSsoManaged(tx, userId)) {
+          throw new Error(
+            'This user signs in with Entra: their address comes from Entra and is not changed here',
+          );
+        }
+        from = user.email;
+        if (from === email) return;
+        if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
+          throw new Error(`Another account already uses ${email}`);
+        }
+        await tx.user.update({ where: { id: userId }, data: { email } });
+      });
+    } catch (err) {
+      // Taken by a concurrent change after the check.
+      if (isUniqueViolation(err)) throw new Error(`Another account already uses ${email}`);
+      throw err;
+    }
+    if (from !== email) {
+      await this.recordForUser(userId, {
+        action: 'user.email_change',
+        target: { type: 'user', id: userId },
+        // Addresses are personal data the audit trail does not need: the change is enough.
+        outcome: 'success',
+      });
+    }
+    return email;
   }
 
   /**

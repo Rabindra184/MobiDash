@@ -22,6 +22,7 @@ export type AuditAction =
   | 'member.role_change'
   | 'member.remove'
   | 'member.break_glass'
+  | 'user.email_change'
   | 'session.create'
   | 'session.end'
   | 'device.maintenance_enter'
@@ -116,6 +117,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'member.role_change',
   'member.remove',
   'member.break_glass',
+  'user.email_change',
   'session.create',
   'session.end',
   'device.maintenance_enter',

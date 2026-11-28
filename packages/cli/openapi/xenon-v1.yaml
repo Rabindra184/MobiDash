@@ -7538,6 +7538,7 @@ components:
         - member.role_change
         - member.remove
         - member.break_glass
+        - user.email_change
         - session.create
         - session.end
         - device.maintenance_enter
