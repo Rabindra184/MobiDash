@@ -1,7 +1,11 @@
 /** Per-organisation Entra settings against a real Postgres and a fake Entra. */
 import { expect } from 'chai';
 import { randomUUID } from 'crypto';
-import { SsoConfigService, SsoConfigError } from '../../src/sso/SsoConfigService';
+import {
+  SsoConfigError,
+  SsoConfigService,
+  ssoOnlyWithoutHttpsWarning,
+} from '../../src/sso/SsoConfigService';
 import { secretsFromEnv } from '../../src/ai/secrets';
 import type { Principal } from '../../src/auth/principal';
 import { FakeEntra } from '../support/FakeEntra';
@@ -261,6 +265,30 @@ const CLIENT_SECRET = 'super-secret-client-value-9876';
     expect(make('https://hub.example.com/').redirectUri()).to.equal(v.redirectUri);
     expect(make(null).redirectUri()).to.equal(null);
     expect(make('  ').redirectUri()).to.equal(null);
+  });
+
+  it('warns at boot when an SSO-only organisation cannot be reached over HTTPS', async () => {
+    const slug = (await db.organization.findUnique({ where: { id: orgA } })).slug;
+    await svc.save(orgA, admin(orgA), input());
+    const warning = () => ssoOnlyWithoutHttpsWarning(db, null);
+    // SSO saved but off: nothing to warn about.
+    expect(await warning()).to.equal(null);
+    await db.ssoConfig.update({
+      where: { organizationId: orgA },
+      data: { enabled: true, localPasswords: true },
+    });
+    // Local passwords still work, so nobody is locked out.
+    expect(await warning()).to.equal(null);
+    await db.ssoConfig.update({ where: { organizationId: orgA }, data: { localPasswords: false } });
+    const text = await warning();
+    expect(text)
+      .to.include(slug)
+      .and.match(/XENON_PUBLIC_URL/)
+      .and.match(/break-glass/);
+    expect(await ssoOnlyWithoutHttpsWarning(db, 'http://hub.example.com')).to.include(slug);
+    // Where sign-in with Entra works, there is nothing to say.
+    expect(await ssoOnlyWithoutHttpsWarning(db, 'https://hub.example.com')).to.equal(null);
+    expect(await ssoOnlyWithoutHttpsWarning(db, 'http://localhost:4723')).to.equal(null);
   });
 
   describe('what must be tested again', () => {

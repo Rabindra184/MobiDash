@@ -112,6 +112,31 @@ export function isSecurePublicUrl(publicUrl: string | null | undefined): boolean
   }
 }
 
+/**
+ * The boot warning for an organisation that turned local passwords off while the Hub cannot offer
+ * Entra sign-in (its public URL is not https, nor plain http on a local host): `start` and
+ * `options` refuse, so only its break-glass admins can sign in there. Null when there is none.
+ */
+export async function ssoOnlyWithoutHttpsWarning(
+  db: any,
+  publicUrl: string | null | undefined,
+): Promise<string | null> {
+  if (isSecurePublicUrl(publicUrl)) return null;
+  const rows: Array<{ organization: { slug: string } }> = await db.ssoConfig.findMany({
+    where: { enabled: true, localPasswords: false },
+    select: { organization: { select: { slug: true } } },
+    orderBy: { organizationId: 'asc' },
+    take: 20,
+  });
+  if (rows.length === 0) return null;
+  const slugs = rows.map((r) => r.organization.slug).join(', ');
+  return (
+    `Single sign-on is on with local passwords off in ${slugs}, but XENON_PUBLIC_URL is not ` +
+    'https: sign-in with Microsoft is refused, so only break-glass admins can sign in there. ' +
+    'Set XENON_PUBLIC_URL to the https address people use and restart the Hub.'
+  );
+}
+
 /** Local passwords go off only while a break-glass admin can still sign in with one. */
 async function requireBreakGlass(db: any, orgId: string): Promise<void> {
   const n = await db.membership.count({ where: usableBreakGlassWhere(orgId) });

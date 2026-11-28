@@ -241,7 +241,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     log.error(`Stored SSO secrets are off: ${err.message}`);
     ssoSecrets = ssoSecretsFromEnv({});
   }
-  const { SsoConfigService } = await import('./sso/SsoConfigService');
+  const { SsoConfigService, isSecurePublicUrl, ssoOnlyWithoutHttpsWarning } =
+    await import('./sso/SsoConfigService');
   const { SsoLoginService } = await import('./sso/SsoLoginService');
   const ssoConfig = new SsoConfigService(
     lazyDb,
@@ -251,6 +252,16 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     undefined,
     config.ssoAuthorityBase,
   );
+  if (!isSecurePublicUrl(config.publicUrl)) {
+    // Only here can an organisation that relies on SSO alone be locked out (`start` refuses).
+    ssoOnlyWithoutHttpsWarning(lazyDb, config.publicUrl).then(
+      (warning) => {
+        if (warning) log.warn(warning);
+      },
+      // A Hub without its database says so elsewhere; this check is not worth a second line.
+      () => undefined,
+    );
+  }
   const ssoLogin = new SsoLoginService({
     db: lazyDb,
     config: ssoConfig,
