@@ -12,10 +12,11 @@
 import { createLogger } from '@xenon/core';
 import { decodeJwt } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
-import type { AuditSink } from '../audit/AuditService';
+import type { AuditEventInput, AuditSink } from '../audit/AuditService';
 import { ANONYMOUS_ACTOR } from '../audit/context';
 import { normalizeEmail } from '../auth/passwords';
 import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';
+import { leaveOrganizationGroups } from '../auth/UserService';
 import type { UserSessionService } from '../auth/UserSessionService';
 import {
   ENTRA_AUTHORITY,
@@ -78,10 +79,31 @@ export interface SsoLoginServiceDeps {
   now?: () => Date;
 }
 
-/** What the transaction of a sign-in decided. */
+/**
+ * What the transaction of a sign-in decided, and the membership events it caused. The events are
+ * recorded only once it committed: a transaction retried after a unique violation, or rolled back,
+ * must leave none behind.
+ */
 type Decision =
-  | { denied: DeniedReason; userId?: string }
-  | { userId: string; role: string; created: boolean };
+  | { denied: DeniedReason; userId?: string; events?: AuditEventInput[] }
+  | { userId: string; role: string; created: boolean; events: AuditEventInput[] };
+
+/** A membership change Entra caused at the person's own sign-in, as UserService audits its own. */
+function memberEvent(
+  action: 'member.join' | 'member.role_change' | 'member.remove',
+  orgId: string,
+  userId: string,
+  detail: Record<string, string>,
+): AuditEventInput {
+  return {
+    orgId,
+    action,
+    outcome: 'success',
+    actor: { type: 'user', id: userId },
+    target: { type: 'user', id: userId },
+    detail: { ...detail, source: 'sso' },
+  };
+}
 
 const TOKEN_MAX = 256;
 // Entra's authorization codes are long, but not this long.
@@ -261,6 +283,9 @@ export class SsoLoginService {
     }
     if (!outcome.spent) return { kind: 'denied', reason: 'bad_state' };
     const decision = outcome.value!;
+    for (const event of decision.events ?? []) {
+      await this.deps.audit?.record({ ...event, ...(a.ip ? { ip: a.ip } : {}) });
+    }
     if ('denied' in decision) return this.denied(orgId, decision.denied, a.ip, decision.userId);
 
     // After the commit: if this fails the state is already spent, so the browser starts again.
@@ -312,25 +337,39 @@ export class SsoLoginService {
           where: { userId, organizationId: orgId, revokedAt: null },
           data: { revokedAt: now },
         });
-        await tx.membership.deleteMany({
+        const { count } = await tx.membership.deleteMany({
           where: { userId, organizationId: orgId, source: 'sso', breakGlass: false },
         });
-        return { denied: 'no_role', userId };
+        if (count === 0) return { denied: 'no_role', userId };
+        // As the members page removes a member: off the pools and teams too.
+        await leaveOrganizationGroups(tx, orgId, userId);
+        return {
+          denied: 'no_role',
+          userId,
+          events: [memberEvent('member.remove', orgId, userId, { role: membership!.role })],
+        };
       }
       let effective: string = role;
+      const events: AuditEventInput[] = [];
       if (!membership) {
         await tx.membership.create({
           data: { userId, organizationId: orgId, role, source: 'sso' },
         });
+        events.push(memberEvent('member.join', orgId, userId, { role }));
       } else if (membership.source === 'sso' && !membership.breakGlass) {
-        if (membership.role !== role) await tx.membership.update({ where: key, data: { role } });
+        if (membership.role !== role) {
+          await tx.membership.update({ where: key, data: { role } });
+          events.push(
+            memberEvent('member.role_change', orgId, userId, { role, from: membership.role }),
+          );
+        }
       } else {
         // The organisation manages this membership itself (a local or break-glass one); Entra
         // only lets the person in.
         effective = membership.role;
       }
       await tx.user.update({ where: { id: userId }, data: { lastLoginAt: now } });
-      return { userId, role: effective, created: false };
+      return { userId, role: effective, created: false, events };
     }
 
     if (!role) return { denied: 'no_role' };
@@ -349,7 +388,12 @@ export class SsoLoginService {
     await tx.membership.create({
       data: { userId: user.id, organizationId: orgId, role, source: 'sso' },
     });
-    return { userId: user.id, role, created: true };
+    return {
+      userId: user.id,
+      role,
+      created: true,
+      events: [memberEvent('member.join', orgId, user.id, { role })],
+    };
   }
 
   private async begin(

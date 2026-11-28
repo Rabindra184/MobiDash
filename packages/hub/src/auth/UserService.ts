@@ -96,6 +96,24 @@ async function lockOrganization(tx: any, orgId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${orgId} FOR UPDATE`;
 }
 
+/**
+ * With a membership ended (on the members page or by SSO), takes the user off the organisation's
+ * device pools (ADR-0020) and teams (ADR-0038) in the same transaction, so joining again grants
+ * neither.
+ */
+export async function leaveOrganizationGroups(
+  tx: any,
+  orgId: string,
+  userId: string,
+): Promise<void> {
+  await tx.devicePoolMember.deleteMany({
+    where: { actorType: 'user', actorId: userId, pool: { organizationId: orgId } },
+  });
+  await tx.teamMember.deleteMany({
+    where: { actorType: 'user', actorId: userId, team: { organizationId: orgId } },
+  });
+}
+
 /** Refuses unless the organisation keeps an active org admin other than `userId`. */
 async function assertAnotherOrgAdmin(tx: any, orgId: string, userId: string): Promise<void> {
   const others = await tx.membership.count({
@@ -527,14 +545,7 @@ export class UserService {
         await tx.membership.delete({
           where: { userId_organizationId: { userId, organizationId: orgId } },
         });
-        // Off the organisation's device pools too, so joining again grants no pool (ADR-0020).
-        await tx.devicePoolMember.deleteMany({
-          where: { actorType: 'user', actorId: userId, pool: { organizationId: orgId } },
-        });
-        // And off its teams (ADR-0038), for the same reason.
-        await tx.teamMember.deleteMany({
-          where: { actorType: 'user', actorId: userId, team: { organizationId: orgId } },
-        });
+        await leaveOrganizationGroups(tx, orgId, userId);
       }),
     );
     await this.revoke(userId, 'membership');

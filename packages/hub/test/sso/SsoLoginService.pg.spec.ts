@@ -319,6 +319,107 @@ const ROLE_MAP = {
     expect(await userCount()).to.equal(1);
   });
 
+  describe('membership changes SSO makes, as the members page would', () => {
+    const memberEvents = () =>
+      audit.filter((e) => /^member\./.test(e.action)).map((e) => ({ action: e.action, ...e }));
+
+    /** Pool and team rows of `userId` in `orgId` (and one of each in org B for contrast). */
+    async function poolAndTeam(userId: string) {
+      const rows: Array<{ pool: string; team: string }> = [];
+      for (const orgId of [orgA, orgB]) {
+        const pool = await db.devicePool.create({
+          data: { organizationId: orgId, name: `prod-phones-${randomUUID().slice(0, 6)}` },
+        });
+        const team = await db.team.create({
+          data: { organizationId: orgId, name: `team-${randomUUID().slice(0, 6)}` },
+        });
+        await db.devicePoolMember.create({
+          data: { poolId: pool.id, actorType: 'user', actorId: userId },
+        });
+        await db.teamMember.create({
+          data: { teamId: team.id, actorType: 'user', actorId: userId },
+        });
+        rows.push({ pool: pool.id, team: team.id });
+      }
+      return rows;
+    }
+
+    it("a role lost in Entra takes the person off the organisation's pools and teams, and coming back grants none", async () => {
+      const p = person();
+      await signIn(p);
+      const user = await db.user.findFirst();
+      // Org B keeps its own rows: it is not SSO's to change.
+      await db.membership.create({
+        data: { userId: user.id, organizationId: orgB, role: 'engineer', source: 'local' },
+      });
+      const [inA, inB] = await poolAndTeam(user.id);
+      expect((await signIn({ ...p, roles: [] })).result).to.deep.equal({
+        kind: 'denied',
+        reason: 'no_role',
+      });
+      const where = { actorType: 'user', actorId: user.id };
+      expect(await db.devicePoolMember.count({ where: { ...where, poolId: inA.pool } })).to.equal(
+        0,
+      );
+      expect(await db.teamMember.count({ where: { ...where, teamId: inA.team } })).to.equal(0);
+      expect(await db.devicePoolMember.count({ where: { ...where, poolId: inB.pool } })).to.equal(
+        1,
+      );
+      expect(await db.teamMember.count({ where: { ...where, teamId: inB.team } })).to.equal(1);
+      // Months later Entra gives a role again: a new membership with no pool or team.
+      expect((await signIn({ ...p, roles: ['Xenon.Viewer'] })).result.kind).to.equal('session');
+      expect(await db.devicePoolMember.count({ where: { ...where, poolId: inA.pool } })).to.equal(
+        0,
+      );
+      expect(await db.teamMember.count({ where: { ...where, teamId: inA.team } })).to.equal(0);
+    });
+
+    it('audits the join, the role change and the removal Entra caused', async () => {
+      const p = person({ roles: ['Xenon.Engineer'] });
+      await signIn(p);
+      const user = await db.user.findFirst();
+      await signIn({ ...p, roles: ['Xenon.Engineer'] }); // no change: nothing to audit
+      await signIn({ ...p, roles: ['Xenon.Admin'] });
+      await signIn({ ...p, roles: [] });
+      await signIn({ ...p, roles: [] }); // already gone: nothing to audit
+      await signIn({ ...p, roles: ['Xenon.Viewer'] });
+      const events = memberEvents();
+      expect(events.map((e) => e.action)).to.deep.equal([
+        'member.join',
+        'member.role_change',
+        'member.remove',
+        'member.join',
+      ]);
+      for (const e of events) {
+        expect(e.orgId).to.equal(orgA);
+        expect(e.target).to.deep.equal({ type: 'user', id: user.id });
+        expect(e.actor).to.deep.equal({ type: 'user', id: user.id });
+        expect(e.outcome).to.equal('success');
+        expect(e.detail.source).to.equal('sso');
+      }
+      expect(events[0].detail).to.deep.include({ role: 'engineer' });
+      expect(events[1].detail).to.deep.include({ role: 'org_admin', from: 'engineer' });
+      expect(events[2].detail).to.deep.include({ role: 'org_admin' });
+      expect(events[3].detail).to.deep.include({ role: 'viewer' });
+    });
+
+    it('a linked person given a role in a second organisation joins it, audited', async () => {
+      const p = person();
+      await signIn(p);
+      const user = await db.user.findFirst();
+      // The membership was removed on the members page; the next sign-in creates it again.
+      await db.membership.deleteMany({ where: { userId: user.id } });
+      audit = [];
+      expect((await signIn(p)).result.kind).to.equal('session');
+      expect(memberEvents().map((e) => e.action)).to.deep.equal(['member.join']);
+    });
+
+    it('a denial records no membership event', async () => {
+      await signIn(person({ roles: [] }));
+      expect(memberEvents()).to.deep.equal([]);
+    });
+  });
+
   it('role removed leaves a local membership in that organisation, and the claim never rewrites it', async () => {
     const p = person({ roles: ['Xenon.Viewer'] });
     await signIn(p);
