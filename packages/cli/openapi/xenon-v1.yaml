@@ -4090,8 +4090,10 @@ paths:
         (`serviceAccountId`) needs `keys:manage` (403 `{ error, permission: "keys:manage" }`).
         Without `serviceAccountId` the key belongs to the caller, which must be a user or a
         service account (400 otherwise). A key never carries more than its creator holds (403).
-        An unknown service account, or one of another organisation, is 404. The key itself is in
-        the response only this once.
+        An unknown service account, or one of another organisation, is 404. A key of a user
+        managed by single sign-on expires by default in the organisation's `apiKeyMaxDays` and a
+        later `expiresAt` is 400 (`{ error, maxDays }`). The key itself is in the response only
+        this once.
       x-xenon-permissions: ['keys:manage_own']
       requestBody:
         required: true

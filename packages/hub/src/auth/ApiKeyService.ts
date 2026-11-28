@@ -6,6 +6,14 @@ import { randomToken, safeEqual, sha256Hex } from './secrets';
 
 const log = createLogger('ApiKeyService');
 
+/** A key's expiry breaks the organisation's rule for keys of SSO-managed users (400 on the route). */
+export class ApiKeyExpiryError extends Error {
+  constructor(readonly maxDays: number) {
+    super(`API keys of users managed by single sign-on expire within ${maxDays} days`);
+    this.name = 'ApiKeyExpiryError';
+  }
+}
+
 export type Owner = { type: 'user' | 'service_account'; id: string };
 
 /** A key as callers see it. Never carries the hash. */
@@ -95,6 +103,7 @@ export class ApiKeyService implements KeyVerifier {
 
   async create(input: CreateApiKeyInput): Promise<{ key: string; record: ApiKeyRecord }> {
     const scopes = input.scopes === 'all' ? [ALL_SCOPES_MARKER] : input.scopes;
+    const expiresAt = await this.effectiveExpiry(input);
     for (let attempt = 0; ; attempt++) {
       const prefix = randomToken(6); // 6 bytes, 8 base64url characters
       const key = `${KEY_PREFIX}${prefix}_${randomToken(32)}`;
@@ -108,7 +117,7 @@ export class ApiKeyService implements KeyVerifier {
             hash: sha256Hex(key),
             scopes,
             name: input.name,
-            expiresAt: input.expiresAt ?? null,
+            expiresAt,
             teamId: input.teamId ?? null,
           },
         });
@@ -121,7 +130,7 @@ export class ApiKeyService implements KeyVerifier {
             ownerType: input.owner.type,
             ownerId: input.owner.id,
             scopes: input.scopes === 'all' ? 'all' : input.scopes.join(' '),
-            expiresAt: input.expiresAt ? input.expiresAt.toISOString() : null,
+            expiresAt: expiresAt ? expiresAt.toISOString() : null,
             teamId: input.teamId ?? null,
           },
         });
@@ -131,6 +140,33 @@ export class ApiKeyService implements KeyVerifier {
         throw err;
       }
     }
+  }
+
+  /**
+   * A user whose membership here is SSO-managed gets at most the organisation's `apiKeyMaxDays`
+   * (removing them in Entra does not touch a key they made). Applies at creation only: a later
+   * change of the setting does not shorten keys that exist.
+   */
+  private async effectiveExpiry(input: CreateApiKeyInput): Promise<Date | null> {
+    const requested = input.expiresAt ?? null;
+    if (input.owner.type !== 'user') return requested;
+    const [membership, config] = await Promise.all([
+      this.db.membership.findUnique({
+        where: {
+          userId_organizationId: { userId: input.owner.id, organizationId: input.orgId },
+        },
+        select: { source: true },
+      }),
+      this.db.ssoConfig.findUnique({
+        where: { organizationId: input.orgId },
+        select: { enabled: true, apiKeyMaxDays: true },
+      }),
+    ]);
+    if (membership?.source !== 'sso' || !config?.enabled) return requested;
+    const latest = new Date(Date.now() + config.apiKeyMaxDays * 24 * 60 * 60 * 1000);
+    if (!requested) return latest;
+    if (requested.getTime() > latest.getTime()) throw new ApiKeyExpiryError(config.apiKeyMaxDays);
+    return requested;
   }
 
   async verify(key: string): Promise<Principal | null> {

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@xenon/core';
+import { ApiKeyExpiryError } from '../auth/ApiKeyService';
 import type { ApiKeyService, Owner } from '../auth/ApiKeyService';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
 import type {} from '../auth/middleware';
@@ -373,15 +374,20 @@ export function makeIdentityRouter({
         }
         teamId = team.id;
       }
-      const created = await keys.create({
-        orgId: p.orgId,
-        owner,
-        name: name.trim(),
-        scopes,
-        expiresAt,
-        teamId,
-      });
-      res.status(201).json(created);
+      try {
+        const created = await keys.create({
+          orgId: p.orgId,
+          owner,
+          name: name.trim(),
+          scopes,
+          expiresAt,
+          teamId,
+        });
+        res.status(201).json(created);
+      } catch (err) {
+        if (!(err instanceof ApiKeyExpiryError)) throw err;
+        res.status(400).json({ error: err.message, maxDays: err.maxDays });
+      }
     }),
   );
 
