@@ -392,7 +392,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const [startCmd] = commandsOf('automation.start');
       expect(startCmd.params).to.deep.include({
         session_id: sessionId,
-        evidence: { failure_screenshots: true, device_logs: true },
+        evidence: { failure_screenshots: true, device_logs: true, debug_log: false },
       });
 
       await wd().get(`/wd/hub/session/${appiumId}/source`).set('Authorization', BASIC).expect(200);
@@ -522,6 +522,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(startCmd.params.evidence).to.deep.equal({
         failure_screenshots: true,
         device_logs: false,
+        debug_log: false,
       });
       // The plugin's credentials reach neither the queue, the record nor the Node.
       const request = await db.sessionRequest.findFirst();
