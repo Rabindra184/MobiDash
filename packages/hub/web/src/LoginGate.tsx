@@ -224,24 +224,16 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
     }
   };
 
-  const ready = !!email.trim() && !!password && !busy;
   return (
     <form onSubmit={submit} className="space-y-6">
-      <Head
-        title="Sign in to Xenon"
-        note={
-          <>
-            Welcome back. Sign in to the Hub at{' '}
-            <span className="mono text-[13px] text-ink">{window.location.host}</span>.
-          </>
-        }
-      />
+      <Head title="Sign in to Xenon" />
       {notice && <GateNotice>{notice}</GateNotice>}
       {error && <GateAlert>{error}</GateAlert>}
       <div className="space-y-4">
         <GateField label="Work email">
           <input
             autoFocus
+            required
             type="email"
             autoComplete="username"
             placeholder="you@company.com"
@@ -266,6 +258,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
         >
           <span className="relative block">
             <input
+              required
               type={show ? 'text' : 'password'}
               autoComplete="current-password"
               value={password}
@@ -287,7 +280,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
           </span>
         </GateField>
       </div>
-      <PrimaryButton busy={busy} busyLabel="Signing in…" disabled={!ready}>
+      <PrimaryButton busy={busy} busyLabel="Signing in…">
         Sign in
       </PrimaryButton>
       <Divider />
@@ -316,7 +309,6 @@ function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: ()
       setBusy(false);
     }
   };
-  const ready = !!email.trim() && !busy;
   if (done) {
     return (
       <div className="space-y-6">
@@ -349,7 +341,7 @@ function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: ()
           className={gateInput}
         />
       </GateField>
-      <PrimaryButton busy={busy} busyLabel="Sending…" disabled={!ready}>
+      <PrimaryButton busy={busy} busyLabel="Sending…">
         Email me a link
       </PrimaryButton>
     </form>
@@ -381,7 +373,6 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
     }
   };
 
-  const ready = !!keyInput.trim() && !busy;
   return (
     <form onSubmit={submit} className="space-y-6">
       <BackLink onClick={onUsePassword}>Sign in with email and password</BackLink>
@@ -405,6 +396,7 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
             className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-text-faint"
           />
           <input
+            required
             autoFocus
             type="password"
             placeholder="paste api key"
@@ -414,7 +406,7 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
           />
         </span>
       </GateField>
-      <PrimaryButton busy={busy} busyLabel="Verifying…" disabled={!ready}>
+      <PrimaryButton busy={busy} busyLabel="Verifying…">
         Continue
       </PrimaryButton>
     </form>
@@ -508,7 +500,6 @@ function LinkPage({
     }
   };
 
-  const ready = !!password && (invite || !!repeat) && !busy;
   const orgName = info.organization?.name ?? 'an organisation';
   return (
     <form onSubmit={submit} className="space-y-6">
@@ -574,6 +565,7 @@ function LinkPage({
           }
         >
           <input
+            required
             autoFocus
             type="password"
             autoComplete={invite ? 'current-password' : 'new-password'}
@@ -585,6 +577,7 @@ function LinkPage({
         {!invite && (
           <GateField label="Repeat new password">
             <input
+              required
               type="password"
               autoComplete="new-password"
               value={repeat}
@@ -595,7 +588,7 @@ function LinkPage({
         )}
       </div>
       {error && <GateAlert>{error}</GateAlert>}
-      <PrimaryButton busy={busy} busyLabel="Saving…" disabled={!ready}>
+      <PrimaryButton busy={busy} busyLabel="Saving…">
         {invite ? 'Accept invitation' : 'Set password'}
       </PrimaryButton>
       <button
