@@ -261,39 +261,6 @@ a {
   }
 }
 
-/* Remote control: the device list beside the viewer from 1024px, above it below. */
-.remote-layout {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 24px;
-  display: flex;
-  gap: 24px;
-  align-items: flex-start;
-}
-.remote-layout > :first-child {
-  width: 320px;
-  flex: none;
-}
-.remote-layout > :nth-child(2) {
-  flex: 1;
-  min-width: 0;
-}
-@media (max-width: 1023px) {
-  .remote-layout {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 16px;
-    gap: 16px;
-  }
-  .remote-layout > :first-child {
-    width: auto;
-  }
-  .remote-layout > :nth-child(2) {
-    flex: none;
-  }
-}
-
 /* SessionDetail two-column above 960px; stack below. */
 .session-detail-grid {
   grid-template-columns: minmax(0, 1.35fr) minmax(380px, 1fr);
