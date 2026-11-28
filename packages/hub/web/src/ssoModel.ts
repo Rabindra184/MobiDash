@@ -278,3 +278,23 @@ export function parseSsoRoute(hash: string): SsoRoute | null {
   const role = q.get('role') ?? 'none';
   return { kind: 'test', role: /^[a-z_]{1,20}$/.test(role) ? role : 'none', claims };
 }
+
+/**
+ * Whether the address the Hub gave for a test sign-in may be opened: Microsoft's sign-in host
+ * over HTTPS, or a plain localhost address for a development stand-in. Anything else is refused.
+ */
+export function isSafeSsoRedirect(url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.username || u.password) return false;
+  if (u.protocol === 'https:' && u.hostname === 'login.microsoftonline.com') return true;
+  return (
+    (u.protocol === 'http:' || u.protocol === 'https:') &&
+    (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '[::1]')
+  );
+}

@@ -15,6 +15,7 @@ import {
   LoadError,
   Panel,
   Status,
+  Switch,
 } from '../primitives';
 import type { StateTone } from '../primitives';
 import {
@@ -43,7 +44,6 @@ import {
 } from '../api';
 import { useMe } from '../LoginGate';
 import { setMemberBreakGlass } from '../adminApi';
-import { Switch } from './SsoSettings';
 import { roleLabel } from '../shell';
 import {
   CreateKeyForm,

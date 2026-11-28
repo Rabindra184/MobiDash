@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { CSSProperties, FormEvent, ReactNode } from 'react';
-import { Btn, ErrorBanner, Field, FieldError, Skeleton, controlStyle } from '../primitives';
+import { Btn, ErrorBanner, Field, FieldError, Skeleton, Switch, controlStyle } from '../primitives';
 import { disableSso, enableSso, fetchSsoConfig, saveSsoConfig, testSso } from '../adminApi';
 import { fetchMembers } from '../api';
 import { useMe } from '../LoginGate';
@@ -19,6 +19,7 @@ import {
   emptySsoForm,
   formOfConfig,
   hasBreakGlassAdmin,
+  isSafeSsoRedirect,
   redirectUri,
   secretHint,
   ssoErrorText,
@@ -136,6 +137,11 @@ export function SsoSettingsScreen() {
     setFailure(null);
     try {
       const { redirectUrl } = await testSso();
+      if (!isSafeSsoRedirect(redirectUrl)) {
+        setFailure('The Hub sent an unexpected sign-in address, so Xenon did not open it.');
+        setBusy(null);
+        return;
+      }
       // The Entra page replaces this one; the Hub brings the browser back to #/sso-test.
       window.location.assign(redirectUrl);
     } catch (err) {
@@ -307,24 +313,26 @@ export function SsoSettingsScreen() {
                 />
               </Field>
               {showSecretField ? (
-                <Field
-                  label="Client secret"
-                  help={
-                    form.hasSecret
-                      ? `Saving replaces the stored secret ${secretHint(view?.clientSecretHint ?? null)}.`
-                      : 'The secret value from Certificates & secrets. It is encrypted before it is stored and cannot be read back.'
-                  }
-                >
-                  <div className="flex gap-2">
+                <>
+                  <Field
+                    label="Client secret"
+                    help={
+                      form.hasSecret
+                        ? `Saving replaces the stored secret ${secretHint(view?.clientSecretHint ?? null)}.`
+                        : 'The secret value from Certificates & secrets. It is encrypted before it is stored and cannot be read back.'
+                    }
+                  >
                     <input
                       type="password"
                       value={form.clientSecret}
                       onChange={(e) => set({ clientSecret: e.target.value })}
                       autoComplete="new-password"
                       spellCheck={false}
-                      style={{ ...controlStyle, flex: 1, minWidth: 0 }}
+                      style={{ ...controlStyle, width: '100%' }}
                     />
-                    {replacing && (
+                  </Field>
+                  {replacing && (
+                    <div className="mt-2">
                       <Btn
                         type="button"
                         variant="ghost"
@@ -334,11 +342,11 @@ export function SsoSettingsScreen() {
                           set({ clientSecret: '' });
                         }}
                       >
-                        Cancel
+                        Cancel replacing the secret
                       </Btn>
-                    )}
-                  </div>
-                </Field>
+                    </div>
+                  )}
+                </>
               ) : (
                 <div>
                   <div className="text-[14px] font-medium text-ink">Client secret</div>
@@ -505,36 +513,5 @@ function Block({
       </div>
       <div className="min-w-0">{children}</div>
     </div>
-  );
-}
-
-/** A switch; the state is also its aria-checked, and the label names it for a screen reader. */
-export function Switch({
-  on,
-  onChange,
-  label,
-  disabled,
-}: {
-  on: boolean;
-  onChange: (v: boolean) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!on)}
-      className="relative mt-0.5 h-5 w-9 flex-none rounded-full transition-colors duration-150 disabled:opacity-40"
-      style={{ background: on ? 'var(--text-primary)' : 'var(--line-strong)' }}
-    >
-      <span
-        className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform duration-150"
-        style={{ transform: on ? 'translateX(16px)' : undefined }}
-      />
-    </button>
   );
 }

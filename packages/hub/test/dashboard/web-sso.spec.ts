@@ -7,6 +7,7 @@ import {
   emptySsoForm,
   formOfConfig,
   hasBreakGlassAdmin,
+  isSafeSsoRedirect,
   ssoErrorText,
   validateSsoForm,
   type SsoForm,
@@ -158,5 +159,26 @@ describe('dashboard SSO (web/src/ssoModel)', () => {
       expect(ssoErrorText(code), code).to.not.equal(code);
     }
     expect(ssoErrorText('something else')).to.equal('something else');
+  });
+
+  it('opens only Microsoft sign-in or a localhost address for a test sign-in', () => {
+    const ok = [
+      'https://login.microsoftonline.com/0f0e/oauth2/v2.0/authorize?client_id=x',
+      'http://localhost:9000/authorize',
+      'http://127.0.0.1:9000/authorize',
+    ];
+    for (const u of ok) expect(isSafeSsoRedirect(u), u).to.equal(true);
+    const bad = [
+      'http://login.microsoftonline.com/x',
+      'https://login.microsoftonline.com.evil.test/x',
+      'https://evil.test/login.microsoftonline.com',
+      'https://user@login.microsoftonline.com/x',
+      'javascript:alert(1)',
+      'data:text/html,hi',
+      '//login.microsoftonline.com/x',
+      '',
+      undefined,
+    ];
+    for (const u of bad) expect(isSafeSsoRedirect(u), String(u)).to.equal(false);
   });
 });
