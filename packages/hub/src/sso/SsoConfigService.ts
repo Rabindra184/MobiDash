@@ -1,0 +1,327 @@
+/**
+ * Per-organisation Microsoft Entra settings (docs/superpowers/specs/2026-11-28-entra-sso-and-https-design.md).
+ *
+ * The client secret is sealed with the organisation as associated data (`ai/secrets.ts`, the same
+ * handling as an AI key) and never returned or audited: a view carries only its last four
+ * characters. A changed tenant or secret drops the successful test and turns SSO off, so what was
+ * tested is always what is enabled.
+ */
+import { actorOf } from '../audit/context';
+import { audited, type AuditSink } from '../audit/AuditService';
+import type { Principal } from '../auth/principal';
+import { SecretsUnavailable, type Secrets } from '../ai/secrets';
+import { ENTRA_AUTHORITY, SsoError, tenantGuid } from './oidc';
+import type { SsoRole } from './roles';
+
+export type SsoConfigErrorCode =
+  | 'not_https'
+  | 'bad_tenant'
+  | 'tenant_taken'
+  | 'not_tested'
+  | 'no_break_glass'
+  | 'discovery_failed'
+  | 'bad_input'
+  | 'secrets_unavailable'
+  | 'not_configured';
+
+export class SsoConfigError extends Error {
+  constructor(readonly code: SsoConfigErrorCode) {
+    super(code);
+    this.name = 'SsoConfigError';
+  }
+}
+
+export interface SsoConfigRow {
+  organizationId: string;
+  tenantId: string;
+  clientId: string;
+  clientSecretEnc: string;
+  clientSecretHint: string | null;
+  roleMap: Record<string, SsoRole>;
+  enabled: boolean;
+  localPasswords: boolean;
+  sessionMaxMinutes: number;
+  apiKeyMaxDays: number;
+  testedAt: Date | null;
+}
+
+export interface SsoConfigView {
+  tenantId: string;
+  clientId: string;
+  clientSecretHint: string | null;
+  roleMap: Record<string, SsoRole>;
+  enabled: boolean;
+  localPasswords: boolean;
+  sessionMaxMinutes: number;
+  apiKeyMaxDays: number;
+  testedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface SsoConfigInput {
+  tenantId: string;
+  clientId: string;
+  /** Omitted: the stored secret stays (only while the tenant is unchanged). */
+  clientSecret?: string;
+  roleMap: Record<string, SsoRole>;
+  localPasswords: boolean;
+  sessionMaxMinutes: number;
+  apiKeyMaxDays: number;
+}
+
+const ROLES: readonly string[] = ['org_admin', 'engineer', 'viewer'];
+const SECRET_MIN = 8;
+const SECRET_MAX = 512;
+const DISCOVERY_TIMEOUT_MS = 10_000;
+
+function isLocalHost(host: string): boolean {
+  return (
+    host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host.endsWith('.localhost')
+  );
+}
+
+export class SsoConfigService {
+  constructor(
+    private readonly db: any,
+    private readonly secrets: Secrets,
+    private readonly publicUrl: string | null,
+    private readonly audit?: AuditSink,
+    private readonly fetchFn: typeof fetch = fetch,
+    /** Tests point this at a fake; the real authority otherwise. */
+    private readonly authorityBase: string = ENTRA_AUTHORITY,
+  ) {}
+
+  async get(orgId: string): Promise<SsoConfigView | null> {
+    const row = await this.db.ssoConfig.findUnique({ where: { organizationId: orgId } });
+    return row ? this.view(row) : null;
+  }
+
+  async save(orgId: string, principal: Principal, input: SsoConfigInput): Promise<SsoConfigView> {
+    this.requireHttps();
+    let tenantId: string;
+    try {
+      tenantId = tenantGuid(input.tenantId).toLowerCase();
+    } catch (err) {
+      if (err instanceof SsoError) throw new SsoConfigError('bad_tenant');
+      throw err;
+    }
+    const clientId = typeof input.clientId === 'string' ? input.clientId.trim() : '';
+    if (!clientId || clientId.length > 200) throw new SsoConfigError('bad_input');
+    this.checkLimits(input);
+    const roleMap = this.checkRoleMap(input.roleMap);
+
+    const existing = await this.db.ssoConfig.findUnique({ where: { organizationId: orgId } });
+    const taken = await this.db.ssoConfig.findUnique({ where: { tenantId } });
+    if (taken && taken.organizationId !== orgId) throw new SsoConfigError('tenant_taken');
+
+    const typed = typeof input.clientSecret === 'string' ? input.clientSecret.trim() : '';
+    if (typed && (typed.length < SECRET_MIN || typed.length > SECRET_MAX || /\s/.test(typed))) {
+      throw new SsoConfigError('bad_input');
+    }
+    // A stored secret belongs to the tenant it was saved for.
+    const tenantChanged = !!existing && existing.tenantId !== tenantId;
+    if (!typed && (!existing || tenantChanged)) throw new SsoConfigError('bad_input');
+
+    if (input.localPasswords === false) await this.requireBreakGlass(orgId);
+    await this.discover(tenantId);
+
+    const secretChanged = !!typed;
+    const clearTest = !existing || tenantChanged || secretChanged;
+    const sealed = typed ? this.seal(typed, orgId) : null;
+    const data = {
+      tenantId,
+      clientId,
+      roleMap,
+      localPasswords: input.localPasswords,
+      sessionMaxMinutes: input.sessionMaxMinutes,
+      apiKeyMaxDays: input.apiKeyMaxDays,
+      updatedBy: principal.actor.id,
+      ...(sealed ? { clientSecretEnc: sealed, clientSecretHint: typed.slice(-4) } : {}),
+      ...(clearTest ? { testedAt: null, enabled: false } : {}),
+    };
+    const row = await audited(
+      this.audit,
+      {
+        orgId,
+        action: 'sso.update',
+        actor: actorOf(principal),
+        target: { type: 'organization', id: orgId },
+        // Never the secret: what happened to it, and the non-secret choices.
+        detail: {
+          tenantId,
+          clientId,
+          secret: secretChanged ? 'set' : 'unchanged',
+          localPasswords: input.localPasswords,
+          sessionMaxMinutes: input.sessionMaxMinutes,
+          apiKeyMaxDays: input.apiKeyMaxDays,
+          roleMappings: Object.keys(roleMap).length,
+        },
+      },
+      () =>
+        existing
+          ? this.db.ssoConfig.update({ where: { organizationId: orgId }, data })
+          : this.db.ssoConfig.create({
+              data: { organizationId: orgId, ...data, clientSecretEnc: sealed! },
+            }),
+    ).catch((err: any) => {
+      // The tenant's unique index decides a race between two organisations.
+      if (err?.code === 'P2002') throw new SsoConfigError('tenant_taken');
+      throw err;
+    });
+    return this.view(row);
+  }
+
+  async enable(orgId: string, principal: Principal): Promise<void> {
+    const row = await this.db.ssoConfig.findUnique({ where: { organizationId: orgId } });
+    if (!row) throw new SsoConfigError('not_configured');
+    if (!row.testedAt) throw new SsoConfigError('not_tested');
+    this.requireHttps();
+    await audited(
+      this.audit,
+      {
+        orgId,
+        action: 'sso.enable',
+        actor: actorOf(principal),
+        target: { type: 'organization', id: orgId },
+        detail: { tenantId: row.tenantId },
+      },
+      () =>
+        this.db.ssoConfig.update({
+          where: { organizationId: orgId },
+          data: { enabled: true, updatedBy: principal.actor.id },
+        }),
+    );
+  }
+
+  async disable(orgId: string, principal: Principal): Promise<void> {
+    const row = await this.db.ssoConfig.findUnique({ where: { organizationId: orgId } });
+    if (!row) throw new SsoConfigError('not_configured');
+    await audited(
+      this.audit,
+      {
+        orgId,
+        action: 'sso.disable',
+        actor: actorOf(principal),
+        target: { type: 'organization', id: orgId },
+        detail: { tenantId: row.tenantId },
+      },
+      () =>
+        this.db.ssoConfig.update({
+          where: { organizationId: orgId },
+          data: { enabled: false, updatedBy: principal.actor.id },
+        }),
+    );
+  }
+
+  /** The sign-in page names an organisation by slug; nothing but its SSO row is returned. */
+  async findByOrgSlug(slug: string): Promise<{ orgId: string; config: SsoConfigRow } | null> {
+    const org = await this.db.organization.findUnique({
+      where: { slug },
+      select: { id: true, ssoConfig: true },
+    });
+    if (!org?.ssoConfig) return null;
+    return { orgId: org.id, config: org.ssoConfig as SsoConfigRow };
+  }
+
+  /** The plain client secret, for the token exchange only. */
+  async secretFor(orgId: string): Promise<string> {
+    const row = await this.db.ssoConfig.findUnique({ where: { organizationId: orgId } });
+    if (!row) throw new SsoConfigError('not_configured');
+    return this.secrets.open(row.clientSecretEnc, orgId);
+  }
+
+  /** Records a successful test sign-in. */
+  async markTested(orgId: string): Promise<void> {
+    await this.db.ssoConfig.update({
+      where: { organizationId: orgId },
+      data: { testedAt: new Date() },
+    });
+  }
+
+  private view(row: any): SsoConfigView {
+    return {
+      tenantId: row.tenantId,
+      clientId: row.clientId,
+      clientSecretHint: row.clientSecretHint ?? null,
+      roleMap: row.roleMap as Record<string, SsoRole>,
+      enabled: row.enabled,
+      localPasswords: row.localPasswords,
+      sessionMaxMinutes: row.sessionMaxMinutes,
+      apiKeyMaxDays: row.apiKeyMaxDays,
+      testedAt: row.testedAt ? new Date(row.testedAt).toISOString() : null,
+      updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+    };
+  }
+
+  private requireHttps(): void {
+    let ok = false;
+    try {
+      const u = new URL(this.publicUrl ?? '');
+      ok = u.protocol === 'https:' || (u.protocol === 'http:' && isLocalHost(u.hostname));
+    } catch {
+      ok = false;
+    }
+    if (!ok) throw new SsoConfigError('not_https');
+  }
+
+  private checkLimits(i: SsoConfigInput): void {
+    const int = (n: unknown, min: number, max: number) =>
+      Number.isInteger(n) && (n as number) >= min && (n as number) <= max;
+    if (
+      typeof i.localPasswords !== 'boolean' ||
+      !int(i.sessionMaxMinutes, 5, 60 * 24 * 30) ||
+      !int(i.apiKeyMaxDays, 1, 3650)
+    ) {
+      throw new SsoConfigError('bad_input');
+    }
+  }
+
+  private checkRoleMap(map: unknown): Record<string, SsoRole> {
+    if (!map || typeof map !== 'object' || Array.isArray(map))
+      throw new SsoConfigError('bad_input');
+    const out: Record<string, SsoRole> = {};
+    for (const [group, role] of Object.entries(map)) {
+      if (!group || group.length > 200 || typeof role !== 'string' || !ROLES.includes(role)) {
+        throw new SsoConfigError('bad_input');
+      }
+      out[group] = role as SsoRole;
+    }
+    return out;
+  }
+
+  /** Local passwords go off only while a break-glass admin can still sign in with one. */
+  private async requireBreakGlass(orgId: string): Promise<void> {
+    const n = await this.db.membership.count({
+      where: {
+        organizationId: orgId,
+        breakGlass: true,
+        user: { status: 'active', passwordHash: { not: null } },
+      },
+    });
+    if (n === 0) throw new SsoConfigError('no_break_glass');
+  }
+
+  private seal(secret: string, orgId: string): string {
+    try {
+      return this.secrets.seal(secret, orgId);
+    } catch (err) {
+      if (err instanceof SecretsUnavailable) throw new SsoConfigError('secrets_unavailable');
+      throw err;
+    }
+  }
+
+  /** One fetch of the tenant's discovery document; no redirects, and its issuer must be the tenant's. */
+  private async discover(tenantId: string): Promise<void> {
+    try {
+      const res = await this.fetchFn(
+        `${this.authorityBase}/${tenantId}/v2.0/.well-known/openid-configuration`,
+        { redirect: 'error', signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS) },
+      );
+      if (!res.ok) throw new Error('status');
+      const doc: any = await res.json();
+      if (doc?.issuer !== `${ENTRA_AUTHORITY}/${tenantId}/v2.0`) throw new Error('issuer');
+    } catch {
+      throw new SsoConfigError('discovery_failed');
+    }
+  }
+}

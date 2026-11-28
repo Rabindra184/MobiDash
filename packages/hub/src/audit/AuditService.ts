@@ -38,6 +38,9 @@ export type AuditAction =
   | 'lab.alert_settings'
   | 'ai_settings.update'
   | 'ai_settings.test'
+  | 'sso.update'
+  | 'sso.enable'
+  | 'sso.disable'
   | 'session.network_capture'
   | 'control.take'
   | 'control.release'
@@ -125,6 +128,9 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'lab.alert_settings',
   'ai_settings.update',
   'ai_settings.test',
+  'sso.update',
+  'sso.enable',
+  'sso.disable',
   'session.network_capture',
   'control.take',
   'control.release',

@@ -1,0 +1,206 @@
+/** Per-organisation Entra settings against a real Postgres and a fake Entra. */
+import { expect } from 'chai';
+import { randomUUID } from 'crypto';
+import { SsoConfigService, SsoConfigError } from '../../src/sso/SsoConfigService';
+import { secretsFromEnv } from '../../src/ai/secrets';
+import type { Principal } from '../../src/auth/principal';
+import { FakeEntra } from '../support/FakeEntra';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const SECRET_KEY = 'x'.repeat(40);
+const CLIENT_SECRET = 'super-secret-client-value-9876';
+
+(TEST_DATABASE_URL ? describe : describe.skip)('SsoConfigService (real Postgres)', function () {
+  this.timeout(60_000);
+  let testDb: TestDb;
+  let db: any;
+  let entra: FakeEntra;
+  let base: string;
+  let audit: any[];
+  let svc: SsoConfigService;
+  let orgA: string;
+  let orgB: string;
+  const admin = (orgId: string): Principal => ({
+    orgId,
+    actor: { type: 'user', id: 'admin-1' },
+    role: 'org_admin',
+    platformAdmin: false,
+    scopes: 'all',
+    via: 'cookie',
+  });
+  const input = (over: Record<string, unknown> = {}) => ({
+    tenantId: entra.tenantId,
+    clientId: 'client-1',
+    clientSecret: CLIENT_SECRET,
+    roleMap: { 'group-1': 'engineer' as const },
+    localPasswords: true,
+    sessionMaxMinutes: 480,
+    apiKeyMaxDays: 90,
+    ...over,
+  });
+  const code = async (p: Promise<unknown>) => {
+    try {
+      await p;
+    } catch (e) {
+      expect(e).to.be.instanceOf(SsoConfigError);
+      return (e as SsoConfigError).code;
+    }
+    return 'none';
+  };
+  const make = (publicUrl: string | null) =>
+    new SsoConfigService(
+      db,
+      secretsFromEnv({ XENON_SECRETS_KEY: SECRET_KEY } as any),
+      publicUrl,
+      { record: async (e: any) => void audit.push(e) },
+      undefined,
+      base,
+    );
+
+  before(async () => {
+    testDb = createTestDb('sso_cfg');
+    db = testDb.db;
+    entra = new FakeEntra();
+    base = (await entra.start()).baseUrl;
+  });
+  after(async () => {
+    await entra.stop();
+    await testDb.drop();
+  });
+  beforeEach(async () => {
+    audit = [];
+    await db.ssoConfig.deleteMany({});
+    await db.membership.deleteMany({});
+    orgA = `a_${randomUUID()}`;
+    orgB = `b_${randomUUID()}`;
+    await db.organization.create({ data: { id: orgA, name: 'A', slug: `a-${randomUUID()}` } });
+    await db.organization.create({ data: { id: orgB, name: 'B', slug: `b-${randomUUID()}` } });
+    svc = make('https://hub.example.com');
+  });
+
+  it('refuses a tenant that is not a GUID', async () => {
+    expect(await code(svc.save(orgA, admin(orgA), input({ tenantId: 'contoso.com' })))).to.equal(
+      'bad_tenant',
+    );
+    expect(await code(svc.save(orgA, admin(orgA), input({ tenantId: '../x' })))).to.equal(
+      'bad_tenant',
+    );
+  });
+
+  it('refuses common and organizations', async () => {
+    for (const t of ['common', 'organizations', 'consumers']) {
+      expect(await code(svc.save(orgA, admin(orgA), input({ tenantId: t })))).to.equal(
+        'bad_tenant',
+      );
+    }
+  });
+
+  it('refuses a tenant already used by another organisation', async () => {
+    await svc.save(orgA, admin(orgA), input());
+    expect(await code(svc.save(orgB, admin(orgB), input()))).to.equal('tenant_taken');
+  });
+
+  it('refuses to save when the public URL is not https but allows localhost', async () => {
+    expect(await code(make('http://hub.example.com').save(orgA, admin(orgA), input()))).to.equal(
+      'not_https',
+    );
+    expect(await code(make(null).save(orgA, admin(orgA), input()))).to.equal('not_https');
+    const v = await make('http://localhost:4723').save(orgA, admin(orgA), input());
+    expect(v.tenantId).to.equal(entra.tenantId);
+  });
+
+  it('fails with discovery_failed when the directory cannot be reached', async () => {
+    const bad = new SsoConfigService(
+      db,
+      secretsFromEnv({ XENON_SECRETS_KEY: SECRET_KEY } as any),
+      'https://hub.example.com',
+      undefined,
+      undefined,
+      'http://127.0.0.1:1',
+    );
+    expect(await code(bad.save(orgA, admin(orgA), input()))).to.equal('discovery_failed');
+  });
+
+  it('never returns the secret', async () => {
+    const v = await svc.save(orgA, admin(orgA), input());
+    const got = await svc.get(orgA);
+    for (const view of [v, got]) {
+      expect(JSON.stringify(view)).to.not.contain(CLIENT_SECRET);
+      expect(view).to.not.have.property('clientSecret');
+      expect(view).to.not.have.property('clientSecretEnc');
+      expect(view!.clientSecretHint).to.equal('9876');
+    }
+  });
+
+  it('stores the secret encrypted and bound to the organisation', async () => {
+    await svc.save(orgA, admin(orgA), input());
+    const row = await db.ssoConfig.findUnique({ where: { organizationId: orgA } });
+    expect(row.clientSecretEnc).to.not.contain(CLIENT_SECRET);
+    expect(await svc.secretFor(orgA)).to.equal(CLIENT_SECRET);
+    // Copied under another organisation, it does not open.
+    const secrets = secretsFromEnv({ XENON_SECRETS_KEY: SECRET_KEY } as any);
+    expect(() => secrets.open(row.clientSecretEnc, orgB)).to.throw();
+  });
+
+  it('keeps the stored secret when none is sent, and a new secret clears the test', async () => {
+    await svc.save(orgA, admin(orgA), input());
+    await svc.markTested(orgA);
+    await svc.save(orgA, admin(orgA), input({ clientSecret: undefined, clientId: 'client-2' }));
+    expect(await svc.secretFor(orgA)).to.equal(CLIENT_SECRET);
+    expect((await svc.get(orgA))!.testedAt).to.not.equal(null);
+    await svc.save(orgA, admin(orgA), input({ clientSecret: 'another-secret-value-1111' }));
+    const v = (await svc.get(orgA))!;
+    expect(v.testedAt).to.equal(null);
+    expect(v.enabled).to.equal(false);
+  });
+
+  it('enable requires a successful test, and a changed tenant clears it', async () => {
+    await svc.save(orgA, admin(orgA), input());
+    expect(await code(svc.enable(orgA, admin(orgA)))).to.equal('not_tested');
+    await svc.markTested(orgA);
+    await svc.enable(orgA, admin(orgA));
+    expect((await svc.get(orgA))!.enabled).to.equal(true);
+    expect(
+      (await svc.findByOrgSlug((await db.organization.findUnique({ where: { id: orgA } })).slug))!
+        .orgId,
+    ).to.equal(orgA);
+    // Same tenant, same secret: still enabled and tested.
+    await svc.save(orgA, admin(orgA), input({ clientSecret: undefined }));
+    expect((await svc.get(orgA))!.enabled).to.equal(true);
+    await svc.disable(orgA, admin(orgA));
+    expect((await svc.get(orgA))!.enabled).to.equal(false);
+  });
+
+  it('turning local passwords off requires a break-glass admin', async () => {
+    expect(await code(svc.save(orgA, admin(orgA), input({ localPasswords: false })))).to.equal(
+      'no_break_glass',
+    );
+    const user = await db.user.create({
+      data: { email: `bg-${randomUUID()}@x.io`, name: 'BG', passwordHash: 'scrypt$1$1$1$s$h' },
+    });
+    await db.membership.create({
+      data: { userId: user.id, organizationId: orgA, role: 'org_admin', breakGlass: true },
+    });
+    const v = await svc.save(orgA, admin(orgA), input({ localPasswords: false }));
+    expect(v.localPasswords).to.equal(false);
+    // A break-glass account without a password does not count.
+    await db.user.update({ where: { id: user.id }, data: { passwordHash: null } });
+    expect(
+      await code(
+        svc.save(orgA, admin(orgA), input({ clientSecret: undefined, localPasswords: false })),
+      ),
+    ).to.equal('no_break_glass');
+  });
+
+  it('every change is audited without the secret', async () => {
+    await svc.save(orgA, admin(orgA), input());
+    await svc.markTested(orgA);
+    await svc.enable(orgA, admin(orgA));
+    await svc.disable(orgA, admin(orgA));
+    expect(audit.map((e) => e.action)).to.deep.equal(['sso.update', 'sso.enable', 'sso.disable']);
+    expect(audit.every((e) => e.orgId === orgA && e.actor.id === 'admin-1')).to.equal(true);
+    expect(JSON.stringify(audit)).to.not.contain(CLIENT_SECRET);
+    expect(JSON.stringify(audit)).to.not.contain('9876');
+  });
+});

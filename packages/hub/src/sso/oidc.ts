@@ -34,7 +34,7 @@ export const ENTRA_AUTHORITY = 'https://login.microsoftonline.com';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The tenant goes into URLs and the issuer, so it must be a GUID: never `common`, `..` or a path. */
-function tenantGuid(tenantId: string): string {
+export function tenantGuid(tenantId: string): string {
   if (typeof tenantId !== 'string' || !GUID.test(tenantId)) throw new SsoError('bad_tenant');
   return tenantId;
 }
