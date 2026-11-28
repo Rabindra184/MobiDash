@@ -10,7 +10,20 @@
 // Only a 401 returns here (the `xenon:unauthorized` event); a 403 is shown inline by the screens.
 
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import type { CSSProperties, FormEvent, ReactNode } from 'react';
+import { ArrowLeft, Eye, EyeOff, KeyRound, Link2Off, Lock, MailCheck } from 'lucide-react';
+import type { FormEvent, ReactNode } from 'react';
+import {
+  BackLink,
+  Divider,
+  GateAlert,
+  GateField,
+  GateFrame,
+  GateNotice,
+  Head,
+  PrimaryButton,
+  SecondaryButton,
+  gateInput,
+} from './gate';
 import {
   acceptInvite,
   fetchMe,
@@ -142,19 +155,19 @@ export function LoginGate({ children }: { children: ReactNode }) {
   if (phase.kind === 'probing') {
     return (
       <GateFrame>
-        <div style={muted}>Checking sign-in…</div>
+        <div className="text-sm text-text-secondary">Checking sign-in…</div>
       </GateFrame>
     );
   }
   if (phase.kind === 'unreachable') {
     return (
       <GateFrame>
-        <div style={formCol}>
-          <Title />
-          <div style={errorText}>Could not reach the Hub: {phase.message}</div>
-          <button type="button" style={primaryBtn(false)} onClick={() => void probe()}>
+        <div className="space-y-6">
+          <Head title="Can't reach the Hub" />
+          <GateAlert>Could not reach the Hub: {phase.message}</GateAlert>
+          <PrimaryButton busy={false} busyLabel="" type="button" onClick={() => void probe()}>
             Retry
-          </button>
+          </PrimaryButton>
         </div>
       </GateFrame>
     );
@@ -181,6 +194,7 @@ export function LoginGate({ children }: { children: ReactNode }) {
 function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: () => void }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [show, setShow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // A self-service reset only when the Hub emails links (XENON_SMTP_URL and XENON_PUBLIC_URL).
@@ -210,43 +224,69 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
     }
   };
 
-  const ready = !!email.trim() && !!password && !busy;
   return (
-    <form onSubmit={submit} style={formCol}>
-      <Title />
-      <div style={muted}>Sign in with your email and password.</div>
-      {notice && <div style={noticeText}>{notice}</div>}
-      <Field label="Email">
-        <input
-          autoFocus
-          type="email"
-          autoComplete="username"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          style={inputStyle}
-        />
-      </Field>
-      <Field label="Password">
-        <input
-          type="password"
-          autoComplete="current-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          style={inputStyle}
-        />
-      </Field>
-      {error && <div style={errorText}>{error}</div>}
-      <button type="submit" disabled={!ready} style={primaryBtn(!ready, busy)}>
-        {busy ? 'Signing in…' : 'Sign in'}
-      </button>
-      {canReset && (
-        <button type="button" onClick={() => setForgot(true)} style={linkBtn}>
-          Forgot your password?
-        </button>
-      )}
-      <button type="button" onClick={onUseKey} style={linkBtn}>
+    <form onSubmit={submit} className="space-y-6">
+      <Head title="Sign in to Xenon" />
+      {notice && <GateNotice>{notice}</GateNotice>}
+      {error && <GateAlert>{error}</GateAlert>}
+      <div className="space-y-4">
+        <GateField label="Work email">
+          <input
+            autoFocus
+            required
+            type="email"
+            autoComplete="username"
+            placeholder="you@company.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className={gateInput}
+          />
+        </GateField>
+        <GateField
+          label="Password"
+          aside={
+            canReset ? (
+              <button
+                type="button"
+                onClick={() => setForgot(true)}
+                className="text-[12.5px] font-medium text-text-secondary transition-colors duration-150 hover:text-ink"
+              >
+                Forgot password?
+              </button>
+            ) : undefined
+          }
+        >
+          <span className="relative block">
+            <input
+              required
+              type={show ? 'text' : 'password'}
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className={`${gateInput} pr-11`}
+            />
+            <button
+              type="button"
+              aria-label={show ? 'Hide password' : 'Show password'}
+              onClick={() => setShow(!show)}
+              className="absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded text-text-muted transition-colors duration-150 hover:bg-inset hover:text-ink"
+            >
+              {show ? (
+                <EyeOff size={16} aria-hidden="true" />
+              ) : (
+                <Eye size={16} aria-hidden="true" />
+              )}
+            </button>
+          </span>
+        </GateField>
+      </div>
+      <PrimaryButton busy={busy} busyLabel="Signing in…">
+        Sign in
+      </PrimaryButton>
+      <Divider />
+      <SecondaryButton onClick={onUseKey} icon={<KeyRound size={16} aria-hidden="true" />}>
         Use an API key instead
-      </button>
+      </SecondaryButton>
     </form>
   );
 }
@@ -269,34 +309,41 @@ function ForgotForm({ initialEmail, onBack }: { initialEmail: string; onBack: ()
       setBusy(false);
     }
   };
-  const ready = !!email.trim() && !busy;
+  if (done) {
+    return (
+      <div className="space-y-6">
+        <span
+          className="grid h-11 w-11 place-items-center rounded-card bg-canvas text-ink"
+          style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+        >
+          <MailCheck size={20} aria-hidden="true" />
+        </span>
+        <Head title="Check your email" note={done} />
+        <SecondaryButton onClick={onBack} icon={<ArrowLeft size={16} aria-hidden="true" />}>
+          Back to sign in
+        </SecondaryButton>
+      </div>
+    );
+  }
   return (
-    <form onSubmit={submit} style={formCol}>
-      <Title />
-      <div style={muted}>We'll email you a link to set a new password.</div>
-      {done ? (
-        <div style={noticeText}>{done}</div>
-      ) : (
-        <>
-          <Field label="Email">
-            <input
-              autoFocus
-              type="email"
-              autoComplete="username"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              style={inputStyle}
-            />
-          </Field>
-          {error && <div style={errorText}>{error}</div>}
-          <button type="submit" disabled={!ready} style={primaryBtn(!ready, busy)}>
-            {busy ? 'Sending…' : 'Email me a link'}
-          </button>
-        </>
-      )}
-      <button type="button" onClick={onBack} style={linkBtn}>
-        Back to sign in
-      </button>
+    <form onSubmit={submit} className="space-y-6">
+      <BackLink onClick={onBack}>Back to sign in</BackLink>
+      <Head title="Reset your password" note="We'll email you a link to set a new password." />
+      {error && <GateAlert>{error}</GateAlert>}
+      <GateField label="Email">
+        <input
+          autoFocus
+          type="email"
+          autoComplete="username"
+          placeholder="you@company.com"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          className={gateInput}
+        />
+      </GateField>
+      <PrimaryButton busy={busy} busyLabel="Sending…">
+        Email me a link
+      </PrimaryButton>
     </form>
   );
 }
@@ -326,30 +373,42 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
     }
   };
 
-  const ready = !!keyInput.trim() && !busy;
   return (
-    <form onSubmit={submit} style={formCol}>
-      <Title />
-      <div style={muted}>
-        Paste an API key (<code style={mono}>xk_…</code> or the Hub&rsquo;s{' '}
-        <code style={mono}>XENON_API_KEY</code>). It is kept in this browser&rsquo;s storage.
-      </div>
-      {notice && <div style={noticeText}>{notice}</div>}
-      <input
-        autoFocus
-        type="password"
-        placeholder="paste api key"
-        value={keyInput}
-        onChange={(e) => setKey(e.target.value)}
-        style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
+    <form onSubmit={submit} className="space-y-6">
+      <BackLink onClick={onUsePassword}>Sign in with email and password</BackLink>
+      <Head
+        title="Continue with an API key"
+        note={
+          <>
+            Paste an API key (<code className="mono">xk_…</code> or the Hub&rsquo;s{' '}
+            <code className="mono">XENON_API_KEY</code>). It is kept in this browser&rsquo;s
+            storage.
+          </>
+        }
       />
-      {error && <div style={errorText}>{error}</div>}
-      <button type="submit" disabled={!ready} style={primaryBtn(!ready, busy)}>
-        {busy ? 'Verifying…' : 'Unlock'}
-      </button>
-      <button type="button" onClick={onUsePassword} style={linkBtn}>
-        Sign in with email and password
-      </button>
+      {notice && <GateNotice>{notice}</GateNotice>}
+      {error && <GateAlert>{error}</GateAlert>}
+      <GateField label="API key">
+        <span className="relative block">
+          <Lock
+            size={16}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-text-faint"
+          />
+          <input
+            required
+            autoFocus
+            type="password"
+            placeholder="paste api key"
+            value={keyInput}
+            onChange={(e) => setKey(e.target.value)}
+            className={`${gateInput} mono pl-10`}
+          />
+        </span>
+      </GateField>
+      <PrimaryButton busy={busy} busyLabel="Verifying…">
+        Continue
+      </PrimaryButton>
     </form>
   );
 }
@@ -389,16 +448,21 @@ function LinkPage({
 
   if (invalid) {
     return (
-      <div style={formCol}>
-        <Title />
-        <div style={errorText}>{invalid}</div>
-        <button type="button" style={linkBtn} onClick={() => onSignIn(null)}>
+      <div className="space-y-6">
+        <span
+          className="grid h-11 w-11 place-items-center rounded-card bg-canvas text-ink"
+          style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+        >
+          <Link2Off size={20} aria-hidden="true" />
+        </span>
+        <Head title="This link no longer works" note={invalid} />
+        <PrimaryButton busy={false} busyLabel="" type="button" onClick={() => onSignIn(null)}>
           Go to sign-in
-        </button>
+        </PrimaryButton>
       </div>
     );
   }
-  if (!info) return <div style={muted}>Checking the link…</div>;
+  if (!info) return <div className="text-sm text-text-secondary">Checking the link…</div>;
 
   // The Hub's answer decides which page this is, not the path segment of the link.
   const invite = info.purpose === 'invite';
@@ -436,172 +500,104 @@ function LinkPage({
     }
   };
 
-  const ready = !!password && (invite || !!repeat) && !busy;
+  const orgName = info.organization?.name ?? 'an organisation';
   return (
-    <form onSubmit={submit} style={formCol}>
-      <Title />
+    <form onSubmit={submit} className="space-y-6">
       {invite ? (
-        <div style={muted}>
-          Join{' '}
-          <b style={{ color: 'var(--text-primary)', fontWeight: 500 }}>
-            {info.organization?.name ?? 'an organisation'}
-          </b>{' '}
-          as <b style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{info.email}</b>.
-        </div>
+        <>
+          <div
+            className="flex items-center gap-3 rounded-card bg-canvas p-3.5"
+            style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+          >
+            <span
+              aria-hidden="true"
+              className="grid h-10 w-10 flex-none place-items-center rounded-control bg-ink text-[13px] font-semibold text-on-primary"
+            >
+              {orgName
+                .split(/\s+/)
+                .map((w) => w[0])
+                .join('')
+                .slice(0, 2)
+                .toUpperCase()}
+            </span>
+            <div className="min-w-0 text-[13px] leading-snug">
+              <div className="truncate font-medium text-ink">{orgName}</div>
+              <div className="text-text-muted">You are invited</div>
+            </div>
+          </div>
+          <Head
+            title="Accept your invitation"
+            note={
+              <>
+                You&rsquo;ll join as <span className="font-medium text-ink">{info.email}</span>.
+              </>
+            }
+          />
+        </>
       ) : (
-        <div style={muted}>
-          Choose a new password for{' '}
-          <b style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{info.email}</b>.
-        </div>
-      )}
-      {invite && (
-        <Field label="Your name (optional)">
-          <input
-            type="text"
-            autoComplete="name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            style={inputStyle}
-          />
-        </Field>
-      )}
-      <Field
-        label={invite ? 'Password' : 'New password'}
-        hint={
-          invite
-            ? 'New to Xenon: choose one (at least 12 characters). Already have an account: enter its current password.'
-            : 'At least 12 characters.'
-        }
-      >
-        <input
-          autoFocus
-          type="password"
-          autoComplete={invite ? 'current-password' : 'new-password'}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          style={inputStyle}
+        <Head
+          title="Choose a new password"
+          note={
+            <>
+              For <span className="font-medium text-ink">{info.email}</span>.
+            </>
+          }
         />
-      </Field>
-      {!invite && (
-        <Field label="Repeat new password">
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={repeat}
-            onChange={(e) => setRepeat(e.target.value)}
-            style={inputStyle}
-          />
-        </Field>
       )}
-      {error && <div style={errorText}>{error}</div>}
-      <button type="submit" disabled={!ready} style={primaryBtn(!ready, busy)}>
-        {busy ? 'Saving…' : invite ? 'Accept invitation' : 'Set password'}
-      </button>
-      <button type="button" style={linkBtn} onClick={() => onSignIn(null)}>
+      <div className="space-y-4">
+        {invite && (
+          <GateField label="Your name (optional)">
+            <input
+              type="text"
+              autoComplete="name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className={gateInput}
+            />
+          </GateField>
+        )}
+        <GateField
+          label={invite ? 'Password' : 'New password'}
+          hint={
+            invite
+              ? 'New to Xenon: choose one (at least 12 characters). Already have an account: enter its current password.'
+              : 'At least 12 characters.'
+          }
+        >
+          <input
+            required
+            autoFocus
+            type="password"
+            autoComplete={invite ? 'current-password' : 'new-password'}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={gateInput}
+          />
+        </GateField>
+        {!invite && (
+          <GateField label="Repeat new password">
+            <input
+              required
+              type="password"
+              autoComplete="new-password"
+              value={repeat}
+              onChange={(e) => setRepeat(e.target.value)}
+              className={gateInput}
+            />
+          </GateField>
+        )}
+      </div>
+      {error && <GateAlert>{error}</GateAlert>}
+      <PrimaryButton busy={busy} busyLabel="Saving…">
+        {invite ? 'Accept invitation' : 'Set password'}
+      </PrimaryButton>
+      <button
+        type="button"
+        onClick={() => onSignIn(null)}
+        className="block w-full text-center text-[13px] font-medium text-text-secondary hover:text-ink"
+      >
         Go to sign-in
       </button>
     </form>
-  );
-}
-
-// ───────── Layout bits ─────────
-function Title() {
-  return (
-    <h1
-      style={{
-        margin: 0,
-        fontSize: 24,
-        lineHeight: '32px',
-        letterSpacing: '-0.96px',
-        color: 'var(--text-primary)',
-        fontWeight: 600,
-      }}
-    >
-      Xenon Orchestrator
-    </h1>
-  );
-}
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <span style={{ fontSize: 14, fontWeight: 500, letterSpacing: '-0.28px' }}>{label}</span>
-      {children}
-      {hint && (
-        <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>{hint}</span>
-      )}
-    </label>
-  );
-}
-
-const muted: CSSProperties = { color: 'var(--text-secondary)', fontSize: 14, lineHeight: '20px' };
-const mono: CSSProperties = { fontFamily: 'var(--font-mono)' };
-const errorText: CSSProperties = { color: 'var(--state-error)', fontSize: 14 };
-const noticeText: CSSProperties = { color: 'var(--text-secondary)', fontSize: 14 };
-const formCol: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 16, width: '100%' };
-
-export const inputStyle: CSSProperties = {
-  height: 36,
-  background: 'var(--surface-raised)',
-  border: '1px solid var(--line)',
-  borderRadius: 6,
-  color: 'var(--text-primary)',
-  padding: '0 12px',
-  fontSize: 14,
-};
-
-const primaryBtn = (disabled: boolean, busy = false): CSSProperties => ({
-  height: 36,
-  padding: '0 12px',
-  background: 'var(--text-primary)',
-  color: 'var(--on-primary)',
-  border: 0,
-  borderRadius: 6,
-  fontWeight: 500,
-  fontSize: 14,
-  cursor: busy ? 'wait' : disabled ? 'not-allowed' : 'pointer',
-  opacity: disabled ? 0.6 : 1,
-});
-
-const linkBtn: CSSProperties = {
-  background: 'transparent',
-  border: 0,
-  color: 'var(--text-secondary)',
-  fontSize: 14,
-  textDecoration: 'underline',
-  cursor: 'pointer',
-  alignSelf: 'center',
-};
-
-function GateFrame({ children }: { children: ReactNode }) {
-  return (
-    <div
-      style={{
-        // Scrolls on a short screen (a phone with the keyboard up) instead of cutting the form.
-        height: '100vh',
-        overflowY: 'auto',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 16,
-        background: 'var(--surface-canvas)',
-        color: 'var(--text-primary)',
-        fontFamily: 'var(--font-sans)',
-      }}
-    >
-      <main
-        style={{
-          width: '100%',
-          maxWidth: 426, // a 360px form inside the 32px padding and border
-          margin: 'auto',
-          padding: 'clamp(20px, 6vw, 32px)',
-          border: '1px solid var(--line)',
-          borderRadius: 12,
-          background: 'var(--surface-raised)',
-        }}
-      >
-        {children}
-      </main>
-    </div>
   );
 }
