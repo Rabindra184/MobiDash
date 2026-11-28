@@ -156,9 +156,9 @@ export const RemoteControlScreen = () => {
         focus ? 'py-4' : 'py-6'
       }`}
     >
-      {/* The page is as wide as its console, which is as wide as the phone it shows. */}
+      {/* The console starts at the sidebar's edge: the stage is as wide as the phone, and the tools take the rest. */}
       <div
-        className={`mx-auto flex min-h-0 w-full flex-1 flex-col lg:w-fit lg:max-w-full ${
+        className={`flex min-h-0 w-full max-w-[1600px] flex-1 flex-col ${
           focus ? 'gap-4' : 'gap-5'
         }`}
       >
@@ -1108,12 +1108,8 @@ function DeviceViewer({
 
       <aside
         aria-label={inspecting ? 'Inspector' : 'Tools'}
-        className={`flex flex-none flex-col max-h-[60vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-line ${
-          inspecting
-            ? 'lg:w-[clamp(480px,46vw,820px)] lg:shrink'
-            : control
-              ? 'lg:w-[320px]'
-              : 'lg:w-[288px]'
+        className={`flex flex-none flex-col max-h-[60vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-line lg:min-w-0 lg:flex-1 ${
+          inspecting ? 'lg:basis-[480px]' : 'lg:basis-[288px]'
         }`}
       >
         {inspecting ? (
