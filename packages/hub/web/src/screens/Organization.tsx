@@ -10,6 +10,7 @@ import {
   FieldError,
   IconAlert,
   IconPlus,
+  IconSearch,
   IconX,
   LoadError,
   Panel,
@@ -56,6 +57,16 @@ import {
   formArea,
   sectionStyle,
 } from './Account';
+
+/** Whether every word of the search is somewhere in the given fields (case-insensitive). */
+const matches = (q: string, ...fields: (string | null | undefined)[]): boolean => {
+  const hay = fields.join(' ').toLowerCase();
+  return q
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((w) => hay.includes(w));
+};
 
 /** Membership roles; platform admin is a user flag, never handed out here. */
 const ROLES = ['org_admin', 'engineer', 'viewer'] as const;
@@ -162,6 +173,7 @@ function OrganizationTabs({
       : []),
   ];
   const [tab, setTab] = useState<OrgTab>(available[0]?.[0] ?? 'members');
+  const [q, setQ] = useState('');
   return (
     <>
       <div
@@ -176,7 +188,10 @@ function OrganizationTabs({
             type="button"
             role="tab"
             aria-selected={tab === key}
-            onClick={() => setTab(key)}
+            onClick={() => {
+              setTab(key);
+              setQ('');
+            }}
             className={`flex h-11 flex-none items-center gap-2 whitespace-nowrap px-2.5 text-sm font-medium transition-colors duration-150 ${
               tab === key ? 'text-ink' : 'text-text-muted hover:text-ink'
             }`}
@@ -190,16 +205,30 @@ function OrganizationTabs({
           </button>
         ))}
       </div>
-      {tab === 'members' && members && <MembersPanel selfId={selfId} />}
-      {tab === 'service' && members && <ServiceAccountsPanel canKeys={allKeys} />}
-      {tab === 'teams' && members && <TeamsPanel />}
-      {tab === 'keys' && allKeys && <AllKeysPanel />}
+      <label
+        className="flex h-8 w-full items-center gap-2 rounded-control border border-line bg-raised px-2.5 text-text-faint focus-within:border-brand sm:w-72"
+        style={sectionStyle}
+      >
+        <IconSearch size={14} />
+        <input
+          aria-label="Search this list"
+          placeholder="Search this list"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-faint"
+          style={{ height: 'auto', padding: 0 }}
+        />
+      </label>
+      {tab === 'members' && members && <MembersPanel selfId={selfId} q={q} />}
+      {tab === 'service' && members && <ServiceAccountsPanel canKeys={allKeys} q={q} />}
+      {tab === 'teams' && members && <TeamsPanel q={q} />}
+      {tab === 'keys' && allKeys && <AllKeysPanel q={q} />}
     </>
   );
 }
 
 // ───────── Members ─────────
-function MembersPanel({ selfId }: { selfId: string }) {
+function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
   const { data, error, refetch, loading } = useResource(fetchMembers, { pollMs: 0 });
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<string>('engineer');
@@ -319,55 +348,57 @@ function MembersPanel({ selfId }: { selfId: string }) {
             </tr>
           </thead>
           <tbody>
-            {data.map((m) => {
-              const st = accountStatus(m.status);
-              return (
-                <tr key={m.id}>
-                  <td className="primary" style={{ whiteSpace: 'nowrap' }}>
-                    {m.email}
-                    {m.id === selfId && (
-                      <span style={{ marginLeft: 6, color: 'var(--text-muted)' }}>(you)</span>
-                    )}
-                  </td>
-                  <td>{m.name ?? '—'}</td>
-                  <td>
-                    <RoleSelect
-                      compact
-                      label={`Role of ${m.email}`}
-                      value={m.role}
-                      disabled={busy === m.id}
-                      onChange={(r) => void changeRole(m, r)}
-                    />
-                  </td>
-                  <td>
-                    <Status tone={st.tone}>{st.label}</Status>
-                  </td>
-                  <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(m.lastLoginAt)}</td>
-                  <td className="actions">
-                    <span style={{ display: 'inline-flex', gap: 8 }}>
-                      <Btn
-                        type="button"
-                        variant="secondary"
-                        size="sm"
+            {data
+              .filter((m) => matches(q, m.email, m.name))
+              .map((m) => {
+                const st = accountStatus(m.status);
+                return (
+                  <tr key={m.id}>
+                    <td className="primary" style={{ whiteSpace: 'nowrap' }}>
+                      {m.email}
+                      {m.id === selfId && (
+                        <span style={{ marginLeft: 6, color: 'var(--text-muted)' }}>(you)</span>
+                      )}
+                    </td>
+                    <td>{m.name ?? '—'}</td>
+                    <td>
+                      <RoleSelect
+                        compact
+                        label={`Role of ${m.email}`}
+                        value={m.role}
                         disabled={busy === m.id}
-                        onClick={() => void resetLink(m)}
-                      >
-                        Reset link
-                      </Btn>
-                      <Btn
-                        type="button"
-                        variant="danger"
-                        size="sm"
-                        disabled={busy === m.id}
-                        onClick={() => remove(m)}
-                      >
-                        Remove
-                      </Btn>
-                    </span>
-                  </td>
-                </tr>
-              );
-            })}
+                        onChange={(r) => void changeRole(m, r)}
+                      />
+                    </td>
+                    <td>
+                      <Status tone={st.tone}>{st.label}</Status>
+                    </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(m.lastLoginAt)}</td>
+                    <td className="actions">
+                      <span style={{ display: 'inline-flex', gap: 8 }}>
+                        <Btn
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy === m.id}
+                          onClick={() => void resetLink(m)}
+                        >
+                          Reset link
+                        </Btn>
+                        <Btn
+                          type="button"
+                          variant="danger"
+                          size="sm"
+                          disabled={busy === m.id}
+                          onClick={() => remove(m)}
+                        >
+                          Remove
+                        </Btn>
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
           </tbody>
         </table>
       )}
@@ -376,7 +407,7 @@ function MembersPanel({ selfId }: { selfId: string }) {
 }
 
 // ───────── Service accounts ─────────
-function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
+function ServiceAccountsPanel({ canKeys, q }: { canKeys: boolean; q: string }) {
   const { me } = useMe();
   const { data, error, refetch, loading } = useResource(fetchServiceAccounts, { pollMs: 0 });
   const [name, setName] = useState('');
@@ -515,49 +546,51 @@ function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
             </tr>
           </thead>
           <tbody>
-            {data.map((sa) => (
-              <tr key={sa.id}>
-                <td className="primary">{sa.name}</td>
-                <td>
-                  <RoleSelect
-                    compact
-                    label={`Role of ${sa.name}`}
-                    value={sa.role}
-                    disabled={busy === sa.id}
-                    onChange={(r) => void update(sa, { role: r })}
-                  />
-                </td>
-                <td>
-                  <Status tone={sa.disabledAt ? 'off' : 'ok'}>
-                    {sa.disabledAt ? 'Disabled' : 'Active'}
-                  </Status>
-                </td>
-                <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(sa.createdAt)}</td>
-                <td className="actions">
-                  <span style={{ display: 'inline-flex', gap: 8 }}>
-                    {canKeys && !sa.disabledAt && (
+            {data
+              .filter((sa) => matches(q, sa.name))
+              .map((sa) => (
+                <tr key={sa.id}>
+                  <td className="primary">{sa.name}</td>
+                  <td>
+                    <RoleSelect
+                      compact
+                      label={`Role of ${sa.name}`}
+                      value={sa.role}
+                      disabled={busy === sa.id}
+                      onChange={(r) => void update(sa, { role: r })}
+                    />
+                  </td>
+                  <td>
+                    <Status tone={sa.disabledAt ? 'off' : 'ok'}>
+                      {sa.disabledAt ? 'Disabled' : 'Active'}
+                    </Status>
+                  </td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(sa.createdAt)}</td>
+                  <td className="actions">
+                    <span style={{ display: 'inline-flex', gap: 8 }}>
+                      {canKeys && !sa.disabledAt && (
+                        <Btn
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setKeyFor(sa)}
+                        >
+                          New key
+                        </Btn>
+                      )}
                       <Btn
                         type="button"
-                        variant="secondary"
+                        variant={sa.disabledAt ? 'secondary' : 'danger'}
                         size="sm"
-                        onClick={() => setKeyFor(sa)}
+                        disabled={busy === sa.id}
+                        onClick={() => void update(sa, { disabled: !sa.disabledAt })}
                       >
-                        New key
+                        {sa.disabledAt ? 'Enable' : 'Disable'}
                       </Btn>
-                    )}
-                    <Btn
-                      type="button"
-                      variant={sa.disabledAt ? 'secondary' : 'danger'}
-                      size="sm"
-                      disabled={busy === sa.id}
-                      onClick={() => void update(sa, { disabled: !sa.disabledAt })}
-                    >
-                      {sa.disabledAt ? 'Enable' : 'Disable'}
-                    </Btn>
-                  </span>
-                </td>
-              </tr>
-            ))}
+                    </span>
+                  </td>
+                </tr>
+              ))}
           </tbody>
         </table>
       )}
@@ -570,7 +603,7 @@ function ServiceAccountsPanel({ canKeys }: { canKeys: boolean }) {
  * Teams own devices through pools: a pool that lists a team gives its devices to the team's
  * members and hides them from everyone else below org admin. Pools are edited over the API.
  */
-function TeamsPanel() {
+function TeamsPanel({ q }: { q: string }) {
   const teams = useResource(fetchTeams, { pollMs: 0 });
   const people = useResource(fetchMembers, { pollMs: 0 });
   const accounts = useResource(fetchServiceAccounts, { pollMs: 0 });
@@ -691,92 +724,94 @@ function TeamsPanel() {
             </tr>
           </thead>
           <tbody>
-            {teams.data.map((t) => {
-              const outside = everyone.filter(
-                (x) => !t.members.some((m) => m.type === x.ref.type && m.id === x.ref.id),
-              );
-              return (
-                <tr key={t.id}>
-                  <td className="primary">{t.name}</td>
-                  <td>
-                    {t.members.length === 0 ? (
-                      <span style={{ color: 'var(--text-muted)' }}>No members</span>
-                    ) : (
-                      <ul
-                        style={{
-                          listStyle: 'none',
-                          margin: 0,
-                          padding: 0,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 4,
-                        }}
-                      >
-                        {t.members.map((m) => (
-                          <li
-                            key={`${m.type}:${m.id}`}
-                            style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-                          >
-                            <span>{nameOf(m)}</span>
-                            <Btn
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              icon={<IconX size={14} />}
-                              title={`Remove ${nameOf(m)} from ${t.name}`}
-                              disabled={busy === t.id}
-                              onClick={() => remove(t, m)}
-                            />
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </td>
-                  <td>
-                    {t.pools.length ? (
-                      <span className="mono">{t.pools.join(', ')}</span>
-                    ) : (
-                      <span style={{ color: 'var(--text-muted)' }}>None</span>
-                    )}
-                  </td>
-                  <td className="actions">
-                    <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
-                      <select
-                        aria-label={`Add a member to ${t.name}`}
-                        value={adding[t.id] ?? ''}
-                        onChange={(e) => setAdding((a) => ({ ...a, [t.id]: e.target.value }))}
-                        style={{ ...compactFieldStyle, maxWidth: 180 }}
-                      >
-                        <option value="">Add member…</option>
-                        {outside.map((x) => (
-                          <option key={x.key} value={x.key}>
-                            {x.label}
-                          </option>
-                        ))}
-                      </select>
-                      <Btn
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={busy === t.id || !adding[t.id]}
-                        onClick={() => add(t)}
-                      >
-                        Add
-                      </Btn>
-                      <Btn
-                        type="button"
-                        variant="danger"
-                        size="sm"
-                        disabled={busy === t.id}
-                        onClick={() => drop(t)}
-                      >
-                        Delete
-                      </Btn>
-                    </span>
-                  </td>
-                </tr>
-              );
-            })}
+            {teams.data
+              .filter((t) => matches(q, t.name))
+              .map((t) => {
+                const outside = everyone.filter(
+                  (x) => !t.members.some((m) => m.type === x.ref.type && m.id === x.ref.id),
+                );
+                return (
+                  <tr key={t.id}>
+                    <td className="primary">{t.name}</td>
+                    <td>
+                      {t.members.length === 0 ? (
+                        <span style={{ color: 'var(--text-muted)' }}>No members</span>
+                      ) : (
+                        <ul
+                          style={{
+                            listStyle: 'none',
+                            margin: 0,
+                            padding: 0,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 4,
+                          }}
+                        >
+                          {t.members.map((m) => (
+                            <li
+                              key={`${m.type}:${m.id}`}
+                              style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                            >
+                              <span>{nameOf(m)}</span>
+                              <Btn
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                icon={<IconX size={14} />}
+                                title={`Remove ${nameOf(m)} from ${t.name}`}
+                                disabled={busy === t.id}
+                                onClick={() => remove(t, m)}
+                              />
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
+                    <td>
+                      {t.pools.length ? (
+                        <span className="mono">{t.pools.join(', ')}</span>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>None</span>
+                      )}
+                    </td>
+                    <td className="actions">
+                      <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+                        <select
+                          aria-label={`Add a member to ${t.name}`}
+                          value={adding[t.id] ?? ''}
+                          onChange={(e) => setAdding((a) => ({ ...a, [t.id]: e.target.value }))}
+                          style={{ ...compactFieldStyle, maxWidth: 180 }}
+                        >
+                          <option value="">Add member…</option>
+                          {outside.map((x) => (
+                            <option key={x.key} value={x.key}>
+                              {x.label}
+                            </option>
+                          ))}
+                        </select>
+                        <Btn
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={busy === t.id || !adding[t.id]}
+                          onClick={() => add(t)}
+                        >
+                          Add
+                        </Btn>
+                        <Btn
+                          type="button"
+                          variant="danger"
+                          size="sm"
+                          disabled={busy === t.id}
+                          onClick={() => drop(t)}
+                        >
+                          Delete
+                        </Btn>
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
           </tbody>
         </table>
       )}
@@ -785,7 +820,7 @@ function TeamsPanel() {
 }
 
 // ───────── All keys ─────────
-function AllKeysPanel() {
+function AllKeysPanel({ q }: { q: string }) {
   const { can } = useMe();
   const { data, error, refetch, loading } = useResource(fetchApiKeys, { pollMs: 0 });
   // Owner names come from the member and service-account lists, when the caller may read them.
@@ -818,7 +853,11 @@ function AllKeysPanel() {
       {error ? (
         <LoadError error={error} />
       ) : (
-        <KeyTable keys={data} onRevoked={refetch} ownerName={ownerName} />
+        <KeyTable
+          keys={data.filter((k) => matches(q, k.name, k.prefix, ownerName(k)))}
+          onRevoked={refetch}
+          ownerName={ownerName}
+        />
       )}
     </Panel>
   );
