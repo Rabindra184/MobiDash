@@ -175,6 +175,11 @@ Still by default. Motion only explains a change (a row appearing, a panel openin
 most 150ms with ease-out. Respect `prefers-reduced-motion`. No auto-scrolling, typing effects,
 parallax or pulsing indicators.
 
+One exception, chosen by the product owner: the sign-in page's side panel (`web/src/gate.tsx`)
+draws a Hub, its Nodes and phones with sessions travelling out to them, on a loop. It is
+decoration on a page nobody works in, it carries no numbers, and with reduced motion it is
+drawn still.
+
 ## Presentation mode
 
 A wall view for lab screens (from InsightDeck), built in `screens/Wall.tsx` and opened at

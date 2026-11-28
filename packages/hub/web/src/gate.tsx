@@ -1,6 +1,7 @@
 // The sign-in pages' look: a form on one side and, on wide screens, a quiet panel that says what
 // the Hub is. LoginGate keeps the logic; this file holds only presentation.
 
+import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowLeft, Loader2 } from 'lucide-react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
@@ -38,9 +39,6 @@ export function GateFrame({ children }: { children: ReactNode }) {
             <HubIllustration />
           </div>
         </div>
-        <p className="m-0 text-[12.5px] text-rail-muted">
-          Self-hosted: your devices and data stay on your own infrastructure.
-        </p>
       </aside>
     </div>
   );
@@ -174,11 +172,14 @@ export function GateNotice({ children }: { children: ReactNode }) {
 }
 
 const C = { x: 240, y: 240 };
+const NODE_R = 112;
+const DEVICE_R = 200;
 const polar = (r: number, deg: number) => ({
   x: Math.round((C.x + r * Math.cos((deg * Math.PI) / 180)) * 10) / 10,
   y: Math.round((C.y + r * Math.sin((deg * Math.PI) / 180)) * 10) / 10,
 });
-const NODES = [-90, 30, 150].map((a) => polar(112, a));
+const NODES = [-90, 30, 150].map((a) => polar(NODE_R, a));
+const TRAVEL = 1.4;
 const DEVICES = [
   { node: 0, a: -122, busy: false },
   { node: 0, a: -90, busy: true },
@@ -188,33 +189,82 @@ const DEVICES = [
   { node: 1, a: 58, busy: true },
   { node: 2, a: 135, busy: false },
   { node: 2, a: 170, busy: false },
-].map((d) => ({ ...d, ...polar(200, d.a) }));
+].map((d, i) => {
+  const rest = 2.2 + ((i * 7) % 5) * 0.45;
+  const period = TRAVEL + rest;
+  return { ...d, ...polar(DEVICE_R, d.a), period, f: TRAVEL / period, delay: i * 0.55 };
+});
 
 /**
- * The shape of the system, drawn still: a Hub, the machines (Nodes) the phones are plugged into,
- * and the phones. It stands for the layout, not for this lab's numbers, so it carries no labels.
+ * The shape of the system: a Hub, the machines (Nodes) the phones are plugged into, and the
+ * phones, with sessions travelling out from the Hub. It stands for the layout, not for this
+ * lab's numbers, so it carries no labels. With reduced motion it is drawn still.
  */
 function HubIllustration() {
+  const reduce = !!useReducedMotion();
   const line = 'var(--rail-line)';
   return (
     <svg viewBox="0 0 480 480" className="h-full w-full" aria-hidden="true">
-      {[112, 200].map((r, i) => (
-        <circle
+      {[NODE_R, DEVICE_R].map((r, i) => (
+        <motion.circle
           key={r}
           cx={C.x}
           cy={C.y}
           r={r}
           fill="none"
           stroke={line}
+          strokeWidth={1}
           strokeDasharray={i === 0 ? '2 6' : '1 9'}
+          animate={reduce ? undefined : { rotate: i === 0 ? 360 : -360 }}
+          transition={{ duration: i === 0 ? 90 : 140, ease: 'linear', repeat: Infinity }}
+          style={{ transformOrigin: `${C.x}px ${C.y}px` }}
         />
       ))}
       {NODES.map((n, i) => (
-        <line key={i} x1={C.x} y1={C.y} x2={n.x} y2={n.y} stroke={line} />
+        <line key={i} x1={C.x} y1={C.y} x2={n.x} y2={n.y} stroke={line} strokeWidth={1} />
       ))}
       {DEVICES.map((d, i) => (
-        <line key={i} x1={NODES[d.node].x} y1={NODES[d.node].y} x2={d.x} y2={d.y} stroke={line} />
+        <line
+          key={i}
+          x1={NODES[d.node].x}
+          y1={NODES[d.node].y}
+          x2={d.x}
+          y2={d.y}
+          stroke={line}
+          strokeWidth={1}
+        />
       ))}
+      {!reduce &&
+        DEVICES.map((d, i) => {
+          const n = NODES[d.node];
+          return (
+            <motion.circle
+              key={`p-${i}`}
+              r={2.5}
+              fill="#ffffff"
+              initial={{ cx: C.x, cy: C.y, opacity: 0 }}
+              animate={{
+                cx: [C.x, n.x, d.x, d.x],
+                cy: [C.y, n.y, d.y, d.y],
+                opacity: [0, 1, 1, 0, 0],
+              }}
+              transition={{
+                duration: d.period,
+                delay: d.delay,
+                repeat: Infinity,
+                ease: 'linear',
+                times: [0, d.f / 2, d.f, 1],
+                opacity: {
+                  duration: d.period,
+                  delay: d.delay,
+                  repeat: Infinity,
+                  ease: 'linear',
+                  times: [0, 0.04, d.f - 0.02, d.f, 1],
+                },
+              }}
+            />
+          );
+        })}
       {NODES.map((n, i) => (
         <g key={i}>
           <rect
@@ -251,17 +301,43 @@ function HubIllustration() {
             stroke="var(--rail-muted)"
             strokeOpacity={0.5}
           />
-          <rect
+          <motion.rect
             x={d.x - 8}
             y={d.y - 14}
             width={16}
             height={26}
             rx={2.5}
             fill={d.busy ? 'var(--state-warn)' : 'var(--state-ok)'}
-            opacity={d.busy ? 0.6 : 0.35}
+            initial={{ opacity: 0.18 }}
+            animate={
+              reduce ? { opacity: d.busy ? 0.6 : 0.3 } : { opacity: [0.18, 0.18, 0.85, 0.18] }
+            }
+            transition={
+              reduce
+                ? undefined
+                : {
+                    duration: d.period,
+                    delay: d.delay,
+                    repeat: Infinity,
+                    ease: 'easeOut',
+                    times: [0, d.f, d.f + 0.04, 1],
+                  }
+            }
           />
         </g>
       ))}
+      {!reduce && (
+        <motion.circle
+          cx={C.x}
+          cy={C.y}
+          fill="none"
+          stroke="var(--rail-muted)"
+          strokeWidth={1}
+          initial={{ r: 30, opacity: 0.6 }}
+          animate={{ r: 64, opacity: 0 }}
+          transition={{ duration: 2.4, ease: [0.23, 1, 0.32, 1], repeat: Infinity }}
+        />
+      )}
       <rect x={C.x - 28} y={C.y - 28} width={56} height={56} rx={14} fill="#ffffff" />
       <path
         d={`M${C.x - 9} ${C.y - 9}L${C.x + 9} ${C.y + 9}M${C.x + 9} ${C.y - 9}L${C.x - 9} ${C.y + 9}`}
