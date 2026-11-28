@@ -1748,6 +1748,8 @@ export interface HealingSummary {
   prior: HealingPeriod;
   resolvedCount: number;
   pendingCount: number;
+  /** Heals per UTC day over the window, days with none left out. */
+  trend: { t: string; heals: number }[];
 }
 
 export interface SelectorDetail {
