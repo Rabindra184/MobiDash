@@ -86,11 +86,20 @@ own). Bodies stream; the capture keeps a copy of at most `bodyLimit` (256 KiB) o
 **Pass-through.**
 
 - A phone that refuses our certificate (a pinned app, or one that does not trust the CA) is
-  recorded once as `not_decrypted`.
+  recorded as `not_decrypted`: once, or once per connection it opened in parallel before the
+  host was marked pass-through.
 - That host is passed through untouched (raw TCP) for the rest of the session, so other apps keep
   working.
 - With `includeHosts`, every other host is passed through from the start.
-- Pass-through traffic is recorded as one `CONNECT` entry: host, bytes, duration.
+- Pass-through traffic is recorded as one `CONNECT` entry per connection: host, bytes, duration.
+  It is recorded when the connection opens and completed when it closes, so one still open when
+  the capture is read (a browser's keep-alive at the session's end) is there, marked open.
+- **In the HAR (2026-11-27).** Failed exchanges are left out as the plugin does, with one
+  exception: the `not_decrypted` refusal stays, as a `CONNECT` with status `0`,
+  `_passthrough: true`, `_failure: "not_decrypted"` and the reason as `comment`. Every
+  pass-through entry says so in `comment`. Before this, a session whose phone trusted no capture
+  certificate (Samsung Internet upgrading even `http://` pages to HTTPS, on a Galaxy S9) uploaded
+  a HAR with no entries at all, while `getRequests` had listed every host.
 
 **Where traffic leaves.**
 
