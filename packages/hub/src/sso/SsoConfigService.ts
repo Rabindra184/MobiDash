@@ -3,8 +3,9 @@
  *
  * The client secret is sealed with the organisation as associated data (`ai/secrets.ts`, the same
  * handling as an AI key) and never returned or audited: a view carries only its last four
- * characters. A changed tenant or secret drops the successful test and turns SSO off, so what was
- * tested is always what is enabled.
+ * characters. A changed tenant, client id, secret or role map drops the successful test and turns
+ * SSO off, so what was tested is always what is enabled. Local passwords, the session maximum and
+ * the API-key maximum change nothing a test sign-in shows, and keep it.
  */
 import { actorOf } from '../audit/context';
 import { audited, type AuditSink } from '../audit/AuditService';
@@ -104,6 +105,16 @@ async function requireBreakGlass(db: any, orgId: string): Promise<void> {
   if (n === 0) throw new SsoConfigError('no_break_glass');
 }
 
+/** The same groups mapped to the same roles, in any order. */
+function sameRoleMap(a: unknown, b: Record<string, SsoRole>): boolean {
+  if (!a || typeof a !== 'object') return false;
+  const stored = a as Record<string, unknown>;
+  const keys = Object.keys(b);
+  return (
+    Object.keys(stored).length === keys.length && keys.every((group) => stored[group] === b[group])
+  );
+}
+
 async function lockOrganization(tx: any, orgId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${orgId} FOR UPDATE`;
 }
@@ -155,7 +166,12 @@ export class SsoConfigService {
     await this.discover(tenantId);
 
     const secretChanged = !!typed;
-    const clearTest = !existing || tenantChanged || secretChanged;
+    const clearTest =
+      !existing ||
+      tenantChanged ||
+      secretChanged ||
+      existing.clientId !== clientId ||
+      !sameRoleMap(existing.roleMap, roleMap);
     const sealed = typed ? this.seal(typed, orgId) : null;
     const data = {
       tenantId,

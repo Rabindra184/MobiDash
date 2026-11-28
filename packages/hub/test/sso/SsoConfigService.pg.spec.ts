@@ -237,13 +237,68 @@ const CLIENT_SECRET = 'super-secret-client-value-9876';
   it('keeps the stored secret when none is sent, and a new secret clears the test', async () => {
     await svc.save(orgA, admin(orgA), input());
     await svc.markTested(orgA);
-    await svc.save(orgA, admin(orgA), input({ clientSecret: undefined, clientId: 'client-2' }));
+    await svc.save(orgA, admin(orgA), input({ clientSecret: undefined }));
     expect(await svc.secretFor(orgA)).to.equal(CLIENT_SECRET);
     expect((await svc.get(orgA))!.testedAt).to.not.equal(null);
     await svc.save(orgA, admin(orgA), input({ clientSecret: 'another-secret-value-1111' }));
     const v = (await svc.get(orgA))!;
     expect(v.testedAt).to.equal(null);
     expect(v.enabled).to.equal(false);
+  });
+
+  describe('what must be tested again', () => {
+    /** Saved, tested and enabled, as an organisation runs SSO. */
+    async function enabled() {
+      await svc.save(orgA, admin(orgA), input());
+      await svc.markTested(orgA);
+      await svc.enable(orgA, admin(orgA));
+      expect((await svc.get(orgA))!.enabled).to.equal(true);
+    }
+    const after = async (over: Record<string, unknown>) => {
+      await svc.save(orgA, admin(orgA), input({ clientSecret: undefined, ...over }));
+      const v = (await svc.get(orgA))!;
+      return { tested: v.testedAt !== null, enabled: v.enabled };
+    };
+
+    it('a changed client id clears the test and turns SSO off', async () => {
+      await enabled();
+      expect(await after({ clientId: 'client-2' })).to.deep.equal({
+        tested: false,
+        enabled: false,
+      });
+    });
+
+    it('a changed role map clears the test and turns SSO off', async () => {
+      for (const roleMap of [
+        { 'group-1': 'viewer' },
+        { 'group-1': 'engineer', 'group-2': 'org_admin' },
+        { 'group-9': 'engineer' },
+        {},
+      ]) {
+        await db.ssoConfig.deleteMany({});
+        await enabled();
+        expect(await after({ roleMap }), JSON.stringify(roleMap)).to.deep.equal({
+          tested: false,
+          enabled: false,
+        });
+      }
+    });
+
+    it('the same role map in another order, and the other settings, keep it on', async () => {
+      await svc.save(orgA, admin(orgA), input({ roleMap: { a: 'viewer', b: 'engineer' } }));
+      await svc.markTested(orgA);
+      await svc.enable(orgA, admin(orgA));
+      expect(await after({ roleMap: { b: 'engineer', a: 'viewer' } })).to.deep.equal({
+        tested: true,
+        enabled: true,
+      });
+      for (const over of [{ sessionMaxMinutes: 60 }, { apiKeyMaxDays: 30 }]) {
+        expect(await after({ roleMap: { a: 'viewer', b: 'engineer' }, ...over })).to.deep.equal({
+          tested: true,
+          enabled: true,
+        });
+      }
+    });
   });
 
   it('enable requires a successful test, and a changed tenant clears it', async () => {
