@@ -180,6 +180,30 @@ export const RemoteControlScreen = () => {
       </header>
 
       <div className="flex-none lg:flex-1 lg:min-h-0 flex flex-col lg:flex-row overflow-hidden rounded-card border border-line bg-raised">
+        {/* On a phone the list is a picker above the viewer, so the screen is not a long scroll
+            away. */}
+        {!collapsed && devices.length > 0 && (
+          <div className="flex flex-none items-center gap-2 border-b border-line p-3 lg:hidden">
+            <label htmlFor="remote-device" className="text-xs font-medium text-text-muted">
+              Device
+            </label>
+            <select
+              id="remote-device"
+              value={device?.id ?? ''}
+              onChange={(e) =>
+                setSelected(devices.find((d) => d.id === e.target.value)?.udid ?? null)
+              }
+              className="h-9 min-w-0 flex-1 rounded-control border border-line bg-raised px-2 text-sm text-ink"
+            >
+              {!device && <option value="">Pick a device</option>}
+              {devices.map((d) => (
+                <option key={d.id} value={d.id} disabled={!viewable(d) && d.id !== device?.id}>
+                  {`${d.name ?? d.udid} · ${statusOf(d).label}${d.nodeName ? ` · ${d.nodeName}` : ''}`}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         {collapsed ? (
           <aside
             aria-label="Devices"
@@ -232,7 +256,7 @@ export const RemoteControlScreen = () => {
         ) : (
           <aside
             aria-label="Devices"
-            className="flex flex-none flex-col min-h-0 max-h-[40vh] lg:max-h-none lg:w-[264px] border-b lg:border-b-0 lg:border-r border-line"
+            className="hidden lg:flex flex-none flex-col min-h-0 lg:max-h-none lg:w-[264px] border-b lg:border-b-0 lg:border-r border-line"
           >
             <div className="flex h-14 flex-none items-center gap-2 border-b border-line pl-4 pr-2">
               <h2 className="m-0 text-sm font-semibold text-ink">Devices</h2>
@@ -389,7 +413,7 @@ function DeviceViewer({
   const [control, setControl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   /** The last screenshot taken under the current control session, to offer as a download. */
-  const [shot, setShot] = useState<{ id: string; name: string } | null>(null);
+  const [shot, setShot] = useState<{ id: string; name: string; url?: string } | null>(null);
   const [shooting, setShooting] = useState(false);
   const [appsOpen, setAppsOpen] = useState(false);
   const [reporting, setReporting] = useState(false);
@@ -464,7 +488,15 @@ function DeviceViewer({
         setMessage(err?.message ?? 'Could not open the stream');
       },
     );
-    const timer = setInterval(() => setFps(screen?.takeFrameCount() ?? 0), 1000);
+    // Frames over the time that really passed: a timer in a background tab fires late, and
+    // counting its frames as one second's would show hundreds of fps.
+    let last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      const frames = screen?.takeFrameCount() ?? 0;
+      setFps(Math.min(120, Math.round((frames * 1000) / Math.max(1, now - last))));
+      last = now;
+    }, 1000);
 
     return () => {
       closed = true;
@@ -506,6 +538,8 @@ function DeviceViewer({
     } finally {
       setBusy(false);
       setTimeout(onChanged, 500);
+      // The lease and the device's state settle a moment later.
+      setTimeout(onChanged, 2500);
     }
   };
 
@@ -516,7 +550,10 @@ function DeviceViewer({
   }, [control]);
   // When control was taken, for the "held for" note.
   const [heldSince, setHeldSince] = useState<number | null>(null);
-  useEffect(() => setHeldSince(control ? Date.now() : null), [control]);
+  useEffect(() => {
+    setHeldSince(control ? Date.now() : null);
+    if (!control) setConfirmRelease(false);
+  }, [control]);
 
   const clipboard = async () => {
     if (!control) return;
@@ -538,6 +575,10 @@ function DeviceViewer({
     try {
       const taken = await takeScreenshot(control);
       setShot({ id: taken.id, name: taken.name ?? 'screenshot.png' });
+      // A preview from the same signed link a download uses; none if it cannot be made.
+      artifactDownloadUrl(taken.id)
+        .then((url) => setShot((s) => (s && s.id === taken.id ? { ...s, url } : s)))
+        .catch(() => undefined);
     } catch (err: any) {
       setMessage(err?.message ?? 'The screenshot failed');
     } finally {
@@ -678,10 +719,20 @@ function DeviceViewer({
   }, [focus, onFocus]);
   const [tab, setTab] = useState<'tools' | 'logs'>('tools');
   const [text, setText] = useState('');
+  const [confirmRelease, setConfirmRelease] = useState(false);
+  const pendingMode = useRef<'view' | 'control' | 'inspect'>('view');
   // The mode buttons: Control and Inspect are separate sessions, so changing between them lets
   // go of one before taking the other.
-  const chooseMode = async (next: 'view' | 'control' | 'inspect') => {
+  const chooseMode = async (next: 'view' | 'control' | 'inspect', confirmed = false) => {
     if (next === mode || busy || inspector.starting) return;
+    // Leaving Control gives the lease back: someone else may take the device at once, so a
+    // click on Watch or Inspect asks first.
+    if (control && !confirmed) {
+      setConfirmRelease(true);
+      pendingMode.current = next;
+      return;
+    }
+    setConfirmRelease(false);
     if (next === 'view') {
       if (control) await toggleControl();
       else await inspector.stop();
@@ -865,10 +916,33 @@ function DeviceViewer({
               <ScanSearch size={14} aria-hidden="true" />
             )}
             <span className="min-w-[12rem] flex-1 basis-60">
-              {banner ?? (ended ? 'The stream ended. Reconnect to see the screen again.' : hint)}
+              {confirmRelease
+                ? 'Release control? Your session ends and anyone can take the device.'
+                : (banner ??
+                  (ended ? 'The stream ended. Reconnect to see the screen again.' : hint))}
             </span>
-            {control && !ended && <Held since={heldSince} />}
-            {ended ? (
+            {control && !ended && !confirmRelease && <Held since={heldSince} />}
+            {confirmRelease && control ? (
+              <span className="flex gap-2">
+                <Btn
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void chooseMode(pendingMode.current, true)}
+                >
+                  Release
+                </Btn>
+                <Btn
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setConfirmRelease(false)}
+                >
+                  Keep control
+                </Btn>
+              </span>
+            ) : ended ? (
               <Btn
                 type="button"
                 variant="primary"
@@ -877,7 +951,7 @@ function DeviceViewer({
               >
                 Reconnect
               </Btn>
-            ) : focus ? (
+            ) : inspecting ? (
               <Btn
                 type="button"
                 variant="secondary"
@@ -885,7 +959,7 @@ function DeviceViewer({
                 disabled={busy || inspector.starting}
                 onClick={() => void chooseMode('view')}
               >
-                {control ? 'Release control' : 'Stop inspecting'}
+                Stop inspecting
               </Btn>
             ) : null}
           </div>
@@ -900,8 +974,8 @@ function DeviceViewer({
           </div>
         ) : (
           <div
-            className={`relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-hidden bg-rail px-4 pt-6 sm:flex-row transition-shadow duration-200 ${
-              mode === 'view' && mayControl && !ended ? 'pb-20' : 'pb-6'
+            className={`relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-hidden bg-rail px-4 pt-4 sm:flex-row transition-shadow duration-200 ${
+              mode === 'view' && mayControl && !ended ? 'pb-16' : 'pb-4'
             }`}
             style={control ? { boxShadow: 'inset 0 0 0 2px var(--brand)' } : undefined}
           >
@@ -939,7 +1013,7 @@ function DeviceViewer({
                   onKeyDown={onKeyDown}
                   style={{
                     display: 'block',
-                    maxHeight: `calc(100vh - ${focus ? 360 : 440}px)`,
+                    maxHeight: `calc(100vh - ${focus ? 300 : 360}px)`,
                     minHeight: 320,
                     maxWidth: '100%',
                     borderRadius: 20,
@@ -1182,8 +1256,15 @@ function DeviceViewer({
                   {shot && (
                     <div
                       role="status"
-                      className="flex items-center gap-2 rounded-control border border-line px-3 py-2.5 text-xs text-text-secondary"
+                      className="flex items-center gap-3 rounded-control border border-line p-2 text-xs text-text-secondary"
                     >
+                      {shot.url && (
+                        <img
+                          src={shot.url}
+                          alt="The screenshot just taken"
+                          className="h-16 w-9 flex-none rounded-[4px] border border-line object-cover object-top"
+                        />
+                      )}
                       <span className="min-w-0 flex-1 truncate">
                         Saved <span className="mono">{shot.name}</span> to this session
                       </span>
