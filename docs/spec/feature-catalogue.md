@@ -163,7 +163,7 @@ engine or WDA screenshots.
 | AUT-024 | Parallel execution               | P0  | 🟡     | Appium path: one Appium per session                                                                                       |
 | AUT-025 | Multi-device synchronisation     | P1  | ⬜     |                                                                                                                           |
 | AUT-026 | Execution history                | P0  | 🟡     | `Session` rows                                                                                                            |
-| AUT-027 | Step-level reporting             | P0  | 🟡     | native: step timeline JSON (local); Appium: `xenon: step` / `xenon: status` on the timeline, dashboard Runs (ADR-0026)    |
+| AUT-027 | Step-level reporting             | P0  | 🟡     | native: step timeline JSON (local); Appium: `xenon: step` / `xenon: status` on the timeline, dashboard Sessions (ADR-0026)    |
 | AUT-028 | Debugging and replay             | P1  | ⬜     |                                                                                                                           |
 | AUT-029 | IDE integration                  | P2  | ⬜     |                                                                                                                           |
 | AUT-030 | AI-assisted authoring            | P2  | ⬜     |                                                                                                                           |
@@ -291,7 +291,7 @@ and wired headset-jack loopback is untested.
 | DBG-011 | Request timing                      | P1  | ⬜     |
 | DBG-012 | Console and app logs                | P1  | ⬜     |
 | DBG-013 | Distributed trace correlation       | P1  | ⬜     |
-| DBG-014 | Command timeline                    | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Runs (ADR-0026); native runtime ⬜                                   |
+| DBG-014 | Command timeline                    | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                                   |
 | DBG-015 | Device state timeline               | P1  | ⬜     |
 | DBG-016 | Failure classification              | P1  | 🟡     |
 | DBG-017 | Automatic failure evidence          | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡                                 |
