@@ -12,6 +12,7 @@ export type AuditAction =
   | 'auth.reset_link'
   | 'auth.sso.login'
   | 'auth.sso.denied'
+  | 'auth.sso.break_glass_login'
   | 'api_key.create'
   | 'api_key.revoke'
   | 'service_account.create'
@@ -20,6 +21,7 @@ export type AuditAction =
   | 'member.join'
   | 'member.role_change'
   | 'member.remove'
+  | 'member.break_glass'
   | 'session.create'
   | 'session.end'
   | 'device.maintenance_enter'
@@ -104,6 +106,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.reset_link',
   'auth.sso.login',
   'auth.sso.denied',
+  'auth.sso.break_glass_login',
   'api_key.create',
   'api_key.revoke',
   'service_account.create',
@@ -112,6 +115,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'member.join',
   'member.role_change',
   'member.remove',
+  'member.break_glass',
   'session.create',
   'session.end',
   'device.maintenance_enter',

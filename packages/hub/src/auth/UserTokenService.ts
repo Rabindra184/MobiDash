@@ -1,5 +1,6 @@
 import type { AuditSink } from '../audit/AuditService';
 import type { Request } from 'express';
+import { isSsoManaged, passwordUsable } from '../sso/localPasswords';
 import { normalizeEmail } from './passwords';
 import { randomToken, sha256Hex } from './secrets';
 import { MEMBERSHIP_ROLES, UserService, type MembershipRole } from './UserService';
@@ -45,6 +46,20 @@ export interface LinkResult {
   url: string;
   expiresAt: Date;
 }
+
+/**
+ * A link that cannot be made for this account. The message never says why: an SSO-managed user may
+ * belong to another organisation, and that is not the inviter's to learn.
+ */
+export class LinkRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LinkRefusedError';
+  }
+}
+
+export const INVITE_REFUSED = 'This address cannot be invited';
+export const RESET_REFUSED = 'A password cannot be set for this account';
 
 /** The origin a request arrived on (`trust proxy` decides whether X-Forwarded-* count). */
 export function requestOrigin(req: Pick<Request, 'protocol' | 'get'>): string | undefined {
@@ -98,6 +113,9 @@ export class UserTokenService {
     }
     const address = normalizeEmail(email);
     let user = await this.users.findByEmail(address);
+    // An SSO-managed user is someone's Entra account, possibly of another organisation (its email
+    // came from that tenant's claims): an invitation must never attach to it.
+    if (user && (await isSsoManaged(this.db, user.id))) throw new LinkRefusedError(INVITE_REFUSED);
     if (!user) {
       try {
         user = await this.users.createUser({ email: address });
@@ -126,12 +144,17 @@ export class UserTokenService {
     return link;
   }
 
-  /** A password-reset link for the user. Earlier unused resets for them stop working. */
+  /**
+   * A password-reset link for the user. Earlier unused resets for them stop working. Refused
+   * (LinkRefusedError) for an SSO-managed user and for one whose organisations all have local
+   * passwords off (not break-glass in any).
+   */
   async createReset(userId: string, opts: LinkOptions = {}): Promise<LinkResult> {
     const base = this.base(opts);
     if (!(await this.db.user.findUnique({ where: { id: userId } }))) {
       throw new Error('No such user');
     }
+    if (!(await passwordUsable(this.db, userId))) throw new LinkRefusedError(RESET_REFUSED);
     await this.voidUnused(userId, 'password_reset');
     const link = await this.issue(base, userId, 'password_reset', RESET_TTL_MS, {});
     // Who handed out the link; the link itself is never recorded.

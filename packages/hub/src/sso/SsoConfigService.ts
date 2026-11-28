@@ -11,7 +11,15 @@ import { audited, type AuditSink } from '../audit/AuditService';
 import type { Principal } from '../auth/principal';
 import { SecretsUnavailable, type Secrets } from '../ai/secrets';
 import { ENTRA_AUTHORITY, SsoError, tenantGuid } from './oidc';
+import {
+  localPasswordsAllowed,
+  passwordsOff,
+  revokePasswordSessionsInOrg,
+  usableBreakGlassWhere,
+} from './localPasswords';
 import type { SsoRole } from './roles';
+
+export { localPasswordsAllowed } from './localPasswords';
 
 export type SsoConfigErrorCode =
   | 'not_https'
@@ -90,6 +98,16 @@ export function isSecurePublicUrl(publicUrl: string | null | undefined): boolean
   }
 }
 
+/** Local passwords go off only while a break-glass admin can still sign in with one. */
+async function requireBreakGlass(db: any, orgId: string): Promise<void> {
+  const n = await db.membership.count({ where: usableBreakGlassWhere(orgId) });
+  if (n === 0) throw new SsoConfigError('no_break_glass');
+}
+
+async function lockOrganization(tx: any, orgId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${orgId} FOR UPDATE`;
+}
+
 export class SsoConfigService {
   constructor(
     private readonly db: any,
@@ -132,7 +150,8 @@ export class SsoConfigService {
     const tenantChanged = !!existing && existing.tenantId !== tenantId;
     if (!typed && (!existing || tenantChanged)) throw new SsoConfigError('bad_input');
 
-    if (input.localPasswords === false) await this.requireBreakGlass(orgId);
+    // Checked again under the organisation's lock when written; this answers before the fetch.
+    if (input.localPasswords === false) await requireBreakGlass(this.db, orgId);
     await this.discover(tenantId);
 
     const secretChanged = !!typed;
@@ -168,11 +187,19 @@ export class SsoConfigService {
         },
       },
       () =>
-        existing
-          ? this.db.ssoConfig.update({ where: { organizationId: orgId }, data })
-          : this.db.ssoConfig.create({
-              data: { organizationId: orgId, ...data, clientSecretEnc: sealed! },
-            }),
+        this.db.$transaction(async (tx: any) => {
+          // The same lock UserService takes to change who is break-glass, so the check holds.
+          await lockOrganization(tx, orgId);
+          if (input.localPasswords === false) await requireBreakGlass(tx, orgId);
+          const written = existing
+            ? await tx.ssoConfig.update({ where: { organizationId: orgId }, data })
+            : await tx.ssoConfig.create({
+                data: { organizationId: orgId, ...data, clientSecretEnc: sealed! },
+              });
+          // Turning local passwords off while SSO is on ends the password sessions it now forbids.
+          if (passwordsOff(written)) await revokePasswordSessionsInOrg(tx, orgId);
+          return written;
+        }),
     ).catch((err: any) => {
       // The tenant's unique index decides a race between two organisations.
       if (err?.code === 'P2002') throw new SsoConfigError('tenant_taken');
@@ -186,8 +213,6 @@ export class SsoConfigService {
     if (!row) throw new SsoConfigError('not_configured');
     if (!row.testedAt) throw new SsoConfigError('not_tested');
     this.requireHttps();
-    // The break-glass account may have been removed since the setting was saved.
-    if (!row.localPasswords) await this.requireBreakGlass(orgId);
     await audited(
       this.audit,
       {
@@ -198,11 +223,23 @@ export class SsoConfigService {
         detail: { tenantId: row.tenantId },
       },
       () =>
-        this.db.ssoConfig.update({
-          where: { organizationId: orgId },
-          data: { enabled: true, updatedBy: principal.actor.id },
+        this.db.$transaction(async (tx: any) => {
+          await lockOrganization(tx, orgId);
+          const current = await tx.ssoConfig.findUnique({ where: { organizationId: orgId } });
+          // The break-glass account may have been removed since the setting was saved.
+          if (!current.localPasswords) await requireBreakGlass(tx, orgId);
+          const written = await tx.ssoConfig.update({
+            where: { organizationId: orgId },
+            data: { enabled: true, updatedBy: principal.actor.id },
+          });
+          if (passwordsOff(written)) await revokePasswordSessionsInOrg(tx, orgId);
         }),
     );
+  }
+
+  /** Whether the user may use a local password in the organisation (break-glass when it is off). */
+  localPasswordsAllowed(orgId: string, userId: string): Promise<boolean> {
+    return localPasswordsAllowed(this.db, orgId, userId);
   }
 
   async disable(orgId: string, principal: Principal): Promise<void> {
@@ -292,18 +329,6 @@ export class SsoConfigService {
       out[group] = role as SsoRole;
     }
     return out;
-  }
-
-  /** Local passwords go off only while a break-glass admin can still sign in with one. */
-  private async requireBreakGlass(orgId: string): Promise<void> {
-    const n = await this.db.membership.count({
-      where: {
-        organizationId: orgId,
-        breakGlass: true,
-        user: { status: 'active', passwordHash: { not: null } },
-      },
-    });
-    if (n === 0) throw new SsoConfigError('no_break_glass');
   }
 
   private seal(secret: string, orgId: string): string {

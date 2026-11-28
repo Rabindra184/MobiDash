@@ -4,6 +4,7 @@ import type { CsrfTokenSource } from './middleware';
 import type { ResolveOptions, SessionVerifier } from './PrincipalResolver';
 import type { Principal, Role } from './principal';
 import { randomToken, sha256Hex } from './secrets';
+import { passwordsOff, ssoPolicyOf } from '../sso/localPasswords';
 
 const log = createLogger('UserSessionService');
 
@@ -210,22 +211,43 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
     });
   }
 
-  /** Switches the session's organisation; the user must belong to it or be a platform admin. */
+  /**
+   * Switches the session's organisation; the user must belong to it or be a platform admin. Into
+   * an organisation with SSO enabled the session's expiry is cut to that organisation's SSO
+   * maximum from now (never lengthened), and, when it has local passwords off, only a break-glass
+   * member or someone who signs in there through SSO may switch in (a password session would get
+   * round the rule otherwise).
+   */
   async selectOrganization(sessionId: string, orgId: string): Promise<void> {
     const row = await this.db.userSession.findUnique({
       where: { id: sessionId },
       include: { user: true },
     });
     if (!row || row.revokedAt) throw new Error('Unknown session');
+    const membership = await this.db.membership.findUnique({
+      where: { userId_organizationId: { userId: row.userId, organizationId: orgId } },
+    });
     if (!row.user?.platformAdmin) {
-      const membership = await this.db.membership.findUnique({
-        where: { userId_organizationId: { userId: row.userId, organizationId: orgId } },
-      });
       if (!membership) throw new Error('User is not a member of this organisation');
     } else if (!(await this.db.organization.findUnique({ where: { id: orgId } }))) {
       throw new Error('Unknown organisation');
     }
-    await this.db.userSession.update({ where: { id: sessionId }, data: { organizationId: orgId } });
+    let expiresAt: Date = row.expiresAt;
+    const policy = await ssoPolicyOf(this.db, orgId);
+    if (policy?.enabled) {
+      if (passwordsOff(policy) && !membership?.breakGlass) {
+        const viaSso = await this.db.userIdentity.count({
+          where: { userId: row.userId, organizationId: orgId },
+        });
+        if (viaSso === 0) throw new Error('Local passwords are off in this organisation');
+      }
+      const cap = this.now().getTime() + policy.sessionMaxMinutes * 60_000;
+      if (cap < expiresAt.getTime()) expiresAt = new Date(cap);
+    }
+    await this.db.userSession.update({
+      where: { id: sessionId },
+      data: { organizationId: orgId, expiresAt },
+    });
   }
 
   /**

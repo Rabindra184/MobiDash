@@ -42,6 +42,8 @@ describe('login route and proxy trust', function () {
           { organizationId: 'org_default', role: 'engineer', organization: { name: 'Default' } },
         ],
       },
+      // No SSO settings: local passwords are allowed.
+      ssoConfig: { findUnique: async () => null },
     };
     const sessions = {
       create: async () => ({

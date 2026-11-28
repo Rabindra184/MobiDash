@@ -3551,7 +3551,10 @@ paths:
         password, disabled user and a user without a password all answer the same 401 after the
         same work. Attempts are rate limited per email and per client address (429 with
         `Retry-After`). 403 when the password is right but the user belongs to no organisation.
-        The body is never logged.
+        Organisations with SSO enabled and local passwords off are left out of the session (and
+        of `organizations`) unless the user is break-glass there; when that leaves none, the
+        answer is the same 401 as a wrong password. Each break-glass sign-in is audited
+        `auth.sso.break_glass_login` in that organisation. The body is never logged.
       x-xenon-permissions: []
       x-xenon-open: true
       requestBody:
@@ -3590,6 +3593,9 @@ paths:
       description: |
         Does not use the token up. The token travels in the body, never the URL. Unknown, used,
         expired and wrong-purpose tokens, and tokens of a disabled user, all answer the same 404.
+        So do links that may not be used: an invitation for an SSO-managed user or into an
+        organisation with SSO enabled and local passwords off, and a reset for a user who may not
+        set a password (SSO-managed, or not break-glass in any organisation that allows one).
         Failed attempts are counted per client address (429 with `Retry-After`).
       x-xenon-permissions: []
       x-xenon-open: true
@@ -3619,8 +3625,10 @@ paths:
         characters, not a common password; 400 otherwise) and, when given, `name`. For an account
         that already has one, `password` must be that password (401 otherwise, checked under the
         sign-in rate limit before the link is used up). Adds the invited membership, then signs in
-        exactly like `/auth/login` (same body and cookie). A bad link is 404; too many failed
-        attempts per address or per account is 429 with `Retry-After`.
+        exactly like `/auth/login` (same body and cookie). A bad link is 404, and so is an
+        invitation for an SSO-managed user or into an organisation with SSO enabled and local
+        passwords off (no password is set and the link is not used up); too many failed attempts
+        per address or per account is 429 with `Retry-After`.
       x-xenon-permissions: []
       x-xenon-open: true
       requestBody:
@@ -3658,7 +3666,9 @@ paths:
       description: |
         Uses the link up and sets the password (policy: at least 12 characters, not a common
         password; 400 otherwise). Every browser sign-in of the user ends; API keys keep working.
-        A bad link is 404; too many failed attempts per address is 429 with `Retry-After`.
+        A bad link is 404, and so is a link for a user who may not set a password (SSO-managed, or
+        not break-glass in any organisation that allows one; the link is not used up); too many
+        failed attempts per address is 429 with `Retry-After`.
       x-xenon-permissions: []
       x-xenon-open: true
       requestBody:
@@ -3919,7 +3929,8 @@ paths:
       summary: Ask for a password-reset link by email
       description: |
         Emails a one-hour reset link to the account with this address, if there is an active one
-        that signs in with a password. The answer is `202` with the same body whether or not
+        that signs in with a password and may still set one (not SSO-managed; break-glass where
+        SSO has local passwords off). The answer is `202` with the same body whether or not
         there is, and comes before anything is looked up. `503 reset_by_email_unavailable` when
         the Hub does not email links; `429` with `Retry-After` past a few requests per address or
         per email.
@@ -4028,7 +4039,10 @@ paths:
       description: |
         Cookie only: any other credential gets 400. The user must be a member of `orgId`; a
         platform admin may switch to any existing organisation. Not a member and no such
-        organisation both answer 404. Needs `X-Xenon-CSRF`.
+        organisation both answer 404, and so does an organisation with SSO enabled and local
+        passwords off for a user who is neither break-glass there nor signed in to it through
+        SSO. Into an organisation with SSO enabled the session's expiry is cut to its SSO maximum
+        from now (never lengthened). Needs `X-Xenon-CSRF`.
       x-xenon-permissions: []
       requestBody:
         required: true
@@ -4146,7 +4160,8 @@ paths:
       description: |
         No email is sent: the caller passes the link on. An email with no account gets a user
         created up front (no password, no membership until accepted). The role cannot grant more
-        than the caller holds (403). Already a member is 409. Invite links last 7 days and work
+        than the caller holds (403). Already a member is 409, and so is an address that cannot be
+        invited (an SSO-managed account; the answer does not say why). Invite links last 7 days and work
         once. The link is built on XENON_PUBLIC_URL, else on the request's own origin.
       x-xenon-permissions: ['members:manage']
       requestBody:
@@ -4232,7 +4247,9 @@ paths:
         A platform admin may reset any user (404 when the user does not exist). Anyone else only a
         member of their own organisation (404 otherwise) who is not a platform admin and has no
         membership elsewhere (403: platform admin needed). Also 403 when the user holds, in any
-        organisation, permissions the caller does not. Reset links last 1 hour and work once.
+        organisation, permissions the caller does not. 409 when no password can be set for the
+        account (SSO-managed, or not break-glass where SSO has local passwords off). Reset links
+        last 1 hour and work once.
       x-xenon-permissions: ['members:manage']
       parameters:
         - { name: userId, in: path, required: true, schema: { type: string } }
@@ -4245,6 +4262,44 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/users/{userId}/break-glass:
+    put:
+      operationId: setMemberBreakGlass
+      tags: [Members]
+      summary: Flag or unflag a member as break-glass
+      description: |
+        A break-glass member keeps signing in with their local password when the organisation's
+        SSO turns local passwords off; each such sign-in is audited `auth.sso.break_glass_login`.
+        Never set by SSO. Setting it needs an active member with a local password (409 otherwise).
+        Clearing it, demoting, disabling or removing the last break-glass org admin while SSO is
+        enabled with local passwords off is 409, and clearing it then ends the member's password
+        sessions in the organisation. 403 when the member holds permissions the caller does not;
+        404 not a member. Audited `member.break_glass`.
+      x-xenon-permissions: ['members:manage']
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AuthBreakGlassUpdate' }
+      responses:
+        '200':
+          description: The member after the change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthMemberEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
       security:
         - { ApiKey: [] }
         - { BearerKey: [] }
@@ -7302,7 +7357,7 @@ components:
 
     AuthMember:
       type: object
-      required: [id, email, name, role, status, lastLoginAt]
+      required: [id, email, name, role, status, lastLoginAt, breakGlass]
       properties:
         id: { type: string, description: The user id }
         email: { type: string }
@@ -7310,6 +7365,9 @@ components:
         role: { type: string, description: 'Membership role: org_admin, engineer or viewer' }
         status: { type: string, description: active or disabled }
         lastLoginAt: { type: [string, 'null'], format: date-time }
+        breakGlass:
+          type: boolean
+          description: Signs in with a local password even when SSO turns local passwords off
 
     AuthMemberList:
       type: object
@@ -7318,6 +7376,12 @@ components:
         members:
           type: array
           items: { $ref: '#/components/schemas/AuthMember' }
+
+    AuthBreakGlassUpdate:
+      type: object
+      required: [value]
+      properties:
+        value: { type: boolean }
 
     AuthMemberUpdate:
       type: object
@@ -7439,6 +7503,7 @@ components:
         - auth.reset_link
         - auth.sso.login
         - auth.sso.denied
+        - auth.sso.break_glass_login
         - api_key.create
         - api_key.revoke
         - service_account.create
@@ -7447,6 +7512,7 @@ components:
         - member.join
         - member.role_change
         - member.remove
+        - member.break_glass
         - session.create
         - session.end
         - device.maintenance_enter

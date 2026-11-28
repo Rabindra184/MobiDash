@@ -295,6 +295,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'post', path: '/xenon/api/v1/auth/sso/config/enable' },
         { method: 'post', path: '/xenon/api/v1/auth/sso/config/disable' },
         { method: 'post', path: '/xenon/api/v1/auth/sso/config/test' },
+        { method: 'put', path: '/xenon/api/v1/users/some-id/break-glass' },
         { method: 'get', path: '/xenon/api/v1/metrics' },
         { method: 'get', path: '/xenon/api/v1/network-capture/ca' },
         { method: 'get', path: '/xenon/api/v1/healing/events' },

@@ -348,7 +348,7 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
         expect(res.body.members.map((m: any) => m.id)).to.not.include(b.admin.id);
         const m = res.body.members.find((x: any) => x.id === eng.id);
         expect(Object.keys(m).sort()).to.deep.equal(
-          ['email', 'id', 'lastLoginAt', 'name', 'role', 'status'].sort(),
+          ['breakGlass', 'email', 'id', 'lastLoginAt', 'name', 'role', 'status'].sort(),
         );
         expect(JSON.stringify(res.body)).to.not.include('scrypt$');
       });

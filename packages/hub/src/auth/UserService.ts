@@ -1,7 +1,15 @@
 import { createLogger } from '@xenon/core';
 import { audited, type AuditEventInput, type AuditSink } from '../audit/AuditService';
 import { currentAuditContext, type AuditActor } from '../audit/context';
-import { DEFAULT_ORG_ID } from './principal';
+import {
+  isSsoManaged,
+  passwordUsable,
+  passwordsOff,
+  revokePasswordSessionsInOrg,
+  ssoPolicyOf,
+  usableBreakGlassWhere,
+} from '../sso/localPasswords';
+import { DEFAULT_ORG_ID, can, type Principal } from './principal';
 import { checkPasswordPolicy, hashPassword, normalizeEmail, verifyPassword } from './passwords';
 
 /** Roles a membership or service account can hold; platform admin is a user flag instead. */
@@ -46,6 +54,16 @@ export class LastAdminError extends Error {
 
 export const LAST_ORG_ADMIN = 'organization needs at least one org admin';
 export const LAST_PLATFORM_ADMIN = 'the Hub needs at least one active platform admin';
+export const LAST_BREAK_GLASS =
+  'organization needs at least one break-glass admin while local passwords are off';
+
+/** A change refused for what it would do to the person, not for the organisation's admins. */
+export class BreakGlassError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BreakGlassError';
+  }
+}
 
 /*
  * Lock order, the same in every path so no two transactions wait on each other in a cycle:
@@ -92,6 +110,20 @@ async function assertAnotherOrgAdmin(tx: any, orgId: string, userId: string): Pr
 }
 
 /**
+ * Refuses (LastAdminError) when `userId` is a usable break-glass admin of `orgId` (an active org
+ * admin with a password, flagged) and is the last one while the organisation has local passwords
+ * off: nobody could then sign in if Entra fails. The caller holds the organisation's lock, the one
+ * `SsoConfigService` takes before turning local passwords off.
+ */
+async function assertBreakGlassRemains(tx: any, orgId: string, userId: string): Promise<void> {
+  if (!passwordsOff(await ssoPolicyOf(tx, orgId))) return;
+  const self = await tx.membership.count({ where: { ...usableBreakGlassWhere(orgId), userId } });
+  if (self === 0) return;
+  const others = await tx.membership.count({ where: usableBreakGlassWhere(orgId, userId) });
+  if (others === 0) throw new LastAdminError(LAST_BREAK_GLASS);
+}
+
+/**
  * Before disabling `userId`, whose row the caller has locked: locks every organisation they
  * administer (in id order) and refuses when one of them would keep no active org admin. The list
  * is read after the user lock, so a promotion (which locks the same user row first) either
@@ -109,7 +141,11 @@ async function assertOrgsKeepAnAdmin(tx: any, userId: string): Promise<void> {
     const still = await tx.membership.findUnique({
       where: { userId_organizationId: { userId, organizationId } },
     });
-    if (still?.role === 'org_admin') await assertAnotherOrgAdmin(tx, organizationId, userId);
+    if (still?.role === 'org_admin') {
+      await assertAnotherOrgAdmin(tx, organizationId, userId);
+      // A break-glass admin is an org admin, so every organisation it could leave is locked here.
+      if (still.breakGlass) await assertBreakGlassRemains(tx, organizationId, userId);
+    }
   }
 }
 
@@ -325,6 +361,114 @@ export class UserService {
     return membership;
   }
 
+  /**
+   * Flags or unflags the member as break-glass in `orgId`: an account that keeps signing in with
+   * its local password when the organisation's SSO turns local passwords off. Org admins only, and
+   * never through SSO. Setting it needs an active member with a local password (BreakGlassError);
+   * clearing it refuses (LastAdminError) to leave no break-glass admin while local passwords are
+   * off, and ends the member's password sessions there.
+   */
+  async setBreakGlass(
+    orgId: string,
+    userId: string,
+    value: boolean,
+    actor: Principal,
+  ): Promise<void> {
+    if (typeof value !== 'boolean') throw new Error('value must be true or false');
+    if (actor.orgId !== orgId || !can(actor, 'members:manage')) {
+      throw new BreakGlassError('Only an org admin of the organisation can change break-glass');
+    }
+    await audited(
+      this.audit,
+      {
+        orgId,
+        action: 'member.break_glass',
+        target: { type: 'user', id: userId },
+        detail: { value },
+      },
+      () =>
+        this.db.$transaction(async (tx: any) => {
+          await lockUser(tx, userId);
+          await lockOrganization(tx, orgId);
+          const key = { userId_organizationId: { userId, organizationId: orgId } };
+          const member = await tx.membership.findUnique({ where: key });
+          if (!member) throw new Error('User is not a member of this organisation');
+          if (value) {
+            const user = await tx.user.findUnique({ where: { id: userId } });
+            if (
+              user?.status !== 'active' ||
+              !user.passwordHash ||
+              (await isSsoManaged(tx, userId))
+            ) {
+              throw new BreakGlassError('Break-glass needs an active member with a local password');
+            }
+          } else if (member.breakGlass) {
+            await assertBreakGlassRemains(tx, orgId, userId);
+          }
+          await tx.membership.update({ where: key, data: { breakGlass: value } });
+          if (!value && passwordsOff(await ssoPolicyOf(tx, orgId))) {
+            await revokePasswordSessionsInOrg(tx, orgId, new Date(), userId);
+          }
+        }),
+    );
+  }
+
+  /**
+   * The organisations among `orgs` (the user's) a password sign-in may enter, and those of them it
+   * enters only as break-glass (each such sign-in is audited, `recordBreakGlassSignIn`).
+   */
+  async passwordOrganizations<T extends { id: string }>(
+    userId: string,
+    orgs: T[],
+  ): Promise<{ allowed: T[]; breakGlassIn: string[] }> {
+    const allowed: T[] = [];
+    const breakGlassIn: string[] = [];
+    for (const org of orgs) {
+      if (!passwordsOff(await ssoPolicyOf(this.db, org.id))) {
+        allowed.push(org);
+        continue;
+      }
+      const m = await this.db.membership.findUnique({
+        where: { userId_organizationId: { userId, organizationId: org.id } },
+        select: { breakGlass: true },
+      });
+      if (m?.breakGlass) {
+        allowed.push(org);
+        breakGlassIn.push(org.id);
+      }
+    }
+    return { allowed, breakGlassIn };
+  }
+
+  /** Audits a password sign-in that local passwords being off let through only as break-glass. */
+  async recordBreakGlassSignIn(userId: string, orgIds: string[], ip?: string): Promise<void> {
+    for (const orgId of orgIds) {
+      await this.audit?.record({
+        orgId,
+        action: 'auth.sso.break_glass_login',
+        actor: { type: 'user', id: userId },
+        target: { type: 'user', id: userId },
+        ...(ip ? { ip } : {}),
+      });
+    }
+  }
+
+  /** A right password refused because none of the user's organisations allows local passwords. */
+  recordLocalPasswordsOff(userId: string): void {
+    // Not awaited: the answer must not come later than a wrong password's.
+    void this.recordForUser(userId, {
+      action: 'auth.sign_in',
+      target: { type: 'user', id: userId },
+      outcome: 'failure',
+      reason: 'local passwords are off',
+    });
+  }
+
+  /** Whether a password may be set for the user (`sso/localPasswords.ts`). */
+  passwordUsable(userId: string): Promise<boolean> {
+    return passwordUsable(this.db, userId);
+  }
+
   /** Refuses (LastAdminError) to demote the organisation's last org admin. */
   async changeRole(orgId: string, userId: string, role: MembershipRole): Promise<void> {
     assertRole(role);
@@ -349,6 +493,7 @@ export class UserService {
           from = member.role;
           if (member.role === 'org_admin' && role !== 'org_admin') {
             await assertAnotherOrgAdmin(tx, orgId, userId);
+            await assertBreakGlassRemains(tx, orgId, userId);
           }
           await tx.membership.update({
             where: { userId_organizationId: { userId, organizationId: orgId } },
@@ -375,7 +520,10 @@ export class UserService {
           where: { userId_organizationId: { userId, organizationId: orgId } },
         });
         if (!member) throw new Error('User is not a member of this organisation');
-        if (member.role === 'org_admin') await assertAnotherOrgAdmin(tx, orgId, userId);
+        if (member.role === 'org_admin') {
+          await assertAnotherOrgAdmin(tx, orgId, userId);
+          await assertBreakGlassRemains(tx, orgId, userId);
+        }
         await tx.membership.delete({
           where: { userId_organizationId: { userId, organizationId: orgId } },
         });

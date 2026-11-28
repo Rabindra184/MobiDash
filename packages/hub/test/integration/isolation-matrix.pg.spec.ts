@@ -2316,6 +2316,23 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(res.body.url).to.be.a('string');
         },
       },
+      {
+        method: 'put',
+        path: `${V1}/users/:userId/break-glass`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = await member(ORG_A);
+          await expectHiddenFromB('put', (x) => `${V1}/users/${x}/break-glass`, ofA.id, {
+            value: true,
+          });
+          const row = { userId_organizationId: { userId: ofA.id, organizationId: ORG_A } };
+          expect((await db.membership.findUnique({ where: row })).breakGlass).to.equal(false);
+          const res = await call('put', `${V1}/users/${ofA.id}/break-glass`, asA, {
+            value: true,
+          }).expect(200);
+          expect(res.body.member.breakGlass).to.equal(true);
+        },
+      },
 
       // ── service accounts ───
       {

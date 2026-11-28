@@ -14,6 +14,7 @@ import {
 import { DEFAULT_ORG_ID } from '../auth/principal';
 import { randomToken } from '../auth/secrets';
 import { UserService, type MembershipRole } from '../auth/UserService';
+import { isSsoManaged, localPasswordsAllowed } from '../sso/localPasswords';
 import type { UserTokenService } from '../auth/UserTokenService';
 import type { LinkMailer } from '../auth/LinkMailer';
 import type { UserSessionService } from '../auth/UserSessionService';
@@ -130,6 +131,24 @@ export async function organizationsOf(
   return orgs;
 }
 
+/**
+ * The user's organisations a password (or invitation) sign-in may enter: those whose SSO leaves
+ * local passwords on, and those where the user is break-glass. `all` is every one of theirs.
+ */
+async function passwordOrganizationsOf(
+  db: any,
+  users: UserService,
+  user: { id: string; platformAdmin: boolean },
+): Promise<{
+  all: { id: string; name: string; role: string }[];
+  allowed: { id: string; name: string; role: string }[];
+  breakGlassIn: string[];
+}> {
+  const all = await organizationsOf(db, user);
+  const { allowed, breakGlassIn } = await users.passwordOrganizations(user.id, all);
+  return { all, allowed, breakGlassIn };
+}
+
 /** Starts a browser session for the user: cookie plus the sign-in response body. */
 async function signIn(
   db: any,
@@ -193,8 +212,19 @@ export function makeLoginRouter({
       }
 
       let user: any;
+      let orgs: Awaited<ReturnType<typeof passwordOrganizationsOf>> | undefined;
       try {
         user = await users.verifyCredentials(normalizeEmail(email), password, dummyPasswordHash);
+        if (user) {
+          orgs = await passwordOrganizationsOf(db, users, user);
+          // Every organisation of theirs has SSO with local passwords off and they are break-glass
+          // in none: refused exactly like a wrong password, and counted as a failure (a success
+          // would clear the count and so say the password was right).
+          if (orgs.all.length > 0 && orgs.allowed.length === 0) {
+            users.recordLocalPasswordsOff(user.id);
+            user = null;
+          }
+        }
         if (!user) {
           limiter.recordFailure(email, ip);
           res.status(401).json({ error: LOGIN_FAILED });
@@ -205,7 +235,7 @@ export function makeLoginRouter({
         limiter.end(gate.ticket);
       }
 
-      const organizations = await organizationsOf(db, user);
+      const organizations = orgs!.allowed;
       if (organizations.length === 0) {
         // The password was right, so saying why is no leak.
         res.status(403).json({ error: 'Your account does not belong to any organisation' });
@@ -219,6 +249,7 @@ export function makeLoginRouter({
         );
       }
       await signIn(db, sessions, req, res, user, organizations);
+      await users.recordBreakGlassSignIn(user.id, orgs!.breakGlassIn, ip);
     }),
   );
   return router;
@@ -381,6 +412,8 @@ export function makeTokenRouter({
       const user = await db.user.findUnique({ where: { email: address } });
       // Only accounts that sign in with a password; a pending invitee uses the invitation.
       if (!user || user.status !== 'active' || !user.passwordHash) return;
+      // Not for an SSO-managed user, nor one whose organisations all have local passwords off.
+      if (!(await users.passwordUsable(user.id))) return;
       const link = await tokens.createReset(user.id);
       await mailer.sendReset(user.email, link);
     })().catch((err) => log.warn(`Forgot-password email not sent: ${(err as Error)?.message}`));
@@ -401,6 +434,25 @@ export function makeTokenRouter({
     limiter.recordFailure(key(req), clientIp(req));
     res.status(404).json(TOKEN_NOT_FOUND);
   };
+  /**
+   * A real link that may not be used: an invitation into an organisation with local passwords off
+   * (it would set a password there), or for an SSO-managed user; a reset for someone who may not
+   * set a password. Answered like an invalid link, without counting against the address, and the
+   * link is not used up.
+   */
+  const refused = (res: Response): void => {
+    res.status(404).json(TOKEN_NOT_FOUND);
+  };
+  const linkUsable = async (t: {
+    purpose: string;
+    userId: string;
+    organizationId: string | null;
+  }) =>
+    t.purpose === 'invite'
+      ? !!t.organizationId &&
+        !(await isSsoManaged(db, t.userId)) &&
+        (await localPasswordsAllowed(db, t.organizationId, t.userId))
+      : users.passwordUsable(t.userId);
 
   /**
    * Checks `password` against the account's hash under the sign-in limiter, keyed by the account's
@@ -445,6 +497,7 @@ export function makeTokenRouter({
       if (!admit(req, res)) return;
       const t = await tokens.peek(token);
       if (!t || t.user.status !== 'active') return notFound(req, res);
+      if (!(await linkUsable(t))) return refused(res);
       res.json({
         purpose: t.purpose,
         email: t.user.email,
@@ -464,6 +517,7 @@ export function makeTokenRouter({
       if (!admit(req, res)) return;
       const t = await tokens.peek(token, 'invite');
       if (!t || !t.organization || t.user.status !== 'active') return notFound(req, res);
+      if (!(await linkUsable(t))) return refused(res);
       // The password is always required: it is how the account's owner proves they are the person
       // the link is for. Checked before the link is used up, so a mistake never burns it.
       const claimed = !!t.user.passwordHash;
@@ -506,7 +560,12 @@ export function makeTokenRouter({
         if (!/already a member/.test((err as Error)?.message ?? '')) throw err;
       }
       const user = await db.user.findUnique({ where: { id: t.user.id } });
-      await signIn(db, sessions, req, res, user, await organizationsOf(db, user), 'invite');
+      // The invitation's organisation allows passwords (checked above); others of theirs may not.
+      const orgs = await passwordOrganizationsOf(db, users, user);
+      // Only if the organisation turned local passwords off since the check above.
+      if (orgs.allowed.length === 0) return refused(res);
+      await signIn(db, sessions, req, res, user, orgs.allowed, 'invite');
+      await users.recordBreakGlassSignIn(user.id, orgs.breakGlassIn, clientIp(req));
     }),
   );
 
@@ -521,6 +580,7 @@ export function makeTokenRouter({
       if (!admit(req, res)) return;
       const t = await tokens.peek(token, 'password_reset');
       if (!t || t.user.status !== 'active') return notFound(req, res);
+      if (!(await linkUsable(t))) return refused(res);
       const problem = checkPasswordPolicy(password);
       if (problem) {
         res.status(400).json({ error: problem });
