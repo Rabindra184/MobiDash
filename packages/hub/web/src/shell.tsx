@@ -72,6 +72,8 @@ export const ROUTES: readonly Route[] = [
   { key: 'ai', label: 'AI settings', icon: Sparkles, group: 'assets' },
   { key: 'audit', label: 'Audit log', icon: ScrollText, group: 'assets' },
   { key: 'settings', label: 'Settings', icon: SettingsIcon, group: 'assets' },
+  { key: 'account', label: 'Account', icon: UserRound, group: 'assets' },
+  { key: 'organization', label: 'Organisation', icon: Building2, group: 'assets' },
 ];
 
 /** Sentence-case names of the navigation groups. */
@@ -145,6 +147,8 @@ export const Sidebar = ({
 }: SidebarProps) => {
   const { can } = useMe();
   const visible = ROUTES.filter((r) => {
+    // Organisation is for those who manage members or keys; the Hub refuses it to others.
+    if (r.key === 'organization') return can('members:manage') || can('keys:manage');
     const perm = ROUTE_PERMISSION[r.key];
     return !perm || can(perm);
   });
@@ -699,10 +703,6 @@ const ROLE_LABEL: Record<string, string> = {
 export const roleLabel = (role: string | undefined): string =>
   (role && ROLE_LABEL[role]) ?? role ?? '';
 
-export interface AccountMenuProps {
-  onNav: (route: 'account' | 'organization') => void;
-}
-
 /** Two letters for the avatar: the name's initials, or the first two of what there is. */
 export const initialsOf = (who: string): string => {
   const name = who.includes('@') ? who.split('@')[0] : who;
@@ -712,8 +712,8 @@ export const initialsOf = (who: string): string => {
 };
 
 /** Who is signed in, the organisation switcher, and sign out. */
-export const AccountMenu = ({ onNav }: AccountMenuProps) => {
-  const { me, mode, can } = useMe();
+export const AccountMenu = () => {
+  const { me, mode } = useMe();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -743,7 +743,6 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
         : me.actor.id);
   const orgName = me.organization?.name ?? me.organization?.id;
   const canSwitch = mode === 'cookie' && (me.organizations?.length ?? 0) > 1;
-  const showOrg = can('members:manage') || can('keys:manage');
 
   const switchTo = async (id: string) => {
     setError(null);
@@ -823,28 +822,6 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
             </div>
           )}
           <div className="py-1">
-            <button
-              role="menuitem"
-              className={item}
-              onClick={() => {
-                setOpen(false);
-                onNav('account');
-              }}
-            >
-              <UserRound size={16} /> Account
-            </button>
-            {showOrg && (
-              <button
-                role="menuitem"
-                className={item}
-                onClick={() => {
-                  setOpen(false);
-                  onNav('organization');
-                }}
-              >
-                <Building2 size={16} /> Organisation
-              </button>
-            )}
             <button role="menuitem" className={item} onClick={() => void signOut(mode)}>
               <LogOut size={16} /> {mode === 'open' ? 'Sign in' : 'Sign out'}
             </button>

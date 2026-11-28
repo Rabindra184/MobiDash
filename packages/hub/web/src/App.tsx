@@ -250,7 +250,7 @@ export function App() {
           queue={legacy ? queueCount : undefined}
           onOpenNav={() => setNavOpen(true)}
           onOpenApi={() => goTo('account')}
-          right={<AccountMenu onNav={goTo} />}
+          right={<AccountMenu />}
         />
         {screen}
       </main>
