@@ -1,0 +1,470 @@
+/**
+ * Sign-in with Microsoft Entra (docs/superpowers/specs/2026-11-28-entra-sso-and-https-design.md):
+ * `start` sends the browser to the organisation's tenant, `finish` handles the callback.
+ *
+ * The organisation is bound server-side at `start`, in an `sso_login_states` row keyed by the
+ * SHA-256 of the random `state`; the row also holds the nonce, the PKCE verifier and the hash of a
+ * binding secret that only the starting browser has (the `xenon_sso_bind` cookie), so a state
+ * cannot be replayed, used after 10 minutes, or finished in another browser (login CSRF). Every
+ * outcome after the binding check spends the row in the same transaction as the outcome's own
+ * writes. The person is keyed on `(tenant, oid)`, never on an email address.
+ */
+import { createLogger } from '@xenon/core';
+import { decodeJwt } from 'jose';
+import type { JWTVerifyGetKey } from 'jose';
+import type { AuditSink } from '../audit/AuditService';
+import { ANONYMOUS_ACTOR } from '../audit/context';
+import { normalizeEmail } from '../auth/passwords';
+import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';
+import type { UserSessionService } from '../auth/UserSessionService';
+import {
+  ENTRA_AUTHORITY,
+  SsoError,
+  authorizeUrl,
+  exchangeCode,
+  makePkce,
+  remoteJwks,
+  verifyIdToken,
+} from './oidc';
+import { mapRole, type SsoRole } from './roles';
+import { isSecurePublicUrl, type SsoConfigRow, type SsoConfigService } from './SsoConfigService';
+
+const log = createLogger('SsoLoginService');
+
+export type DeniedReason =
+  | 'unavailable'
+  | 'cancelled'
+  | 'bad_state'
+  | 'bad_token'
+  | 'wrong_tenant'
+  | 'no_role'
+  | 'no_email'
+  | 'email_taken'
+  | 'user_disabled'
+  | 'local_only';
+
+/** Thrown by `start`: an unknown slug and an organisation without SSO are the same answer. */
+export class SsoDenied extends Error {
+  constructor(readonly reason: DeniedReason) {
+    super(reason);
+    this.name = 'SsoDenied';
+  }
+}
+
+export const SSO_BIND_COOKIE = 'xenon_sso_bind';
+export const SSO_STATE_TTL_S = 600;
+/** Appended to `XENON_PUBLIC_URL`, never to anything read from a request. */
+export const SSO_CALLBACK_PATH = '/xenon/api/v1/auth/sso/callback';
+
+export interface SsoStart {
+  redirectUrl: string;
+  bindingCookie: { name: typeof SSO_BIND_COOKIE; value: string; maxAgeS: typeof SSO_STATE_TTL_S };
+}
+
+export type SsoFinish =
+  | { kind: 'session'; token: string; csrfToken: string; expiresAt: Date; orgId: string }
+  | { kind: 'test'; role: SsoRole | null; claimNames: string[] }
+  | { kind: 'denied'; reason: DeniedReason };
+
+export interface SsoLoginServiceDeps {
+  db: any;
+  config: SsoConfigService;
+  sessions: UserSessionService;
+  publicUrl: string | null;
+  audit?: AuditSink;
+  fetchFn?: typeof fetch;
+  /** Tests point this at a fake; the real authority otherwise. */
+  authorityBase?: string;
+  now?: () => Date;
+}
+
+/** What the transaction of a sign-in decided. */
+type Decision =
+  | { denied: DeniedReason; userId?: string }
+  | { userId: string; role: string; created: boolean };
+
+const TOKEN_MAX = 256;
+// Entra's authorization codes are long, but not this long.
+const CODE_MAX = 8192;
+const EMAIL_MAX = 320;
+const NAME_MAX = 200;
+const HINT_MAX = 256;
+
+const isParam = (v: unknown, max: number): v is string =>
+  typeof v === 'string' && v.length > 0 && v.length <= max;
+
+/** Same lock order as `UserService`: the user row before anything about their memberships. */
+async function lockUser(tx: any, userId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+}
+
+/**
+ * The address for a new user: the `email` claim, else a `preferred_username` that is an address.
+ * Neither is verified by Entra, which is why it only names a new user and never finds one.
+ */
+function emailOf(payload: Record<string, unknown>): string | null {
+  for (const claim of [payload.email, payload.preferred_username]) {
+    if (typeof claim !== 'string') continue;
+    const email = normalizeEmail(claim);
+    if (email.length <= EMAIL_MAX && /^[^\s@]+@[^\s@]+$/.test(email)) return email;
+  }
+  return null;
+}
+
+export class SsoLoginService {
+  private readonly db: any;
+  private readonly now: () => Date;
+  private readonly authorityBase: string;
+  private readonly jwks = new Map<string, JWTVerifyGetKey>();
+
+  constructor(private readonly deps: SsoLoginServiceDeps) {
+    this.db = deps.db;
+    this.now = deps.now ?? (() => new Date());
+    this.authorityBase = deps.authorityBase ?? ENTRA_AUTHORITY;
+  }
+
+  async start(a: { orgSlug: string; loginHint?: string }): Promise<SsoStart> {
+    if (!isSecurePublicUrl(this.deps.publicUrl)) throw new SsoDenied('unavailable');
+    if (!isParam(a.orgSlug, 200)) throw new SsoDenied('unavailable');
+    const found = await this.deps.config.findByOrgSlug(a.orgSlug);
+    if (!found || !found.config.enabled) throw new SsoDenied('unavailable');
+    return this.begin(found.orgId, found.config, 'login', null, a.loginHint);
+  }
+
+  /**
+   * A test of the organisation's settings by an org admin: allowed before SSO is enabled, bound to
+   * the admin's own browser session, and it never signs anyone in.
+   */
+  async startTest(a: { orgId: string; sessionId: string }): Promise<SsoStart> {
+    if (!isSecurePublicUrl(this.deps.publicUrl)) throw new SsoDenied('unavailable');
+    if (!(await this.adminSessionIn(a.sessionId, a.orgId))) throw new SsoDenied('bad_state');
+    const config = await this.db.ssoConfig.findUnique({ where: { organizationId: a.orgId } });
+    if (!config) throw new SsoDenied('unavailable');
+    return this.begin(a.orgId, config, 'test', a.sessionId);
+  }
+
+  async finish(a: {
+    state?: string;
+    code?: string;
+    error?: string;
+    bindingCookie?: string;
+    ip?: string;
+    userAgent?: string;
+  }): Promise<SsoFinish> {
+    const row = await this.liveState(a.state, a.bindingCookie);
+    // Entra's own error (the user cancelled, or AADSTS text): its wording is never kept.
+    if (a.error !== undefined && a.error !== null && a.error !== '') {
+      if (row) await this.deny(row, 'cancelled', a.ip);
+      return { kind: 'denied', reason: 'cancelled' };
+    }
+    if (!row) return { kind: 'denied', reason: 'bad_state' };
+
+    const config: SsoConfigRow | null = await this.db.ssoConfig.findUnique({
+      where: { organizationId: row.organizationId },
+    });
+    if (!config || (row.mode !== 'test' && !config.enabled)) {
+      return this.deny(row, 'unavailable', a.ip);
+    }
+    if (!isSecurePublicUrl(this.deps.publicUrl)) return this.deny(row, 'unavailable', a.ip);
+    if (
+      row.mode === 'test' &&
+      !(await this.adminSessionIn(row.testUserSessionId, config.organizationId))
+    ) {
+      return this.deny(row, 'bad_state', a.ip);
+    }
+    if (!isParam(a.code, CODE_MAX)) return this.deny(row, 'bad_token', a.ip);
+
+    let claims: Awaited<ReturnType<typeof verifyIdToken>>;
+    let payload: Record<string, unknown>;
+    try {
+      const { idToken } = await exchangeCode({
+        tenantId: config.tenantId,
+        clientId: config.clientId,
+        clientSecret: await this.deps.config.secretFor(config.organizationId),
+        redirectUri: this.redirectUri(),
+        code: a.code,
+        verifier: row.codeVerifier,
+        fetchFn: this.deps.fetchFn,
+        authorityBase: this.authorityBase,
+      });
+      claims = await verifyIdToken({
+        idToken,
+        tenantId: config.tenantId,
+        clientId: config.clientId,
+        nonce: row.nonce,
+        jwks: this.jwksFor(config.tenantId),
+        now: this.now(),
+      });
+      // Read only after the signature and claims verified.
+      payload = decodeJwt(idToken) as Record<string, unknown>;
+    } catch (err) {
+      if (err instanceof SsoError && (err.code === 'bad_tenant' || err.code === 'bad_issuer')) {
+        return this.deny(row, 'wrong_tenant', a.ip);
+      }
+      // The code or a stored secret problem: named by kind only, never by message.
+      if (!(err instanceof SsoError)) {
+        log.warn(
+          `SSO callback for organisation ${row.organizationId} failed: ${(err as Error)?.name}`,
+        );
+      }
+      return this.deny(row, 'bad_token', a.ip);
+    }
+
+    const role = mapRole(claims.roles, config.roleMap);
+    if (row.mode === 'test') return this.finishTest(row, role, payload);
+    return this.finishLogin(row, config, claims, payload, role, a);
+  }
+
+  private async finishTest(
+    row: any,
+    role: SsoRole | null,
+    payload: Record<string, unknown>,
+  ): Promise<SsoFinish> {
+    if (!(await this.spend(row, async () => undefined)).spent) {
+      return { kind: 'denied', reason: 'bad_state' };
+    }
+    // A test that maps no role has not shown that anyone could sign in.
+    if (role) await this.deps.config.markTested(row.organizationId);
+    // Names only: the values (oid, email, roles) are the person's, not the admin's.
+    return { kind: 'test', role, claimNames: Object.keys(payload).sort() };
+  }
+
+  private async finishLogin(
+    row: any,
+    config: SsoConfigRow,
+    claims: { oid: string; name?: string; roles: string[] },
+    payload: Record<string, unknown>,
+    role: SsoRole | null,
+    a: { ip?: string; userAgent?: string },
+  ): Promise<SsoFinish> {
+    const orgId = config.organizationId;
+    const email = emailOf(payload);
+    let outcome: { spent: boolean; value?: Decision };
+    try {
+      outcome = await this.spend(row, (tx) =>
+        this.decide(tx, orgId, config.tenantId, claims, email, role),
+      );
+    } catch (err) {
+      // A concurrent first sign-in won the race for the address or the identity.
+      if ((err as any)?.code !== 'P2002') throw err;
+      await this.spend(row, async () => undefined);
+      const target = (err as any)?.meta?.target;
+      const onEmail = Array.isArray(target)
+        ? target.includes('email')
+        : String(target).includes('email');
+      return this.denied(orgId, onEmail ? 'email_taken' : 'bad_state', a.ip);
+    }
+    if (!outcome.spent) return { kind: 'denied', reason: 'bad_state' };
+    const decision = outcome.value!;
+    if ('denied' in decision) return this.denied(orgId, decision.denied, a.ip, decision.userId);
+
+    // After the commit: if this fails the state is already spent, so the browser starts again.
+    const session = await this.deps.sessions.create(decision.userId, orgId, {
+      method: 'sso',
+      maxAgeMs: config.sessionMaxMinutes * 60_000,
+      ip: a.ip,
+      userAgent: a.userAgent,
+    });
+    await this.deps.audit?.record({
+      orgId,
+      action: 'auth.sso.login',
+      outcome: 'success',
+      actor: { type: 'user', id: decision.userId },
+      target: { type: 'user', id: decision.userId },
+      ...(a.ip ? { ip: a.ip } : {}),
+      detail: { role: decision.role, created: decision.created },
+    });
+    return { kind: 'session', orgId, ...session };
+  }
+
+  /** Finds or creates the person and syncs their membership, inside the state's transaction. */
+  private async decide(
+    tx: any,
+    orgId: string,
+    tenantId: string,
+    claims: { oid: string; name?: string },
+    email: string | null,
+    role: SsoRole | null,
+  ): Promise<Decision> {
+    const now = this.now();
+    const identity = await tx.userIdentity.findUnique({
+      where: { tenantId_oid: { tenantId, oid: claims.oid } },
+    });
+    if (identity) {
+      const userId: string = identity.userId;
+      await lockUser(tx, userId);
+      if (!role) {
+        // Removed in Entra: end what they have here, and the membership SSO gave them. Local
+        // memberships, and other organisations, are not SSO's to change.
+        await tx.userSession.updateMany({
+          where: { userId, organizationId: orgId, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        await tx.membership.deleteMany({ where: { userId, organizationId: orgId, source: 'sso' } });
+        return { denied: 'no_role', userId };
+      }
+      const user = await tx.user.findUnique({ where: { id: userId } });
+      if (!user || user.status !== 'active') return { denied: 'user_disabled', userId };
+      const key = { userId_organizationId: { userId, organizationId: orgId } };
+      const membership = await tx.membership.findUnique({ where: key });
+      let effective: string = role;
+      if (!membership) {
+        await tx.membership.create({
+          data: { userId, organizationId: orgId, role, source: 'sso' },
+        });
+      } else if (membership.source === 'sso') {
+        if (membership.role !== role) await tx.membership.update({ where: key, data: { role } });
+      } else {
+        // The organisation manages this membership itself; Entra only lets the person in.
+        effective = membership.role;
+      }
+      await tx.user.update({ where: { id: userId }, data: { lastLoginAt: now } });
+      return { userId, role: effective, created: false };
+    }
+
+    if (!role) return { denied: 'no_role' };
+    if (!email) return { denied: 'no_email' };
+    // Never matched to an existing account: an admin changes the local account's email instead.
+    if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
+      return { denied: 'email_taken' };
+    }
+    const name = claims.name?.trim().slice(0, NAME_MAX) || email.split('@')[0];
+    const user = await tx.user.create({
+      data: { email, name, status: 'active', platformAdmin: false, lastLoginAt: now },
+    });
+    await tx.userIdentity.create({
+      data: { userId: user.id, organizationId: orgId, tenantId, oid: claims.oid },
+    });
+    await tx.membership.create({
+      data: { userId: user.id, organizationId: orgId, role, source: 'sso' },
+    });
+    return { userId: user.id, role, created: true };
+  }
+
+  private async begin(
+    orgId: string,
+    config: SsoConfigRow,
+    mode: 'login' | 'test',
+    testUserSessionId: string | null,
+    loginHint?: string,
+  ): Promise<SsoStart> {
+    const now = this.now();
+    const state = randomToken();
+    const binding = randomToken();
+    const nonce = randomToken();
+    const { verifier, challenge } = makePkce();
+    // Rows nobody came back for; the index on expires_at keeps this cheap.
+    await this.db.ssoLoginState.deleteMany({ where: { expiresAt: { lt: now } } });
+    await this.db.ssoLoginState.create({
+      data: {
+        id: sha256Hex(state),
+        organizationId: orgId,
+        nonce,
+        codeVerifier: verifier,
+        bindingHash: sha256Hex(binding),
+        mode,
+        testUserSessionId,
+        expiresAt: new Date(now.getTime() + SSO_STATE_TTL_S * 1000),
+      },
+    });
+    // Printable ASCII only: it goes into Entra's URL and its sign-in box.
+    const hint =
+      isParam(loginHint, HINT_MAX) && /^[\x20-\x7e]+$/.test(loginHint) ? loginHint : undefined;
+    return {
+      redirectUrl: authorizeUrl({
+        tenantId: config.tenantId,
+        clientId: config.clientId,
+        redirectUri: this.redirectUri(),
+        state,
+        nonce,
+        challenge,
+        loginHint: hint,
+        authorityBase: this.authorityBase,
+      }),
+      bindingCookie: { name: SSO_BIND_COOKIE, value: binding, maxAgeS: SSO_STATE_TTL_S },
+    };
+  }
+
+  /** The state row while it is unspent, unexpired and bound to this browser; never spends it. */
+  private async liveState(state: unknown, binding: unknown): Promise<any | null> {
+    if (!isParam(state, TOKEN_MAX) || !isParam(binding, TOKEN_MAX)) return null;
+    const row = await this.db.ssoLoginState.findUnique({ where: { id: sha256Hex(state) } });
+    if (!row || row.usedAt || row.expiresAt.getTime() <= this.now().getTime()) return null;
+    // Refused without spending it: someone holding only the state must not void the real sign-in.
+    if (!safeEqual(row.bindingHash, sha256Hex(binding))) return null;
+    return row;
+  }
+
+  /**
+   * Spends the state and runs `fn` in one transaction. The conditional update is the single-use
+   * guard: of two callbacks racing on one state, the second waits on the row and then matches
+   * nothing.
+   */
+  private async spend<T>(
+    row: any,
+    fn: (tx: any) => Promise<T>,
+  ): Promise<{ spent: boolean; value?: T }> {
+    const now = this.now();
+    return this.db.$transaction(async (tx: any) => {
+      const { count } = await tx.ssoLoginState.updateMany({
+        where: { id: row.id, usedAt: null, expiresAt: { gt: now } },
+        data: { usedAt: now },
+      });
+      if (count !== 1) return { spent: false };
+      return { spent: true, value: await fn(tx) };
+    });
+  }
+
+  /** Spends the state with nothing else to write, then records the denial. */
+  private async deny(row: any, reason: DeniedReason, ip?: string): Promise<SsoFinish> {
+    if (!(await this.spend(row, async () => undefined)).spent) {
+      return { kind: 'denied', reason: 'bad_state' };
+    }
+    return this.denied(row.organizationId, reason, ip);
+  }
+
+  private async denied(
+    orgId: string,
+    reason: DeniedReason,
+    ip?: string,
+    userId?: string,
+  ): Promise<SsoFinish> {
+    await this.audit(orgId, reason, ip, userId);
+    return { kind: 'denied', reason };
+  }
+
+  private async audit(orgId: string, reason: DeniedReason, ip?: string, userId?: string) {
+    await this.deps.audit?.record({
+      orgId,
+      action: 'auth.sso.denied',
+      outcome: 'failure',
+      reason,
+      actor: userId ? { type: 'user', id: userId } : ANONYMOUS_ACTOR,
+      ...(userId ? { target: { type: 'user', id: userId } } : {}),
+      ...(ip ? { ip } : {}),
+      // The code only: never a token, a claim value or Entra's error text.
+      detail: { reason },
+    });
+  }
+
+  /** The admin's own browser session, still live, in that organisation. */
+  private async adminSessionIn(sessionId: unknown, orgId: string): Promise<boolean> {
+    if (!isParam(sessionId, TOKEN_MAX)) return false;
+    const p = await this.deps.sessions.verifyById(sessionId);
+    return !!p && p.orgId === orgId && p.role === 'org_admin';
+  }
+
+  private redirectUri(): string {
+    return `${(this.deps.publicUrl ?? '').replace(/\/+$/, '')}${SSO_CALLBACK_PATH}`;
+  }
+
+  /** One key set per tenant: jose caches the keys and refetches on an unknown `kid`. */
+  private jwksFor(tenantId: string): JWTVerifyGetKey {
+    let set = this.jwks.get(tenantId);
+    if (!set) {
+      set = remoteJwks(tenantId, this.authorityBase);
+      this.jwks.set(tenantId, set);
+    }
+    return set;
+  }
+}

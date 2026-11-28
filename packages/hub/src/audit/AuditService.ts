@@ -10,6 +10,8 @@ export type AuditAction =
   | 'auth.password_change'
   | 'auth.password_reset'
   | 'auth.reset_link'
+  | 'auth.sso.login'
+  | 'auth.sso.denied'
   | 'api_key.create'
   | 'api_key.revoke'
   | 'service_account.create'
@@ -100,6 +102,8 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.password_change',
   'auth.password_reset',
   'auth.reset_link',
+  'auth.sso.login',
+  'auth.sso.denied',
   'api_key.create',
   'api_key.revoke',
   'service_account.create',

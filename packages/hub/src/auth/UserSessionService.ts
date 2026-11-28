@@ -40,12 +40,23 @@ export class UserSessionService implements SessionVerifier, CsrfTokenSource {
   async create(
     userId: string,
     orgId: string,
-    meta: { userAgent?: string; ip?: string; method?: 'password' | 'invite' },
+    meta: {
+      userAgent?: string;
+      ip?: string;
+      method?: 'password' | 'invite' | 'sso';
+      /** A shorter absolute lifetime (an organisation's SSO maximum); never a longer one. */
+      maxAgeMs?: number;
+    },
   ): Promise<{ token: string; csrfToken: string; expiresAt: Date }> {
+    // A bad cap must not quietly become the full 7 days.
+    if (meta.maxAgeMs !== undefined && !(Number.isFinite(meta.maxAgeMs) && meta.maxAgeMs > 0)) {
+      throw new Error('maxAgeMs must be a positive number of milliseconds');
+    }
     const token = randomToken();
     const csrfToken = randomToken();
     const now = this.now();
-    const expiresAt = new Date(now.getTime() + SESSION_ABSOLUTE_MS);
+    const lifetime = Math.min(SESSION_ABSOLUTE_MS, meta.maxAgeMs ?? SESSION_ABSOLUTE_MS);
+    const expiresAt = new Date(now.getTime() + lifetime);
     await this.db.userSession.create({
       data: {
         userId,

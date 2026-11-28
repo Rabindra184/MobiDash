@@ -80,6 +80,16 @@ function isLocalHost(host: string): boolean {
   );
 }
 
+/** SSO needs an `https://` public URL, or plain http on a local host for development. */
+export function isSecurePublicUrl(publicUrl: string | null | undefined): boolean {
+  try {
+    const u = new URL(publicUrl ?? '');
+    return u.protocol === 'https:' || (u.protocol === 'http:' && isLocalHost(u.hostname));
+  } catch {
+    return false;
+  }
+}
+
 export class SsoConfigService {
   constructor(
     private readonly db: any,
@@ -256,14 +266,7 @@ export class SsoConfigService {
   }
 
   private requireHttps(): void {
-    let ok = false;
-    try {
-      const u = new URL(this.publicUrl ?? '');
-      ok = u.protocol === 'https:' || (u.protocol === 'http:' && isLocalHost(u.hostname));
-    } catch {
-      ok = false;
-    }
-    if (!ok) throw new SsoConfigError('not_https');
+    if (!isSecurePublicUrl(this.publicUrl)) throw new SsoConfigError('not_https');
   }
 
   private checkLimits(i: SsoConfigInput): void {
