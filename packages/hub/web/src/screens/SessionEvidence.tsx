@@ -401,12 +401,13 @@ export function SessionEvidence({
   );
   const failures = (entries ?? []).filter((e) => e.kind === 'command' && failed(e)).length;
   const firstFailed = (entries ?? []).find((e) => e.kind === 'command' && failed(e));
-  // A log viewer opens on its own, once, when there is one log; Hide then keeps it shut.
+  // A log viewer opens on its own, once; Hide then keeps it shut.
   const autoOpened = useRef(false);
   useEffect(() => {
-    if (autoOpened.current || !logs || logs.length !== 1) return;
+    if (autoOpened.current || !logs || logs.length === 0) return;
     autoOpened.current = true;
-    setOpenLog(logs[0].id);
+    // With both logs, the device log (not Appium's) is the one that opens.
+    setOpenLog((logs.find((l) => !isAppiumLog(l.name)) ?? logs[0]).id);
   }, [logs]);
 
   const download = (id: string) =>

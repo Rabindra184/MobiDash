@@ -334,7 +334,11 @@ export class StepShots {
     if (this.taken >= this.max || this.waiting >= this.maxWaiting) return false;
     this.taken++;
     this.waiting++;
-    this.chain = this.chain.then(take).finally(() => this.waiting--);
+    // A failed shot must not stop the ones behind it.
+    this.chain = this.chain
+      .then(take)
+      .catch(() => undefined)
+      .finally(() => this.waiting--);
     return true;
   }
 }

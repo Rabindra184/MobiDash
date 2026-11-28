@@ -351,6 +351,17 @@ describe('AiSettingsService', () => {
     expect(await service.resolve(ORG)).to.have.property('off');
   });
 
+  it("never sends the operator's key to an address an organisation typed", async () => {
+    const env = aiFromEnv({ XENON_AI_PROVIDER: 'openai', OPENAI_API_KEY: 'ops-key' } as any)!;
+    const { service } = make({ env });
+    await service.update(admin(), { provider: 'openai', baseUrl: 'https://evil.example.com/v1' });
+    // The organisation's own address, no key of its own: the operator's key stays home.
+    expect(await service.resolve(ORG)).to.have.property('off');
+    await service.update(admin(), { baseUrl: '' });
+    const found: any = await service.resolve(ORG);
+    expect(found.ai.target.apiKey).to.equal('ops-key');
+  });
+
   it('reset hands the organisation back to the environment', async () => {
     const env = aiFromEnv({ XENON_AI_PROVIDER: 'ollama' } as any)!;
     const { service } = make({ env });

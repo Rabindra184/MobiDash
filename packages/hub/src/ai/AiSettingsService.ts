@@ -189,8 +189,12 @@ export class AiSettingsService {
           off: `The AI API key stored for this organisation cannot be used: ${why}. Save it again in the AI settings.`,
         };
       }
-    } else if (this.env?.target.provider === provider) {
-      // The operator's key for the same provider serves an organisation that stored none.
+    } else if (
+      this.env?.target.provider === provider &&
+      (row.baseUrl ?? null) === (this.env.target.baseUrl ?? null)
+    ) {
+      // The operator's key for the same provider serves an organisation that stored none, but
+      // only at the address the operator chose: never at one an organisation admin typed.
       apiKey = this.env.target.apiKey;
     }
     if (!apiKey && PROVIDER_INFO[provider].keyRequired) {
