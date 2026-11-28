@@ -3743,7 +3743,11 @@ paths:
         the `xenon_sso_bind` cookie (HttpOnly, SameSite=Lax, Path `/xenon/api/v1/auth/sso`, 10
         minutes), which only this browser has and the callback requires. An unknown slug and an
         organisation without SSO both answer `302` to `/xenon/#/sso-denied?reason=unavailable`,
-        with no cookie. Rate limited with the sign-in limiter (429 with `Retry-After`).
+        with no cookie. Rate limited per client address by the SSO routes' own limiter (not the
+        password sign-in one), which counts only probes (an unknown or SSO-off organisation here, a
+        never-started state at the callback), and by a bound of 60 starts a minute. A limited
+        request is a navigation too: `302` to `/xenon/#/sso-denied?reason=unavailable` with
+        `Retry-After`, never a `429`.
       x-xenon-permissions: []
       x-xenon-open: true
       parameters:
@@ -3757,7 +3761,9 @@ paths:
             Set-Cookie:
               description: The `xenon_sso_bind` binding cookie (a secret); only on the Entra redirect
               schema: { type: string }
-        '429': { $ref: '#/components/responses/TooManyRequests' }
+            Retry-After:
+              description: Seconds to wait; only when the address was rate limited
+              schema: { type: integer }
       security: []
 
   /xenon/api/v1/auth/sso/callback:
@@ -3770,10 +3776,11 @@ paths:
         On success sets the `xenon_session` cookie exactly as `POST /auth/login` does and answers
         `302` to `/xenon/`. Every refusal is `302` to `/xenon/#/sso-denied?reason=<reason>` with no
         session cookie (`unavailable`, `cancelled`, `bad_state`, `bad_token`, `wrong_tenant`,
-        `no_role`, `no_email`, `email_taken`, `user_disabled`, `local_only`). A test sign-in
-        started from the settings page answers `302` to
-        `/xenon/#/sso-test?role=<role or none>&claims=<names>` and signs nobody in. The binding
-        cookie is cleared in every outcome. Rate limited with the sign-in limiter.
+        `no_role`, `no_email`, `email_taken`, `user_disabled`). A test sign-in started from the
+        settings page answers `302` to `/xenon/#/sso-test?role=<role or none>&claims=<names>` and
+        signs nobody in. The binding cookie is cleared in every outcome. Rate limited like
+        `start` (its own limiter, probes only): a limited callback is `302` to
+        `/xenon/#/sso-denied?reason=unavailable` with `Retry-After`.
       x-xenon-permissions: []
       x-xenon-open: true
       parameters:
@@ -3790,7 +3797,9 @@ paths:
                 `xenon_session=<token>` on success (flags as for `POST /auth/login`); always
                 clears `xenon_sso_bind`
               schema: { type: string }
-        '429': { $ref: '#/components/responses/TooManyRequests' }
+            Retry-After:
+              description: Seconds to wait; only when the address was rate limited
+              schema: { type: integer }
       security: []
 
   /xenon/api/v1/auth/sso/config:

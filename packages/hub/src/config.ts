@@ -1,4 +1,5 @@
 import type { LoginRateLimiter } from './auth/LoginRateLimiter';
+import type { SlidingWindowLimiter } from './auth/SlidingWindowLimiter';
 import { parseArtifactStorageConfig, type ArtifactStorageConfig } from './artifacts/config';
 import { parseStreamTokenSecrets } from './auth/StreamTokens';
 import { parseNodeTlsConfig, type NodeTlsConfig } from './node-gateway/NodeTls';
@@ -35,8 +36,10 @@ export interface HubConfig {
   tokenLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   /** Tests only: where SSO sends its Entra calls (a fake), instead of login.microsoftonline.com. */
   ssoAuthorityBase?: string;
-  /** Tests only: the SSO routes' own limiter (by default 20 attempts per address, like tokens). */
+  /** Tests only: the SSO routes' own failure limiter (by default 20 probes per address). */
   ssoLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
+  /** Tests only: the bound on SSO starts per address (by default 60 a minute). */
+  ssoStartWindow?: Pick<SlidingWindowLimiter, 'take'>;
   isMultiNode: boolean;
   /**
    * True unless NODE_ENV is 'production'. With no API key, dev mode admits every request until

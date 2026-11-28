@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@xenon/core';
 import { LoginRateLimiter } from '../auth/LoginRateLimiter';
+import { SlidingWindowLimiter } from '../auth/SlidingWindowLimiter';
 import { requirePermission } from '../auth/middleware';
 import { SESSION_COOKIE } from '../auth/credentials';
 import { cookieIsSecure, cookieOptions, clientIp } from './auth.router';
@@ -77,7 +78,11 @@ export interface SsoPublicDeps {
   publicUrl: string | null;
   /** The SSO routes' own limiter (not `/login`'s: an SSO probe must not lock out password sign-in). */
   limiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
+  /** Bounds starts per address (each writes a state row); 60 a minute by default. */
+  startWindow?: Pick<SlidingWindowLimiter, 'take'>;
 }
+
+const STARTS_PER_MINUTE = 60;
 
 const deniedUrl = (reason: DeniedReason) => `/xenon/#/sso-denied?reason=${reason}`;
 
@@ -85,27 +90,35 @@ const deniedUrl = (reason: DeniedReason) => `/xenon/#/sso-denied?reason=${reason
  * The public sign-in routes: `GET /sso/options`, `/sso/start` and `/sso/callback`. Mount before the
  * authentication guard, next to `/login` (which is why they need no CSRF header either: they are
  * navigations, bound to the starting browser by the binding cookie). `start` and `callback` draw on
- * a limiter of their own, keyed by client address, so probing SSO never delays password sign-in:
- * every `start` counts (it writes a state row), a callback only when its state was never started
- * (or it crashed). A person who cancels or lacks a role is never counted, and a success does not
- * reset the count.
+ * a limiter of their own, keyed by client address, so probing SSO never delays password sign-in.
+ * It counts only what looks like probing: a start for an unknown organisation or one without SSO,
+ * a callback whose state was never started, and a crash. People signing in (an office behind one
+ * address), cancelling or lacking a role are never counted. Starts, which each write a state row,
+ * are bounded separately: at most 60 a minute per address. A limited navigation goes to the
+ * denied page (with `Retry-After`), never to a raw JSON 429.
  */
 export function makeSsoPublicRouter({
   config,
   login,
   publicUrl,
   limiter: limiterDep,
+  startWindow: startWindowDep,
 }: SsoPublicDeps): Router {
   const router = Router();
   const limiter = limiterDep ?? new LoginRateLimiter({ emailLimit: 20 });
+  const startWindow =
+    startWindowDep ?? new SlidingWindowLimiter({ limit: STARTS_PER_MINUTE, windowMs: 60_000 });
   const key = (req: Request) => `sso:${clientIp(req)}`;
 
-  /** Answers 429 and returns false when this address has failed too often. */
+  const limited = (res: Response, retryAfterMs: number) => {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+    res.redirect(302, deniedUrl('unavailable'));
+  };
+  /** Sends the browser to the denied page and returns false when this address failed too often. */
   const admit = (req: Request, res: Response): boolean => {
     const gate = limiter.check(key(req), clientIp(req));
     if (gate.allowed) return true;
-    res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
-    res.status(429).json({ error: 'Too many sign-in attempts; try again later' });
+    limited(res, gate.retryAfterMs);
     return false;
   };
   const failed = (req: Request) => limiter.recordFailure(key(req), clientIp(req));
@@ -126,8 +139,11 @@ export function makeSsoPublicRouter({
   router.get('/sso/start', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!admit(req, res)) return;
-    // Every start writes a state row, so every start counts against the address.
-    failed(req);
+    const window = startWindow.take(key(req));
+    if (!window.allowed) {
+      limited(res, window.retryAfterMs);
+      return;
+    }
     try {
       const started = await login.start({
         orgSlug: str(req.query.org) ?? '',
@@ -136,6 +152,8 @@ export function makeSsoPublicRouter({
       setBindingCookie(req, res, started);
       res.redirect(302, started.redirectUrl);
     } catch (err) {
+      // An organisation that does not exist or has no SSO: what a probe asks for.
+      failed(req);
       if (err instanceof SsoDenied) {
         res.redirect(302, deniedUrl(err.reason));
         return;

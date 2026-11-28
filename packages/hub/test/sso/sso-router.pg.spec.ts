@@ -5,6 +5,7 @@ import http from 'http';
 import request from 'supertest';
 import { secretsFromEnv } from '../../src/ai/secrets';
 import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
+import { SlidingWindowLimiter } from '../../src/auth/SlidingWindowLimiter';
 import { UserService } from '../../src/auth/UserService';
 import { createHubServer } from '../../src/server';
 import { FAKE_CLIENT_ID, FakeEntra } from '../support/FakeEntra';
@@ -38,6 +39,7 @@ const ROLE_MAP = {
     limiter: LoginRateLimiter,
     ssoLimiter?: LoginRateLimiter,
     publicUrl = 'http://localhost:4723',
+    ssoStartWindow?: SlidingWindowLimiter,
   ): Promise<http.Server> {
     const s = await createHubServer({
       port: 0,
@@ -51,6 +53,7 @@ const ROLE_MAP = {
       publicUrl,
       loginLimiter: limiter,
       ssoLimiter,
+      ssoStartWindow,
       ssoAuthorityBase: base,
     });
     await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
@@ -267,26 +270,99 @@ const ROLE_MAP = {
       return s;
     };
 
-    it('start is rate limited per address with the SSO limiter (6th start of 5 allowed)', async () => {
+    const LIMITED = '/xenon/#/sso-denied?reason=unavailable';
+    const expectLimited = (res: request.Response) => {
+      // A navigation: the denied page, not a JSON 429 the browser would show raw.
+      expect(res.status).to.equal(302);
+      expect(res.headers.location).to.equal(LIMITED);
+      expect(res.headers['retry-after']).to.match(/^\d+$/);
+    };
+
+    /** One whole sign-in through the routes of `s`; returns where the callback sent the browser. */
+    const fullSignIn = async (s: http.Server, slug: string) => {
+      const start = await request(s).get(`${V1}/auth/sso/start`).query({ org: slug });
+      expect(start.status).to.equal(302);
+      const target = new URL(start.headers.location);
+      expect(target.origin).to.equal(base);
+      const binding = cookiesOf(start)
+        .find((c) => c.startsWith('xenon_sso_bind='))!
+        .split(';')[0];
+      entra.nextIdToken = await entra.issue({
+        nonce: target.searchParams.get('nonce')!,
+        oid: randomUUID(),
+        email: `ok.${randomUUID().slice(0, 6)}@contoso.com`,
+        name: 'Ok',
+        roles: ['Xenon.Engineer'],
+      });
+      const cb = await request(s)
+        .get(`${V1}/auth/sso/callback`)
+        .query({
+          state: target.searchParams.get('state')!,
+          code: entra.authorize(start.headers.location),
+        })
+        .set('Cookie', binding);
+      return cb.headers.location as string;
+    };
+
+    it('25 people signing in from one address are never limited', async () => {
+      const o = await org();
+      await configure(o.id);
+      // The limiters a Hub has by default: an office behind one egress address.
+      const s = await boot(new LoginRateLimiter({ emailLimit: 1000 }));
+      for (let i = 0; i < 25; i++)
+        expect(await fullSignIn(s, o.slug), `#${i + 1}`).to.equal('/xenon/');
+    });
+
+    it('starts are bounded per address: the 61st within a minute is limited', async () => {
+      const o = await org();
+      await configure(o.id);
+      let now = 5_000_000;
+      const s = await boot(
+        new LoginRateLimiter({ emailLimit: 1000 }),
+        undefined,
+        undefined,
+        new SlidingWindowLimiter({ limit: 60, windowMs: 60_000, now: () => now }),
+      );
+      for (let i = 0; i < 60; i++) {
+        const res = await request(s).get(`${V1}/auth/sso/start`).query({ org: o.slug });
+        expect(new URL(res.headers.location).origin, `#${i + 1}`).to.equal(base);
+      }
+      expectLimited(await request(s).get(`${V1}/auth/sso/start`).query({ org: o.slug }));
+      // A minute later the address may start again.
+      now += 60_001;
+      const later = await request(s).get(`${V1}/auth/sso/start`).query({ org: o.slug });
+      expect(new URL(later.headers.location).origin).to.equal(base);
+    });
+
+    it('successful starts never count toward the failure limiter', async () => {
       const o = await org();
       await configure(o.id);
       const s = await limited();
+      for (let i = 0; i < 12; i++) expect(await fullSignIn(s, o.slug)).to.equal('/xenon/');
+    });
+
+    it('starts for an unknown or SSO-off organisation are probes and trip the limiter', async () => {
+      const off = await org();
+      await configure(off.id, { enabled: false });
+      const s = await limited();
       for (let i = 0; i < 5; i++) {
-        await request(s).get(`${V1}/auth/sso/start`).query({ org: o.slug }).expect(302);
+        const slug = i % 2 ? off.slug : 'no-such-org';
+        const res = await request(s).get(`${V1}/auth/sso/start`).query({ org: slug });
+        expect(res.headers.location).to.equal('/xenon/#/sso-denied?reason=unavailable');
+        expect(res.headers['retry-after']).to.equal(undefined);
       }
-      const sixth = await request(s).get(`${V1}/auth/sso/start`).query({ org: o.slug });
-      expect(sixth.status).to.equal(429);
-      expect(sixth.headers['retry-after']).to.match(/^\d+$/);
+      expectLimited(await request(s).get(`${V1}/auth/sso/start`).query({ org: 'no-such-org' }));
       // The callback is behind the same gate.
-      await request(s).get(`${V1}/auth/sso/callback`).query({ state: 'x' }).expect(429);
+      expectLimited(await request(s).get(`${V1}/auth/sso/callback`).query({ state: 'x' }));
     });
 
     it('probing callbacks (a state nobody started) trip the limiter', async () => {
       const s = await limited();
       for (let i = 0; i < 5; i++) {
-        await request(s).get(`${V1}/auth/sso/callback`).query({ state: 'x' }).expect(302);
+        const res = await request(s).get(`${V1}/auth/sso/callback`).query({ state: 'x' });
+        expect(res.headers.location).to.equal('/xenon/#/sso-denied?reason=bad_state');
       }
-      await request(s).get(`${V1}/auth/sso/callback`).query({ state: 'x' }).expect(429);
+      expectLimited(await request(s).get(`${V1}/auth/sso/callback`).query({ state: 'x' }));
     });
 
     it('user-caused denials never trip the limiter', async () => {
@@ -298,40 +374,6 @@ const ROLE_MAP = {
         expect(res.status).to.equal(302);
         expect(res.headers.location).to.equal('/xenon/#/sso-denied?reason=cancelled');
       }
-    });
-
-    it('a success does not reset the count', async () => {
-      const o = await org();
-      await configure(o.id);
-      const s = await limited();
-      const signIn = async () => {
-        const start = await request(s).get(`${V1}/auth/sso/start`).query({ org: o.slug });
-        expect(start.status).to.equal(302);
-        const target = new URL(start.headers.location);
-        const binding = cookiesOf(start)
-          .find((c) => c.startsWith('xenon_sso_bind='))!
-          .split(';')[0];
-        entra.nextIdToken = await entra.issue({
-          nonce: target.searchParams.get('nonce')!,
-          oid: randomUUID(),
-          email: `ok.${randomUUID().slice(0, 6)}@contoso.com`,
-          name: 'Ok',
-          roles: ['Xenon.Engineer'],
-        });
-        return request(s)
-          .get(`${V1}/auth/sso/callback`)
-          .query({
-            state: target.searchParams.get('state')!,
-            code: entra.authorize(start.headers.location),
-          })
-          .set('Cookie', binding);
-      };
-      for (let i = 0; i < 4; i++) {
-        expect((await signIn()).headers.location).to.equal('/xenon/');
-      }
-      // The four successes still count: the fifth start is the last allowed, the sixth is not.
-      await request(s).get(`${V1}/auth/sso/start`).query({ org: o.slug }).expect(302);
-      await request(s).get(`${V1}/auth/sso/start`).query({ org: o.slug }).expect(429);
     });
 
     it('password sign-in from the same address is unaffected by SSO denials', async () => {

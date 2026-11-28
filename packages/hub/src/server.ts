@@ -266,8 +266,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Every /xenon/api request runs in an audit context: anonymous here, the principal once known.
   app.use('/xenon/api', openAuditContext(audit));
   app.use('/xenon/api/v1/auth', makeLoginRouter(authDeps));
-  // Sign in with Entra: navigations the browser makes before it has a session. They share the
-  // sign-in limiter, and the binding cookie (not a CSRF header) ties a callback to its start.
+  // Sign in with Entra: navigations the browser makes before it has a session. They have their
+  // own limiter (an SSO probe never delays password sign-in) and a bound on starts per address;
+  // the binding cookie (not a CSRF header) ties a callback to its start.
   app.use(
     '/xenon/api/v1/auth',
     makeSsoPublicRouter({
@@ -275,6 +276,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       login: ssoLogin,
       publicUrl: config.publicUrl ?? null,
       limiter: config.ssoLimiter,
+      startWindow: config.ssoStartWindow,
     }),
   );
   // The one-time-link endpoints (invite, reset) are public too: the token is the credential.
