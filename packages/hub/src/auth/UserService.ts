@@ -635,7 +635,13 @@ export class UserService {
     return this.db.serviceAccount.findUnique({ where: { id } });
   }
 
-  /** Whether an active user with a password is a platform admin or an org admin somewhere. */
+  /**
+   * Whether an admin could sign in: an active user with a password who is a platform admin or an
+   * org admin somewhere, or an active org admin who signs in with Entra (an identity of the tenant
+   * of an organisation whose SSO is on, and an org admin membership in that same organisation).
+   * Without the second, an organisation run by SSO admins alone would reopen dev mode at the next
+   * restart and refuse to start in production.
+   */
   async hasUsableAdminUser(): Promise<boolean> {
     const found = await this.db.user.findFirst({
       where: {
@@ -645,6 +651,16 @@ export class UserService {
       },
       select: { id: true },
     });
-    return found !== null && found !== undefined;
+    if (found !== null && found !== undefined) return true;
+    // One organisation for all three, so raw SQL: relation filters cannot tie them together.
+    const rows: unknown[] = await this.db.$queryRaw`
+      SELECT 1 AS found
+      FROM users u
+      JOIN memberships m ON m.user_id = u.id AND m.role = 'org_admin'
+      JOIN sso_configs c ON c.organization_id = m.organization_id AND c.enabled
+      JOIN user_identities i ON i.user_id = u.id AND i.tenant_id = c.tenant_id
+      WHERE u.status = 'active'
+      LIMIT 1`;
+    return rows.length > 0;
   }
 }
