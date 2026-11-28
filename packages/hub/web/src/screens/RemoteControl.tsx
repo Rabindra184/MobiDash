@@ -153,241 +153,253 @@ export const RemoteControlScreen = () => {
   return (
     <div
       className={`flex-1 flex flex-col min-h-0 overflow-y-auto lg:overflow-hidden px-4 sm:px-8 ${
-        focus ? 'gap-4 py-4' : 'gap-5 py-6'
+        focus ? 'py-4' : 'py-6'
       }`}
     >
-      <header className="flex flex-wrap items-end gap-4 flex-none">
-        <div className="min-w-0 flex-1">
-          <PageTitle>Remote control</PageTitle>
-          {!focus && (
-            <p className="m-0 mt-1 text-[13px] text-text-muted">
-              Watch a device live, and take control when you need to touch it. {viewableCount} of{' '}
-              {devices.length} can be viewed.
-            </p>
-          )}
-        </div>
-        <Btn
-          variant="secondary"
-          size="md"
-          icon={<Tv size={16} />}
-          onClick={() => {
-            window.location.hash = '#/wall';
-          }}
-          title="Every device on one screen, for a lab display"
-        >
-          Wall view
-        </Btn>
-      </header>
-
-      <div className="flex-none lg:flex-1 lg:min-h-0 flex flex-col lg:flex-row overflow-hidden rounded-card border border-line bg-raised">
-        {/* On a phone the list is a picker above the viewer, so the screen is not a long scroll
-            away. */}
-        {!collapsed && devices.length > 0 && (
-          <div className="flex flex-none items-center gap-2 border-b border-line p-3 lg:hidden">
-            <label htmlFor="remote-device" className="text-xs font-medium text-text-muted">
-              Device
-            </label>
-            <select
-              id="remote-device"
-              value={device?.id ?? ''}
-              onChange={(e) =>
-                setSelected(devices.find((d) => d.id === e.target.value)?.udid ?? null)
-              }
-              className="h-9 min-w-0 flex-1 rounded-control border border-line bg-raised px-2 text-sm text-ink"
-            >
-              {!device && <option value="">Pick a device</option>}
-              {devices.map((d) => (
-                <option key={d.id} value={d.id} disabled={!viewable(d) && d.id !== device?.id}>
-                  {`${d.name ?? d.udid} · ${statusOf(d).label}${d.nodeName ? ` · ${d.nodeName}` : ''}`}
-                </option>
-              ))}
-            </select>
+      {/* The page is as wide as its console, which is as wide as the phone it shows. */}
+      <div
+        className={`mx-auto flex min-h-0 w-full flex-1 flex-col lg:w-fit lg:max-w-full ${
+          focus ? 'gap-4' : 'gap-5'
+        }`}
+      >
+        <header className="flex flex-wrap items-end gap-4 flex-none">
+          <div className="min-w-0 flex-1">
+            <PageTitle>Remote control</PageTitle>
+            {!focus && (
+              <p className="m-0 mt-1 text-[13px] text-text-muted">
+                Watch a device live, and take control when you need to touch it. {viewableCount} of{' '}
+                {devices.length} can be viewed.
+              </p>
+            )}
           </div>
-        )}
-        {collapsed ? (
-          <aside
-            aria-label="Devices"
-            className="flex flex-none items-center gap-1 overflow-x-auto border-b border-line p-2 lg:w-16 lg:flex-col lg:overflow-x-visible lg:overflow-y-auto lg:border-b-0 lg:border-r lg:p-0"
+          <Btn
+            variant="secondary"
+            size="md"
+            icon={<Tv size={16} />}
+            onClick={() => {
+              window.location.hash = '#/wall';
+            }}
+            title="Every device on one screen, for a lab display"
           >
-            <div className="grid shrink-0 place-items-center lg:h-14 lg:w-full lg:border-b lg:border-line">
-              <button
-                type="button"
-                onClick={() => setRailPref('open')}
-                aria-label="Show device list"
-                title="Show device list"
-                className="grid h-9 w-9 place-items-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
+            Wall view
+          </Btn>
+        </header>
+
+        <div className="flex-none lg:flex-1 lg:min-h-0 flex flex-col lg:flex-row overflow-hidden rounded-card border border-line bg-raised">
+          {/* On a phone the list is a picker above the viewer, so the screen is not a long scroll
+            away. */}
+          {!collapsed && devices.length > 0 && (
+            <div className="flex flex-none items-center gap-2 border-b border-line p-3 lg:hidden">
+              <label htmlFor="remote-device" className="text-xs font-medium text-text-muted">
+                Device
+              </label>
+              <select
+                id="remote-device"
+                value={device?.id ?? ''}
+                onChange={(e) =>
+                  setSelected(devices.find((d) => d.id === e.target.value)?.udid ?? null)
+                }
+                className="h-9 min-w-0 flex-1 rounded-control border border-line bg-raised px-2 text-sm text-ink"
               >
-                <PanelLeftOpen size={16} aria-hidden="true" />
-              </button>
+                {!device && <option value="">Pick a device</option>}
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id} disabled={!viewable(d) && d.id !== device?.id}>
+                    {`${d.name ?? d.udid} · ${statusOf(d).label}${d.nodeName ? ` · ${d.nodeName}` : ''}`}
+                  </option>
+                ))}
+              </select>
             </div>
-            <span className="mx-1 h-6 w-px shrink-0 bg-line lg:hidden" />
-            <div className="flex items-center gap-1 lg:flex-col lg:pt-2">
-              {devices.map((d) => {
-                const on = d.id === device?.id;
-                const st = statusOf(d);
-                return (
-                  <button
-                    key={d.id}
-                    type="button"
-                    disabled={!viewable(d) && !on}
-                    onClick={() => setSelected(d.udid)}
-                    aria-pressed={on}
-                    aria-label={`Watch ${d.name ?? d.udid}`}
-                    title={`${d.name ?? d.udid} · ${st.label}`}
-                    className={`relative grid h-10 w-10 shrink-0 place-items-center rounded-control border transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40 ${
-                      on
-                        ? 'border-brand/40 bg-brand-soft text-brand-ink'
-                        : 'border-transparent text-text-secondary hover:bg-inset'
-                    }`}
-                  >
-                    {d.platform === 'ios' || d.platform === 'android' ? (
-                      <PlatformBadge os={d.platform} size={14} />
-                    ) : null}
-                    <span
-                      aria-hidden="true"
-                      className="absolute bottom-1 right-1 h-2 w-2 rounded-full border-[1.5px] border-raised"
-                      style={{ background: STATE_COLOR[st.tone] }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-          </aside>
-        ) : (
-          <aside
-            aria-label="Devices"
-            className="hidden lg:flex flex-none flex-col min-h-0 lg:max-h-none lg:w-[264px] border-b lg:border-b-0 lg:border-r border-line"
-          >
-            <div className="flex h-14 flex-none items-center gap-2 border-b border-line pl-4 pr-2">
-              <h2 className="m-0 text-sm font-semibold text-ink">Devices</h2>
-              <span className="ml-auto text-xs tabnum text-text-muted">
-                {viewableCount} viewable
-              </span>
-              <button
-                type="button"
-                onClick={() => setRailPref('closed')}
-                aria-label="Hide device list"
-                title="Hide device list for more room"
-                className="hidden lg:grid h-8 w-8 place-items-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
-              >
-                <PanelLeftClose size={16} aria-hidden="true" />
-              </button>
-            </div>
-            <div className="flex-none p-3 pb-0">
-              <Input
-                placeholder="Filter by name or node"
-                aria-label="Filter devices"
-                icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-              />
-            </div>
-            <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 pt-3">
-              {devices.length === 0 ? (
-                <EmptyState
-                  compact
-                  icon={IconDevices}
-                  title="No devices yet"
-                  note="Start a Node agent and connect a phone; it appears here."
+          )}
+          {collapsed ? (
+            <aside
+              aria-label="Devices"
+              className="flex flex-none items-center gap-1 overflow-x-auto border-b border-line p-2 lg:w-16 lg:flex-col lg:overflow-x-visible lg:overflow-y-auto lg:border-b-0 lg:border-r lg:p-0"
+            >
+              <div className="grid shrink-0 place-items-center lg:h-14 lg:w-full lg:border-b lg:border-line">
+                <button
+                  type="button"
+                  onClick={() => setRailPref('open')}
+                  aria-label="Show device list"
+                  title="Show device list"
+                  className="grid h-9 w-9 place-items-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
+                >
+                  <PanelLeftOpen size={16} aria-hidden="true" />
+                </button>
+              </div>
+              <span className="mx-1 h-6 w-px shrink-0 bg-line lg:hidden" />
+              <div className="flex items-center gap-1 lg:flex-col lg:pt-2">
+                {devices.map((d) => {
+                  const on = d.id === device?.id;
+                  const st = statusOf(d);
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      disabled={!viewable(d) && !on}
+                      onClick={() => setSelected(d.udid)}
+                      aria-pressed={on}
+                      aria-label={`Watch ${d.name ?? d.udid}`}
+                      title={`${d.name ?? d.udid} · ${st.label}`}
+                      className={`relative grid h-10 w-10 shrink-0 place-items-center rounded-control border transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40 ${
+                        on
+                          ? 'border-brand/40 bg-brand-soft text-brand-ink'
+                          : 'border-transparent text-text-secondary hover:bg-inset'
+                      }`}
+                    >
+                      {d.platform === 'ios' || d.platform === 'android' ? (
+                        <PlatformBadge os={d.platform} size={14} />
+                      ) : null}
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-1 right-1 h-2 w-2 rounded-full border-[1.5px] border-raised"
+                        style={{ background: STATE_COLOR[st.tone] }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
+          ) : (
+            <aside
+              aria-label="Devices"
+              className="hidden lg:flex flex-none flex-col min-h-0 lg:max-h-none lg:w-[264px] border-b lg:border-b-0 lg:border-r border-line"
+            >
+              <div className="flex h-14 flex-none items-center gap-2 border-b border-line pl-4 pr-2">
+                <h2 className="m-0 text-sm font-semibold text-ink">Devices</h2>
+                <span className="ml-auto text-xs tabnum text-text-muted">
+                  {viewableCount} viewable
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRailPref('closed')}
+                  aria-label="Hide device list"
+                  title="Hide device list for more room"
+                  className="hidden lg:grid h-8 w-8 place-items-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
+                >
+                  <PanelLeftClose size={16} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="flex-none p-3 pb-0">
+                <Input
+                  placeholder="Filter by name or node"
+                  aria-label="Filter devices"
+                  icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
                 />
-              ) : (
-                groups.map(
-                  (g) =>
-                    g.items.length > 0 && (
-                      <section key={g.os} className="mb-3">
-                        <h3 className="m-0 flex justify-between px-2 pb-1 text-xs leading-4 font-medium text-text-muted">
-                          <span>{g.os === 'ios' ? 'iOS' : 'Android'}</span>
-                          <span className="tabnum text-text-faint">{g.items.length}</span>
-                        </h3>
-                        <ul
-                          aria-label={g.os === 'ios' ? 'iOS devices' : 'Android devices'}
-                          className="m-0 p-0 list-none"
-                        >
-                          {g.items.map((d) => {
-                            const on = d.id === device?.id;
-                            const st = statusOf(d);
-                            const can = viewable(d);
-                            return (
-                              <li key={d.id}>
-                                <button
-                                  type="button"
-                                  onClick={() => setSelected(d.udid)}
-                                  disabled={!can}
-                                  aria-pressed={on}
-                                  title={
-                                    can
-                                      ? `Watch ${d.name ?? d.udid}`
-                                      : `${st.label}: cannot be viewed now`
-                                  }
-                                  className={`w-full flex items-center gap-3 rounded-control px-2 py-2 text-left transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
-                                    on ? 'bg-brand-soft' : 'hover:bg-inset'
-                                  }`}
-                                >
-                                  <span
-                                    className={`relative grid h-8 w-8 flex-none place-items-center rounded-control border ${
-                                      on
-                                        ? 'border-brand/30 bg-raised text-brand-ink'
-                                        : 'border-line bg-inset text-text-secondary'
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 pt-3">
+                {devices.length === 0 ? (
+                  <EmptyState
+                    compact
+                    icon={IconDevices}
+                    title="No devices yet"
+                    note="Start a Node agent and connect a phone; it appears here."
+                  />
+                ) : (
+                  groups.map(
+                    (g) =>
+                      g.items.length > 0 && (
+                        <section key={g.os} className="mb-3">
+                          <h3 className="m-0 flex justify-between px-2 pb-1 text-xs leading-4 font-medium text-text-muted">
+                            <span>{g.os === 'ios' ? 'iOS' : 'Android'}</span>
+                            <span className="tabnum text-text-faint">{g.items.length}</span>
+                          </h3>
+                          <ul
+                            aria-label={g.os === 'ios' ? 'iOS devices' : 'Android devices'}
+                            className="m-0 p-0 list-none"
+                          >
+                            {g.items.map((d) => {
+                              const on = d.id === device?.id;
+                              const st = statusOf(d);
+                              const can = viewable(d);
+                              return (
+                                <li key={d.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelected(d.udid)}
+                                    disabled={!can}
+                                    aria-pressed={on}
+                                    title={
+                                      can
+                                        ? `Watch ${d.name ?? d.udid}`
+                                        : `${st.label}: cannot be viewed now`
+                                    }
+                                    className={`w-full flex items-center gap-3 rounded-control px-2 py-2 text-left transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
+                                      on ? 'bg-brand-soft' : 'hover:bg-inset'
                                     }`}
                                   >
-                                    {g.os && <PlatformBadge os={g.os} size={14} />}
                                     <span
-                                      aria-hidden="true"
-                                      className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-raised"
-                                      style={{ background: STATE_COLOR[st.tone] }}
-                                    />
-                                  </span>
-                                  <span className="min-w-0 flex-1">
-                                    <span className="block truncate text-[13px] font-medium text-ink">
-                                      {d.name ?? d.udid}
+                                      className={`relative grid h-8 w-8 flex-none place-items-center rounded-control border ${
+                                        on
+                                          ? 'border-brand/30 bg-raised text-brand-ink'
+                                          : 'border-line bg-inset text-text-secondary'
+                                      }`}
+                                    >
+                                      {g.os && <PlatformBadge os={g.os} size={14} />}
+                                      <span
+                                        aria-hidden="true"
+                                        className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-raised"
+                                        style={{ background: STATE_COLOR[st.tone] }}
+                                      />
                                     </span>
-                                    <span className="block truncate text-xs leading-4 text-text-muted">
-                                      {st.label}
-                                      {d.nodeName ? (
-                                        <>
-                                          {' · '}
-                                          <span className="mono text-[11px]">{d.nodeName}</span>
-                                        </>
-                                      ) : null}
+                                    <span className="min-w-0 flex-1">
+                                      <span className="block truncate text-[13px] font-medium text-ink">
+                                        {d.name ?? d.udid}
+                                      </span>
+                                      <span className="block truncate text-xs leading-4 text-text-muted">
+                                        {st.label}
+                                        {d.nodeName ? (
+                                          <>
+                                            {' · '}
+                                            <span className="mono text-[11px]">{d.nodeName}</span>
+                                          </>
+                                        ) : null}
+                                      </span>
                                     </span>
-                                  </span>
-                                  {on && (
-                                    <ChevronRight
-                                      size={16}
-                                      className="flex-none text-brand-ink"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </section>
-                    ),
-                )
-              )}
-            </div>
-          </aside>
-        )}
+                                    {on && (
+                                      <ChevronRight
+                                        size={16}
+                                        className="flex-none text-brand-ink"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </section>
+                      ),
+                  )
+                )}
+              </div>
+            </aside>
+          )}
 
-        {device && viewable(device) ? (
-          <DeviceViewer key={device.udid} device={device} onChanged={refetch} onFocus={setFocus} />
-        ) : (
-          <div className="flex-1 min-w-0 min-h-[420px] grid place-items-center p-6">
-            <EmptyState
-              icon={IconDevices}
-              title={device ? 'This device cannot be viewed right now' : 'No device selected'}
-              note={
-                !device
-                  ? 'Pick a device from the list to see its screen.'
-                  : deviceCan(device, 'stream.open', true)
-                    ? 'Its Node is offline or the device is not ready. Pick another device.'
-                    : 'Its Node is not set up to stream this device. Pick another device.'
-              }
+          {device && viewable(device) ? (
+            <DeviceViewer
+              key={device.udid}
+              device={device}
+              onChanged={refetch}
+              onFocus={setFocus}
             />
-          </div>
-        )}
+          ) : (
+            <div className="flex-1 min-w-0 min-h-[420px] grid place-items-center p-6">
+              <EmptyState
+                icon={IconDevices}
+                title={device ? 'This device cannot be viewed right now' : 'No device selected'}
+                note={
+                  !device
+                    ? 'Pick a device from the list to see its screen.'
+                    : deviceCan(device, 'stream.open', true)
+                      ? 'Its Node is offline or the device is not ready. Pick another device.'
+                      : 'Its Node is not set up to stream this device. Pick another device.'
+                }
+              />
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -822,7 +834,11 @@ function DeviceViewer({
     <>
       <section
         aria-label="Device"
-        className="flex min-h-[560px] lg:min-h-0 min-w-0 flex-1 flex-col"
+        // From 1024px the stage is as wide as the phone and its keys, not the room left over.
+        style={
+          { '--stage-w': `${Math.max(440, (shown?.width ?? 360) + 130)}px` } as React.CSSProperties
+        }
+        className="flex min-h-[560px] lg:min-h-0 min-w-0 flex-1 flex-col lg:flex-none lg:w-[var(--stage-w)]"
       >
         <div className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-2">
           <div className="min-w-0 flex-1 basis-40">
@@ -1014,7 +1030,7 @@ function DeviceViewer({
                   style={{
                     display: 'block',
                     maxHeight: `calc(100vh - ${focus ? 300 : 360}px)`,
-                    minHeight: 320,
+                    minHeight: 240,
                     maxWidth: '100%',
                     borderRadius: 20,
                     background: 'var(--rail)',
@@ -1093,7 +1109,11 @@ function DeviceViewer({
       <aside
         aria-label={inspecting ? 'Inspector' : 'Tools'}
         className={`flex flex-none flex-col max-h-[60vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-line ${
-          inspecting ? 'lg:w-[400px] xl:w-[440px]' : control ? 'lg:w-[320px]' : 'lg:w-[288px]'
+          inspecting
+            ? 'lg:w-[clamp(480px,46vw,820px)] lg:shrink'
+            : control
+              ? 'lg:w-[320px]'
+              : 'lg:w-[288px]'
         }`}
       >
         {inspecting ? (
