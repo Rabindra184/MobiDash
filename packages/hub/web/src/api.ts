@@ -924,6 +924,8 @@ export interface RunFilter {
   tag?: string;
   /** One device, by udid. */
   device?: string;
+  /** One failure category, exactly. */
+  category?: string;
   q?: string;
   since?: string;
 }

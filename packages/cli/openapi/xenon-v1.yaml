@@ -941,6 +941,10 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
           description: One device, by udid exactly
+        - name: category
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One failure category, exactly
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -1046,6 +1050,10 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
           description: One device, by udid exactly
+        - name: category
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One failure category, exactly
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -1109,6 +1117,10 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
           description: One device, by udid exactly
+        - name: category
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One failure category, exactly
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }

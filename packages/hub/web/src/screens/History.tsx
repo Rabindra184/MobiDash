@@ -742,6 +742,7 @@ export function SessionsPage({
   const [search, setSearch] = useState(initialFilter?.q ?? '');
   const [q, setQ] = useState(initialFilter?.q ?? '');
   const [tag, setTag] = useState<string | null>(null);
+  const [category, setCategory] = useState<string | null>(null);
   const [build, setBuild] = useState<string | null>(initialFilter?.build ?? null);
   const [message, setMessage] = useState<string | null>(null);
   // `since` is taken when the period changes, not on every render.
@@ -755,6 +756,7 @@ export function SessionsPage({
   const unfiltered: RunFilter = {
     ...(q ? { q } : {}),
     ...(tag ? { tag } : {}),
+    ...(category ? { category } : {}),
     ...(build ? { build } : {}),
     ...(since ? { since } : {}),
   };
@@ -781,11 +783,12 @@ export function SessionsPage({
     >
       <ResultsPanel
         summary={all}
-        periodWords={period === 'all' || q || tag || build ? null : PERIOD_WORDS[period]}
-        onReason={(category) => {
+        periodWords={
+          period === 'all' || q || tag || category || build ? null : PERIOD_WORDS[period]
+        }
+        onReason={(c) => {
           setStatus('failed');
-          setSearch(category);
-          setQ(category);
+          setCategory(c);
         }}
       />
       <Panel noPad style={sectionStyle}>
@@ -833,6 +836,13 @@ export function SessionsPage({
           />
           {build && <ActiveFilter label="Build" value={build} onClear={() => setBuild(null)} />}
           {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
+          {category && (
+            <ActiveFilter
+              label="Failure"
+              value={sentence(category)}
+              onClear={() => setCategory(null)}
+            />
+          )}
           <Input
             icon={<IconSearch size={14} />}
             placeholder="Search name, device, failure"

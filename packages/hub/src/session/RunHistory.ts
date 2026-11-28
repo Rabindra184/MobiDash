@@ -35,6 +35,8 @@ export interface RunFilter {
   tag?: string;
   /** One device, by udid exactly: what a multi-device build is narrowed by. */
   device?: string;
+  /** One failure category, exactly (`failure_category`), as the top failure reasons filter. */
+  category?: string;
   /** Text in the name, id, failure reason, device or build name. Never the capabilities. */
   q?: string;
   /** Sessions that started at or after `since` and before `until`. */
@@ -83,6 +85,7 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
     ...(text('build') ? { build: text('build') } : {}),
     ...(text('tag') ? { tag: text('tag') } : {}),
     ...(text('device') ? { device: text('device') } : {}),
+    ...(text('category') ? { category: text('category') } : {}),
     ...(text('q') ? { q: text('q') } : {}),
     ...(time('since') ? { since: time('since') } : {}),
     ...(time('until') ? { until: time('until') } : {}),
@@ -124,6 +127,7 @@ class Where {
     // malformed row could make fail for every row.
     if (f.tag !== undefined) this.add('strpos(s.tags, ?) > 0', JSON.stringify(f.tag));
     if (f.device !== undefined) this.add('s.device_udid = ?', f.device);
+    if (f.category !== undefined) this.add('s.failure_category = ?', f.category);
     if (f.q !== undefined) {
       const pattern = `%${likeLiteral(f.q)}%`;
       this.add(

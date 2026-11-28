@@ -219,6 +219,13 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
         { day: '2026-11-21', passed: 0, failed: 1 },
       ]);
       expect(s.failureCategories).to.deep.equal([{ category: 'ELEMENT_NOT_FOUND', count: 2 }]);
+      // A reason's list is its category exactly, not a text match: a reason that only says the
+      // words is left out.
+      await session('d4', { status: 'failed', start: day(1), failure: 'ELEMENT_NOT_FOUND text' });
+      expect(
+        (await runs.list(A, { category: 'ELEMENT_NOT_FOUND' })).sessions.map((x) => x.id).sort(),
+      ).to.deep.equal(['d2', 'd3']);
+      expect((await runs.summary(A, { category: 'ELEMENT_NOT_FOUND' })).current.total).to.equal(2);
       // All time draws no chart.
       expect((await runs.summary(A, {})).daily).to.equal(null);
       // Another organisation sees none of it.
