@@ -443,7 +443,12 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
                     const id = shown[i];
                     const d = id ? byId.get(id) : undefined;
                     return (
-                      <Slot key={id ?? `empty-${i}`} index={i} onDrop={place}>
+                      <Slot
+                        key={id ?? `empty-${i}`}
+                        index={i}
+                        onDrop={place}
+                        quiet={shown.length === 0}
+                      >
                         {id ? (
                           <Tile
                             id={id}
@@ -573,10 +578,13 @@ function DeviceRow({ d, on, onToggle }: { d: FarmDevice; on: boolean; onToggle: 
 function Slot({
   index,
   onDrop,
+  quiet,
   children,
 }: {
   index: number;
   onDrop: (id: string, index: number) => void;
+  /** The wall's own empty message is showing: a slot adds no words of its own. */
+  quiet?: boolean;
   children: ReactNode;
 }) {
   const [over, setOver] = useState(false);
@@ -607,7 +615,7 @@ function Slot({
       {children ?? (
         <div className="flex-1 grid place-items-center p-4 text-center">
           <div>
-            <div className="text-[13px] text-rail-muted">Drop a device here</div>
+            {!quiet && <div className="text-[13px] text-rail-muted">Drop a device here</div>}
           </div>
         </div>
       )}

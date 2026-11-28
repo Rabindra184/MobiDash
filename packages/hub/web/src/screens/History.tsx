@@ -764,8 +764,6 @@ export function SessionsPage({
   };
   // The status buttons count every status, so their numbers come from the summary without one.
   const all = useSummary(unfiltered);
-  const narrowed = useSummary(status ? filter : null);
-  const summary = status ? narrowed : all;
   const statusCounts: Record<string, number | undefined> = all
     ? {
         '': all.current.total,
@@ -815,7 +813,9 @@ export function SessionsPage({
                 )}
                 {key === '' ? 'All sessions' : label}
                 {n !== undefined && (
-                  <span className={`tabnum text-xs ${on ? 'text-ink-2' : 'text-text-faint'}`}>
+                  <span
+                    className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-faint'}`}
+                  >
                     {n.toLocaleString()}
                   </span>
                 )}

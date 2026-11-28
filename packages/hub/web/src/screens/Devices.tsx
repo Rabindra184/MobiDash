@@ -441,7 +441,9 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
     setRunning(null);
     finish(action, results);
   };
-  const pickedIds = [...selected];
+  // Only what is on screen: a device hidden by a filter or gone after a refresh is not acted on.
+  const shownIds = new Set(rows.map((r) => r.id));
+  const pickedIds = [...selected].filter((id) => shownIds.has(id));
   const openDevice = (id: string) => {
     setOpenId(id);
     setTab('overview');
@@ -886,7 +888,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
       </Panel>
 
       {/* What you can do to the selected devices */}
-      {selected.size > 0 && (
+      {pickedIds.length > 0 && (
         <div className="pointer-events-none sticky bottom-4 z-10 flex justify-center">
           <div
             role="region"
@@ -895,7 +897,7 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
             style={{ boxShadow: 'var(--shadow-menu)' }}
           >
             <span className="tabnum whitespace-nowrap pr-2 font-medium text-white">
-              {selected.size} selected
+              {pickedIds.length} selected
             </span>
             <span className="mx-1 h-5 w-px bg-rail-2" />
             {can('reservations:own') && (
