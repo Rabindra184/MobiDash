@@ -1,138 +1,306 @@
-# Xenon Orchestrator
+<div align="center">
 
-Enterprise mobile device lab orchestration — a pnpm + Turborepo monorepo that splits the classic Xenon Appium plugin into a dedicated **hub** control plane and distributed **node** agents, with shared primitives in **core**.
+# Xenon
 
-## Architecture
+**A mobile device farm you run yourself.**
+Plug phones into any Mac or Linux machine, and give every person and every test the right device, on demand.
 
-```
-┌──────────────────┐          Socket.io         ┌──────────────────┐
-│   @xenon/hub     │ ◄────────────────────────► │   @xenon/node    │
-│ (control plane)  │                            │  (device agent)  │
-│                  │                            │                  │
-│ • Allocation     │                            │ • Appium driver  │
-│ • Reservations   │                            │ • WDA / ADB      │
-│ • Session queue  │          REST / WS         │ • Video stream   │
-│ • Build registry │ ◄────────────────────────► │ • Healing exec   │
-│ • Webhooks       │                            │                  │
-│ • Dashboard API  │                            │                  │
-└──────────────────┘                            └──────────────────┘
-         ▲                                                ▲
-         │                 @xenon/core                    │
-         └────────────────────────────────────────────────┘
-              (shared types, DI, telemetry, device
-               managers, AI healing, event bus, db)
-```
+[![CI](https://github.com/Rabindra184/MobiDash/actions/workflows/ci.yml/badge.svg)](https://github.com/Rabindra184/MobiDash/actions/workflows/ci.yml)
+[![Integration](https://github.com/Rabindra184/MobiDash/actions/workflows/integration.yml/badge.svg)](https://github.com/Rabindra184/MobiDash/actions/workflows/integration.yml)
+[![Docker](https://github.com/Rabindra184/MobiDash/actions/workflows/docker.yml/badge.svg)](https://github.com/Rabindra184/MobiDash/actions/workflows/docker.yml)
+![TypeScript](https://img.shields.io/badge/Hub-TypeScript-3178c6)
+![Rust](https://img.shields.io/badge/Node-Rust-dea584)
+![PostgreSQL](https://img.shields.io/badge/database-PostgreSQL-336791)
 
-| Package       | Role                                                                 |
-|---------------|----------------------------------------------------------------------|
-| `@xenon/core` | Shared library: Prisma store, DI container, logger, OpenTelemetry, device-manager contracts, AI healing primitives, event bus |
-| `@xenon/hub`  | Control plane: device allocation, reservations, session lifecycle, build registry, webhook dispatch, dashboard REST + Socket.io |
-| `@xenon/node` | Device agent: Appium lifecycle, iOS WDA + simctl, Android ADB, live video streaming, hub registration, inspector |
+<br />
 
-## Requirements
+<img src="docs/screenshots/readme/sessions-light.png" alt="The Xenon dashboard: sessions with pass rate, failure reasons and recordings" width="900" />
 
-- Node.js ≥ 18
-- pnpm ≥ 9
-- For device work: Android SDK (`adb`) and/or Xcode + `xcrun simctl` / WebDriverAgent
+</div>
+
+<br />
+
+Xenon is a **Hub** (the control plane) and a fleet of **Nodes** (small Rust agents on the machines
+your phones are plugged into). The Hub decides which device a person or a test gets, keeps that
+decision safe with leases and fencing tokens, streams the screen, runs Appium sessions through a
+tunnel, and records what happened. Nodes only ever connect **out** to the Hub, so a lab behind a
+firewall needs no inbound ports.
+
+It speaks the **Appium / WebDriver** protocol on `/wd/hub`, so existing tests run unchanged, and it
+is compatible with the Xenon Appium plugin's `xe:` capabilities.
+
+- [What you get](#what-you-get)
+- [Quick start](#quick-start)
+- [Connect a Node](#connect-a-node)
+- [Run a test](#run-a-test)
+- [How it fits together](#how-it-fits-together)
+- [Configuration](#configuration)
+- [Repository layout](#repository-layout)
+- [Documentation](#documentation)
+- [Development](#development)
+- [Status](#status)
+- [License](#license)
+
+## What you get
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**Devices and sessions**
+- Android and iOS discovery, health, maintenance and quarantine
+- One owner per device at a time: Postgres leases with fencing tokens
+- A persistent queue, so waiting requests survive a Hub restart
+- Reservations, pools, teams and multi-device session groups (all or none)
+- Real devices, Android emulators and iOS simulators
+- Automatic cleanup after every lease
+
+**Remote control**
+- Live H.264 screen and input in the browser
+- Live devices wall, share links, a live inspector with locator checks
+- Live device logs and clipboard
+- Device configuration per session: locale, time zone, GPS, network
+
+</td>
+<td width="50%" valign="top">
+
+**Automation**
+- Appium sessions on `/wd/hub`, plus `xenon-node run-test` for native tests
+- Self-healing selectors and a Selector Health page
+- OCR and AI vision commands (bring your own provider)
+- Network profiles, private-network tunnels and HTTPS capture to HAR
+
+**Evidence**
+- Per-command timeline, failure screenshots, device logs
+- Session recordings with marks and bookmarks, and proof-bundle ZIPs
+- CPU and memory per session, failure categories and bug reports
+- Traces with OpenTelemetry
+
+**Running a lab**
+- Organisations, roles, API keys, service accounts, audit log
+- Lab health, utilisation, alerts, webhooks and Prometheus metrics
+- App library, the `xenon` CLI and an OpenAPI document
+- An MCP endpoint for AI agents
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>More of the dashboard</b></summary>
+
+<br />
+
+| Builds | Audit log |
+| :-: | :-: |
+| <img src="docs/screenshots/readme/builds-light.png" alt="Builds" /> | <img src="docs/screenshots/readme/audit-light.png" alt="Audit log" /> |
+
+| Dark theme | Sign in |
+| :-: | :-: |
+| <img src="docs/screenshots/readme/sessions-dark.png" alt="Sessions in the dark theme" /> | <img src="docs/screenshots/readme/login-light.png" alt="Sign in" /> |
+
+The dashboard follows your system theme, or Light and Dark if you choose.
+
+</details>
 
 ## Quick start
 
+You need Docker. This starts the Hub, PostgreSQL and MinIO (artifact storage) on one machine.
+
+```bash
+XENON_API_KEY="$(openssl rand -hex 24)" \
+  docker compose -f docker/docker-compose.yml up
+```
+
+Open <http://localhost:4723/xenon/> and sign in with that key under **Use an API key instead**.
+Keep the key: it is the bootstrap credential. Once you have created your own admin user and keys on
+the dashboard you can unset it (set `NODE_ENV=production` first).
+
+> The compose file's other defaults (database and MinIO passwords) are for local use only. Change
+> `DB_PASSWORD`, `MINIO_ROOT_PASSWORD` and `MINIO_KMS_SECRET_KEY` for anything shared. The file's
+> header lists each one.
+
+For a Hub plus several Nodes, use `docker/docker-compose.multi.yml`.
+
+### Build from source
+
+Requires Node.js 18 or newer, pnpm 9 and PostgreSQL 16 (the only supported database).
+
 ```bash
 pnpm install
-pnpm build            # turbo build across all packages
-pnpm test             # turbo test across all packages
-pnpm lint             # ESLint 9 flat config
+pnpm build
+DATABASE_URL=postgresql://user:pass@localhost:5432/xenon \
+XENON_API_KEY=... XENON_NODE_TOKEN=... \
+  node packages/hub/dist/index.js
 ```
 
-Run a single package:
+The Hub listens on port 4723. Run the dashboard with hot reload using
+`pnpm --filter @xenon/hub dev:web` (Vite on 5173).
+
+## Connect a Node
+
+A Node runs on the machine the phones are plugged into. On the dashboard, open **Nodes** and issue a
+single-use enrollment token, then install the Node as a service (systemd on Linux, launchd on
+macOS):
 
 ```bash
-pnpm --filter @xenon/hub build
-pnpm --filter @xenon/node test
+bash scripts/install-node.sh --hub-url http://hub.lab:4723
 ```
 
-## Running locally
+The installer asks for the token with hidden input and never takes it on the command line. Run it
+again to upgrade, or add `--uninstall`. Add `--dry-run` to see exactly what it would do first.
 
-Start the hub:
+Or build and run the Node directly:
 
 ```bash
-pnpm --filter @xenon/hub build
-node packages/hub/dist/index.js
+cargo build --release -p xenon-node
+XENON_HUB_URL=http://localhost:4723 XENON_ENROLLMENT_TOKEN=... ./target/release/xenon-node
 ```
 
-Start a node agent pointing at the hub:
+> On a personal phone, run the Node with `XENON_CLEANUP_KEEP='*'`. Otherwise ending a lease clears
+> the data of every third-party app on it.
+
+iOS devices need a macOS host, WebDriverAgent (`native/ios-wda/build.sh`) and the capture helper
+(`native/ios-capture`). Details, mutual TLS, reboot behaviour and release archives are in
+[docs/node-install.md](docs/node-install.md).
+
+## Run a test
+
+Point any Appium client at the Hub. The Hub picks a free device that matches, leases it, starts
+Appium on its Node and tunnels the traffic.
+
+```python
+from appium import webdriver
+from appium.options.common import AppiumOptions
+
+options = AppiumOptions()
+options.load_capabilities({
+    "platformName": "Android",
+    "xenon:model": "SM-G965F",       # optional selectors: model, group, pool, tags, ...
+    "xenon:build": "nightly-42",     # groups sessions on the Builds page
+})
+
+driver = webdriver.Remote("http://localhost:4723/wd/hub", options=options)
+# your test
+driver.quit()
+```
+
+Credentials go in the `X-Xenon-API-Key` header or as Basic auth, as with the Xenon plugin.
+If no device is free the request waits in the queue; pass `waitMs` on the REST API
+(`POST /xenon/api/v1/sessions`) to wait for a grant.
+
+### The `xenon` CLI
 
 ```bash
-pnpm --filter @xenon/node build
-XENON_HUB_URL=http://localhost:4723 node packages/node/dist/index.js
+pnpm --filter @xenon/cli build
+export XENON_HUB_URL=https://hub.example.com
+export XENON_API_KEY=xk_...
+node packages/cli/dist/cli.js devices list --available
 ```
 
-## Installing a Rust Node
+It reserves devices, starts and ends sessions, uploads and installs apps and reads what a session
+left behind. See [docs/cli.md](docs/cli.md).
 
-On the Mac or Linux box the phones plug into, `scripts/install-node.sh` installs the Rust Node
-(`crates/xenon-node`) as a service: a systemd unit on Linux, a launchd agent on macOS. It also
-installs the macOS capture helper and `adb`. Run it again to upgrade, or with `--uninstall` to
-remove it; the Node's credential is kept either way. It prompts for the Hub's enrollment token
-(input hidden) or reads it from `--enrollment-token-file`.
+## How it fits together
 
-```bash
-sudo bash scripts/install-node.sh --hub-url http://hub.lab:4723   # Linux
-bash scripts/install-node.sh --hub-url http://hub.lab:4723        # macOS, as the logged-in user
+```
+ Browser (dashboard)      Appium / WebDriver client        CI, CLI, MCP agents
+        │  REST + WebSocket          │  /wd/hub                    │  REST
+        ▼                            ▼                             ▼
+┌──────────────────────────────── Hub (TypeScript) ──────────────────────────────┐
+│  Auth and tenancy · LeaseService (fencing) · SessionQueue · StreamRelay         │
+│  AutomationService · Recordings · Healing · Webhooks · Audit · Lab operations   │
+└───────────────────────────────────────┬────────────────────────────────────────┘
+                                         │ PostgreSQL is the source of truth;
+                                         │ artifacts in S3 / MinIO
+              Nodes connect OUT ─────────┤ /ws/nodes (control, media, tunnels, logs)
+                                         │
+┌────────────────────────────── Node (Rust, one per host) ───────────────────────┐
+│  Discovery · leases · screen streams · Appium per session · cleanup · health     │
+│  Android: adb + scrcpy-server        iOS (macOS): capture helper + XCTest runner │
+└───────────────────────────────────────────────────────────────────────────────┘
+          USB                                          USB
+     Android phones                                 iPhones
 ```
 
-See [docs/node-install.md](docs/node-install.md) for the layout, reboot behaviour, upgrades and
-the release archives.
+The Hub decides which device is used, the Node decides how to talk to it, and Appium (started by the
+Node) decides how commands run. Viewers and test clients never reach a Node directly.
+Hub and Node speak a versioned [protocol](proto/node-v1) (JSON Schema is the source of truth), and
+the full picture is in [docs/spec/architecture.md](docs/spec/architecture.md).
 
-## Docker
+## Configuration
 
-```bash
-docker compose -f docker/docker-compose.yml up        # single hub + one node
-docker compose -f docker/docker-compose.multi.yml up  # hub + multiple nodes
-bash docker/smoke-test.sh                             # end-to-end smoke test
-```
+The Hub is configured by environment variables. The ones you will reach for first:
 
-## Database
+| Variable | What it does |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string (required) |
+| `XENON_API_KEY` | Bootstrap credential, platform admin of the default organisation |
+| `NODE_ENV` | `production` turns dev mode off; set it whenever `XENON_API_KEY` is unset |
+| `XENON_NODE_TOKEN` | Legacy shared Node token (enrolls into the default organisation) |
+| `XENON_NODE_TLS_PORT` / `_CERT` / `_KEY` | Mutual-TLS listener for Nodes |
+| `XENON_PUBLIC_URL` | Base of invitation, reset and share links |
+| `XENON_STREAM_TOKEN_SECRET` | Signs share-link and WebDriver tokens (32+ characters) |
+| `XENON_S3_BUCKET` and `XENON_S3_*` | Artifact storage (recordings, logs, apps, HARs) |
+| `XENON_SMTP_URL` / `XENON_SMTP_FROM` | Emails invitation and reset links |
+| `XENON_AI_PROVIDER` and key | Failure diagnosis and vision (also settable per organisation) |
+| `XENON_SECRETS_KEY` | Encrypts organisation-stored secrets such as AI keys |
 
-The hub uses SQLite via Prisma. The schema lives in `packages/core/prisma/schema.prisma`.
-
-```bash
-pnpm --filter @xenon/core exec prisma migrate dev
-pnpm --filter @xenon/core exec prisma generate
-```
-
-## Development workflow
-
-- **Husky** runs `lint-staged` on commit (ESLint + Prettier on touched `packages/**/src/**/*.ts`) and `turbo run test` on push.
-- **Prettier** config: 100-col, single quotes, semis, trailing commas.
-- **ESLint 9** flat config at `eslint.config.mjs` with `typescript-eslint` recommended.
-- **Renovate** groups monorepo, ESLint, OpenTelemetry, Prisma, Docker, and GitHub Actions updates; patch devDeps auto-merge.
-
-## Tech stack
-
-- TypeScript 5.5 (strict) · Turborepo 2 · pnpm 9 workspaces
-- Appium 3.x plugin integration (node side)
-- Prisma 5 + SQLite
-- Socket.io 4 for hub↔node transport
-- Express 4 + Helmet for REST
-- OpenTelemetry 1.9 (OTLP traces + metrics, W3C TraceContext propagation)
-- Multi-provider AI healing: Anthropic · Google Gemini · OpenAI (dynamic require)
-- Mocha + Chai + Sinon + Supertest
+Every variable, with its default, is listed in [AGENTS.md](AGENTS.md#commands). Secrets are never
+logged, never put in URLs the Hub builds, and Node credentials are stored hashed.
 
 ## Repository layout
 
+| Path | What it is |
+| --- | --- |
+| `packages/hub` | The Hub and the dashboard (`web/`) |
+| `packages/core` | Prisma schema and migrations, device state machine, protocol types |
+| `packages/cli` | The `xenon` CLI and the OpenAPI document |
+| `packages/node` | Legacy TypeScript Node and the Appium plugin (kept working, not extended) |
+| `crates/xenon-node`, `crates/xenon-proto` | The Rust Node and protocol types |
+| `proto/node-v1` | Protocol v1 JSON Schema and shared fixtures |
+| `native/` | iOS capture helper, input runner, WebDriverAgent build, iOS and Android automation agents |
+| `docker/`, `scripts/` | Images, compose files, Node installer |
+| `docs/` | Specs, ADRs, CLI and installer guides |
+
+## Documentation
+
+- [Product requirements](docs/spec/prd.md) and the [feature catalogue](docs/spec/feature-catalogue.md)
+- [Architecture](docs/spec/architecture.md), [security](docs/spec/security.md), [Node protocol](docs/spec/node-protocol.md)
+- [Architecture decision records](docs/adr): why each major piece is built the way it is
+- [CLI](docs/cli.md) · [Installing a Node](docs/node-install.md) · [Design system](docs/spec/design-system.md)
+- [AGENTS.md](AGENTS.md): working notes for anyone, human or AI, changing this repository
+
+## Development
+
+```bash
+pnpm install
+pnpm build          # Turborepo build, all packages
+pnpm lint
+pnpm test           # what the pre-push hook runs
+cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all --check
 ```
-xenon-orchestrator/
-├── packages/
-│   ├── core/          # shared library
-│   ├── hub/           # control plane service
-│   └── node/          # device agent service
-├── docker/            # Dockerfiles + compose files + smoke test
-├── eslint.config.mjs  # ESLint 9 flat config
-├── turbo.json         # Turborepo pipeline
-├── pnpm-workspace.yaml
-└── package.json       # workspace root
-```
+
+Suites named `*.pg.spec.ts` run against a real Postgres and are skipped unless
+`XENON_TEST_DATABASE_URL` is set; AGENTS.md has the Docker one-liners. Read
+[docs/spec/constitution.md](docs/spec/constitution.md) before your first change, and AGENTS.md for
+conventions: Prettier (100 columns), ESLint 9, `cargo fmt`, commit messages as
+`type(scope): summary`.
+
+Anything touching device I/O (scrcpy, capture, the input runner, agents, Appium) also needs a run on
+a real device.
+
+## Status
+
+Xenon is under active development. The [feature catalogue](docs/spec/feature-catalogue.md) lists
+every feature with its status (built, partial or planned) and is the honest answer to "does it do
+X yet?". A few limits to know up front:
+
+- PostgreSQL is the only supported database.
+- Sign-in rate limiting and live-socket revocation are in-process, so run **one Hub** per database.
+- iOS needs a macOS host, and a free Apple developer team's profiles expire after 7 days.
+- Cloud device providers are out of scope: Xenon is the device cloud.
 
 ## License
 
-Proprietary — © XAenon.
+Proprietary. © XAenon. All rights reserved.
