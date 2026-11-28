@@ -5,18 +5,10 @@ import { ArrowLeft, Loader2 } from 'lucide-react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
 const INPUT =
-  'h-11 w-full rounded-control border border-line-strong bg-raised px-3.5 text-[14px] text-ink outline-none transition-[border-color] duration-150 placeholder:text-text-faint focus:border-ink';
+  'h-11 w-full rounded-lg border border-line-strong bg-raised px-3.5 text-[14px] text-ink outline-none transition-[border-color] duration-150 placeholder:text-text-faint focus:border-ink';
 export const gateInput = INPUT;
 
-export function GateFrame({
-  children,
-  reachable = true,
-}: {
-  children: ReactNode;
-  /** False when the Hub did not answer: the footer says so instead of "Connected". */
-  reachable?: boolean;
-}) {
-  const host = window.location.host;
+export function GateFrame({ children }: { children: ReactNode }) {
   return (
     <div className="grid min-h-screen bg-raised text-ink lg:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)]">
       <div className="flex min-h-screen flex-col px-6 py-6 sm:px-10">
@@ -36,15 +28,6 @@ export function GateFrame({
         <main className="mx-auto flex w-full max-w-[380px] flex-1 flex-col justify-center py-12">
           {children}
         </main>
-        <footer className="flex items-center gap-2 text-xs text-text-muted">
-          <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ background: reachable ? 'var(--state-ok)' : 'var(--state-error)' }}
-          />
-          {reachable ? 'Connected to' : 'Cannot reach'}{' '}
-          <span className="mono text-text-secondary">{host}</span>
-        </footer>
       </div>
       <aside className="relative hidden flex-col justify-between overflow-hidden bg-rail p-10 text-rail-ink lg:flex xl:p-14">
         <h2 className="m-0 max-w-[440px] text-[30px] font-semibold leading-[1.15] tracking-[-0.03em] text-white xl:text-[34px]">
@@ -113,7 +96,7 @@ export function PrimaryButton({
     <button
       type="submit"
       {...rest}
-      className="flex h-11 w-full items-center justify-center gap-2 rounded-control bg-ink text-sm font-medium text-on-primary transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+      className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-ink text-sm font-medium text-on-primary transition-opacity duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
       style={{ cursor: busy ? 'wait' : undefined }}
     >
       {busy && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}
@@ -131,7 +114,7 @@ export function SecondaryButton({
     <button
       type="button"
       {...rest}
-      className="flex h-11 w-full items-center justify-center gap-2 rounded-control bg-raised text-sm font-medium text-ink transition-colors duration-150 hover:bg-canvas"
+      className="flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-raised text-sm font-medium text-ink transition-colors duration-150 hover:bg-canvas"
       style={{ boxShadow: 'inset 0 0 0 1px var(--line-strong)' }}
     >
       {icon}
@@ -167,7 +150,7 @@ export function GateAlert({ children }: { children: ReactNode }) {
   return (
     <div
       role="alert"
-      className="rounded-control px-3.5 py-3 text-[13px] leading-snug text-ink"
+      className="rounded-lg px-3.5 py-3 text-[13px] leading-snug text-ink"
       style={{
         background: 'color-mix(in srgb, var(--state-error) 8%, var(--surface-raised))',
         boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--state-error) 30%, var(--line))',
@@ -182,7 +165,7 @@ export function GateNotice({ children }: { children: ReactNode }) {
   return (
     <div
       role="status"
-      className="rounded-control bg-canvas px-3.5 py-3 text-[13px] leading-snug text-text-secondary"
+      className="rounded-lg bg-canvas px-3.5 py-3 text-[13px] leading-snug text-text-secondary"
       style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
     >
       {children}

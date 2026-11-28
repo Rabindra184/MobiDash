@@ -161,7 +161,7 @@ export function LoginGate({ children }: { children: ReactNode }) {
   }
   if (phase.kind === 'unreachable') {
     return (
-      <GateFrame reachable={false}>
+      <GateFrame>
         <div className="space-y-6">
           <Head title="Can't reach the Hub" />
           <GateAlert>Could not reach the Hub: {phase.message}</GateAlert>
@@ -231,7 +231,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
         title="Sign in to Xenon"
         note={
           <>
-            Sign in to the Hub at{' '}
+            Welcome back. Sign in to the Hub at{' '}
             <span className="mono text-[13px] text-ink">{window.location.host}</span>.
           </>
         }
@@ -239,7 +239,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
       {notice && <GateNotice>{notice}</GateNotice>}
       {error && <GateAlert>{error}</GateAlert>}
       <div className="space-y-4">
-        <GateField label="Email">
+        <GateField label="Work email">
           <input
             autoFocus
             type="email"
