@@ -2,7 +2,6 @@ import { useCallback, useState, useEffect } from 'react';
 import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
 import { SessionsPage, BuildsPage } from './screens/History';
-import { SettingsScreen } from './screens/Other';
 import { NodesScreen } from './screens/Nodes';
 import { DevicesScreen } from './screens/Devices';
 import { WebhooksScreen } from './screens/Webhooks';
@@ -38,7 +37,6 @@ type RouteKey =
   | 'apps'
   | 'webhooks'
   | 'ai'
-  | 'settings'
   | 'account'
   | 'organization'
   | 'audit';
@@ -67,7 +65,6 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   apps: ['Xenon', 'Apps'],
   webhooks: ['Xenon', 'Webhooks'],
   ai: ['Xenon', 'AI settings'],
-  settings: ['Xenon', 'Settings'],
   account: ['Xenon', 'Account'],
   organization: ['Xenon', 'Organisation'],
   audit: ['Xenon', 'Audit log'],
@@ -85,7 +82,9 @@ export function App() {
   const [route, setRoute] = useState<RouteKey>(() => {
     // Runs was folded into Sessions (its recordings are a filter there).
     const raw = localStorage.getItem('xenon.route');
-    const saved = (raw === 'recordings' ? 'sessions' : raw) as RouteKey | null;
+    const saved = (
+      raw === 'recordings' ? 'sessions' : raw === 'settings' ? 'account' : raw
+    ) as RouteKey | null;
     if (saved && saved in BREADCRUMBS && (legacy || !LEGACY_ROUTES.has(saved))) return saved;
     return legacy ? 'overview' : 'remote';
   });
@@ -215,7 +214,6 @@ export function App() {
           ai: <AiSettingsScreen />,
           reservations: <ReservationsScreen />,
           apps: <AppsScreen />,
-          settings: <SettingsScreen />,
           account: <AccountScreen />,
           organization: <OrganizationScreen />,
           audit: <AuditScreen />,
@@ -249,7 +247,7 @@ export function App() {
           queue={legacy ? queueCount : undefined}
           onOpenNav={() => setNavOpen(true)}
           onOpenApi={() => goTo('account')}
-          right={<AccountMenu />}
+          right={<AccountMenu route={route} onNav={(k) => goTo(k as RouteKey)} />}
         />
         {screen}
       </main>

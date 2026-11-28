@@ -15,7 +15,6 @@ import {
   CalendarClock,
   Box,
   Webhook,
-  Settings as SettingsIcon,
   ChevronsLeft,
   Search,
   RefreshCw,
@@ -66,19 +65,20 @@ export const ROUTES: readonly Route[] = [
   { key: 'nodes', label: 'Nodes', icon: Server, group: 'fleet' },
   { key: 'reservations', label: 'Reservations', icon: CalendarClock, group: 'fleet' },
   { key: 'apps', label: 'Apps', icon: Box, group: 'assets' },
-  { key: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'assets' },
-  { key: 'ai', label: 'AI settings', icon: Sparkles, group: 'assets' },
-  { key: 'audit', label: 'Audit log', icon: ScrollText, group: 'assets' },
-  { key: 'settings', label: 'Settings', icon: SettingsIcon, group: 'assets' },
-  { key: 'account', label: 'Account', icon: UserRound, group: 'assets' },
-  { key: 'organization', label: 'Organisation', icon: Building2, group: 'assets' },
+  // Reached from the account menu, not the sidebar.
+  { key: 'account', label: 'Account', icon: UserRound, group: 'admin' },
+  { key: 'organization', label: 'Organisation', icon: Building2, group: 'admin' },
+  { key: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'admin' },
+  { key: 'ai', label: 'AI settings', icon: Sparkles, group: 'admin' },
+  { key: 'audit', label: 'Audit log', icon: ScrollText, group: 'admin' },
 ];
 
 /** Sentence-case names of the navigation groups. */
 export const GROUP_LABEL: Record<string, string> = {
   monitor: 'Monitor',
   fleet: 'Fleet',
-  assets: 'Config',
+  assets: 'Library',
+  admin: 'Organisation',
 };
 
 // =============== XENON LOGO ===============
@@ -129,6 +129,14 @@ const ROUTE_PERMISSION: Partial<Record<string, string>> = {
   ai: 'ai:manage',
 };
 
+/** Whether this person may see a route: the Hub refuses the rest anyway. */
+const routeVisible = (r: Route, can: (permission: string) => boolean): boolean => {
+  // Organisation is for those who manage members or keys.
+  if (r.key === 'organization') return can('members:manage') || can('keys:manage');
+  const perm = ROUTE_PERMISSION[r.key];
+  return !perm || can(perm);
+};
+
 /**
  * Navigation. At 1024px and wider it is a sidebar beside the content (full or icons only);
  * narrower, it is hidden and opens as a drawer over the content from the top bar's menu button.
@@ -143,12 +151,8 @@ export const Sidebar = ({
   onCloseDrawer,
 }: SidebarProps) => {
   const { can } = useMe();
-  const visible = ROUTES.filter((r) => {
-    // Organisation is for those who manage members or keys; the Hub refuses it to others.
-    if (r.key === 'organization') return can('members:manage') || can('keys:manage');
-    const perm = ROUTE_PERMISSION[r.key];
-    return !perm || can(perm);
-  });
+  // The admin group lives in the account menu.
+  const visible = ROUTES.filter((r) => r.group !== 'admin' && routeVisible(r, can));
   return (
     <>
       {collapsed ? (
@@ -709,8 +713,8 @@ export const initialsOf = (who: string): string => {
 };
 
 /** Who is signed in, the organisation switcher, and sign out. */
-export const AccountMenu = () => {
-  const { me, mode } = useMe();
+export const AccountMenu = ({ route, onNav }: { route: string; onNav: (key: string) => void }) => {
+  const { me, mode, can } = useMe();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -818,6 +822,26 @@ export const AccountMenu = () => {
               {error && <div className="px-3 py-1 text-xs text-state-error">{error}</div>}
             </div>
           )}
+          <div className="py-1 border-b border-line">
+            {ROUTES.filter((r) => r.group === 'admin' && routeVisible(r, can)).map((r) => {
+              const Ic = r.icon as LucideIcon;
+              return (
+                <button
+                  key={r.key}
+                  role="menuitem"
+                  className={`${item} ${r.key === route ? 'text-ink font-medium' : ''}`}
+                  aria-current={r.key === route ? 'page' : undefined}
+                  onClick={() => {
+                    setOpen(false);
+                    onNav(r.key);
+                  }}
+                >
+                  <Ic size={16} />
+                  {r.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="py-1">
             <button role="menuitem" className={item} onClick={() => void signOut(mode)}>
               <LogOut size={16} /> {mode === 'open' ? 'Sign in' : 'Sign out'}

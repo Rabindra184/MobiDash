@@ -8,7 +8,6 @@ import {
   IconX,
   Btn,
   Input,
-  Panel,
   EmptyState,
   ErrorBanner,
   Skeleton,
@@ -20,19 +19,10 @@ import {
   FieldError,
   controlStyle,
 } from '../primitives';
-import {
-  fetchBuilds,
-  useResource,
-  fetchDeviceTags,
-  setDeviceTags,
-  getApiKey,
-  setApiKey,
-} from '../api';
-import { signOut, useMe } from '../LoginGate';
+import { fetchBuilds, useResource, fetchDeviceTags, setDeviceTags } from '../api';
 import type { DashboardBuild } from '../types';
 import { FilterPill, PageTitle } from './Sessions';
 import type { FilterPillOption } from './Sessions';
-import { Page, sectionStyle } from './Account';
 import { BuildRow } from './Overview';
 import { runBulk } from './Reservations';
 import type { BulkResult } from './Reservations';
@@ -274,107 +264,6 @@ export const StubScreen = ({ icon, title, note, onBack }: StubScreenProps) => (
 );
 
 // =============== SETTINGS SCREEN ===============
-const bodyText = { fontSize: 14, lineHeight: '20px', color: 'var(--text-secondary)' } as const;
-const captionText = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' } as const;
-
-export const SettingsScreen = () => {
-  const { me, mode } = useMe();
-  // The stored-key panel is for key sign-in only: a cookie session keeps no secret here.
-  if (mode !== 'key') {
-    return (
-      <Page title="Settings">
-        <Panel title="Sign-in" subtitle="How this browser talks to the Hub" style={sectionStyle}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={bodyText}>
-              {mode === 'cookie'
-                ? `Signed in as ${me.email ?? me.actor.id} with a password. The session cookie is HttpOnly; nothing secret is kept in this browser's storage.`
-                : 'This Hub has no XENON_API_KEY and runs in open development mode: every request acts as the administrator.'}
-            </div>
-            <div style={captionText}>
-              API keys for scripts and CI are managed under Account (yours) and Organisation (all
-              keys, for administrators).
-            </div>
-            <div>
-              <Btn variant="outline" size="sm" onClick={() => void signOut(mode)}>
-                {mode === 'open' ? 'Sign in' : 'Sign out'}
-              </Btn>
-            </div>
-          </div>
-        </Panel>
-      </Page>
-    );
-  }
-  return <StoredKeySettings />;
-};
-
-const StoredKeySettings = () => {
-  const [showKey, setShowKey] = useState(false);
-  const key = getApiKey() ?? '';
-  const masked = key ? '•'.repeat(Math.min(32, key.length)) : '(no key stored)';
-
-  const logout = () => {
-    setApiKey(null);
-    window.location.reload();
-  };
-  const rotate = () => {
-    const next = window.prompt('Paste the new Xenon API key:');
-    if (!next) return;
-    setApiKey(next.trim());
-    window.location.reload();
-  };
-
-  return (
-    <Page title="Settings">
-      <Panel
-        title="API key"
-        subtitle="Used for /xenon/api requests and Socket.io handshake"
-        style={sectionStyle}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <code
-              className="mono"
-              style={{
-                flex: 1,
-                minWidth: 0,
-                height: 32,
-                lineHeight: '30px',
-                padding: '0 12px',
-                background: 'var(--surface-inset)',
-                border: '1px solid var(--line)',
-                borderRadius: 6,
-                color: 'var(--text-primary)',
-                fontSize: 13,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {showKey ? key || '(no key stored)' : masked}
-            </code>
-            <Btn variant="outline" size="sm" onClick={() => setShowKey((v) => !v)}>
-              {showKey ? 'Hide' : 'Reveal'}
-            </Btn>
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Btn variant="outline" size="sm" onClick={rotate}>
-              Rotate
-            </Btn>
-            <Btn variant="outline" size="sm" onClick={logout}>
-              Logout
-            </Btn>
-          </div>
-          <div style={captionText}>
-            The key is stored in browser localStorage under{' '}
-            <code className="mono">xenon.apiKey</code>. Hub rejects requests with{' '}
-            <code className="mono">401</code> when it mismatches the server&rsquo;s{' '}
-            <code className="mono">XENON_API_KEY</code>.
-          </div>
-        </div>
-      </Panel>
-    </Page>
-  );
-};
 
 export interface BuildsScreenProps {
   /** Opens the sessions of one build; without it, rows have no open control. */
