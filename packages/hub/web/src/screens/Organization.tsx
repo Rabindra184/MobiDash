@@ -42,6 +42,8 @@ import {
   type TeamMemberRef,
 } from '../api';
 import { useMe } from '../LoginGate';
+import { setMemberBreakGlass } from '../adminApi';
+import { Switch } from './SsoSettings';
 import { roleLabel } from '../shell';
 import {
   CreateKeyForm,
@@ -271,6 +273,12 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
       refetch();
     });
 
+  const setBreakGlass = (m: Member, value: boolean) =>
+    run(m.id, async () => {
+      await setMemberBreakGlass(m.id, value);
+      refetch();
+    });
+
   const remove = (m: Member) => {
     if (!window.confirm(`Remove ${m.email} from this organisation?`)) return;
     void run(m.id, async () => {
@@ -329,6 +337,11 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
             {busy === 'invite' ? 'Inviting…' : 'Create invite link'}
           </Btn>
         </form>
+        <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', maxWidth: 720 }}>
+          A break-glass member keeps signing in with their password when single sign-on turns local
+          passwords off, so an admin can still get in if Microsoft is down. Each such sign-in is
+          audited. Keep at least one admin flagged while passwords are off.
+        </p>
         {actionErr && <FieldError>{actionErr}</FieldError>}
       </div>
       {error ? (
@@ -341,6 +354,7 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
               <th scope="col">Name</th>
               <th scope="col">Role</th>
               <th scope="col">Status</th>
+              <th scope="col">Break-glass</th>
               <th scope="col">Last sign-in</th>
               <th scope="col" style={{ width: 200 }}>
                 <span className="sr-only">Actions</span>
@@ -372,6 +386,14 @@ function MembersPanel({ selfId, q }: { selfId: string; q: string }) {
                     </td>
                     <td>
                       <Status tone={st.tone}>{st.label}</Status>
+                    </td>
+                    <td>
+                      <Switch
+                        on={m.breakGlass === true}
+                        label={`Break-glass: ${m.email}`}
+                        disabled={busy === m.id}
+                        onChange={(v) => void setBreakGlass(m, v)}
+                      />
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(m.lastLoginAt)}</td>
                     <td className="actions">

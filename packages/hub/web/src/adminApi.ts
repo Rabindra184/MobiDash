@@ -5,6 +5,7 @@
 import { clearApiKeyAndSignalUnauth, hubFetch, type ApiError } from './api';
 import { classifyFailure, failureText, parseJson } from './auth';
 import type { CreatedEnrollmentToken, EnrollmentToken } from './enrollmentModel';
+import type { SsoConfigView, SsoSavePayload } from './ssoModel';
 import type {
   DeliveryView,
   WebhookEventInfo,
@@ -164,3 +165,31 @@ export const resetAiSettings = (): Promise<AiSettingsView> =>
 
 export const testAiSettings = (body: Record<string, unknown>): Promise<AiTestResult> =>
   adminFetch('/v1/ai/settings/test', json('POST', body));
+
+// ───────── Microsoft Entra single sign-on (`sso:manage`) ─────────
+/** `null` before any settings are saved (the Hub answers 404). */
+export const fetchSsoConfig = async (): Promise<SsoConfigView | null> => {
+  try {
+    return await adminFetch<SsoConfigView>('/v1/auth/sso/config');
+  } catch (err) {
+    if ((err as ApiError).status === 404) return null;
+    throw err;
+  }
+};
+
+/** `clientSecret` goes to the Hub only when it changed, and is never read back. */
+export const saveSsoConfig = (body: SsoSavePayload): Promise<SsoConfigView> =>
+  adminFetch('/v1/auth/sso/config', json('PUT', body));
+
+export const enableSso = (): Promise<SsoConfigView> =>
+  adminFetch('/v1/auth/sso/config/enable', { method: 'POST' });
+
+export const disableSso = (): Promise<SsoConfigView> =>
+  adminFetch('/v1/auth/sso/config/disable', { method: 'POST' });
+
+/** The Entra address to open in this browser; the Hub sets the binding cookie on the answer. */
+export const testSso = (): Promise<{ redirectUrl: string }> =>
+  adminFetch('/v1/auth/sso/config/test', { method: 'POST' });
+
+export const setMemberBreakGlass = (userId: string, value: boolean): Promise<unknown> =>
+  adminFetch(`/v1/users/${id(userId)}/break-glass`, json('PUT', { value }));

@@ -35,6 +35,7 @@ import {
   setApiKey,
   setKeyTransport,
   fetchAuthOptions,
+  fetchSsoOptions,
   forgotPassword,
   setSignedIn,
   switchOrganization,
@@ -44,6 +45,7 @@ import {
   type TokenInfo,
 } from './api';
 import { hasPermission, modeFromMe, parseLinkRoute, type AuthMode, type LinkRoute } from './auth';
+import { deniedMessage, orgSlugFrom, parseSsoRoute, type SsoRoute } from './ssoModel';
 
 // ───────── Who is signed in ─────────
 export interface MeContextValue {
@@ -86,6 +88,7 @@ type Phase =
   | { kind: 'probing' }
   | { kind: 'login'; method: 'password' | 'key'; notice: string | null }
   | { kind: 'link'; link: LinkRoute }
+  | { kind: 'sso'; route: SsoRoute }
   | { kind: 'unreachable'; message: string }
   | { kind: 'authed'; value: MeContextValue };
 
@@ -98,10 +101,21 @@ function takeLinkFromHash(): LinkRoute | null {
   return link;
 }
 
+/** `#/sso-denied` and `#/sso-test`: where the Hub's Microsoft callback sends the browser. */
+function takeSsoFromHash(): SsoRoute | null {
+  const route = parseSsoRoute(window.location.hash);
+  if (route) {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }
+  return route;
+}
+
 export function LoginGate({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>(() => {
     const link = takeLinkFromHash();
-    return link ? { kind: 'link', link } : { kind: 'probing' };
+    if (link) return { kind: 'link', link };
+    const sso = takeSsoFromHash();
+    return sso ? { kind: 'sso', route: sso } : { kind: 'probing' };
   });
 
   const toLogin = useCallback((notice: string | null = null, method?: 'password' | 'key') => {
@@ -136,7 +150,9 @@ export function LoginGate({ children }: { children: ReactNode }) {
     const onSignIn = () => toLogin(null);
     const onHash = () => {
       const link = takeLinkFromHash();
-      if (link) setPhase({ kind: 'link', link });
+      if (link) return setPhase({ kind: 'link', link });
+      const sso = takeSsoFromHash();
+      if (sso) setPhase({ kind: 'sso', route: sso });
     };
     window.addEventListener(UNAUTH_EVENT, onUnauth);
     window.addEventListener(SIGN_IN_EVENT, onSignIn);
@@ -172,6 +188,13 @@ export function LoginGate({ children }: { children: ReactNode }) {
       </GateFrame>
     );
   }
+  if (phase.kind === 'sso') {
+    return (
+      <GateFrame>
+        <SsoResultPage route={phase.route} onContinue={() => setPhase({ kind: 'probing' })} />
+      </GateFrame>
+    );
+  }
   if (phase.kind === 'link') {
     return (
       <GateFrame>
@@ -190,6 +213,67 @@ export function LoginGate({ children }: { children: ReactNode }) {
   );
 }
 
+// ───────── Microsoft Entra results ─────────
+/** Where a Microsoft sign-in ends when it did not sign anyone in: refused, or a test. */
+function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () => void }) {
+  if (route.kind === 'denied') {
+    return (
+      <div className="space-y-6">
+        <Head title="Could not sign you in" note={deniedMessage(route.reason)} />
+        <PrimaryButton busy={false} busyLabel="" type="button" onClick={onContinue}>
+          Back to sign-in
+        </PrimaryButton>
+      </div>
+    );
+  }
+  const none = route.role === 'none';
+  const toSettings = () => {
+    try {
+      localStorage.setItem('xenon.route', 'sso');
+    } catch {
+      /* the settings page is one click away in the account menu */
+    }
+    onContinue();
+  };
+  return (
+    <div className="space-y-6">
+      <Head
+        title={none ? 'The test did not pass' : 'The test sign-in worked'}
+        note={
+          none
+            ? "Microsoft signed you in, but you don't hold any of the Xenon roles in Entra, so nobody could sign in with these settings. Assign yourself an app role, check the role names in the settings, and test again."
+            : 'Microsoft signed you in and Xenon read your role. Nobody was signed in by this test.'
+        }
+      />
+      <dl
+        className="m-0 divide-y divide-line rounded-card text-[13px]"
+        style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
+      >
+        <div className="flex items-baseline justify-between gap-4 px-3.5 py-3">
+          <dt className="text-text-muted">Role in Xenon</dt>
+          <dd className="m-0 flex items-center gap-1.5 font-medium text-ink">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ background: none ? 'var(--state-error)' : 'var(--state-ok)' }}
+            />
+            {none ? 'None' : route.role.replace('_', ' ')}
+          </dd>
+        </div>
+        <div className="px-3.5 py-3">
+          <dt className="text-text-muted">Claims Microsoft sent</dt>
+          <dd className="mono m-0 mt-1 break-words text-[12.5px] text-ink">
+            {route.claims.length ? route.claims.join(', ') : 'None'}
+          </dd>
+        </div>
+      </dl>
+      <PrimaryButton busy={false} busyLabel="" type="button" onClick={toSettings}>
+        Back to the settings
+      </PrimaryButton>
+    </div>
+  );
+}
+
 // ───────── Email / password ─────────
 function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: () => void }) {
   const [email, setEmail] = useState('');
@@ -200,11 +284,17 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
   // A self-service reset only when the Hub emails links (XENON_SMTP_URL and XENON_PUBLIC_URL).
   const [canReset, setCanReset] = useState(false);
   const [forgot, setForgot] = useState(false);
+  // "Sign in with Microsoft" only when this organisation has turned SSO on.
+  const [sso, setSso] = useState(false);
+  const orgSlug = orgSlugFrom(window.location.search, window.location.hash);
   useEffect(() => {
     fetchAuthOptions()
       .then((o) => setCanReset(o.passwordResetByEmail))
       .catch(() => setCanReset(false));
-  }, []);
+    fetchSsoOptions(orgSlug)
+      .then((o) => setSso(o.enabled === true))
+      .catch(() => setSso(false));
+  }, [orgSlug]);
   if (forgot) return <ForgotForm initialEmail={email} onBack={() => setForgot(false)} />;
 
   const submit = async (e: FormEvent) => {
@@ -229,6 +319,21 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
       <Head title="Sign in to Xenon" />
       {notice && <GateNotice>{notice}</GateNotice>}
       {error && <GateAlert>{error}</GateAlert>}
+      {sso && (
+        <>
+          {/* A navigation, not a fetch: the Hub sets a cookie and redirects to Microsoft. */}
+          <SecondaryButton
+            onClick={() =>
+              window.location.assign(
+                `/xenon/api/v1/auth/sso/start?org=${encodeURIComponent(orgSlug)}`,
+              )
+            }
+          >
+            Sign in with Microsoft
+          </SecondaryButton>
+          <Divider />
+        </>
+      )}
       <div className="space-y-4">
         <GateField label="Work email">
           <input
