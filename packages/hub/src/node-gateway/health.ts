@@ -5,6 +5,24 @@
  */
 import type { nodeProtocol } from '@xenon/core';
 
+/** A Node is offline when its row says so, or when it has not heartbeated for this long. */
+export const NODE_STALE_MS = 2 * 60_000;
+
+/**
+ * The one rule for "this Node is up", for the lab page, the metrics, the alerts and the gateway's
+ * sweep of silent Nodes (docs/adr/0033). Good for several Hubs: every heartbeat is written.
+ */
+export function nodeIsUp(
+  node: { status: string; lastHeartbeatAt: Date | null },
+  now = Date.now(),
+): boolean {
+  return (
+    node.status === 'ONLINE' &&
+    node.lastHeartbeatAt !== null &&
+    now - node.lastHeartbeatAt.getTime() <= NODE_STALE_MS
+  );
+}
+
 /** As stored in `nodes.host_health` and served by GET /v1/nodes. */
 export interface HostHealth {
   cpu_count?: number;
