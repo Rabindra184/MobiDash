@@ -538,7 +538,7 @@ impl Automation {
         // From before Appium starts, so a session that fails to start still has its log.
         let mut logs = match &collect {
             Some((config, request)) if request.device_logs => {
-                match config.logs.start(ios, udid, &request.session_id) {
+                match config.logs.start(ios, udid, &request.session_id).await {
                     Ok(capture) => Some((capture, config.uploads.clone())),
                     Err(e) => {
                         warn!(device = udid, error = %e, "device log not captured");

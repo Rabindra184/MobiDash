@@ -6,6 +6,7 @@
 //! session: capture stops with the session's process tree, and uploads run on their own tasks.
 
 use crate::artifacts::{UploadError, UploadSpec, Uploads};
+use crate::live_logs::LogClears;
 use crate::screenshot;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{Map, Value};
@@ -244,7 +245,11 @@ pub struct DeviceLogs {
     idevicesyslog: String,
     spool: PathBuf,
     max_bytes: u64,
+    clears: Arc<LogClears>,
 }
+
+/// How long a session's device log waits for its device's grant clear (`adb logcat -c`).
+const CLEAR_WAIT: Duration = Duration::from_secs(5);
 
 impl DeviceLogs {
     /// `XENON_IDEVICESYSLOG` (default `idevicesyslog`), `XENON_DEVICE_LOG_MAX_BYTES` (64 MiB; the
@@ -263,7 +268,14 @@ impl DeviceLogs {
                 .and_then(|v| v.parse().ok())
                 .filter(|n| *n > 0)
                 .unwrap_or(DEFAULT_LOG_MAX_BYTES),
+            clears: Arc::default(),
         }
+    }
+
+    /// Wait for the grant clears `live_logs.rs` runs before starting a capture.
+    pub fn with_clears(mut self, clears: Arc<LogClears>) -> Self {
+        self.clears = clears;
+        self
     }
 
     /// The command that streams the device's log from now on.
@@ -300,7 +312,16 @@ impl DeviceLogs {
         }
     }
 
-    pub fn start(&self, ios: bool, udid: &str, session_id: &str) -> Result<LogCapture> {
+    /// Start capturing, once the device's grant clear (if one is running) is over: a logcat
+    /// reader attached while `logcat -c` runs may stay silent for the whole session.
+    pub async fn start(&self, ios: bool, udid: &str, session_id: &str) -> Result<LogCapture> {
+        if !ios && !self.clears.settled(udid, CLEAR_WAIT).await {
+            warn!(
+                device = udid,
+                session = session_id,
+                "log buffer still being cleared; device log starts anyway"
+            );
+        }
         std::fs::create_dir_all(&self.spool)
             .with_context(|| format!("creating {}", self.spool.display()))?;
         let name = if ios { "ios-syslog" } else { "logcat" };
@@ -431,6 +452,11 @@ impl LogCapture {
             }
         };
         if written == 0 {
+            warn!(
+                device = self.udid,
+                session = self.session_id,
+                "device log empty; nothing uploaded"
+            );
             let _ = tokio::fs::remove_file(&self.path).await;
             return None;
         }
@@ -583,6 +609,7 @@ mod tests {
             idevicesyslog: "idevicesyslog".into(),
             spool: PathBuf::from("/tmp"),
             max_bytes: 10,
+            clears: Arc::default(),
         };
         let args = |c: Process| {
             c.as_std()
@@ -637,8 +664,9 @@ mod tests {
             idevicesyslog: "idevicesyslog".into(),
             spool: dir.path().join("spool"),
             max_bytes: 1024,
+            clears: Arc::default(),
         };
-        let capture = logs.start(false, "SER", "sess-1").unwrap();
+        let capture = logs.start(false, "SER", "sess-1").await.unwrap();
         let path = capture.path.clone();
         for _ in 0..200 {
             if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
@@ -656,5 +684,96 @@ mod tests {
         assert!(std::fs::read_to_string(&path)
             .unwrap()
             .contains("ActivityManager: start"));
+    }
+
+    /// The race seen on a Galaxy S9: the grant's `logcat -c` is slow, and a reader attached
+    /// meanwhile would stay silent. The capture must start only once the clear is over.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn starts_the_session_log_only_after_the_grants_slow_clear() {
+        use crate::live_logs::LiveLogs;
+        use crate::tls::HubTls;
+        use xenon_proto::Platform;
+        let dir = tempfile::tempdir().unwrap();
+        let (draft, adb) = (dir.path().join("adb.draft"), dir.path().join("adb"));
+        let marker = dir.path().join("cleared");
+        // `logcat -c` takes a second, then leaves a marker; the reader says whether it saw it.
+        std::fs::write(
+            &draft,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  *'logcat -c'*) sleep 1; touch {m}; exit 0;;\nesac\n\
+                 if [ -f {m} ]; then echo 'after the clear'; else echo 'during the clear'; fi\n\
+                 exec sleep 30\n",
+                m = marker.display()
+            ),
+        )
+        .unwrap();
+        // Copied, not written in place, so no writer still holds it open at exec (ETXTBSY).
+        let copied = std::process::Command::new("cp")
+            .arg(&draft)
+            .arg(&adb)
+            .status()
+            .unwrap();
+        assert!(copied.success());
+        let chmod = std::process::Command::new("chmod")
+            .arg("0755")
+            .arg(&adb)
+            .status()
+            .unwrap();
+        assert!(chmod.success());
+        let adb = adb.display().to_string();
+        let clears: Arc<LogClears> = Arc::default();
+        let live = Arc::new(
+            LiveLogs::new(&adb, "ws://h/ws/nodes", HubTls::default()).with_clears(clears.clone()),
+        );
+        let logs = DeviceLogs {
+            adb: adb.clone(),
+            idevicesyslog: "idevicesyslog".into(),
+            spool: dir.path().join("spool"),
+            max_bytes: 1024,
+            clears,
+        };
+        // As at a grant: marked before the grant is answered, cleared on a task of its own.
+        let clearing = live.begin_clear("SER");
+        let grant = {
+            let live = live.clone();
+            tokio::spawn(async move {
+                live.clear_for_grant(Some(Platform::Android), "SER", 1, clearing)
+                    .await
+            })
+        };
+        let started = Instant::now();
+        let capture = logs.start(false, "SER", "sess-1").await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(900));
+        assert!(marker.exists());
+        grant.await.unwrap();
+        assert!(live.replays("SER", 1));
+        let path = capture.path.clone();
+        for _ in 0..200 {
+            if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        capture.stop().await.unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.trim(), "after the clear");
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_hung_clear_only_so_long() {
+        let clears: Arc<LogClears> = Arc::default();
+        assert!(clears.settled("SER", Duration::from_secs(5)).await);
+        let hung = clears.begin("SER");
+        let started = Instant::now();
+        assert!(!clears.settled("SER", Duration::from_millis(100)).await);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // Another device is not held up, and a newer clear outlives an older one's end.
+        assert!(clears.settled("OTHER", Duration::from_secs(5)).await);
+        let newer = clears.begin("SER");
+        drop(hung);
+        assert!(!clears.settled("SER", Duration::from_millis(50)).await);
+        drop(newer);
+        assert!(clears.settled("SER", Duration::from_secs(5)).await);
     }
 }

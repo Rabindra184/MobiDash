@@ -330,6 +330,68 @@ impl PidNames {
     }
 }
 
+/// The grant clears (`adb logcat -c`) still running, per device. A logcat reader that attaches
+/// while one runs can stay silent for its whole life (seen on a Galaxy S9, Android 10, when the
+/// clear took about 3 s and then failed), so the session's device log waits for the clear first.
+#[derive(Debug, Default)]
+pub struct LogClears {
+    running: Mutex<HashMap<String, (u64, tokio::sync::watch::Receiver<()>)>>,
+    next: AtomicU64,
+}
+
+/// One grant clear in flight; dropping it lets the device's readers start.
+pub struct ClearInFlight {
+    clears: Arc<LogClears>,
+    udid: String,
+    id: u64,
+    _done: tokio::sync::watch::Sender<()>,
+}
+
+impl Drop for ClearInFlight {
+    fn drop(&mut self) {
+        let mut running = self.clears.running.lock().unwrap();
+        // Only this clear's own entry: a newer grant's clear may have replaced it.
+        if running.get(&self.udid).map(|(id, _)| *id) == Some(self.id) {
+            running.remove(&self.udid);
+        }
+    }
+}
+
+impl LogClears {
+    /// Mark a clear of `udid` as running until the returned value is dropped. Called before the
+    /// grant is answered, so no session of the lease can start reading before it is marked.
+    pub fn begin(self: &Arc<Self>, udid: &str) -> ClearInFlight {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (done, waiter) = tokio::sync::watch::channel(());
+        self.running
+            .lock()
+            .unwrap()
+            .insert(udid.to_string(), (id, waiter));
+        ClearInFlight {
+            clears: self.clone(),
+            udid: udid.to_string(),
+            id,
+            _done: done,
+        }
+    }
+
+    /// Wait for the device's running clear, if any, but never longer than `limit`: a hung clear
+    /// must not hold up a session's start for long. Whether the clear was over in time.
+    pub async fn settled(&self, udid: &str, limit: Duration) -> bool {
+        let waiter = self
+            .running
+            .lock()
+            .unwrap()
+            .get(udid)
+            .map(|(_, w)| w.clone());
+        let Some(mut waiter) = waiter else {
+            return true;
+        };
+        // The sender is never sent on: `changed` returns (with an error) once it is dropped.
+        tokio::time::timeout(limit, waiter.changed()).await.is_ok()
+    }
+}
+
 struct Running {
     udid: String,
     /// The token of the lease the view was opened under.
@@ -348,6 +410,7 @@ pub struct LiveLogs {
     /// Android devices whose log buffer was cleared when this lease (token) was granted: only
     /// their views read the buffer back, so no view sees an earlier lease's lines.
     cleared: Mutex<HashMap<String, u64>>,
+    clears: Arc<LogClears>,
 }
 
 /// The log channel prefix on the same Hub as the Node endpoint.
@@ -373,14 +436,34 @@ impl LiveLogs {
             identity: Mutex::new(None),
             running: Arc::default(),
             cleared: Mutex::default(),
+            clears: Arc::default(),
         }
+    }
+
+    /// Share the record of running grant clears with the session device logs (`evidence.rs`).
+    pub fn with_clears(mut self, clears: Arc<LogClears>) -> Self {
+        self.clears = clears;
+        self
+    }
+
+    /// Mark a grant clear of `udid` as running; pass it to `clear_for_grant`.
+    pub fn begin_clear(&self, udid: &str) -> ClearInFlight {
+        self.clears.begin(udid)
     }
 
     /// At a grant: clear an Android device's log buffer, so what is in it from now on belongs to
     /// this lease. Without that, this lease's views start at the newest line. Clocks are never
     /// compared: the phone's, the Node's and the Hub's may all differ (and a session may set the
     /// phone's).
-    pub async fn clear_for_grant(&self, platform: Option<Platform>, udid: &str, token: u64) {
+    /// `in_flight` (from `begin_clear`) is released once the clear is over.
+    pub async fn clear_for_grant(
+        &self,
+        platform: Option<Platform>,
+        udid: &str,
+        token: u64,
+        in_flight: ClearInFlight,
+    ) {
+        let _in_flight = in_flight;
         self.cleared.lock().unwrap().remove(udid);
         if platform != Some(Platform::Android) {
             return;
@@ -962,7 +1045,7 @@ mod tests {
             "ws://h/ws/nodes",
             HubTls::default(),
         );
-        logs.clear_for_grant(Some(Platform::Android), "SER", 5)
+        logs.clear_for_grant(Some(Platform::Android), "SER", 5, logs.begin_clear("SER"))
             .await;
         assert!(logs.replays("SER", 5));
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
@@ -975,11 +1058,17 @@ mod tests {
         );
         failing.cleared.lock().unwrap().insert("SER".into(), 5);
         failing
-            .clear_for_grant(Some(Platform::Android), "SER", 6)
+            .clear_for_grant(
+                Some(Platform::Android),
+                "SER",
+                6,
+                failing.begin_clear("SER"),
+            )
             .await;
         assert!(!failing.replays("SER", 5) && !failing.replays("SER", 6));
         // An iPhone's syslog relay has no buffer to read back.
-        logs.clear_for_grant(Some(Platform::Ios), "U1", 3).await;
+        logs.clear_for_grant(Some(Platform::Ios), "U1", 3, logs.begin_clear("U1"))
+            .await;
         assert!(!logs.replays("U1", 3));
     }
 
