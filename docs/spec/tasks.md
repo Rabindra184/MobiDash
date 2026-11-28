@@ -31,7 +31,7 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 | —   | XEN-052 ✅     | Artifact storage (done 2026-11-22, ADR-0012)                                       | left: producers (XEN-053, XEN-113, XEN-123), retention (XEN-067)                                                                  |
 | —   | XEN-123 🟡     | Evidence of Appium sessions: timeline, failure screenshots, device logs (ADR-0026) | re-scoped from native executions to `/wd/hub`; left: native-runtime timeline (needs XEN-122), live log view, recording on failure |
 | —   | XEN-100 ✅     | Native automation proof (done 2026-11-21, ADR-0010)                                | —                                                                                                                                 |
-| —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011)         | left: teams/projects (XEN-150), OIDC/SAML/MFA (XEN-061), Node-to-organisation assignment (XEN-066)                                |
+| —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011)         | left: teams/projects (XEN-150), SAML/MFA/SCIM (XEN-061; OIDC built, see there), Node-to-organisation assignment (XEN-066)         |
 
 ## Plugin parity (ADR-0027)
 
@@ -47,7 +47,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | 4   | XEN-183 ✅ | Live device-log view; clipboard read (done 2026-11-26, ADR-0029)                                        | DBG-004–006, CTRL-014   | protocol, Node, device run          |
 | 5   | XEN-184 ✅ | Sessions and builds pages: totals, build page, CSV export, tags (done 2026-11-26)                       | EXE-012/019             | Hub and dashboard                   |
 | 6   | XEN-185 🟡 | MCP server and SDK leases (ADR-0030; left: OAuth; recording tools refuse, no on-demand recording)       | INT-018, SCH-008        | Hub only                            |
-| 7   | XEN-186 🟡 | Self-healing, Selector health (ADR-0031); OCR and AI vision (ADR-0041); live inspector (ADR-0042)      | AUT-005/013/031/032/034 | page source and screenshot per find |
+| 7   | XEN-186 🟡 | Self-healing, Selector health (ADR-0031); OCR and AI vision (ADR-0041); live inspector (ADR-0042)       | AUT-005/013/031/032/034 | page source and screenshot per find |
 | 8   | XEN-133 🟡 | Network profiles (2026-11-27, ADR-0032); left: real-phone throttling (on-device VPN), loss, airplane    | CFG-005–009             | Node, device run                    |
 | 9   | XEN-136 🟡 | Network capture, mocks and HAR (2026-11-27, ADR-0034); left: live view, emulator CA, iOS                | DBG-009/010/025         | XEN-142 proxy path, device run      |
 | 10  | XEN-138 🟡 | CPU and memory per session (2026-11-28, ADR-0035); left: thresholds, trends, iOS app figures            | PERF-004/005            | Node, device run                    |
@@ -122,7 +122,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 
 | Id         | Task                                                                          | Catalogue                      |
 | ---------- | ----------------------------------------------------------------------------- | ------------------------------ |
-| XEN-061    | OIDC and SAML SSO, MFA, session management                                    | OIDC (Entra) done, ADR-0044; SAML, Hub MFA, SCIM, session mgmt left           |
+| XEN-061 🟡 | Entra OIDC built, fake IdP only (no real tenant); SAML, MFA, sessions left    | IAM-006/007/009/012            |
 | XEN-064 ✅ | Audit log and export (ADR-0014)                                               | IAM-013, SEC-006/016, CTRL-012 |
 | XEN-150    | Project and device-group permissions, fine-grained policies, IP allowlists    | IAM-004/005/014/015            |
 | XEN-151    | SCIM provisioning                                                             | IAM-008                        |

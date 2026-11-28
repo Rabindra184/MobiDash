@@ -913,7 +913,7 @@ answer, a redirect included, fails at once.
 | `POST /api/v1/executions`, `GET /api/v1/executions/:id` | test runs and their evidence         |
 | `POST /api/v1/devices/:id/install`, `/reboot`           | direct device operations             |
 | `GET /api/v1/nodes`, `/nodes/:id/health`                | Node inventory on the v1 path        |
-| OIDC sign-in                                            | enterprise                           |
+| OIDC sign-in                                            | enterprise (Entra built, ADR-0044)   |
 | `/ws/events`                                            | live dashboard events on the v1 path |
 
 New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a

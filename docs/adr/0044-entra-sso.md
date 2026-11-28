@@ -110,7 +110,7 @@ TLS stays at the proxy; the Hub enforces it (`packages/hub/src/http/enforceHttps
 - With an `https://` `XENON_PUBLIC_URL` and `XENON_TRUST_PROXY` on, a plain-HTTP `GET`/`HEAD` is
   redirected (308) to the public origin built from the public URL (never from request headers, and
   only a one-slash path is carried over); any other plain-HTTP method gets 403 `https_required`,
-  never handled. HTTPS requests get `Strict-Transport-Security`; the Hub's header is the only one
+  never handled. HTTPS requests get `Strict-Transport-Security` (except the excluded paths below); the Hub's header is the only one
   (helmet's is off) and is never sent on plain HTTP. Without trust-proxy the Hub cannot tell a
   proxied request from a plain one, so enforcement and HSTS stay off and it warns at start.
 - The `xenon_session` and binding cookies are `Secure` whenever the public URL is `https://`, even
@@ -144,9 +144,11 @@ Limits that are accepted, not fixed (also gaps in `docs/spec/security.md`):
 
 - **Removal in Entra takes effect at that user's next sign-in.** A leaver who never signs in again
   keeps their membership, their live session up to the session maximum, and their API keys until
-  expiry. Compensations: the session maximum, the API-key expiry, removing the member at once
-  (`DELETE /xenon/api/v1/members/:userId` ends their sessions and stops their keys; there is no
-  disable-user route yet), and reviewing the user list. SCIM (IAM-008) is the proper fix.
+  expiry. Compensations: the session maximum, the API-key expiry, removing the member, but only after unassigning their App Role (or disabling the person) in Entra, because
+  the next sign-in of someone who still holds a role re-creates the membership
+  (`DELETE /xenon/api/v1/members/:userId` ends their sessions and stops their keys; it is refused for
+  the last org admin or last break-glass admin; there is no disable-user route yet), and reviewing
+  the user list. SCIM (IAM-008) is the proper fix.
 - **Service-account keys minted by an SSO admin never expire**: a leaver who was an admin can have
   left keys behind. Review service accounts when an admin leaves.
 - **A break-glass password session keeps the 7-day local lifetime**, and password sessions are local
@@ -155,8 +157,9 @@ Limits that are accepted, not fixed (also gaps in `docs/spec/security.md`):
   keeps up to 7 days.
 - **A sign-in racing the local-password rule being switched on or off can keep one session** that
   the new rule would have refused.
-- **Adding another break-glass admin later needs local passwords allowed again for a while**
-  (setting a password needs the rule off); keep two flagged from the start.
+- **Adding a break-glass admin who has no local password yet needs local passwords allowed again
+  for a while** (setting a password needs the rule off); an admin who already has one can be
+  flagged with the rule on. Keep two flagged from the start.
 - **Entra can demote or remove the only org admin** whose membership is `sso`; break-glass admins
   remain, and SSO never touches their membership. Platform admins without a membership are not
   break-glass.

@@ -71,14 +71,14 @@ error: do not mark Pass on a guess.
 
 ## E. HTTPS and the proxy
 
-| #   | Step                                                                                                                                                                 | Result / notes |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| E1  | `curl -i http://<host>/xenon/` (through the proxy's plain-HTTP listener, if any): 308 to `https://<host>/xenon/`.                                                    |                |
-| E2  | `curl -i -X POST http://<host>/xenon/api/v1/auth/login`: 403 `https_required`, credentials never processed.                                                          |                |
-| E3  | An HTTPS response carries one `Strict-Transport-Security` header; a plain-HTTP one carries none.                                                                     |                |
-| E4  | With `XENON_PUBLIC_URL` unset or `http://` (a non-local host), saving or enabling SSO is refused and `/sso/start` redirects to the "unavailable" page.               |                |
-| E5  | Stop the proxy from sending `X-Forwarded-Proto` (staging only): the Hub logs the warning once and `GET /xenon/api/v1/lab/health` shows it under `proxy`; restore it. |                |
-| E6  | Health checks (`/xenon/health`) answer on plain HTTP; a plain-HTTP WebSocket upgrade to `/socket.io` is not redirected (known limit: block it at the proxy).         |                |
+| #   | Step                                                                                                                                                                   | Result / notes |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| E1  | `curl -i http://<host>/xenon/` (through the proxy's plain-HTTP listener, if any): 308 to `https://<host>/xenon/`.                                                      |                |
+| E2  | `curl -i -X POST http://<host>/xenon/api/v1/auth/login`: 403 `https_required`, credentials never processed.                                                            |                |
+| E3  | An HTTPS response carries one `Strict-Transport-Security` header, except on `/xenon/health*`, `/wd/hub`, `/xenon/mcp` and `/ws/nodes*`; a plain-HTTP one carries none. |                |
+| E4  | With `XENON_PUBLIC_URL` unset or `http://` (a non-local host), saving or enabling SSO is refused and `/sso/start` redirects to the "unavailable" page.                 |                |
+| E5  | Stop the proxy from sending `X-Forwarded-Proto` (staging only): the Hub logs the warning once and `GET /xenon/api/v1/lab/health` shows it under `proxy`; restore it.   |                |
+| E6  | Health checks (`/xenon/health`) answer on plain HTTP; a plain-HTTP WebSocket upgrade to `/socket.io` is not redirected (known limit: block it at the proxy).           |                |
 
 ## F. API keys and sessions
 

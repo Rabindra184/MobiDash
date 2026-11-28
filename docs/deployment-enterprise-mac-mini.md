@@ -565,14 +565,15 @@ next to SSO. To make Entra the only way in:
 
 1. Keep "Allow local passwords" on. Flag at least one (better, two) org admins as break-glass:
    the Organisation page's Break-glass column, or `PUT /xenon/api/v1/users/<userId>/break-glass {"value": true}`. The account
-   needs a local password, an org-admin membership and an active user, and must not be an
-   SSO-created user.
+   needs a local password and an active user, and must not be an SSO-created user. The lockout
+   rule counts only break-glass members who are org admins, so at least one must be.
 2. Then turn "Allow local passwords" off. The Hub refuses while no usable break-glass admin exists.
    People who are not break-glass can no longer sign in with a password, reset one or be invited
    (409 `sso_only`: assign an App Role in Entra instead), and their live password sessions are
    revoked. API keys, service accounts and the bootstrap key are unaffected.
-3. Adding another break-glass admin later needs local passwords allowed again for a while (their
-   password is set through a reset link, which the rule refuses). Each break-glass sign-in is audited
+3. Flagging an admin who already has a local password works with the rule on; one who has none needs
+   local passwords allowed again for a while (a password is set through a reset link, which the
+   rule refuses). Each break-glass sign-in is audited
    as `auth.sso.break_glass_login`; a break-glass password session lasts the local 7 days.
 
 **Proxy requirements**
@@ -584,7 +585,7 @@ next to SSO. To make Entra the only way in:
   without it every request looks like plain HTTP.
 - With both set, a plain `http://` `GET`/`HEAD` is redirected (308) to the public origin; any other
   method over plain HTTP gets 403 `https_required` and is never handled. HTTPS responses carry
-  `Strict-Transport-Security`. Without trust-proxy the Hub warns at start and does
+  `Strict-Transport-Security`, except on the excluded paths below. Without trust-proxy the Hub warns at start and does
   not enforce, because it cannot tell proxied traffic from plain.
 - Not covered: `/xenon/health*`, `/wd/hub`, `/xenon/mcp` and the Node channels are left alone, and
   plain-HTTP WebSocket upgrades (`/socket.io`, stream sockets) are neither redirected nor refused.
@@ -602,7 +603,10 @@ link; an unknown slug and an organisation without SSO look the same.
 - Role removal in Entra takes effect at that person's next sign-in: their sessions in this
   organisation are revoked and the membership SSO created is deleted then. A leaver who never signs
   in again keeps their membership, live session (up to the session maximum) and API keys (until
-  expiry). Remove them in the Hub (`DELETE /xenon/api/v1/members/<userId>`) to cut access at once.
+  expiry). To cut access at once, first unassign their App Role (or disable the person) in Entra, then
+  remove them in the Hub (`DELETE /xenon/api/v1/members/<userId>`): while they hold a role their
+  next sign-in re-creates the membership. Removal is refused for the last org admin or last
+  break-glass admin.
 - User-owned API keys of SSO members expire within the API-key maximum; service-account keys made by
   an SSO admin never expire. Review service accounts when an admin leaves.
 - An SSO account is keyed on Entra's `(tenant, oid)`. If a local account already has the person's
@@ -690,7 +694,7 @@ From `docs/spec/security.md`, still open at the time of writing:
 - SSO is Microsoft Entra only (OIDC), and has not been exercised against a real tenant by the
   project: run `docs/sso-manual-acceptance.md` first. No SAML or SCIM. Removal in Entra applies at
   that person's next sign-in: they keep their membership, live session (8 hours by default) and API
-  keys (90 days by default) until then, so remove the member in the Hub at once for a leaver. Review
+  keys (90 days by default) until then, so for a leaver unassign the App Role in Entra, then remove the member in the Hub (refused for the last org admin or break-glass admin). Review
   service accounts when an admin leaves: their keys never expire. Details in Section 8.1.
 - mTLS opt-in, no Node revocation route (re-enroll), Node key is a file, not in the keychain.
 - Free-team iOS signing and un-notarized helpers (Section 9).

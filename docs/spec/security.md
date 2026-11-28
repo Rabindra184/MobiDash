@@ -168,8 +168,10 @@ This document states what protects that today, what does not yet, and the target
     - **Removal in Entra takes effect at that user's next sign-in.** A leaver who never signs in
       again keeps their membership, their live session up to the organisation's session maximum
       (default 8 hours) and their API keys until expiry (default 90 days for user-owned keys of
-      SSO members). Remove the member in the Hub (`DELETE /xenon/api/v1/members/:userId`) to cut them off at
-      once; SCIM (IAM-008) is the fix.
+      SSO members). To cut them off at once, first unassign their App Role (or disable the person) in Entra,
+      then remove the member in the Hub (`DELETE /xenon/api/v1/members/:userId`): while they still
+      hold a role, their next sign-in re-creates the membership. Removal is refused for the last
+      org admin or last break-glass admin. SCIM (IAM-008) is the fix.
     - **Service-account keys minted by an SSO admin never expire.** Review service accounts when
       an admin leaves.
     - **Break-glass password sessions keep the 7-day local lifetime**, and password sessions are
@@ -178,8 +180,9 @@ This document states what protects that today, what does not yet, and the target
       organisation that allows local passwords keeps up to 7 days.
     - **A sign-in racing a change of the local-password rule can keep one session** the new rule
       would have refused.
-    - **Adding a break-glass admin later needs local passwords allowed for a while**; flag at
-      least two accounts before turning them off.
+    - **Adding a break-glass admin who has no local password yet needs local passwords allowed for
+      a while** (one who has a password can be flagged with the rule on); flag at least two
+      accounts before turning them off.
     - **Entra may demote or remove the only org admin whose membership SSO created**; break-glass
       admins remain and SSO never changes their membership.
     - **`email` and `preferred_username` are unverified claims.** They only name a new user;
@@ -200,7 +203,8 @@ are marked where they are.
 
 ### Identity
 
-- OIDC sign-in for people (SSO) (Planned).
+- OIDC sign-in for people (SSO): built for Microsoft Entra only (ADR-0044), tested against a fake
+  provider and not yet run against a real tenant; SAML and SCIM are still planned.
 - Local accounts only for small self-hosted installs (Built).
 - API keys and service accounts per organisation, scoped (e.g. `sessions:create`, `devices:read`),
   stored hashed, shown once, revocable, with last-used time (Built).
