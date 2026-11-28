@@ -11,11 +11,11 @@ const CONFIG_ID = 'global';
 
 const PARSERS: Record<string, (v: string) => any> = {
   healthCheckIntervalMs: (v) => parseInt(v, 10),
-  healthCheckSchedule:   (v) => v,
-  buildCleanupDays:      (v) => parseInt(v, 10),
-  buildCleanupMaxCount:  (v) => parseInt(v, 10),
-  buildCleanupSchedule:  (v) => v,
-  deleteBuildAssets:      (v) => v === 'true',
+  healthCheckSchedule: (v) => v,
+  buildCleanupDays: (v) => parseInt(v, 10),
+  buildCleanupMaxCount: (v) => parseInt(v, 10),
+  buildCleanupSchedule: (v) => v,
+  deleteBuildAssets: (v) => v === 'true',
 };
 
 export class WebConfigService {

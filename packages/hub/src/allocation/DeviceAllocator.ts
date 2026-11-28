@@ -1,22 +1,22 @@
-import AsyncLock           from 'async-lock';
-import { createLogger }    from '@xenon/core';
-import { metrics }         from '@opentelemetry/api';
+import AsyncLock from 'async-lock';
+import { createLogger } from '@xenon/core';
+import { metrics } from '@opentelemetry/api';
 import type { NodeRecord } from '../node-registry/NodeRecord';
 import type { DeviceInfo } from '@xenon/core';
 
-const log  = createLogger('DeviceAllocator');
+const log = createLogger('DeviceAllocator');
 const lock = new AsyncLock();
 
-const meter           = metrics.getMeter('xenon-hub');
+const meter = metrics.getMeter('xenon-hub');
 const allocationTimer = meter.createHistogram('session.allocation.duration_ms', {
   description: 'Time from session request to device locked (ms)',
-  unit:        'ms',
+  unit: 'ms',
 });
 
 export interface AllocationResult {
-  allocated:     boolean;
-  queued:        boolean;
-  device?:       DeviceInfo;
+  allocated: boolean;
+  queued: boolean;
+  device?: DeviceInfo;
   nodeSocketId?: string;
 }
 
@@ -30,13 +30,13 @@ export class DeviceAllocator {
   constructor(private readonly deps: AllocatorDeps) {}
 
   async allocate(
-    sessionId:    string,
-    capabilities: Record<string, unknown>
+    sessionId: string,
+    capabilities: Record<string, unknown>,
   ): Promise<AllocationResult> {
     const start = Date.now();
     return lock.acquire('allocate', async () => {
       const platform = this.platformFromCaps(capabilities);
-      const version  = capabilities['appium:platformVersion'] as string | undefined;
+      const version = capabilities['appium:platformVersion'] as string | undefined;
 
       const requiredTags = Array.isArray(capabilities['xenon:tags'])
         ? (capabilities['xenon:tags'] as string[])
@@ -58,7 +58,9 @@ export class DeviceAllocator {
         });
         if (device) {
           this.inflight.add(device.udid);
-          log.info(`Allocated device ${device.udid} on node ${node.nodeId} for session ${sessionId}`);
+          log.info(
+            `Allocated device ${device.udid} on node ${node.nodeId} for session ${sessionId}`,
+          );
           allocationTimer.record(Date.now() - start, { allocated: 'true' });
           return { allocated: true, queued: false, device, nodeSocketId: node.socketId };
         }

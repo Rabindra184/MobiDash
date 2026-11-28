@@ -1,7 +1,9 @@
 import { expect } from 'chai';
 import express from 'express';
+import net from 'net';
 import request from 'supertest';
 import {
+  HTTPS_EXCLUDE,
   PUBLIC_HTTPS_SETTING,
   ProxyWatch,
   enforceHttps,
@@ -11,7 +13,7 @@ import { cookieIsSecure, cookieOptions } from '../../src/routers/auth.router';
 import { LabService } from '../../src/lab/LabService';
 
 const PUBLIC = 'https://hub.example.com';
-const EXCLUDE = [/^\/xenon\/health/, /^\/wd\/hub/, /^\/xenon\/mcp/, /^\/ws\/nodes/];
+const EXCLUDE = HTTPS_EXCLUDE;
 
 function appWith(opts: { publicUrl?: string | null; trustProxy?: boolean; warns?: string[] }) {
   const app = express();
@@ -136,14 +138,60 @@ describe('enforceHttps', () => {
     expect(watch.status().warning).to.match(/X-Forwarded-Proto/);
 
     const lab = new LabService(
-      {} as any,
-      { summary: async () => ({}) } as any,
+      {
+        node: { findMany: async () => [] },
+        $queryRawUnsafe: async () => [
+          { waiting: 0, oldest: null, quarantines: 0, cleanupFailures: 0 },
+        ],
+      } as any,
+      {
+        summary: async () => ({ current: { total: 0, passed: 0, failed: 0 }, runningNow: 0 }),
+      } as any,
       () => null,
       () => watch.status(),
     );
-    expect((lab as any).proxy().warning).to.match(/X-Forwarded-Proto/);
+    expect((await lab.health('org_a')).proxy?.warning).to.match(/X-Forwarded-Proto/);
 
     await request(app).get('/xenon/api/v1/me').set('X-Forwarded-Proto', 'https');
     expect(watch.status()).to.deep.include({ forwardedProtoSeen: true, warning: null });
+  });
+
+  it('a request target that is not a plain path never leaves the public origin', async () => {
+    const { app, handled } = appWith({});
+    const targets = [
+      '@evil.com/x',
+      '//evil.com/x',
+      '/\\evil.com',
+      'http://evil.com/x',
+      '/a%0d%0aX: y',
+    ];
+    for (const t of targets) {
+      // supertest normalises targets, so send them raw.
+      const server = app.listen(0);
+      try {
+        const port = (server.address() as any).port;
+        const raw = await new Promise<string>((resolve, reject) => {
+          const sock = net.connect(port, '127.0.0.1', () =>
+            sock.write(
+              `GET ${t} HTTP/1.1\r\nHost: x\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n\r\n`,
+            ),
+          );
+          let out = '';
+          sock.on('data', (d) => (out += d));
+          sock.on('end', () => resolve(out));
+          sock.on('error', reject);
+        });
+        const loc = /^location: (.*)\r$/im.exec(raw)?.[1];
+        expect(raw, t).to.match(/^HTTP\/1\.1 (308|400)/);
+        if (loc !== undefined)
+          expect(
+            loc.startsWith(PUBLIC + '/') && !/^https:\/\/hub\.example\.com\/[/\\]/.test(loc),
+            `${t} -> ${loc}`,
+          ).to.equal(true);
+      } finally {
+        server.close();
+      }
+    }
+    expect(handled).to.deep.equal([]);
   });
 });

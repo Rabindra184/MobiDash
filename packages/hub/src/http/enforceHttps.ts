@@ -48,6 +48,33 @@ export class ProxyWatch {
   }
 }
 
+/**
+ * Paths the Hub's own HTTPS enforcement leaves alone: probes, the WebDriver endpoint, MCP and the
+ * Node channels (their own TLS model). Anchored: `/xenon/healthz` and `/wd/hubx` are not excluded.
+ */
+export const HTTPS_EXCLUDE: RegExp[] = [
+  /^\/xenon\/health(\/|$)/,
+  /^\/wd\/hub(\/|$)/,
+  /^\/xenon\/mcp(\/|$)/,
+  /^\/ws\/nodes(\/|$)/,
+];
+
+/**
+ * The request target to carry to the public origin. Only an origin-form path (one leading `/`, not
+ * `//` or `/\\`, no control characters) is kept; anything else (`@evil.com`, absolute-form) goes to
+ * the root, so the Location can never leave the public origin.
+ */
+function safeTarget(target: string): string {
+  if (
+    !target.startsWith('/') ||
+    /^\/[/\\]/.test(target) ||
+    [...target].some((ch) => ch.charCodeAt(0) <= 0x20 || ch.charCodeAt(0) === 0x7f)
+  ) {
+    return '/';
+  }
+  return target;
+}
+
 export interface EnforceHttpsOptions {
   publicUrl: string | null;
   trustProxy: boolean;
@@ -93,7 +120,7 @@ export function enforceHttps(opts: EnforceHttpsOptions): RequestHandler {
     }
     if (!active) return next();
     if (req.method === 'GET' || req.method === 'HEAD') {
-      res.redirect(308, origin + req.originalUrl);
+      res.redirect(308, origin + safeTarget(req.originalUrl));
       return;
     }
     res.status(403).json({

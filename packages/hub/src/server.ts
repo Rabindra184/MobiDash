@@ -1,5 +1,6 @@
 import http from 'http';
 import {
+  HTTPS_EXCLUDE,
   ProxyWatch,
   PUBLIC_HTTPS_SETTING,
   enforceHttps,
@@ -91,8 +92,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── Middleware ───
   // XENON_TRUST_PROXY: only then are X-Forwarded-For/-Proto believed (req.ip, req.secure).
   app.set('trust proxy', trustProxySetting(config.trustProxy === true));
-  app.use(helmet({ contentSecurityPolicy: false }));
-  // HTTPS behind a proxy: after helmet so our HSTS value wins, before any router. Node channels and
+  app.use(helmet({ contentSecurityPolicy: false, hsts: false }));
+  // HTTPS behind a proxy (helmet's own HSTS is off: hstsHeader() is the only one, never on plain HTTP), before any router. Node channels and
   // /wd/hub, MCP and health have their own TLS model or are probed directly: left alone.
   const proxyWatch = new ProxyWatch(
     publicUrlIsHttps(config.publicUrl) && config.trustProxy === true,
@@ -102,12 +103,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     enforceHttps({
       publicUrl: config.publicUrl ?? null,
       trustProxy: config.trustProxy === true,
-      exclude: [
-        /^\/xenon\/health(\/|$)/,
-        /^\/wd\/hub(\/|$)/,
-        /^\/xenon\/mcp(\/|$)/,
-        /^\/ws\/nodes(\/|$)/,
-      ],
+      exclude: HTTPS_EXCLUDE,
       watch: proxyWatch,
       warn: (m) => log.warn(m),
     }),
