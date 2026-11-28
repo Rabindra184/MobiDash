@@ -1,32 +1,19 @@
-// Nodes table, and stub screens for the rest. (The Devices page is Devices.tsx.)
+// Settings, the stub screens and the bulk-action pieces. (Devices is Devices.tsx, Nodes is Nodes.tsx.)
 
 import { useState, useMemo } from 'react';
 import type { ComponentType, FormEvent } from 'react';
-import type { StateTone } from '../primitives';
 
 import {
   Status,
-  StatusBadge,
-  CountChips,
-  Tag,
   IconX,
   Btn,
   Input,
   Panel,
-  Platform,
-  Heartbeat,
-  fmtAge,
   EmptyState,
   ErrorBanner,
   Skeleton,
   IconSearch,
-  IconGrid,
-  IconList,
-  IconReserve,
-  IconBattery,
-  IconThermal,
   IconChevRight,
-  IconExternal,
   IconPlus,
   Dialog,
   Field,
@@ -34,30 +21,20 @@ import {
   controlStyle,
 } from '../primitives';
 import {
-  fetchDevices,
-  fetchNodes,
   fetchBuilds,
   useResource,
-  blockDevice,
-  unblockDevice,
   fetchDeviceTags,
   setDeviceTags,
   getApiKey,
   setApiKey,
 } from '../api';
 import { signOut, useMe } from '../LoginGate';
-import type { DashboardBuild, DashboardDevice, DashboardNode } from '../types';
-import { connectionState, deviceState } from './RemoteControl';
-import { FilterPill, PageTitle, stickyTh } from './Sessions';
+import type { DashboardBuild } from '../types';
+import { FilterPill, PageTitle } from './Sessions';
 import type { FilterPillOption } from './Sessions';
 import { Page, sectionStyle } from './Account';
 import { BuildRow } from './Overview';
-import { ReserveDialog, runBulk } from './Reservations';
-import { DeviceHistoryDialog } from './DeviceHistory';
-import { DeviceDetailDialog } from './DeviceDetail';
-import { EnrollmentTokens } from './NodeEnrollment';
-import { THERMAL, degradedLabel, warningLabel } from '../health';
-import { formatBytes } from '../format';
+import { runBulk } from './Reservations';
 import type { BulkResult } from './Reservations';
 
 const PAST: Record<string, string> = {
@@ -227,246 +204,6 @@ export const TagDialog = ({
         />
       </Field>
     </Dialog>
-  );
-};
-
-// =============== NODES SCREEN ===============
-// Host resources come from the Node's health samples (docs/adr/0023); uptime is not reported.
-const NODE_COLUMNS: { label: string; num?: boolean }[] = [
-  { label: 'Status' },
-  { label: 'Name' },
-  { label: 'Platform' },
-  { label: 'Heartbeat' },
-  { label: 'Devices', num: true },
-  { label: 'Host' },
-  { label: 'Agent' },
-  { label: 'Protocol', num: true },
-  { label: 'Enrolled' },
-];
-
-const PLATFORM_NAME: Record<string, string> = {
-  macos: 'macOS',
-  linux: 'Linux',
-  windows: 'Windows',
-};
-const platformName = (p: string) => PLATFORM_NAME[p.toLowerCase()] ?? p;
-
-const dash = <span style={{ color: 'var(--text-faint)' }}>—</span>;
-
-const NO_PLATFORM = '__none__';
-
-/** CPU load, memory in use and free disk, from the Node's newest sample. */
-const HostResources = ({ n }: { n: DashboardNode }) => {
-  const h = n.host_health;
-  if (!h) return dash;
-  const parts = [
-    n.cpu != null ? `CPU ${n.cpu}%` : null,
-    n.mem != null ? `memory ${n.mem}%` : null,
-    h.disk_free_bytes != null ? `${formatBytes(h.disk_free_bytes)} free` : null,
-  ].filter(Boolean);
-  return (
-    <span
-      className="tabnum"
-      title={`Load ${h.load_1m?.toFixed(2) ?? '?'} on ${h.cpu_count ?? '?'} CPUs; CPU is the 1-minute load per CPU, memory the share in use`}
-      style={{ whiteSpace: 'nowrap' }}
-    >
-      {parts.length ? parts.join(' · ') : dash}
-    </span>
-  );
-};
-
-export const NodesScreen = () => {
-  const { can } = useMe();
-  const { data: nodes, loading, error, refetch } = useResource(fetchNodes);
-  const [q, setQ] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [platformFilter, setPlatformFilter] = useState('all');
-
-  const statusOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const n of nodes) counts.set(n.status, (counts.get(n.status) ?? 0) + 1);
-    return [
-      ['all', `All · ${nodes.length}`] as FilterPillOption,
-      ...[...counts.entries()]
-        .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([k, c]): FilterPillOption => [k, `${k.charAt(0).toUpperCase()}${k.slice(1)} · ${c}`]),
-    ];
-  }, [nodes]);
-
-  const platformOptions = useMemo(() => {
-    const platforms = [
-      ...new Set(nodes.map((n) => n.platform).filter((p): p is string => !!p)),
-    ].sort();
-    const opts: FilterPillOption[] = platforms.map((p) => [p, platformName(p)]);
-    if (nodes.some((n) => !n.platform)) opts.push([NO_PLATFORM, 'Unknown']);
-    return [['all', 'All platforms'] as FilterPillOption, ...opts];
-  }, [nodes]);
-
-  const shown = useMemo(
-    () =>
-      nodes.filter((n) => {
-        if (statusFilter !== 'all' && n.status !== statusFilter) return false;
-        if (
-          platformFilter === NO_PLATFORM
-            ? n.platform
-            : platformFilter !== 'all' && n.platform !== platformFilter
-        )
-          return false;
-        if (
-          q &&
-          !`${n.host} ${n.platform ?? ''} ${n.version ?? ''} ${n.id}`
-            .toLowerCase()
-            .includes(q.toLowerCase())
-        )
-          return false;
-        return true;
-      }),
-    [nodes, statusFilter, platformFilter, q],
-  );
-
-  return (
-    <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
-      <PageTitle>Nodes</PageTitle>
-      <div className="flex items-center gap-2 flex-wrap flex-none">
-        <Input
-          placeholder="Filter nodes…"
-          icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          style={{ width: 260 }}
-        />
-        <FilterPill
-          label="status"
-          value={statusFilter}
-          setValue={setStatusFilter}
-          options={statusOptions}
-        />
-        <FilterPill
-          label="platform"
-          value={platformFilter}
-          setValue={setPlatformFilter}
-          options={platformOptions}
-        />
-        <span className="ml-auto text-sm text-text-muted tabnum">
-          {shown.length === nodes.length
-            ? `${nodes.length} nodes`
-            : `${shown.length} of ${nodes.length} nodes`}
-        </span>
-      </div>
-      {error && <ErrorBanner error={error} onRetry={refetch} />}
-      <div className="bg-raised border border-line rounded-card flex-1 min-h-0 overflow-auto">
-        {loading && nodes.length === 0 ? (
-          <div
-            aria-busy="true"
-            aria-label="Loading nodes"
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
-          >
-            {[0, 1, 2].map((i) => (
-              <Skeleton key={i} height={20} />
-            ))}
-          </div>
-        ) : !loading && nodes.length === 0 ? (
-          <EmptyState
-            icon={IconExternal}
-            title="No Nodes enrolled"
-            note={
-              can('nodes:enroll')
-                ? 'Create an enrollment token below, then run the Node installer on the machine the phones are plugged into.'
-                : 'An administrator of this organisation enrolls a Node with a single-use enrollment token.'
-            }
-          />
-        ) : shown.length === 0 ? (
-          <EmptyState
-            icon={IconSearch}
-            title="No nodes match this filter"
-            note="Clear the filters or change the search."
-            action={
-              <Btn
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setQ('');
-                  setStatusFilter('all');
-                  setPlatformFilter('all');
-                }}
-              >
-                Clear filters
-              </Btn>
-            }
-          />
-        ) : (
-          <table className="ds-table">
-            <thead>
-              <tr>
-                {NODE_COLUMNS.map((c) => (
-                  <th
-                    key={c.label}
-                    scope="col"
-                    className={c.num ? 'num' : undefined}
-                    style={stickyTh}
-                  >
-                    {c.label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((n) => (
-                <tr key={n.id}>
-                  <td>
-                    <StatusBadge status={n.status} size="sm" />
-                    {n.status === 'degraded' && (n.degraded_reasons ?? []).length > 0 && (
-                      <div style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>
-                        {(n.degraded_reasons ?? []).map(degradedLabel).join(' · ')}
-                      </div>
-                    )}
-                  </td>
-                  <td className="mono primary">{n.host}</td>
-                  <td>{n.platform ? platformName(n.platform) : dash}</td>
-                  <td>
-                    {n.status === 'offline' ? (
-                      <Status tone="off" size="sm">
-                        {n.heartbeat_age < 0 ? (
-                          'Never connected'
-                        ) : (
-                          <span className="tabnum">Last seen {fmtAge(n.heartbeat_age)} ago</span>
-                        )}
-                      </Status>
-                    ) : (
-                      <Heartbeat age={n.heartbeat_age} />
-                    )}
-                  </td>
-                  <td className="num">
-                    {n.devices_busy != null && n.status !== 'offline' ? (
-                      <>
-                        <span style={{ color: 'var(--text-primary)' }}>{n.devices_busy}</span>
-                        {' / '}
-                        {n.device_count}
-                      </>
-                    ) : (
-                      n.device_count
-                    )}
-                  </td>
-                  <td>
-                    <HostResources n={n} />
-                  </td>
-                  <td className="mono">{n.version ?? dash}</td>
-                  <td className="num">{n.protocol_version ?? dash}</td>
-                  <td>
-                    {n.enrolled_at ? (
-                      <span className="tabnum">{new Date(n.enrolled_at).toLocaleDateString()}</span>
-                    ) : (
-                      dash
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-      <EnrollmentTokens nodes={nodes} />
-    </div>
   );
 };
 
