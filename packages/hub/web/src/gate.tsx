@@ -195,16 +195,65 @@ const DEVICES = [
   return { ...d, ...polar(DEVICE_R, d.a), period, f: TRAVEL / period, delay: i * 0.55 };
 });
 
+const EASE = [0.23, 1, 0.32, 1] as const;
+const centred = { transformBox: 'fill-box', transformOrigin: 'center' } as const;
+/** The comet's trail: the head and eleven followers, each smaller and fainter, a hair behind. */
+const TRAIL = Array.from({ length: 12 }, (_, k) => k);
+
 /**
  * The shape of the system: a Hub, the machines (Nodes) the phones are plugged into, and the
- * phones, with sessions travelling out from the Hub. It stands for the layout, not for this
+ * phones. On load the wiring draws itself out from the Hub and the Nodes and phones appear in
+ * turn; then sessions travel out as glowing comets, each phone wakes and ripples as one
+ * arrives, and a soft light breathes behind the Hub. It stands for the layout, not for this
  * lab's numbers, so it carries no labels. With reduced motion it is drawn still.
  */
 function HubIllustration() {
   const reduce = !!useReducedMotion();
   const line = 'var(--rail-line)';
+  const enter = (delay: number) =>
+    reduce
+      ? {}
+      : {
+          initial: { opacity: 0, scale: 0.6 },
+          animate: { opacity: 1, scale: 1 },
+          transition: { duration: 0.6, delay, ease: EASE },
+        };
   return (
     <svg viewBox="0 0 480 480" className="h-full w-full" aria-hidden="true">
+      <defs>
+        <radialGradient id="gate-hub-glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.2" />
+          <stop offset="45%" stopColor="#ffffff" stopOpacity="0.05" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="gate-device" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#1d222c" />
+          <stop offset="100%" stopColor="#0f1218" />
+        </linearGradient>
+        <linearGradient id="gate-node" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#262c38" />
+          <stop offset="100%" stopColor="#181b23" />
+        </linearGradient>
+        <filter id="gate-comet" x="-200%" y="-200%" width="500%" height="500%">
+          <feGaussianBlur stdDeviation="2" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+
+      {/* A soft light behind the Hub, breathing slowly. */}
+      <motion.circle
+        cx={C.x}
+        cy={C.y}
+        r={230}
+        fill="url(#gate-hub-glow)"
+        style={centred}
+        animate={reduce ? undefined : { scale: [0.94, 1.06, 0.94], opacity: [0.75, 1, 0.75] }}
+        transition={{ duration: 7, ease: 'easeInOut', repeat: Infinity }}
+      />
+
       {[NODE_R, DEVICE_R].map((r, i) => (
         <motion.circle
           key={r}
@@ -215,16 +264,29 @@ function HubIllustration() {
           stroke={line}
           strokeWidth={1}
           strokeDasharray={i === 0 ? '2 6' : '1 9'}
+          style={{ transformOrigin: `${C.x}px ${C.y}px` }}
           animate={reduce ? undefined : { rotate: i === 0 ? 360 : -360 }}
           transition={{ duration: i === 0 ? 90 : 140, ease: 'linear', repeat: Infinity }}
-          style={{ transformOrigin: `${C.x}px ${C.y}px` }}
         />
       ))}
+
+      {/* Wiring draws itself outward from the Hub, then from each Node. */}
       {NODES.map((n, i) => (
-        <line key={i} x1={C.x} y1={C.y} x2={n.x} y2={n.y} stroke={line} strokeWidth={1} />
+        <motion.line
+          key={i}
+          x1={C.x}
+          y1={C.y}
+          x2={n.x}
+          y2={n.y}
+          stroke={line}
+          strokeWidth={1}
+          initial={reduce ? false : { pathLength: 0 }}
+          animate={{ pathLength: 1 }}
+          transition={{ duration: 0.7, delay: 0.15 + i * 0.1, ease: EASE }}
+        />
       ))}
       {DEVICES.map((d, i) => (
-        <line
+        <motion.line
           key={i}
           x1={NODES[d.node].x}
           y1={NODES[d.node].y}
@@ -232,49 +294,66 @@ function HubIllustration() {
           y2={d.y}
           stroke={line}
           strokeWidth={1}
+          initial={reduce ? false : { pathLength: 0 }}
+          animate={{ pathLength: 1 }}
+          transition={{ duration: 0.7, delay: 0.55 + i * 0.07, ease: EASE }}
         />
       ))}
+
+      {/* Sessions travel Hub → Node → phone as comets with a fading trail. */}
       {!reduce &&
         DEVICES.map((d, i) => {
           const n = NODES[d.node];
-          return (
+          return TRAIL.map((k) => (
             <motion.circle
-              key={`p-${i}`}
-              r={2.5}
+              key={`c-${i}-${k}`}
+              r={Math.max(0.5, 2.6 - k * 0.18)}
               fill="#ffffff"
+              filter={k === 0 ? 'url(#gate-comet)' : undefined}
               initial={{ cx: C.x, cy: C.y, opacity: 0 }}
               animate={{
                 cx: [C.x, n.x, d.x, d.x],
                 cy: [C.y, n.y, d.y, d.y],
-                opacity: [0, 1, 1, 0, 0],
+                opacity: [0, 1 - k * 0.075, 1 - k * 0.075, 0, 0],
               }}
               transition={{
                 duration: d.period,
-                delay: d.delay,
+                delay: 1.6 + d.delay + k * 0.022,
                 repeat: Infinity,
                 ease: 'linear',
                 times: [0, d.f / 2, d.f, 1],
                 opacity: {
                   duration: d.period,
-                  delay: d.delay,
+                  delay: 1.6 + d.delay + k * 0.022,
                   repeat: Infinity,
                   ease: 'linear',
                   times: [0, 0.04, d.f - 0.02, d.f, 1],
                 },
               }}
             />
-          );
+          ));
         })}
+
+      {/* Nodes */}
       {NODES.map((n, i) => (
-        <g key={i}>
+        <motion.g key={i} style={centred} {...enter(0.35 + i * 0.1)}>
           <rect
             x={n.x - 14}
             y={n.y - 14}
             width={28}
             height={28}
             rx={7}
-            fill="var(--rail-2)"
+            fill="url(#gate-node)"
             stroke={line}
+          />
+          <rect
+            x={n.x - 13}
+            y={n.y - 13}
+            width={26}
+            height={1}
+            rx={0.5}
+            fill="#ffffff"
+            opacity={0.08}
           />
           {[-5, 0, 5].map((dy) => (
             <rect
@@ -287,17 +366,19 @@ function HubIllustration() {
               fill="var(--rail-muted)"
             />
           ))}
-        </g>
+        </motion.g>
       ))}
+
+      {/* Phones: a screen that wakes, and a ripple, when a session arrives. */}
       {DEVICES.map((d, i) => (
-        <g key={i}>
+        <motion.g key={i} style={centred} {...enter(0.8 + i * 0.07)}>
           <rect
             x={d.x - 11}
             y={d.y - 18}
             width={22}
             height={36}
             rx={5}
-            fill="var(--rail)"
+            fill="url(#gate-device)"
             stroke="var(--rail-muted)"
             strokeOpacity={0.5}
           />
@@ -310,41 +391,84 @@ function HubIllustration() {
             fill={d.busy ? 'var(--state-warn)' : 'var(--state-ok)'}
             initial={{ opacity: 0.18 }}
             animate={
-              reduce ? { opacity: d.busy ? 0.6 : 0.3 } : { opacity: [0.18, 0.18, 0.85, 0.18] }
+              reduce ? { opacity: d.busy ? 0.6 : 0.3 } : { opacity: [0.18, 0.18, 0.9, 0.5, 0.18] }
             }
             transition={
               reduce
                 ? undefined
                 : {
                     duration: d.period,
-                    delay: d.delay,
+                    delay: 1.6 + d.delay,
                     repeat: Infinity,
                     ease: 'easeOut',
-                    times: [0, d.f, d.f + 0.04, 1],
+                    times: [0, d.f, d.f + 0.03, d.f + 0.12, 1],
                   }
             }
           />
-        </g>
+          <rect
+            x={d.x - 3}
+            y={d.y - 16}
+            width={6}
+            height={1.5}
+            rx={0.75}
+            fill="#000000"
+            opacity={0.35}
+          />
+          {!reduce && (
+            <motion.circle
+              cx={d.x}
+              cy={d.y}
+              fill="none"
+              stroke={d.busy ? 'var(--state-warn)' : 'var(--state-ok)'}
+              strokeWidth={1}
+              initial={{ r: 10, opacity: 0 }}
+              animate={{ r: [10, 10, 10, 30], opacity: [0, 0, 0.6, 0] }}
+              transition={{
+                duration: d.period,
+                delay: 1.6 + d.delay,
+                repeat: Infinity,
+                ease: 'easeOut',
+                times: [0, d.f, d.f + 0.001, Math.min(0.98, d.f + 0.22)],
+              }}
+            />
+          )}
+        </motion.g>
       ))}
-      {!reduce && (
-        <motion.circle
-          cx={C.x}
-          cy={C.y}
+
+      {/* The Hub: two rings that go out in turn, and the mark. */}
+      {!reduce &&
+        [0, 1.2].map((delay) => (
+          <motion.circle
+            key={delay}
+            cx={C.x}
+            cy={C.y}
+            fill="none"
+            stroke="var(--rail-muted)"
+            strokeWidth={1}
+            initial={{ r: 30, opacity: 0.6 }}
+            animate={{ r: 70, opacity: 0 }}
+            transition={{ duration: 2.4, delay: 1 + delay, ease: EASE, repeat: Infinity }}
+          />
+        ))}
+      <motion.g style={centred} {...enter(0)}>
+        <rect x={C.x - 28} y={C.y - 28} width={56} height={56} rx={14} fill="#ffffff" />
+        <rect
+          x={C.x - 27}
+          y={C.y - 27}
+          width={54}
+          height={54}
+          rx={13}
           fill="none"
-          stroke="var(--rail-muted)"
-          strokeWidth={1}
-          initial={{ r: 30, opacity: 0.6 }}
-          animate={{ r: 64, opacity: 0 }}
-          transition={{ duration: 2.4, ease: [0.23, 1, 0.32, 1], repeat: Infinity }}
+          stroke="#000000"
+          strokeOpacity={0.06}
         />
-      )}
-      <rect x={C.x - 28} y={C.y - 28} width={56} height={56} rx={14} fill="#ffffff" />
-      <path
-        d={`M${C.x - 9} ${C.y - 9}L${C.x + 9} ${C.y + 9}M${C.x + 9} ${C.y - 9}L${C.x - 9} ${C.y + 9}`}
-        stroke="var(--rail)"
-        strokeWidth={3.5}
-        strokeLinecap="round"
-      />
+        <path
+          d={`M${C.x - 9} ${C.y - 9}L${C.x + 9} ${C.y + 9}M${C.x + 9} ${C.y - 9}L${C.x - 9} ${C.y + 9}`}
+          stroke="var(--rail)"
+          strokeWidth={3.5}
+          strokeLinecap="round"
+        />
+      </motion.g>
     </svg>
   );
 }
