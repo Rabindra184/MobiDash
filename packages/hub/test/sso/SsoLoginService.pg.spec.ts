@@ -387,6 +387,169 @@ const ROLE_MAP = {
     expect(m.role).to.equal('engineer');
   });
 
+  it('a disabled linked user with no role is denied user_disabled and nothing is changed', async () => {
+    const p = person();
+    const first = await signIn(p);
+    const user = await db.user.findFirst();
+    await db.user.update({ where: { id: user.id }, data: { status: 'disabled' } });
+    const { result } = await signIn({ ...p, roles: [] });
+    expect(result).to.deep.equal({ kind: 'denied', reason: 'user_disabled' });
+    const m = await db.membership.findUnique({
+      where: { userId_organizationId: { userId: user.id, organizationId: orgA } },
+    });
+    expect(m).to.deep.include({ role: 'engineer', source: 'sso' });
+    const s = await db.userSession.findUnique({
+      where: { tokenHash: sha256Hex((first.result as any).token) },
+    });
+    expect(s.revokedAt).to.equal(null);
+  });
+
+  describe('break-glass memberships', () => {
+    /** An SSO-created user whose membership an org admin then flagged break-glass. */
+    async function breakGlassUser() {
+      const p = person({ roles: ['Xenon.Admin'] });
+      await signIn(p);
+      const user = await db.user.findFirst();
+      await db.membership.update({
+        where: { userId_organizationId: { userId: user.id, organizationId: orgA } },
+        data: { breakGlass: true },
+      });
+      await db.user.update({
+        where: { id: user.id },
+        data: { passwordHash: 'scrypt$1$1$1$s$h' },
+      });
+      const password = await sessions.create(user.id, orgA, { method: 'password' });
+      return { p, user, password };
+    }
+    const membershipOf = (userId: string) =>
+      db.membership.findUnique({
+        where: { userId_organizationId: { userId, organizationId: orgA } },
+      });
+
+    it('no role in Entra keeps a break-glass membership, its role and its sessions', async () => {
+      const { p, user, password } = await breakGlassUser();
+      const { result } = await signIn({ ...p, roles: [] });
+      expect(result).to.deep.equal({ kind: 'denied', reason: 'no_role' });
+      expect(await membershipOf(user.id)).to.deep.include({
+        role: 'org_admin',
+        source: 'sso',
+        breakGlass: true,
+      });
+      expect((await sessions.verify(password.token))?.role).to.equal('org_admin');
+      expect(
+        await db.userSession.count({ where: { userId: user.id, revokedAt: { not: null } } }),
+      ).to.equal(0);
+    });
+
+    it('a role claim never changes a break-glass membership', async () => {
+      const { p, user } = await breakGlassUser();
+      const { result } = await signIn({ ...p, roles: ['Xenon.Viewer'] });
+      expect(result.kind).to.equal('session');
+      expect((await sessions.verify((result as any).token))?.role).to.equal('org_admin');
+      expect(await membershipOf(user.id)).to.deep.include({ role: 'org_admin', breakGlass: true });
+    });
+  });
+
+  /**
+   * A service whose sign-in transactions all read "no identity" before any of them goes on, so a
+   * first sign-in race happens every time. Each code answers with its own token (its own nonce).
+   */
+  function racingService(tokens: Record<string, string>) {
+    let transactions = 0;
+    let arrived = 0;
+    let release!: () => void;
+    const bothRead = new Promise<void>((resolve) => (release = resolve));
+    const racing = new Proxy(db, {
+      get(target, prop) {
+        if (prop !== '$transaction') return target[prop];
+        return (fn: (tx: any) => Promise<unknown>) => {
+          transactions++;
+          return target.$transaction((tx: any) =>
+            fn(
+              new Proxy(tx, {
+                get(t, p) {
+                  if (p !== 'userIdentity') return t[p];
+                  return {
+                    create: (args: any) => t.userIdentity.create(args),
+                    findUnique: async (args: any) => {
+                      const found = await t.userIdentity.findUnique(args);
+                      if (arrived < 2 && ++arrived === 2) release();
+                      await bothRead;
+                      return found;
+                    },
+                  };
+                },
+              }),
+            ),
+          );
+        };
+      },
+    });
+    const service = new SsoLoginService({
+      db: racing,
+      config: configs,
+      sessions,
+      publicUrl: 'https://hub.example.com',
+      authorityBase: base,
+      fetchFn: (async (_url: string, init: any) => {
+        const code = new URLSearchParams(String(init.body)).get('code')!;
+        return new Response(JSON.stringify({ id_token: tokens[code] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as unknown as typeof fetch,
+    });
+    return { service, transactions: () => transactions };
+  }
+
+  /** Two sign-ins started in two tabs, each answered with a token for `claimsOf(i)`. */
+  async function twoTabs(claimsOf: (i: number) => Record<string, unknown>) {
+    const tokens: Record<string, string> = {};
+    const race = racingService(tokens);
+    const tabs = [];
+    for (const i of [0, 1]) {
+      const started = await race.service.start({ orgSlug: slugA });
+      const url = new URL(started.redirectUrl);
+      const code = `code-tab-${i}`;
+      tokens[code] = await entra.issue({ ...claimsOf(i), nonce: url.searchParams.get('nonce') });
+      tabs.push({
+        state: url.searchParams.get('state')!,
+        code,
+        bindingCookie: started.bindingCookie.value,
+      });
+    }
+    const results = await Promise.all(tabs.map((t) => race.service.finish(t)));
+    return { results, transactions: race.transactions() };
+  }
+
+  it('the same new person signing in from two tabs at once gets two sessions and one user', async () => {
+    // The second transaction runs into the first's user row (a unique violation) and must decide
+    // again, finding the identity, rather than answer email_taken.
+    const p = person();
+    const { results, transactions } = await twoTabs(() => p);
+    expect(results.map((r) => r.kind)).to.deep.equal(['session', 'session']);
+    // Two first attempts and the loser's second one.
+    expect(transactions).to.equal(3);
+    expect(await userCount()).to.equal(1);
+    expect(await db.userIdentity.count()).to.equal(1);
+    expect(await db.membership.count({ where: { organizationId: orgA } })).to.equal(1);
+    expect(await db.ssoLoginState.count({ where: { usedAt: null } })).to.equal(0);
+  });
+
+  it('two different people racing for one address: the loser is email_taken', async () => {
+    const email = `shared-${randomUUID().slice(0, 8)}@contoso.com`;
+    const { results, transactions } = await twoTabs(() => person({ email }));
+    expect(transactions).to.equal(3);
+    expect(results.map((r) => r.kind).sort()).to.deep.equal(['denied', 'session']);
+    expect(results.find((r) => r.kind === 'denied')).to.deep.equal({
+      kind: 'denied',
+      reason: 'email_taken',
+    });
+    expect(await userCount()).to.equal(1);
+    expect(await db.userIdentity.count()).to.equal(1);
+    expect(await db.ssoLoginState.count({ where: { usedAt: null } })).to.equal(0);
+  });
+
   it('state is single use', async () => {
     const p = person();
     const { result, state, binding } = await signIn(p);

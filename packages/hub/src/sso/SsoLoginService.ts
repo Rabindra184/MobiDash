@@ -93,6 +93,8 @@ const HINT_MAX = 256;
 const isParam = (v: unknown, max: number): v is string =>
   typeof v === 'string' && v.length > 0 && v.length <= max;
 
+const isUniqueViolation = (err: unknown): boolean => (err as any)?.code === 'P2002';
+
 /** Same lock order as `UserService`: the user row before anything about their memberships. */
 async function lockUser(tx: any, userId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
@@ -239,20 +241,23 @@ export class SsoLoginService {
   ): Promise<SsoFinish> {
     const orgId = config.organizationId;
     const email = emailOf(payload);
+    const attempt = () =>
+      this.spend(row, (tx) => this.decide(tx, orgId, config.tenantId, claims, email, role));
     let outcome: { spent: boolean; value?: Decision };
     try {
-      outcome = await this.spend(row, (tx) =>
-        this.decide(tx, orgId, config.tenantId, claims, email, role),
-      );
+      outcome = await attempt();
     } catch (err) {
-      // A concurrent first sign-in won the race for the address or the identity.
-      if ((err as any)?.code !== 'P2002') throw err;
-      await this.spend(row, async () => undefined);
-      const target = (err as any)?.meta?.target;
-      const onEmail = Array.isArray(target)
-        ? target.includes('email')
-        : String(target).includes('email');
-      return this.denied(orgId, onEmail ? 'email_taken' : 'bad_state', a.ip);
+      if (!isUniqueViolation(err)) throw err;
+      // A concurrent first sign-in committed a user or identity this one also tried to create:
+      // the same person in two tabs, or another person with the address. The transaction rolled
+      // back and the state is unspent, so decide once more against what committed: the same oid
+      // now finds its identity, and an address held by someone else is email_taken as usual.
+      try {
+        outcome = await attempt();
+      } catch (again) {
+        if (!isUniqueViolation(again)) throw again;
+        return this.deny(row, 'bad_state', a.ip);
+      }
     }
     if (!outcome.spent) return { kind: 'denied', reason: 'bad_state' };
     const decision = outcome.value!;
@@ -293,29 +298,35 @@ export class SsoLoginService {
     if (identity) {
       const userId: string = identity.userId;
       await lockUser(tx, userId);
+      // A disabled user is refused whatever Entra says, and nothing of theirs is changed.
+      const user = await tx.user.findUnique({ where: { id: userId } });
+      if (!user || user.status !== 'active') return { denied: 'user_disabled', userId };
+      const key = { userId_organizationId: { userId, organizationId: orgId } };
+      const membership = await tx.membership.findUnique({ where: key });
       if (!role) {
+        // Break-glass is the way in when Entra is wrong or down: SSO never ends it or its sessions.
+        if (membership?.breakGlass) return { denied: 'no_role', userId };
         // Removed in Entra: end what they have here, and the membership SSO gave them. Local
         // memberships, and other organisations, are not SSO's to change.
         await tx.userSession.updateMany({
           where: { userId, organizationId: orgId, revokedAt: null },
           data: { revokedAt: now },
         });
-        await tx.membership.deleteMany({ where: { userId, organizationId: orgId, source: 'sso' } });
+        await tx.membership.deleteMany({
+          where: { userId, organizationId: orgId, source: 'sso', breakGlass: false },
+        });
         return { denied: 'no_role', userId };
       }
-      const user = await tx.user.findUnique({ where: { id: userId } });
-      if (!user || user.status !== 'active') return { denied: 'user_disabled', userId };
-      const key = { userId_organizationId: { userId, organizationId: orgId } };
-      const membership = await tx.membership.findUnique({ where: key });
       let effective: string = role;
       if (!membership) {
         await tx.membership.create({
           data: { userId, organizationId: orgId, role, source: 'sso' },
         });
-      } else if (membership.source === 'sso') {
+      } else if (membership.source === 'sso' && !membership.breakGlass) {
         if (membership.role !== role) await tx.membership.update({ where: key, data: { role } });
       } else {
-        // The organisation manages this membership itself; Entra only lets the person in.
+        // The organisation manages this membership itself (a local or break-glass one); Entra
+        // only lets the person in.
         effective = membership.role;
       }
       await tx.user.update({ where: { id: userId }, data: { lastLoginAt: now } });
