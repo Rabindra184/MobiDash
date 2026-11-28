@@ -18,7 +18,6 @@ import {
   jsonIn,
   pointIn,
   verdictIn,
-  visionConfigFromEnv,
   type VisionAi,
 } from '../../src/vision/visionAi';
 import type { OcrWordBox } from '../../src/vision/ocrTextMatch';
@@ -86,6 +85,7 @@ function fakeAppium(opts: { screenshot: string; window?: { width: number; height
 function fakeAi(answer: { x: number; y: number } | null = null): VisionAi & { calls: number } {
   return {
     model: 'test-model',
+    provider: 'anthropic',
     calls: 0,
     async locate() {
       this.calls++;
@@ -307,15 +307,6 @@ describe('Vision commands (ADR-0041)', () => {
         reason: 'no',
       });
       expect(() => verdictIn({ result: 'maybe' })).to.throw(/true or false/);
-    });
-
-    it('sends screenshots only when the operator also set XENON_AI_SCREENSHOTS=send', () => {
-      const env = { XENON_AI_PROVIDER: 'anthropic', XENON_ANTHROPIC_API_KEY: 'k' };
-      expect(visionConfigFromEnv({})).to.deep.equal({ off: NO_PROVIDER });
-      expect(visionConfigFromEnv(env)).to.deep.equal({ off: SCREENSHOTS_WITHHELD });
-      expect(visionConfigFromEnv({ ...env, XENON_AI_SCREENSHOTS: 'send' })).to.have.property(
-        'config',
-      );
     });
   });
 

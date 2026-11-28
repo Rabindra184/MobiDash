@@ -499,6 +499,7 @@ model Organization {
   recordingMarks       RecordingMark[]
   recordingBookmarks   RecordingBookmark[]
   teams                Team[]
+  aiSettings           AiSettings?
 
   @@map("organizations")
 }
@@ -1253,4 +1254,29 @@ model TeamMember {
   @@id([teamId, actorType, actorId])
   @@index([actorType, actorId])
   @@map("team_members")
+}
+
+/// The AI provider an organisation chose on the dashboard (docs/adr/0043): which provider answers
+/// failure diagnosis and the vision commands, its model and address, and its API key, encrypted
+/// with a Hub secret (`XENON_SECRETS_KEY`) and bound to the organisation. One row per organisation;
+/// none means the Hub's environment decides. The key is never read back out by any route.
+model AiSettings {
+  organizationId  String   @id @map("organization_id")
+  provider        String
+  model           String?
+  baseUrl         String?  @map("base_url")
+  /// `v1.<iv>.<tag>.<ciphertext>`, base64url; null when no key is stored (Ollama needs none).
+  apiKeyEnc       String?  @map("api_key_enc")
+  /// The last four characters of the key, to tell which one is stored.
+  apiKeyHint      String?  @map("api_key_hint")
+  /// Whether a failed session gets a likely cause.
+  diagnosis       Boolean  @default(true)
+  /// Whether the vision commands may send screenshots to the provider.
+  sendScreenshots Boolean  @default(false) @map("send_screenshots")
+  updatedBy       String?  @map("updated_by")
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("ai_settings")
 }

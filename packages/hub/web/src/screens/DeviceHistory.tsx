@@ -101,7 +101,11 @@ export interface DeviceHistoryDialogProps {
   onClose: () => void;
 }
 
-export const DeviceHistoryDialog = ({ device, onClose }: DeviceHistoryDialogProps) => {
+export const DeviceHistoryBody = ({
+  device,
+}: {
+  device: { id: string; name: string; udid: string };
+}) => {
   const [kind, setKind] = useState<Kind>('all');
   const [events, setEvents] = useState<DeviceHistoryEvent[]>([]);
   const [next, setNext] = useState<string | null>(null);
@@ -134,16 +138,7 @@ export const DeviceHistoryDialog = ({ device, onClose }: DeviceHistoryDialogProp
   }, [load]);
 
   return (
-    <Dialog
-      title={`History · ${device.name}`}
-      onClose={onClose}
-      width={560}
-      actions={
-        <Btn variant="outline" size="sm" onClick={onClose}>
-          Close
-        </Btn>
-      }
-    >
+    <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         <span
           className="mono"
@@ -226,6 +221,21 @@ export const DeviceHistoryDialog = ({ device, onClose }: DeviceHistoryDialogProp
           </div>
         )}
       </div>
-    </Dialog>
+    </>
   );
 };
+
+export const DeviceHistoryDialog = ({ device, onClose }: DeviceHistoryDialogProps) => (
+  <Dialog
+    title={`History · ${device.name}`}
+    onClose={onClose}
+    width={560}
+    actions={
+      <Btn variant="outline" size="sm" onClick={onClose}>
+        Close
+      </Btn>
+    }
+  >
+    <DeviceHistoryBody device={device} />
+  </Dialog>
+);

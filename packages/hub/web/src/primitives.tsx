@@ -451,10 +451,16 @@ export interface BtnProps {
   className?: string;
   /** Accessible name when the visible label can be hidden (a label shown only at some widths). */
   ariaLabel?: string;
+  /**
+   * A toggle's state and a disclosure's, passed to the button. Named here because JSX accepts
+   * any hyphenated attribute on a component, so an unnamed one compiles and is silently dropped.
+   */
+  'aria-pressed'?: boolean;
+  'aria-expanded'?: boolean;
 }
 
 const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
-  primary: 'bg-ink text-on-primary border border-ink hover:bg-ink/85',
+  primary: 'bg-brand text-on-brand border border-brand hover:bg-brand-ink hover:border-brand-ink',
   secondary: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
   outline: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
   ghost:
@@ -484,12 +490,16 @@ export const Btn = ({
   type,
   className = '',
   ariaLabel,
+  'aria-pressed': ariaPressed,
+  'aria-expanded': ariaExpanded,
 }: BtnProps) => (
   <button
     type={type}
     onClick={onClick}
     title={title}
     aria-label={ariaLabel ?? (!children ? title : undefined)}
+    aria-pressed={ariaPressed}
+    aria-expanded={ariaExpanded}
     disabled={disabled}
     className={`inline-flex items-center justify-center gap-1.5 rounded-control font-medium whitespace-nowrap transition-colors duration-150 ease-out disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${BTN_SIZE[size]} ${BTN_VARIANT[variant]} ${active ? '!bg-inset' : ''} ${className}`}
     style={style}

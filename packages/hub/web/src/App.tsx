@@ -2,8 +2,10 @@ import { useCallback, useState, useEffect } from 'react';
 import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
 import { SessionsPage, BuildsPage } from './screens/History';
-import { DevicesScreen, NodesScreen, SettingsScreen } from './screens/Other';
+import { NodesScreen, SettingsScreen } from './screens/Other';
+import { DevicesScreen } from './screens/Devices';
 import { WebhooksScreen } from './screens/Webhooks';
+import { AiSettingsScreen } from './screens/AiSettings';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
 import { RecordingsScreen } from './screens/Recordings';
@@ -36,6 +38,7 @@ type RouteKey =
   | 'reservations'
   | 'apps'
   | 'webhooks'
+  | 'ai'
   | 'settings'
   | 'account'
   | 'organization'
@@ -65,6 +68,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   reservations: ['Xenon', 'Reservations'],
   apps: ['Xenon', 'Apps'],
   webhooks: ['Xenon', 'Webhooks'],
+  ai: ['Xenon', 'AI settings'],
   settings: ['Xenon', 'Settings'],
   account: ['Xenon', 'Account'],
   organization: ['Xenon', 'Organisation'],
@@ -209,6 +213,7 @@ export function App() {
           live: <LiveGridScreen onOpenDevice={openDevice} />,
           nodes: <NodesScreen />,
           webhooks: <WebhooksScreen />,
+          ai: <AiSettingsScreen />,
           reservations: <ReservationsScreen />,
           apps: <AppsScreen />,
           settings: <SettingsScreen />,

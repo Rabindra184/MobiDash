@@ -22,13 +22,15 @@ export interface FailureView {
   category: string | null;
   /** The provider's likely cause, plain text; null without one. */
   analysis: string | null;
-  /** `off` when this Hub has no AI provider configured. */
+  /** `off` when the organisation has no AI provider configured. */
   diagnosis: 'on' | 'off';
 }
 
 /** The likely-cause step, when one is configured (FailureDiagnosis). */
 export interface Diagnoser {
   diagnose(sessionId: string, organizationId: string): Promise<void>;
+  /** Whether the organisation gets likely causes; absent means always. */
+  enabled?(organizationId: string): Promise<boolean>;
 }
 
 export class FailureAnalysis {
@@ -107,7 +109,7 @@ export class FailureAnalysis {
       reason: row?.failureReason ?? null,
       category: row?.failureCategory ?? null,
       analysis: row?.aiAnalysis ?? null,
-      diagnosis: this.diagnoser ? 'on' : 'off',
+      diagnosis: this.diagnoser && (await (this.diagnoser.enabled?.(orgId) ?? true)) ? 'on' : 'off',
     };
   }
 

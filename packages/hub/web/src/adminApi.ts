@@ -24,6 +24,8 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     const err: ApiError = new Error(failureText(res.status, res.statusText, raw));
     err.status = res.status;
+    // The Hub names the field a 400 is about; a form shows the message beside it.
+    (err as { field?: string }).field = (parseJson(raw) as { field?: string } | null)?.field;
     err.kind = classifyFailure(res.status, parseJson(raw));
     if (err.kind === 'unauthenticated') clearApiKeyAndSignalUnauth();
     throw err;
@@ -113,3 +115,52 @@ export function plainFailure(err: unknown, thing: string): string {
   }
   return e?.message ?? String(err);
 }
+
+// ───────── AI provider (`ai:manage`, ADR-0043) ─────────
+export type AiProviderId = 'anthropic' | 'openai' | 'gemini' | 'ollama';
+
+export interface AiProviderInfo {
+  id: AiProviderId;
+  name: string;
+  keyRequired: boolean;
+  baseUrl: { allowed: boolean; default: string };
+  defaultModel: string;
+  models: string[];
+  note: string;
+}
+
+export interface AiSettingsView {
+  provider: AiProviderId | null;
+  model: string | null;
+  baseUrl: string | null;
+  diagnosis: boolean;
+  sendScreenshots: boolean;
+  source: 'organisation' | 'environment' | null;
+  key: { set: boolean; hint: string | null; from: 'organisation' | 'environment' | null };
+  effective: { provider: AiProviderId; model: string; baseUrl: string | null } | null;
+  off: string | null;
+  canStoreKey: boolean;
+  allowPrivate: boolean;
+  providers: AiProviderInfo[];
+  updatedAt: string | null;
+}
+
+export interface AiTestResult {
+  ok: boolean;
+  provider: AiProviderId;
+  model: string;
+  latencyMs: number;
+  message: string;
+}
+
+export const fetchAiSettings = (): Promise<AiSettingsView> => adminFetch('/v1/ai/settings');
+
+/** `apiKey` goes to the Hub once and is never read back. */
+export const saveAiSettings = (body: Record<string, unknown>): Promise<AiSettingsView> =>
+  adminFetch('/v1/ai/settings', json('PUT', body));
+
+export const resetAiSettings = (): Promise<AiSettingsView> =>
+  adminFetch('/v1/ai/settings', { method: 'DELETE' });
+
+export const testAiSettings = (body: Record<string, unknown>): Promise<AiTestResult> =>
+  adminFetch('/v1/ai/settings/test', json('POST', body));

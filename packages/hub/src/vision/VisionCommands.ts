@@ -14,7 +14,14 @@ import type { AuditSink } from '../audit/AuditService';
 import type { HubRequest } from '../healing/SelfHealing';
 import { findText, type OcrWordBox } from './ocrTextMatch';
 import type { OcrReader } from './ocr';
-import { SESSION_WITHHELD, VisionAiError, type VisionAi } from './visionAi';
+import type { AiResolver } from '../ai/AiSettingsService';
+import {
+  ModelVisionAi,
+  SCREENSHOTS_WITHHELD,
+  SESSION_WITHHELD,
+  VisionAiError,
+  type VisionAi,
+} from './visionAi';
 
 const W3C_ELEMENT = 'element-6066-11e4-a52e-4f735466cecf';
 export const VISION_LOCATORS = ['-custom:ai-text', '-custom:ai-icon'] as const;
@@ -120,6 +127,11 @@ export interface VisionDeps {
   ai: VisionAi | null;
   /** Why `ai` is null, for the test. */
   aiOff: string;
+  /**
+   * The organisation's own provider (docs/adr/0043). When set, it decides per call and `ai` is
+   * not used.
+   */
+  resolver?: AiResolver;
   /** Every AI call is recorded here, before the screenshot is sent (never the image). */
   audit?: AuditSink | null;
   now?: () => number;
@@ -179,9 +191,9 @@ export class VisionCommands {
   async visualTap(s: VisionSession, request: HubRequest, args: any): Promise<Value> {
     const icon = firstText(args?.icon, args?.description);
     if (!icon) throw invalid('visualTap requires a non-empty "icon" or "description" string');
-    const ai = this.aiFor(s);
+    const ai = await this.aiFor(s);
     const png = await this.screenshot(s, request);
-    await this.auditAi(s, 'locate', ai.model);
+    await this.auditAi(s, 'locate', ai);
     const point = await this.aiCall(() => ai.locate(png, icon));
     if (!point) return { clicked: false, message: `No visual match found for icon "${icon}"` };
     const scale = await this.scaleOf(s, request, png);
@@ -259,8 +271,8 @@ export class VisionCommands {
       ai_insights: null,
     };
     try {
-      const ai = this.aiFor(s);
-      await this.auditAi(s, 'describe', ai.model);
+      const ai = await this.aiFor(s);
+      await this.auditAi(s, 'describe', ai);
       result.ai_insights = await this.aiCall(() => ai.describe(png));
     } catch (err) {
       result.ai_insights_error = (err as Error).message;
@@ -275,7 +287,7 @@ export class VisionCommands {
     if (typeof condition !== 'string' || !condition.trim()) {
       throw invalid('assertVisualState needs the condition to check, as a string or {instruction}');
     }
-    const ai = this.aiFor(s);
+    const ai = await this.aiFor(s);
     let png: Buffer;
     try {
       png = await this.screenshot(s, request);
@@ -286,7 +298,7 @@ export class VisionCommands {
         'No screenshot could be taken, so the condition was not checked',
       );
     }
-    await this.auditAi(s, 'check', ai.model);
+    await this.auditAi(s, 'check', ai);
     const verdict = await this.aiCall(() => ai.check(png, condition.trim()));
     return { result: verdict.result, message: verdict.reason };
   }
@@ -304,7 +316,7 @@ export class VisionCommands {
   ): Promise<Value> {
     if (!selector.trim()) throw invalid(`${strategy} needs a non-empty selector`);
     // Refused before anything is captured when the find needs AI this session may not use.
-    const ai = strategy === '-custom:ai-text' ? null : this.aiFor(s);
+    const ai = strategy === '-custom:ai-text' ? null : await this.aiFor(s);
     const png = await this.screenshot(s, request);
     const found: VirtualElement[] = [];
     if (strategy === '-custom:ai-text') {
@@ -320,7 +332,7 @@ export class VisionCommands {
         });
       }
     } else if (ai) {
-      await this.auditAi(s, 'locate', ai.model);
+      await this.auditAi(s, 'locate', ai);
       const point = await this.aiCall(() => ai.locate(png, selector));
       if (point) {
         found.push({
@@ -498,12 +510,12 @@ export class VisionCommands {
 
   // ---------------------------------------------------------------------------------------------
 
-  private async auditAi(s: VisionSession, kind: 'locate' | 'describe' | 'check', model: string) {
+  private async auditAi(s: VisionSession, kind: 'locate' | 'describe' | 'check', ai: VisionAi) {
     await this.deps.audit?.record({
       orgId: s.orgId,
       action: 'session.ai_vision',
       target: { type: 'session', id: s.sessionId },
-      detail: { kind, provider: 'anthropic', model },
+      detail: { kind, provider: ai.provider ?? 'unknown', model: ai.model },
     });
   }
 
@@ -534,8 +546,14 @@ export class VisionCommands {
     });
   }
 
-  private aiFor(s: VisionSession): VisionAi {
+  private async aiFor(s: VisionSession): Promise<VisionAi> {
     if (s.aiWithheld) throw unsupported(SESSION_WITHHELD);
+    if (this.deps.resolver) {
+      const found = await this.deps.resolver.resolve(s.orgId);
+      if (!('ai' in found)) throw unsupported(found.off);
+      if (!found.ai.sendScreenshots) throw unsupported(SCREENSHOTS_WITHHELD);
+      return new ModelVisionAi(found.ai.target);
+    }
     if (!this.deps.ai) throw unsupported(this.deps.aiOff);
     return this.deps.ai;
   }

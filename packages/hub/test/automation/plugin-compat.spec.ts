@@ -171,13 +171,34 @@ describe('Capabilities written for the Xenon plugin', () => {
 
   it('names what it read and ignored', () => {
     const { ignored, refusals } = translate({
-      'xe:screenshotOnEveryCommand': true,
       'xe:options': { maskInput: true, healingTiers: [1, 2, 4] },
     });
     expect(refusals).to.deep.equal([]);
     // Tiers 1 and 2 are the Hub's own healing (translated); 4 is not built (ignored).
-    expect(ignored).to.have.length(3);
+    expect(ignored).to.have.length(2);
     expect(ignored.join()).to.contain('healingTiers 4');
+  });
+
+  it("translates the plugin's debug log switch, and leaves it out when unsaid", () => {
+    expect(translate({ 'xe:debugLog': true }).capabilities['xenon:debugLog']).to.equal(true);
+    expect(
+      translate({ 'xe:options': { save_debug_logs: 'false' } }).capabilities['xenon:debugLog'],
+    ).to.equal(false);
+    expect(translate({}).capabilities).to.not.have.property('xenon:debugLog');
+  });
+
+  it("translates the plugin's screenshot on every command, and leaves it out when unsaid", () => {
+    expect(
+      translate({ 'xe:screenshotOnEveryCommand': true }).capabilities[
+        'xenon:screenshotOnEveryCommand'
+      ],
+    ).to.equal(true);
+    expect(
+      translate({ 'xe:options': { screenshotOnEveryCommand: false } }).capabilities[
+        'xenon:screenshotOnEveryCommand'
+      ],
+    ).to.equal(false);
+    expect(translate({}).capabilities).to.not.have.property('xenon:screenshotOnEveryCommand');
   });
 
   it("reads the plugin's team as xenon:team, an options field first (ADR-0038)", () => {

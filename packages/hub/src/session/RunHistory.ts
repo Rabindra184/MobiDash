@@ -33,6 +33,10 @@ export interface RunFilter {
   build?: string;
   /** One tag, exactly. */
   tag?: string;
+  /** One device, by udid exactly: what a multi-device build is narrowed by. */
+  device?: string;
+  /** One failure category, exactly (`failure_category`), as the top failure reasons filter. */
+  category?: string;
   /** Text in the name, id, failure reason, device or build name. Never the capabilities. */
   q?: string;
   /** Sessions that started at or after `since` and before `until`. */
@@ -80,6 +84,8 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
     ...(status ? { status: status as StatusBucket } : {}),
     ...(text('build') ? { build: text('build') } : {}),
     ...(text('tag') ? { tag: text('tag') } : {}),
+    ...(text('device') ? { device: text('device') } : {}),
+    ...(text('category') ? { category: text('category') } : {}),
     ...(text('q') ? { q: text('q') } : {}),
     ...(time('since') ? { since: time('since') } : {}),
     ...(time('until') ? { until: time('until') } : {}),
@@ -120,6 +126,8 @@ class Where {
     // The JSON-encoded tag as a substring of the stored array: exact, and no cast that one
     // malformed row could make fail for every row.
     if (f.tag !== undefined) this.add('strpos(s.tags, ?) > 0', JSON.stringify(f.tag));
+    if (f.device !== undefined) this.add('s.device_udid = ?', f.device);
+    if (f.category !== undefined) this.add('s.failure_category = ?', f.category);
     if (f.q !== undefined) {
       const pattern = `%${likeLiteral(f.q)}%`;
       this.add(
@@ -173,6 +181,17 @@ export interface RunSummary {
   previous: RunCounts | null;
   /** Running now, whatever the range (within the build, for one build). */
   runningNow: number;
+  /** Sessions per UTC day, oldest first, passed and failed; null without a range (all time). */
+  daily: { day: string; passed: number; failed: number }[] | null;
+  /** The most common failure categories among the failed sessions, most first. */
+  failureCategories: { category: string; count: number }[];
+}
+
+/** One device a build ran on, with its sessions' results. */
+export interface BuildDevice extends RunCounts {
+  udid: string;
+  name: string;
+  platform: string;
 }
 
 export interface BuildSummary extends RunCounts {
@@ -181,6 +200,8 @@ export interface BuildSummary extends RunCounts {
   status: 'running' | 'failed' | 'passed' | 'other';
   startedAt: string;
   lastActivityAt: string;
+  /** Only for one build (`build()`): its devices, most sessions first. A test on several phones has several. */
+  devices?: BuildDevice[];
 }
 
 const counts = (row: any): RunCounts => ({
@@ -320,6 +341,31 @@ export class RunHistory {
         WHERE ${running.sql}`,
       ...running.params,
     );
+    // Per day, for the chart; only with a range, so "all time" is not a thousand bars.
+    let daily: RunSummary['daily'] = null;
+    if (filter.since) {
+      const rows: any[] = await this.db.$queryRawUnsafe(
+        `SELECT to_char(date_trunc('day', s."startTime" AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, ${COUNTS}
+           FROM "Session" s
+           LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+          WHERE ${where.sql}
+          GROUP BY 1 ORDER BY 1 LIMIT 62`,
+        ...where.params,
+      );
+      daily = rows.map((r) => ({ day: r.day, passed: r.passed, failed: r.failed }));
+    }
+    const failedWhere = new Where(orgId)
+      .filter(filter)
+      .add('s.failure_category IS NOT NULL')
+      .add('s.status = ANY(?::text[])', [...STATUS_BUCKETS.failed]);
+    const categories: any[] = await this.db.$queryRawUnsafe(
+      `SELECT s.failure_category AS category, count(*)::int AS n
+         FROM "Session" s
+         LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+        WHERE ${failedWhere.sql}
+        GROUP BY 1 ORDER BY n DESC, 1 LIMIT 5`,
+      ...failedWhere.params,
+    );
     return {
       current: {
         ...counts(row),
@@ -327,6 +373,8 @@ export class RunHistory {
       },
       previous,
       runningNow: now.n,
+      daily,
+      failureCategories: categories.map((c) => ({ category: c.category, count: c.n })),
     };
   }
 
@@ -398,7 +446,29 @@ export class RunHistory {
         GROUP BY b.id, b.name`,
       ...where.params,
     );
-    return row ? buildOf(row) : null;
+    if (!row) return null;
+    const perDevice: any[] = await this.db.$queryRawUnsafe(
+      `SELECT s.device_udid AS udid, max(s.device_name) AS name, max(s.device_platform) AS platform,
+              ${COUNTS}
+         FROM "Session" s
+         JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+        WHERE ${where.sql}
+        GROUP BY s.device_udid
+        ORDER BY count(*) DESC, s.device_udid`,
+      ...where.params,
+    );
+    return {
+      ...buildOf(row),
+      devices: perDevice.map((d) => {
+        const c = counts(d);
+        return {
+          udid: d.udid,
+          name: d.name ?? d.udid,
+          platform: d.platform ?? '',
+          ...c,
+        };
+      }),
+    };
   }
 }
 

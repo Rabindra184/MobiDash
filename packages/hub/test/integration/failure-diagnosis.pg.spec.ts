@@ -7,12 +7,9 @@ import { expect } from 'chai';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import { randomUUID } from 'crypto';
-import {
-  DEFAULT_AI_MODEL,
-  FailureDiagnosis,
-  diagnosisConfigFromEnv,
-  redact,
-} from '../../src/failures/FailureDiagnosis';
+import { FailureDiagnosis, redact } from '../../src/failures/FailureDiagnosis';
+import { fixedAi } from '../../src/ai/AiSettingsService';
+import { DEFAULT_ANTHROPIC_MODEL as DEFAULT_AI_MODEL } from '../../src/ai/providers';
 import { FailureAnalysis } from '../../src/failures/FailureAnalysis';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -39,22 +36,6 @@ describe('failure diagnosis redaction and opt-in', () => {
     }
     // A number that is no card stays.
     expect(redact('order 1234567890123')).to.contain('1234567890123');
-  });
-
-  it('is off without XENON_AI_PROVIDER, even with a provider key in the environment', () => {
-    expect(diagnosisConfigFromEnv({ ANTHROPIC_API_KEY: 'k' } as any)).to.equal(null);
-    expect(
-      diagnosisConfigFromEnv({ XENON_AI_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k' } as any),
-    ).to.deep.equal({
-      apiKey: 'k',
-      model: DEFAULT_AI_MODEL,
-    });
-    expect(() => diagnosisConfigFromEnv({ XENON_AI_PROVIDER: 'gemini' } as any)).to.throw(
-      'not supported',
-    );
-    expect(() => diagnosisConfigFromEnv({ XENON_AI_PROVIDER: 'anthropic' } as any)).to.throw(
-      'needs',
-    );
   });
 });
 
@@ -125,11 +106,11 @@ describe('failure diagnosis redaction and opt-in', () => {
           devicePlatform: 'android',
           deviceUdid: 'pixel',
           deviceName: 'Pixel',
-        desiredCapabilities: '{}',
-        sessionCapabilities: '{}',
-        nodeId: 'n1',
-        hasLiveVideo: false,
-        deviceVersion: '14',
+          desiredCapabilities: '{}',
+          sessionCapabilities: '{}',
+          nodeId: 'n1',
+          hasLiveVideo: false,
+          deviceVersion: '14',
           startTime: new Date(),
           endTime: new Date(),
         },
@@ -158,7 +139,18 @@ describe('failure diagnosis redaction and opt-in', () => {
     const diagnosis = () =>
       new FailureDiagnosis({
         db,
-        config: { apiKey: 'test-key', model: DEFAULT_AI_MODEL, baseURL },
+        ai: fixedAi({
+          target: {
+            provider: 'anthropic',
+            apiKey: 'test-key',
+            model: DEFAULT_AI_MODEL,
+            baseUrl: baseURL,
+            allowPrivate: true,
+          },
+          source: 'environment',
+          diagnosis: true,
+          sendScreenshots: false,
+        }),
         audit: { record: async (e: any) => void audited.push(e) },
       });
 
@@ -172,8 +164,8 @@ describe('failure diagnosis redaction and opt-in', () => {
       const { body, headers, path } = received[0];
       expect(path).to.contain('/v1/messages');
       // The 1.x SDK sends the key as a bearer token.
-    expect(headers.authorization).to.equal('Bearer test-key');
-    expect(headers['anthropic-beta']).to.contain('server-side-fallback-2026-07-01');
+      expect(headers.authorization).to.equal('Bearer test-key');
+      expect(headers['anthropic-beta']).to.contain('server-side-fallback-2026-07-01');
       expect(body).to.deep.include({ model: DEFAULT_AI_MODEL, fallbacks: 'default' });
       expect(body.output_config).to.deep.equal({ effort: 'low' });
       const sent = JSON.stringify(body.messages);

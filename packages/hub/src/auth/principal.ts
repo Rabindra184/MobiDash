@@ -17,6 +17,7 @@ export type Permission =
   | 'audit:read'
   | 'nodes:enroll'
   | 'webhooks:manage'
+  | 'ai:manage'
   | 'nodes:manage'
   | 'orgs:manage'
   | 'legacy:access';
@@ -88,6 +89,7 @@ const ORG_ADMIN: Permission[] = [
   'audit:read',
   'nodes:enroll',
   'webhooks:manage',
+  'ai:manage',
 ];
 
 /**

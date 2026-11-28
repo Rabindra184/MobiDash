@@ -143,7 +143,7 @@ to tell the Node to discard a recording.
 - logcat lines carry UTC with the year, which lines up with the timeline. iOS syslog lines carry
   the phone's local time without a year (`Nov 25 23:39:18`), as `idevicesyslog` prints them.
 - Logs and screenshots accumulate until retention exists (XEN-067), like recordings.
-- The Appium server log is not collected. It records request bodies, typed text included.
+- The Appium server log is not collected by default. It records request bodies, typed text included; see "Later: a screenshot at each step, and Appium's log" for the opt-in.
 - The dashboard's Recordings screen becomes **Runs**: any session opens to its timeline, its
   screenshots, its device log and, if recorded, its video.
 
@@ -204,11 +204,88 @@ button that does not exist) twice in a row, a step with a screenshot, `xenon: st
 - Step screenshots and verdicts sent from a real client library (Java, Python); the run used raw
   W3C calls, which is what those libraries send for `executeScript`.
 
+## Later: reading the evidence on the page (2026-11-28)
+
+Compared with the plugin dashboard's session view, the session page added:
+
+- **Summary tiles:** result and length, commands and how many failed, self-heals, and the slowest
+  command.
+- **Why it failed:**
+  - the first failed command in one line (request, status, error, message);
+  - a Copy button that puts the category, reason, that command, its id and the likely cause into
+    one text for a ticket;
+  - a note naming what turns AI analysis on when the Hub has it off (ADR-0036).
+- **Screenshots:** a gallery of every screenshot of the session, failures and steps alike.
+- **Device log on the page:**
+  - read through `GET /xenon/api/v1/artifacts/:id/log`, which returns a `device_log`'s last 2 MiB
+    as text, cut at a line start (`X-Xenon-Log-Size`, `X-Xenon-Log-From`);
+  - `artifacts:read` like the download; any other kind answers 404 as an unknown id;
+  - a search, a level filter (all, warnings and errors, errors), and on Android "Near the
+    failure": the lines from 10 s before the first failed command to 5 s after it, by logcat's
+    UTC time;
+  - the whole log is still the download.
+- **Details:** the session id, build, device, UDID, platform and times. Never its capabilities,
+  which may carry secrets.
+
+Checked on a Galaxy S9 through a review Hub: a session failing a find left its timeline, failure
+screenshot, video, metrics, a stored logcat (572 KB, 3,756 lines, 209 errors), a bug report and
+a likely cause. The likely cause came from a local stand-in for the provider, not from Claude.
+
+That run also found that the device log is sometimes empty. When the grant's
+`adb logcat -c` is still running (slow, then failing) as the session's log reader starts, the
+reader writes nothing, and the Node drops the empty file without a word. It happened in 2 of 4
+sessions. Fixing it in the Node is separate work.
+
+## Later: a screenshot at each step, and Appium's log (2026-11-28)
+
+**Decided with the user, 2026-11-28:** both are opt-in per session, so storage and latency do not
+grow for tests that do not want them.
+
+### A screenshot at each step (`xenon:screenshotOnEveryCommand`)
+
+The plugin's `xe:screenshotOnEveryCommand` was ignored; it is now translated. It is the Hub's work
+alone (no Node change): after a command that can change the screen has succeeded, the Hub asks
+the Node for `device.screenshot` (the call `xenon: captureEvidence` already uses) and files the
+artifact on that command's timeline entry (`CommandTimeline.attachScreenshot`).
+
+- **Which commands:** a tap, typing, clear, an action sequence, navigation, an alert answered, a
+  `mobile:` script (`changesScreen`). Finds and reads never change the screen; a failed command
+  already has the Node's failure screenshot.
+- **After the reply**, never before: a test's commands are not slower. Shots are taken one at a time
+  in order, so one shows the screen a moment after its command. At most 8 wait; a step beyond that
+  has no screenshot instead of the queue growing. At most 200 per session.
+- The session page's timeline shows each one beside its command, and Screenshots lists them all.
+
+### Appium's log (`xenon:debugLog`)
+
+The plugin's debug log tab. The Node already wrote Appium's output to a file for start-up errors;
+with `evidence.debug_log` in `automation.start` it now reads that file after Appium has stopped
+(its last 16 MiB, `XENON_APPIUM_LOG_MAX_BYTES`), masks it and uploads it as a `device_log`
+artifact named `appium-server.log` (request id `appium-log:<tunnel>`), also when the session
+failed to start. No new artifact kind: the page tells the two logs apart by name.
+
+What is masked (`redact_appium_log`, `crates/xenon-node/src/evidence.rs`), line by line so the
+order of events stays:
+
+- the body that follows a request that can carry typed text or a script (`/value`, `/keys`,
+  `/actions`, `/execute/`, `/alert/text`, `/clipboard`);
+- the arguments of driver commands that take typed text or scripts (`setValue`, `keys`, …);
+- the answers that are the screen's content (`getPageSource`, `getText`, `getAttribute`, …);
+- anywhere on a line: JSON pairs, `key=value` and `key: value` whose key names a password, token,
+  secret, API key or credential; bearer and basic credentials; the lab's own keys and tokens.
+
+Locators and element ids stay, since they are what a tester debugs with. This is a
+best-effort mask: a test that prints a secret in a plain log line the patterns do not know is not
+covered, which is why the log is off unless the test asks.
+
+Not verified: a session on a real phone with `xenon:debugLog` (the redaction is tested on
+Appium-style lines, not on a real Appium 2 log).
+
 ## Not in this change
 
 - Native-runtime executions (XEN-122) and their timeline.
-- Live, filtered log viewing (catalogue: "live, filtered device logs per session"). Logs are files
-  to download once the session ends.
+- Live, filtered log viewing while the session runs (catalogue: "live, filtered device logs per
+  session"). The page shows the stored log once the session ends.
 - iOS crash reports and sysdiagnose (DBG-006 beyond the syslog).
 - Screenshots before every command (DBG-003 "every step"). Steps get one only when they ask for it.
 - The legacy session view (`SessionDetail.tsx`), which reads legacy routes.

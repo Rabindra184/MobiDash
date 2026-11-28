@@ -6,7 +6,13 @@ import {
   errorOf,
   templateOf,
 } from '../../src/automation/CommandTimeline';
-import { evidenceFor, xenonScript } from '../../src/automation/AutomationService';
+import {
+  StepShots,
+  changesScreen,
+  evidenceFor,
+  stepScreenshotsRequested,
+  xenonScript,
+} from '../../src/automation/AutomationService';
 
 describe('Appium command timeline (XEN-123)', () => {
   it('names W3C commands and keeps the locator of a find', () => {
@@ -77,10 +83,98 @@ describe('Appium command timeline (XEN-123)', () => {
   });
 
   it('collects failure screenshots and device logs unless the client says not to', () => {
-    expect(evidenceFor({})).to.deep.equal({ failure_screenshots: true, device_logs: true });
+    expect(evidenceFor({})).to.deep.equal({
+      failure_screenshots: true,
+      device_logs: true,
+      debug_log: false,
+    });
     expect(
       evidenceFor({ 'xenon:deviceLogs': false, 'xenon:failureScreenshots': false }),
-    ).to.deep.equal({ failure_screenshots: false, device_logs: false });
+    ).to.deep.equal({ failure_screenshots: false, device_logs: false, debug_log: false });
+    // Appium's own log is the one thing a test has to ask for.
+    expect(evidenceFor({ 'xenon:debugLog': true }).debug_log).to.equal(true);
+  });
+
+  it('takes a screenshot only after a command that can change the screen, and not for failures', () => {
+    for (const rest of [
+      '/element/e1/click',
+      '/element/e1/value',
+      '/element/e1/clear',
+      '/actions',
+      '/url',
+      '/back',
+      '/alert/accept',
+      '/execute/sync',
+      '/appium/device/press_keycode',
+    ]) {
+      expect(changesScreen('POST', rest, 200), rest).to.equal(true);
+    }
+    for (const [method, rest, status] of [
+      ['POST', '/element', 200],
+      ['POST', '/elements', 200],
+      ['GET', '/source', 200],
+      ['GET', '/screenshot', 200],
+      ['POST', '/timeouts', 200],
+      ['POST', '/element/e1/click', 404],
+      ['DELETE', '', 200],
+    ] as const) {
+      expect(changesScreen(method, rest, status), `${method} ${rest} ${status}`).to.equal(false);
+    }
+    expect(stepScreenshotsRequested({ 'xenon:screenshotOnEveryCommand': true })).to.equal(true);
+    expect(stepScreenshotsRequested({})).to.equal(false);
+  });
+
+  it('takes step screenshots in order, one at a time, up to its cap, and drops what waits too long', async () => {
+    const order: string[] = [];
+    let running = 0;
+    let overlapped = false;
+    const job = (name: string) => async () => {
+      running++;
+      overlapped ||= running > 1;
+      await new Promise((r) => setTimeout(r, 5));
+      order.push(name);
+      running--;
+    };
+    const shots = new StepShots(3, 2);
+    expect(shots.enqueue(job('a'))).to.equal(true);
+    expect(shots.enqueue(job('b'))).to.equal(true);
+    // Two are waiting: the third is dropped, and does not spend the cap.
+    expect(shots.enqueue(job('dropped'))).to.equal(false);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(shots.enqueue(job('c'))).to.equal(true);
+    await new Promise((r) => setTimeout(r, 20));
+    // The cap of three is spent.
+    expect(shots.enqueue(job('over'))).to.equal(false);
+    expect(order).to.deep.equal(['a', 'b', 'c']);
+    expect(overlapped).to.equal(false);
+  });
+
+  it('files a screenshot on an entry still queued, or on its row once written', async () => {
+    const updates: any[] = [];
+    const db = {
+      sessionCommand: {
+        createMany: async () => undefined,
+        updateMany: async (arg: any) => void updates.push(arg),
+      },
+    };
+    const timeline = new CommandTimeline(db);
+    const cursor = timeline.cursor('org', 'sess');
+    const queued = timeline.record(cursor, {
+      kind: 'command',
+      name: 'tap',
+      startedAt: new Date(),
+      durationMs: 1,
+    })!;
+    await timeline.attachScreenshot(cursor, queued, 'art-1');
+    expect(updates).to.have.length(0);
+    await timeline.flush();
+    await timeline.attachScreenshot(cursor, queued, 'art-2');
+    expect(updates).to.deep.equal([
+      {
+        where: { id: queued, organizationId: 'org', sessionId: 'sess' },
+        data: { screenshotArtifactId: 'art-2' },
+      },
+    ]);
   });
 
   it('stops recording a session at its cap and never blocks on the database', async () => {

@@ -6,6 +6,8 @@ import type { CSSProperties, ReactNode } from 'react';
 import {
   Btn,
   CountChips,
+  STATE_COLOR,
+  StatusDot,
   EmptyState,
   FieldError,
   IconBuilds,
@@ -34,7 +36,7 @@ import {
   fetchV1Build,
   fetchV1Builds,
 } from '../api';
-import type { BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
+import type { BuildDevice, BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
 import { formatDur, relTime } from '../format';
 
 type Period = '24h' | '7d' | '30d' | 'all';
@@ -166,6 +168,213 @@ function SummaryTiles({
   );
 }
 
+// ───────── Results panel ─────────
+
+const sentence = (code: string) => {
+  const t = code.replace(/_/g, ' ').toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
+/**
+ * The page's verdict: pass rate and its change, the numbers beside it, sessions per day as one
+ * stacked bar each, and the commonest reasons sessions failed (a click filters to them).
+ */
+function ResultsPanel({
+  summary,
+  periodWords,
+  onReason,
+}: {
+  summary: RunSummary | null;
+  periodWords: string | null;
+  onReason: (category: string) => void;
+}) {
+  if (!summary) {
+    return (
+      <Panel style={sectionStyle}>
+        <Skeleton height={140} />
+      </Panel>
+    );
+  }
+  const { current, previous, runningNow, daily, failureCategories } = summary;
+  const now = rate(current.passed, current.failed);
+  const before = previous ? rate(previous.passed, previous.failed) : null;
+  const delta = now !== null && before !== null && periodWords ? now - before : null;
+  const maxDay = Math.max(1, ...(daily ?? []).map((d) => d.passed + d.failed));
+  const maxReason = Math.max(1, ...failureCategories.map((c) => c.count));
+  const every = Math.max(1, Math.ceil((daily?.length ?? 1) / 8));
+  const stat = (label: string, value: ReactNode, note?: string, bad?: boolean) => (
+    <div>
+      <dt style={{ fontSize: 12, color: 'var(--text-muted)' }}>{label}</dt>
+      <dd
+        className="tabnum"
+        style={{
+          margin: '2px 0 0',
+          fontSize: 18,
+          lineHeight: '24px',
+          fontWeight: 600,
+          color: bad ? 'var(--state-error)' : undefined,
+        }}
+      >
+        {value}
+      </dd>
+      {note && <dd style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>{note}</dd>}
+    </div>
+  );
+  return (
+    <section
+      aria-label="Results"
+      className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] bg-raised border border-line rounded-card overflow-hidden"
+      style={sectionStyle}
+    >
+      <div className="min-w-0 p-5 flex flex-col gap-5">
+        <div className="flex flex-wrap items-end gap-x-8 gap-y-4">
+          <div>
+            <div className="text-sm leading-5 text-text-secondary">Pass rate</div>
+            <div className="tabnum mt-1 text-[34px] leading-10 font-semibold tracking-[-1px]">
+              {now === null ? '—' : `${now}%`}
+            </div>
+            <div
+              className="text-xs leading-4 font-medium"
+              style={{
+                color:
+                  delta === null || delta === 0
+                    ? 'var(--text-muted)'
+                    : delta > 0
+                      ? 'var(--state-ok)'
+                      : 'var(--state-error)',
+              }}
+            >
+              {delta !== null
+                ? delta === 0
+                  ? `No change on the ${periodWords} before`
+                  : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} points on the ${periodWords} before`
+                : now !== null
+                  ? `${current.passed} of ${current.passed + current.failed} passed`
+                  : 'No finished sessions'}
+            </div>
+          </div>
+          <dl className="m-0 flex flex-wrap gap-x-6 gap-y-3 sm:border-l sm:border-line sm:pl-6">
+            {stat(
+              'Failed',
+              current.failed.toLocaleString(),
+              `of ${current.total.toLocaleString()} sessions`,
+              current.failed > 0,
+            )}
+            {stat('Running now', runningNow.toLocaleString())}
+            {stat(
+              'Median length',
+              current.medianDurationMs === null ? '—' : formatDur(current.medianDurationMs),
+              'of ended sessions',
+            )}
+          </dl>
+        </div>
+        {daily && daily.length > 0 && (
+          <div>
+            <div
+              role="img"
+              aria-label="Sessions per day, passed and failed"
+              className="flex h-24 items-end gap-1.5"
+            >
+              {daily.map((d) => {
+                const total = d.passed + d.failed;
+                return (
+                  <div
+                    key={d.day}
+                    className="flex h-full min-w-0 flex-1 flex-col justify-end"
+                    title={`${d.day}: ${d.passed} passed, ${d.failed} failed`}
+                  >
+                    <div
+                      className="flex flex-col overflow-hidden rounded-[3px]"
+                      style={{ height: `${(total / maxDay) * 100}%`, minHeight: total ? 3 : 0 }}
+                    >
+                      <div
+                        style={{
+                          height: `${total ? (d.failed / total) * 100 : 0}%`,
+                          minHeight: d.failed ? 2 : 0,
+                          background: 'var(--state-error)',
+                        }}
+                      />
+                      <div className="flex-1" style={{ background: 'var(--line-strong)' }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="mt-1 flex gap-1.5">
+              {daily.map((d, i) => (
+                <div key={d.day} className="flex-1 min-w-0 text-center text-[11px] text-text-faint">
+                  {i % every === 0
+                    ? new Date(`${d.day}T00:00:00Z`).toLocaleDateString(undefined, {
+                        day: 'numeric',
+                        month: 'short',
+                        timeZone: 'UTC',
+                      })
+                    : ''}
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex gap-4 text-xs text-text-muted">
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--line-strong)' }}
+                />
+                Passed
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--state-error)' }}
+                />
+                Failed
+              </span>
+              <span className="ml-auto">Days in UTC</span>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="min-w-0 border-t border-line lg:border-t-0 lg:border-l flex flex-col">
+        <div className="px-5 pt-4 pb-2 text-[14px] font-semibold">Top failure reasons</div>
+        {failureCategories.length === 0 ? (
+          <p className="m-0 px-5 pb-4 text-sm text-text-muted">
+            {current.failed === 0
+              ? 'Nothing failed in this range.'
+              : 'No failure has a category yet.'}
+          </p>
+        ) : (
+          <ul className="m-0 p-0 list-none px-2 pb-3">
+            {failureCategories.map((c) => (
+              <li key={c.category}>
+                <button
+                  type="button"
+                  onClick={() => onReason(c.category)}
+                  title={`Show sessions that failed with ${sentence(c.category).toLowerCase()}`}
+                  className="w-full flex flex-col gap-1.5 rounded-control px-3 py-2 text-left hover:bg-canvas transition-colors duration-150"
+                >
+                  <span className="flex w-full items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate font-medium text-ink">
+                      {sentence(c.category)}
+                    </span>
+                    <span className="tabnum font-medium">{c.count}</span>
+                  </span>
+                  <span className="h-1 w-full overflow-hidden rounded-full bg-inset">
+                    <span
+                      className="block h-full rounded-full"
+                      style={{
+                        width: `${(c.count / maxReason) * 100}%`,
+                        background: 'var(--state-error)',
+                        opacity: 0.7,
+                      }}
+                    />
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
 // ───────── Session table ─────────
 
 /** Loads the filtered sessions a page at a time; `filter` changing starts over. */
@@ -277,7 +486,10 @@ function SessionTable({
             </thead>
             <tbody>
               {sessions.map((s) => (
-                <tr key={s.id}>
+                <tr
+                  key={s.id}
+                  style={openId === s.id ? { background: 'var(--surface-inset)' } : undefined}
+                >
                   <td style={{ maxWidth: 360 }}>
                     <button
                       type="button"
@@ -449,7 +661,8 @@ function ExportButtons({
     }
   };
   return (
-    <>
+    // One item in the toolbar, so CSV and JSON wrap together, never one without the other.
+    <span style={{ display: 'inline-flex', gap: 4, flex: 'none' }}>
       <Btn
         variant="secondary"
         size="md"
@@ -462,7 +675,7 @@ function ExportButtons({
       <Btn variant="ghost" size="md" disabled={busy} onClick={() => run('json')}>
         JSON
       </Btn>
-    </>
+    </span>
   );
 }
 
@@ -529,6 +742,7 @@ export function SessionsPage({
   const [search, setSearch] = useState(initialFilter?.q ?? '');
   const [q, setQ] = useState(initialFilter?.q ?? '');
   const [tag, setTag] = useState<string | null>(null);
+  const [category, setCategory] = useState<string | null>(null);
   const [build, setBuild] = useState<string | null>(initialFilter?.build ?? null);
   const [message, setMessage] = useState<string | null>(null);
   // `since` is taken when the period changes, not on every render.
@@ -542,6 +756,7 @@ export function SessionsPage({
   const unfiltered: RunFilter = {
     ...(q ? { q } : {}),
     ...(tag ? { tag } : {}),
+    ...(category ? { category } : {}),
     ...(build ? { build } : {}),
     ...(since ? { since } : {}),
   };
@@ -551,8 +766,6 @@ export function SessionsPage({
   };
   // The status buttons count every status, so their numbers come from the summary without one.
   const all = useSummary(unfiltered);
-  const narrowed = useSummary(status ? filter : null);
-  const summary = status ? narrowed : all;
   const statusCounts: Record<string, number | undefined> = all
     ? {
         '': all.current.total,
@@ -568,11 +781,52 @@ export function SessionsPage({
       title="Sessions"
       subtitle="Every session your organisation ran, with its result and evidence"
     >
-      <SummaryTiles
-        summary={summary}
-        periodWords={period === 'all' || status || q || tag || build ? null : PERIOD_WORDS[period]}
+      <ResultsPanel
+        summary={all}
+        periodWords={
+          period === 'all' || q || tag || category || build ? null : PERIOD_WORDS[period]
+        }
+        onReason={(c) => {
+          setStatus('failed');
+          setCategory(c);
+        }}
       />
       <Panel noPad style={sectionStyle}>
+        <div
+          role="tablist"
+          aria-label="Status"
+          className="flex gap-1 overflow-x-auto border-b border-line px-3"
+        >
+          {STATUS_OPTIONS.map(([key, label]) => {
+            const on = status === key;
+            const n = statusCounts[key];
+            return (
+              <button
+                key={key || 'all'}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => setStatus(key)}
+                className={`relative h-11 flex-none inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 text-sm font-medium transition-colors duration-150 ${
+                  on ? 'text-ink' : 'text-text-muted hover:text-ink'
+                }`}
+              >
+                {STATUS_CHIP_TONE[key] && (
+                  <StatusDot color={STATE_COLOR[STATUS_CHIP_TONE[key]!]} size={6} />
+                )}
+                {key === '' ? 'All sessions' : label}
+                {n !== undefined && (
+                  <span
+                    className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-faint'}`}
+                  >
+                    {n.toLocaleString()}
+                  </span>
+                )}
+                {on && <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-ink" />}
+              </button>
+            );
+          })}
+        </div>
         <div style={toolbar}>
           <FilterPill
             label="period"
@@ -580,25 +834,21 @@ export function SessionsPage({
             setValue={(v) => setPeriod(v as Period)}
             options={PERIODS}
           />
-          <CountChips
-            label="Status"
-            value={status}
-            onChange={setStatus}
-            options={STATUS_OPTIONS.map(([key, label]) => ({
-              key,
-              label,
-              count: statusCounts[key],
-              tone: STATUS_CHIP_TONE[key],
-            }))}
-          />
           {build && <ActiveFilter label="Build" value={build} onClear={() => setBuild(null)} />}
           {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
+          {category && (
+            <ActiveFilter
+              label="Failure"
+              value={sentence(category)}
+              onClear={() => setCategory(null)}
+            />
+          )}
           <Input
             icon={<IconSearch size={14} />}
             placeholder="Search name, device, failure"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ flex: '1 1 220px', maxWidth: 320 }}
+            style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
           />
           <span style={{ flex: 1 }} />
           <ExportButtons filter={filter} onMessage={setMessage} />
@@ -675,7 +925,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
             placeholder="Search builds"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ flex: '1 1 220px', maxWidth: 320 }}
+            style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
           />
         </div>
         {error && <LoadError error={error} />}
@@ -769,7 +1019,10 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
   const [build, setBuild] = useState<BuildSummary | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [status, setStatus] = useState('');
+  const [device, setDevice] = useState('');
   const [tag, setTag] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [q, setQ] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
   useEffect(() => {
@@ -781,20 +1034,47 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
       live = false;
     };
   }, [name]);
-  const filter: RunFilter = {
+  useEffect(() => {
+    const t = setTimeout(() => setQ(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  // A test on several phones runs one session per phone: the device is what tells them apart.
+  const devices = build?.devices ?? [];
+  const unfiltered: RunFilter = {
     build: name,
-    ...(status ? { status: status as RunFilter['status'] } : {}),
+    ...(device ? { device } : {}),
     ...(tag ? { tag } : {}),
+    ...(q ? { q } : {}),
   };
-  const summary = useSummary({ build: name });
+  const filter: RunFilter = {
+    ...(status ? { status: status as RunFilter['status'] } : {}),
+    ...unfiltered,
+  };
+  // The status chips count every status of what the device and search leave in.
+  const all = useSummary(unfiltered);
+  const narrowed = useSummary(status ? filter : null);
+  const summary = status ? narrowed : all;
+  const statusCounts: Record<string, number | undefined> = all
+    ? {
+        '': all.current.total,
+        passed: all.current.passed,
+        failed: all.current.failed,
+        running: all.current.running,
+        other: all.current.other,
+      }
+    : {};
+  const deviceTone = (d: BuildDevice): StateTone =>
+    d.failed > 0 ? 'error' : d.running > 0 ? 'warn' : d.passed > 0 ? 'ok' : 'off';
 
   /** Every failed session of the build, not just the loaded page: one per line, with its reason. */
   const copyFailed = async () => {
     setCopying(true);
     try {
-      const { sessions, truncated } = await fetchFailedRuns({ build: name });
+      const { sessions, truncated } = await fetchFailedRuns(unfiltered);
       if (sessions.length === 0) {
-        setMessage('No failed sessions in this build.');
+        setMessage(
+          device || q || tag ? 'No failed sessions match.' : 'No failed sessions in this build.',
+        );
         return;
       }
       const text = sessions
@@ -821,7 +1101,13 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
           )}
         </span>
       }
-      subtitle={build ? `Started ${new Date(build.startedAt).toLocaleString()}` : undefined}
+      subtitle={
+        build
+          ? `Started ${new Date(build.startedAt).toLocaleString()}${
+              devices.length > 1 ? ` · ${devices.length} devices` : ''
+            }`
+          : undefined
+      }
     >
       <div>
         <Btn variant="ghost" size="sm" onClick={onBack}>
@@ -832,19 +1118,52 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
       <SummaryTiles summary={summary} periodWords={null} />
       <Panel noPad style={sectionStyle}>
         <div style={toolbar}>
-          <FilterPill label="status" value={status} setValue={setStatus} options={STATUS_OPTIONS} />
+          <CountChips
+            label="Status"
+            value={status}
+            onChange={setStatus}
+            options={STATUS_OPTIONS.map(([key, label]) => ({
+              key,
+              label,
+              count: statusCounts[key],
+              tone: STATUS_CHIP_TONE[key],
+            }))}
+          />
+          {devices.length > 1 && (
+            <CountChips
+              label="Device"
+              value={device}
+              onChange={setDevice}
+              options={[
+                { key: '', label: 'All devices', count: build?.total },
+                ...devices.map((d) => ({
+                  key: d.udid,
+                  label: d.name,
+                  count: d.total,
+                  tone: deviceTone(d),
+                })),
+              ]}
+            />
+          )}
           {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
+          <Input
+            icon={<IconSearch size={14} />}
+            placeholder="Search name, device, failure"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
+          />
           <span style={{ flex: 1 }} />
           <Btn
             variant="secondary"
             size="md"
             icon={<IconCopy size={16} />}
-            disabled={copying || (summary?.current.failed ?? 0) === 0}
+            disabled={copying || (all?.current.failed ?? 0) === 0}
             onClick={copyFailed}
           >
             Copy failed sessions
           </Btn>
-          <ExportButtons filter={{ build: name }} onMessage={setMessage} />
+          <ExportButtons filter={filter} onMessage={setMessage} />
         </div>
         {message && (
           <div
