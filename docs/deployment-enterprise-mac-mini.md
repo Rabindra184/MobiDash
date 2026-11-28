@@ -1,0 +1,645 @@
+# Enterprise deployment on a Mac mini
+
+A hardened deployment guide for running Xenon on Mac mini hardware inside an enterprise network.
+It builds on, and does not replace, `docs/node-install.md` (the Node installer),
+`docs/spec/security.md` (controls and known gaps), ADR-0016 (Node mutual TLS), ADR-0021 (Node
+service model) and ADR-0012 (artifact storage).
+
+> **Status of this guide.** It is written from the repository's code and specifications. The
+> commands have not been run end to end on a fresh Mac mini. Treat Section 13 as the acceptance
+> test, and fix this document when reality differs.
+
+## 1. Decide the topology first
+
+Two facts from the repository shape everything else:
+
+1. **Phones must be plugged into a Mac, and a container cannot reach them.** The Node (adb,
+   libimobiledevice, the iOS capture helper, XCTest runners) must run natively on macOS.
+2. **On macOS the Node is a per-user launchd agent, not a daemon.** The iOS capture helper needs a
+   logged-in session to hold camera permission (ADR-0006, ADR-0021). So the Node's user must be
+   logged in at the console, which in practice means **automatic login**.
+
+Automatic login cannot be combined with FileVault. That is the main enterprise tension, and it
+decides how you split the roles:
+
+| Topology                   | Hub, Postgres, MinIO                                     | Node (phones)         | Use when                                             |
+| -------------------------- | -------------------------------------------------------- | --------------------- | ---------------------------------------------------- |
+| **A. Split (recommended)** | Linux VM or server, FileVault-equivalent disk encryption | Mac mini, Node only   | Data at rest must be encrypted; more than ~10 phones |
+| **B. All-in-one**          | Same Mac mini, in a container runtime                    | Same Mac mini, native | Small lab, pilot, or no Linux capacity               |
+
+Topology A keeps every database row, artifact (recordings, HARs, app builds) and secret on a host
+that can use full-disk encryption and an unattended reboot. The Mac mini then holds only a Node
+credential, a device list and transient phone data. Section 2 explains what to do about the
+FileVault conflict if you must use B.
+
+The rest of the guide marks steps **[Hub host]** or **[Mac mini Node]**. In Topology B the Mac mini
+is both.
+
+### Sizing
+
+- Hub + Postgres + MinIO (starting estimates, not measured; benchmark before buying): 4 vCPU, 8 GB RAM, SSD sized for artifacts (recordings dominate;
+  `XENON_RECORDING_MAX_BYTES` defaults to 1 GiB per recording).
+- One Mac mini Node (starting estimate, not measured): Apple silicon, 16 GB RAM, 512 GB SSD, wired Ethernet. Plan for roughly 6 to 8
+  phones per Mac (USB hub bandwidth and scrcpy/H.264 encoding are the limits; measure before
+  committing to more). Use powered, data-rated USB hubs, not unpowered ones.
+- Only one Hub process is supported today (sign-in rate limiting and live-socket revocation are
+  in-process; see `docs/spec/security.md`, gaps 11 and 13). Do not plan an active/active Hub.
+
+## 2. Mac mini host hardening [Mac mini Node, and Hub host in Topology B]
+
+### 2.1 Baseline
+
+1. Update to the current macOS release and enrol in MDM (Jamf, Kandji, Intune or Mosyle). Use
+   Automated Device Enrollment so the Mac is supervised from first boot.
+2. Create separate accounts. Never run Xenon as an administrator:
+   - `labadmin`: the only administrator. Used for setup and patching, SSH key login only, not the
+     console user.
+   - `xenon`: a **standard** user. Runs the Node (and, in Topology B, the container runtime). This
+     is the auto-login user.
+3. Turn on the firewall and stealth mode, and block everything not listed in Section 4:
+
+   ```bash
+   sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on
+   sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setstealthmode on
+   ```
+
+   The application firewall filters inbound by application. Add a `pf` anchor (Section 4) for
+   port-level rules.
+
+4. Leave System Integrity Protection and Gatekeeper on. Do not disable either to make a build
+   work.
+5. Remote access: enable Remote Login (SSH) for `labadmin` only, key authentication only
+   (`PasswordAuthentication no` in `/etc/ssh/sshd_config.d/`). Disable Screen Sharing, Remote
+   Management, File Sharing, AirDrop, Bluetooth sharing, Siri, and iCloud sign-in for the `xenon`
+   user. Use MDM to enforce these.
+6. Keep the Mac awake and recoverable:
+
+   ```bash
+   sudo pmset -a sleep 0 disksleep 0 displaysleep 10 womp 1 autorestart 1
+   ```
+
+   `autorestart 1` brings the Mac back after a power cut. A display that sleeps is fine; a locked
+   screen is covered below.
+
+7. Time: use the enterprise NTP source. Marks, recordings and fencing logic rely on sane clocks
+   (ADR-0037 puts everything on the Hub's clock; a Node with a bad clock still produces odd
+   `sent_at` values).
+8. Install a managed EDR and send unified logs to your SIEM through MDM. Xenon's own logs are
+   `~/.xenon/logs/node.log` (rotated at 50 MB, one kept); ship them, because the rotation drops
+   history.
+
+### 2.2 FileVault versus automatic login
+
+macOS disables automatic login when FileVault is on. Pick one deliberately:
+
+- **Topology A (recommended).** Keep the Mac mini's disk small and unimportant, accept automatic
+  login for `xenon`, and rely on physical controls (below). The Mac holds no business data
+  beyond transient phone state. Document this as an accepted risk with the control owner.
+- **FileVault on, with a person present after each reboot.** The Mac sits at the FileVault
+  pre-boot screen after power loss until someone enters a password, so the lab is down until then.
+  Acceptable only if reboots are rare and staffed.
+- **FileVault on with MDM-escrowed Authenticated Restart.** MDM can do `fdesetup authrestart`
+  for planned patching (the Mac reboots and logs back in without a password), but an unplanned
+  power loss still stops at the pre-boot screen. Escrow the recovery key in MDM.
+
+Whichever you choose, the lock screen must not block the Node: the capture helper needs the
+session logged in, not unlocked, but test this on your macOS version (Section 13). Do not disable
+the screen saver password via a user setting that MDM re-enables.
+
+### 2.3 Physical security
+
+The auto-login risk is mitigated physically: a locked cabinet or room, tamper-evident seals on the
+mini, USB ports other than the phone hubs disabled where possible (MDM restriction), no
+keyboard or display attached in normal operation, and a cable to a managed switch port with 802.1X
+or MAC pinning.
+
+## 3. Install the Hub [Hub host]
+
+### 3.1 Choose the runtime
+
+- **Linux host (Topology A):** Docker Engine or Podman with the repository's compose file. Use
+  the arm64 or amd64 image built for that host.
+- **macOS host (Topology B):** use a container runtime that your company licenses. Docker Desktop
+  needs a paid subscription for most enterprises; Colima, OrbStack (licensed) or Podman are the
+  alternatives. Run it as the `xenon` user. Under Colima, `brew services start colima` creates a
+  launchd agent, which starts at the same auto-login as the Node.
+
+Build and pin your own images rather than pulling `latest`:
+
+```bash
+git clone <your internal mirror of the repository>
+cd xenon-orchestrator
+git checkout <release tag or reviewed commit>
+docker build -f docker/hub.Dockerfile -t registry.corp.example/xenon/hub:<tag> .
+docker push registry.corp.example/xenon/hub:<tag>
+```
+
+Scan the image (Trivy, Grype or your registry's scanner) before first use and on every rebuild.
+Pin Postgres and MinIO by digest too (`postgres:16-alpine@sha256:...`, the Chainguard MinIO
+image by digest) so a rebuild never changes them silently.
+
+### 3.2 Secrets
+
+Generate every secret once, on the Hub host, and keep them in your secrets manager (Vault, AWS
+Secrets Manager, 1Password Connect, or the macOS Keychain for Topology B). Never put them in
+the compose file, in a git repository, or in a ticket.
+
+```bash
+umask 077
+mkdir -p /opt/xenon && cd /opt/xenon
+{
+  echo "DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/')"
+  echo "XENON_API_KEY=$(openssl rand -hex 32)"
+  echo "XENON_STREAM_TOKEN_SECRET=$(openssl rand -base64 48 | tr -d '\n')"
+  echo "XENON_SECRETS_KEY=$(openssl rand -base64 48 | tr -d '\n')"
+  echo "XENON_NODE_TOKEN=$(openssl rand -hex 32)"   # locks the legacy /nodes namespace; no Node holds it
+  echo "MINIO_ROOT_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/')"
+  echo "MINIO_KMS_SECRET_KEY=xenon-key:$(head -c32 /dev/urandom | base64)"
+} > .env
+chmod 600 .env
+```
+
+What each one does (all from `AGENTS.md`):
+
+| Variable                    | Purpose                                                                                                   | If lost                                                 |
+| --------------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `XENON_API_KEY`             | Bootstrap platform-admin credential. Retired in Section 3.5.                                              | Create a new admin key with the `admin` CLI             |
+| `XENON_STREAM_TOKEN_SECRET` | Signs stream tokens, share links and WebDriver tokens (at least 32 characters, comma-separated to rotate) | Share links and issued tokens stop working at restart   |
+| `XENON_SECRETS_KEY`         | Encrypts organisations' stored AI provider keys (at least 32 characters)                                  | Stored AI keys become unreadable and must be re-entered |
+| `MINIO_KMS_SECRET_KEY`      | MinIO's server-side encryption key for artifacts                                                          | **Artifacts are unrecoverable.** Back it up separately  |
+| `DB_PASSWORD`               | Postgres password                                                                                         | Reset in Postgres                                       |
+
+Do not keep the repository's dev defaults (`xenon_dev`, `xenon_dev_minio` and the dev MinIO KMS
+key). They exist only in `docker/docker-compose.yml`, and a production compose file must not
+default them.
+
+### 3.3 A production compose file
+
+The repository's `docker/docker-compose.yml` is a development file: it publishes MinIO on all
+interfaces, publishes the Hub on all interfaces, and has dev defaults. Use a separate file, for
+example `/opt/xenon/compose.yml`, that does not inherit from it:
+
+```yaml
+# /opt/xenon/compose.yml  - production shape. Secrets come from .env (mode 0600), never defaults.
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:<pin>
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: xenon
+      POSTGRES_USER: xenon
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    # No ports: only the hub reaches it, over the compose network.
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U xenon']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: cgr.dev/chainguard/minio@sha256:<pin>
+    restart: unless-stopped
+    command: ['server', '/data']
+    environment:
+      MINIO_ROOT_USER: xenon
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+      MINIO_KMS_SECRET_KEY: ${MINIO_KMS_SECRET_KEY:?}
+    volumes:
+      - minio-data:/data
+    ports:
+      # Nodes and browsers PUT/GET presigned URLs here. Put TLS in front (Section 5) and bind to
+      # loopback so only the reverse proxy reaches it.
+      - '127.0.0.1:9000:9000'
+
+  hub:
+    image: registry.corp.example/xenon/hub:<tag>
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+      minio: { condition: service_started }
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://xenon:${DB_PASSWORD}@postgres:5432/xenon
+      XENON_PORT: '4723'
+      XENON_API_KEY: ${XENON_API_KEY:?}
+      XENON_STREAM_TOKEN_SECRET: ${XENON_STREAM_TOKEN_SECRET:?}
+      XENON_SECRETS_KEY: ${XENON_SECRETS_KEY:?}
+      XENON_PUBLIC_URL: https://xenon.corp.example
+      XENON_ALLOWED_ORIGINS: https://xenon.corp.example
+      XENON_TRUST_PROXY: '1'
+      # Never leave this unset: without it the legacy Socket.io /nodes namespace has no auth (security.md gap 10).
+      # It is a random value that no Node is given; Nodes enroll with organisation tokens (Section 7).
+      XENON_NODE_TOKEN: ${XENON_NODE_TOKEN:?}
+      # Node mutual TLS (Section 6).
+      XENON_NODE_TLS_PORT: '4724'
+      XENON_NODE_TLS_CERT: /run/xenon-tls/hub.crt
+      XENON_NODE_TLS_KEY: /run/xenon-tls/hub.key
+      # Artifact storage
+      XENON_S3_BUCKET: xenon-artifacts
+      XENON_S3_ENDPOINT: http://minio:9000
+      XENON_S3_PUBLIC_ENDPOINT: https://artifacts.xenon.corp.example
+      XENON_S3_ACCESS_KEY_ID: xenon
+      XENON_S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+      XENON_S3_FORCE_PATH_STYLE: 'true'
+      XENON_S3_SSE: AES256
+      XENON_S3_CREATE_BUCKET: 'true' # first start only; remove afterwards
+      # Retention: set to your policy
+      XENON_AUDIT_RETENTION_DAYS: '365'
+      XENON_WEBHOOK_RETENTION_DAYS: '7'
+      XENON_METRICS_RETENTION_DAYS: '30'
+      XENON_HEALING_RETENTION_DAYS: '90'
+    volumes:
+      - /opt/xenon/tls:/run/xenon-tls:ro
+    ports:
+      # Dashboard, REST and /wd/hub: loopback only, reached through the TLS reverse proxy.
+      - '127.0.0.1:4723:4723'
+      # Node mutual-TLS listener: reached directly by Nodes (a TLS-terminating proxy would strip
+      # the client certificate), so bind to the lab-facing address, not 0.0.0.0.
+      - '<hub-lab-address>:4724:4724'
+    read_only: false # the entrypoint runs prisma migrate deploy; see Section 3.4 to harden further
+    security_opt: ['no-new-privileges:true']
+    cap_drop: ['ALL']
+
+volumes:
+  pg-data:
+  minio-data:
+```
+
+Notes:
+
+- `hub.Dockerfile` already runs as a non-root `xenon` user and `docker/hub-entrypoint.sh` runs
+  `prisma migrate deploy` before starting the Hub, so schema changes apply on upgrade.
+- `NODE_ENV=production` plus a set `XENON_API_KEY` is what makes the Hub refuse an open dev mode.
+- With `XENON_NODE_TLS_PORT/_CERT/_KEY` set, all five Node channels (control, media, WebDriver
+  tunnel, network tunnel and log) are served only on the mutual-TLS listener.
+- A Compose `ports:` list in an override file appends to the base file's list. That is why this
+  guide uses a standalone file rather than an override on `docker/docker-compose.yml`.
+
+### 3.4 Further container hardening (optional but cheap)
+
+- Set a memory and CPU limit on each service (`deploy.resources.limits`).
+- Try `read_only: true` with `tmpfs: ['/tmp']` on the Hub. Verify the Hub starts, the OCR data in
+  `packages/hub/vendor` is read (vendored, never downloaded), and migrations apply, before you
+  rely on it. This guide has not tested it.
+- Put Postgres and MinIO on an internal network (`internal: true`) so they have no route out.
+  Keep the Hub on a second network that can reach the AI provider and webhook targets if you use
+  those (Section 8).
+
+### 3.5 First start and retiring the bootstrap key
+
+```bash
+cd /opt/xenon
+docker compose --env-file .env -f compose.yml up -d
+docker compose -f compose.yml logs -f hub     # wait for it to listen, no migration errors
+```
+
+Create the first real administrator and an API key for automation. Both print a secret once, so
+run them in a terminal you control:
+
+```bash
+docker compose -f compose.yml exec hub \
+  node packages/hub/dist/index.js admin create-user \
+  --email admin@corp.example --org org_default --role org_admin --platform-admin
+# prompts for a password; use a long passphrase from your password manager
+
+docker compose -f compose.yml exec hub \
+  node packages/hub/dist/index.js admin create-key \
+  --org org_default --role org_admin --name ci-automation
+```
+
+Then sign in to the dashboard over HTTPS and confirm the admin works. Only then retire the
+bootstrap credential: remove `XENON_API_KEY` from `.env` and the compose file, keep
+`NODE_ENV=production`, and `docker compose up -d` again. The Hub refuses to start in production
+without a real admin key or user, which is the safety net, but check that the user you created
+works before relying on it.
+
+Keep `XENON_NODE_TOKEN` set to the random value from Section 3.2 and never give it to a Node. Do
+not unset it: without it the legacy Socket.io `/nodes` namespace has no authentication, and the
+shared token also enrolls Nodes into the default organisation, so a value no Node holds is the safe
+state. Additionally, if your proxy can match paths, refuse `/socket.io/` requests that you do not
+need (the dashboard's own Socket.io use is separate; test the dashboard after adding the rule).
+
+Single sign-on (SAML or OIDC) is not in the repository. People sign in with email and password
+(`POST /xenon/api/v1/auth/login`); plan password policy and rotation accordingly, and put the
+dashboard behind your corporate zero-trust proxy or VPN if you need SSO in front of it.
+
+## 4. Network design
+
+Put the lab on its own VLAN. The Hub is the only thing the Nodes talk to, and Nodes always
+connect outbound to the Hub.
+
+| From             | To                             | Port      | Why                                                                    |
+| ---------------- | ------------------------------ | --------- | ---------------------------------------------------------------------- |
+| Users, CI        | Reverse proxy                  | 443       | Dashboard, REST, `/wd/hub`, streams (WebSocket), MCP                   |
+| Users, CI, Nodes | Artifact endpoint (proxy)      | 443       | Presigned PUT (Node) and GET (browser) to MinIO                        |
+| Mac mini Nodes   | Hub Node listener              | 4724/tcp  | Mutual-TLS Node channels (direct or TCP passthrough, never terminated) |
+| Hub              | Postgres, MinIO                | internal  | Compose network only; never published                                  |
+| Hub              | AI provider, webhook receivers | 443 out   | Only if used (Section 8)                                               |
+| Mac mini Nodes   | NTP, MDM, package mirrors      | as needed | `brew` (or a mirror) during install only                               |
+| Admins           | Mac mini                       | 22        | SSH, key login, from a jump host only                                  |
+
+Deny everything else, including east-west traffic between Nodes. Nodes do not talk to each other.
+Inbound on the mini needs only SSH from the jump host; a `pf` rule is a good second layer under
+the application firewall:
+
+```
+# /etc/pf.anchors/xenon  (load it from /etc/pf.conf with: anchor "xenon" / load anchor "xenon" from "/etc/pf.anchors/xenon")
+block in all
+pass in proto tcp from <jump-host> to any port 22
+pass out all keep state
+```
+
+Test this carefully on a console before you apply it over SSH, or you lock yourself out.
+
+Phones on USB are not on the network from the Node's point of view, but the phones themselves
+usually need Wi-Fi or a SIM. Use an isolated "device" Wi-Fi with internet-only egress and no route
+to the corporate network. A private-network tunnel (ADR-0025) is the supported way for a test to
+reach an internal service, and it only dials a tester's own `--allow` list.
+
+## 5. TLS for people and for object storage [Hub host]
+
+The Hub has no TLS termination for people (`docs/spec/security.md`, gap 3). Run a reverse proxy on
+the Hub host with a certificate from your enterprise CA (or ACME if you have an internal ACME
+service). It must:
+
+- terminate TLS 1.2+ (prefer 1.3) for `xenon.corp.example`, forward to `127.0.0.1:4723`, and pass
+  WebSocket upgrades (`/xenon/api/v1/devices/*/screen`, `/xenon/api/v1/events`, `/wd/hub`
+  streaming, Socket.io);
+- set `X-Forwarded-For` and `X-Forwarded-Proto` (the Hub trusts exactly one hop with
+  `XENON_TRUST_PROXY`; never expose the Hub's own port directly or clients could spoof them);
+- terminate TLS for `artifacts.xenon.corp.example` to `127.0.0.1:9000`. The Hub signs this host
+  into presigned URLs (`XENON_S3_PUBLIC_ENDPOINT`), so it must be resolvable and trusted by both
+  Nodes and browsers. Pass the `Host` header through unchanged: the signature covers it;
+- not buffer or time out long WebSocket and NDJSON responses (set idle timeouts to several
+  minutes); and
+- add `Strict-Transport-Security`, and leave `Cache-Control: no-store` on `/xenon/` as the Hub
+  sets it.
+
+Do not proxy port 4724 through a TLS-terminating proxy. If a firewall appliance must sit in the
+path, use layer-4 passthrough.
+
+A minimal Caddy example (verify in your environment):
+
+```
+xenon.corp.example {
+  tls /opt/xenon/tls/web.crt /opt/xenon/tls/web.key
+  header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+  reverse_proxy 127.0.0.1:4723
+}
+artifacts.xenon.corp.example {
+  tls /opt/xenon/tls/artifacts.crt /opt/xenon/tls/artifacts.key
+  reverse_proxy 127.0.0.1:9000
+}
+```
+
+Caddy passes WebSockets through and sets the `X-Forwarded-*` headers by default. Nginx needs the
+`Upgrade` and `Connection` headers set by hand.
+
+## 6. Node mutual TLS and certificates
+
+- The **Hub's server certificate** for port 4724 should come from your enterprise CA, with the
+  Hub's DNS name as a SAN (for example `xenon-nodes.corp.example`). Place it at
+  `/opt/xenon/tls/hub.crt` and `hub.key` (mode 0600 for the key, owned by the container's user).
+- A **private CA** is fine: copy its PEM to each Mac mini and pass
+  `--env XENON_HUB_CA_FILE=/path/to/ca.pem` to the installer. Otherwise the Node trusts the
+  system roots (push the CA to the System keychain with MDM).
+- Each **Node's client certificate** is self-signed and generated by the Node on first start
+  (`node-<name>.key.pem`, mode 0600). The Hub pins its SHA-256 at enrollment and requires it on
+  every channel. There is no revocation route yet: to revoke a Node, re-enroll the name
+  (`docs/spec/security.md`, gap 7). Record each Node's certificate fingerprint at enrollment in
+  your CMDB, and alert on `node.certificate_mismatch` audit events.
+- Rotation: certificates for the Hub's listener rotate by replacing the files and restarting the
+  Hub. Calendar the expiry. Rotating a Node's identity is a re-enrollment.
+
+## 7. Install the Node on the Mac mini [Mac mini Node]
+
+Do this as the `xenon` standard user at the Mac, or over SSH while that user is logged in. Do not
+use `sudo` (the installer refuses it; the service is that user's launchd agent).
+
+1. **Prerequisites.** Xcode (needed by the iOS input runner, WebDriverAgent and the agent), Xcode
+   command line tools, and Homebrew (the installer installs `adb`, `libimobiledevice` and
+   `ideviceinstaller` with it). For an air-gapped or controlled network, point Homebrew at an
+   internal mirror and pre-stage the formulae, or pass `--no-deps` and install them yourself from
+   your software catalogue.
+2. **Get the Node from a trusted source.** Use a release archive your pipeline built and signed,
+   copied across by MDM or an internal artifact repository, rather than piping a script from the
+   Internet into `bash`. Verify its checksum against `SHA256SUMS`:
+
+   ```bash
+   shasum -a 256 -c SHA256SUMS --ignore-missing
+   ```
+
+   If you build it yourself: `cargo build --release -p xenon-node` and
+   `native/ios-capture/build-app.sh` on a build machine, not on the production mini.
+
+3. **Issue an enrollment token.** An organisation admin opens the dashboard's Nodes page and
+   issues a single-use token (valid one hour by default). Save it to a file only the `xenon` user
+   can read, and delete it after install:
+
+   ```bash
+   umask 077
+   read -rs -p 'Token: ' T && printf '%s' "$T" > ~/enroll.token && unset T
+   ```
+
+4. **Install.** Preview first with `--dry-run`; it changes nothing and prints every file it would
+   write with the token redacted.
+
+   ```bash
+   bash scripts/install-node.sh \
+     --archive ~/xenon-node-macos-universal.tar.gz \
+     --hub-url https://xenon-nodes.corp.example:4724 \
+     --enrollment-token-file ~/enroll.token \
+     --env XENON_HUB_CA_FILE=/Users/xenon/corp-ca.pem \
+     --dry-run
+   # then run the same command without --dry-run
+   shred -u ~/enroll.token 2>/dev/null || rm -P ~/enroll.token
+   ```
+
+   The token never goes on the command line or into a log; the settings go in `~/.xenon/node.env`
+   (mode 0600), and the launchd plist only starts a wrapper that reads it.
+
+5. **Pin the Node's identity.** The installer reuses the name `LocalHostName` (or the one you pass
+   with `--name`). Use a stable name that follows your naming scheme, for example
+   `lab-mini-01`.
+6. **Automatic login for `xenon`** (System Settings, Users & Groups), per Section 2.2, so the
+   agent returns after a reboot.
+7. **Permissions that need a person at the Mac, once.** The first iOS stream asks for camera
+   permission; allow it. To stop the prompt coming back on every upgrade, install with
+   `--codesign-identity auto` after the Mac has an Apple Development certificate (Section 9), and
+   run `security unlock-keychain` first if you install over SSH.
+8. **Per-phone trust.** Each phone must be paired and allow USB debugging (Android) or trust the
+   Mac and enable Developer Mode (iOS). Do this with a documented, supervised process, and keep
+   the phones in a locked rack.
+
+Pass other settings with `--env KEY=VALUE` (`XENON_*` or `RUST_LOG` only, never secrets). If your
+phones are company-owned test devices, you can leave the cleanup defaults. On any phone that
+carries personal data, run with `XENON_CLEANUP_KEEP='*'`, because the default clears third-party
+app data at the end of every lease.
+
+Check it is running and enrolled:
+
+```bash
+launchctl print gui/$(id -u)/dev.xenon.node | head
+tail -f ~/.xenon/logs/node.log
+```
+
+The dashboard's Nodes page should show the Node `ONLINE` with its devices, and the Lab health page
+should be clean.
+
+## 8. Application-level security configuration
+
+Set these in the dashboard once the Hub is up (sign in as `org_admin`).
+
+- **Organisations and roles.** One organisation per tenant. Give people `viewer`, `engineer` or
+  `org_admin` by least privilege. Keep `platform_admin` to two or three named people. Use service
+  accounts with scoped API keys for CI, and a key limited to a team (`api_keys.team_id`) where a
+  pipeline belongs to one team.
+- **Pools and teams** (ADR-0020, ADR-0038). Put sensitive devices in a pool that lists only the
+  owning team, which also hides them and their sessions from everyone else below org admin.
+- **API keys.** One per consumer, named for the system, rotated on a schedule, and revoked on
+  leaver or compromise. The `xenon` CLI takes its key from `XENON_API_KEY` or a 0600 key file,
+  never a command-line argument.
+- **Webhooks** (ADR-0028). The Hub refuses private and loopback targets unless
+  `XENON_WEBHOOK_ALLOW_PRIVATE` is set. Leave it off, and allow-list the outbound destinations at
+  the firewall.
+- **AI features** (ADR-0043). Off by default. If you enable a provider, prefer one you host
+  (Ollama or an internal gateway, which needs `XENON_AI_ALLOW_PRIVATE=1` for private addresses) or
+  an enterprise-licensed endpoint. Sending screenshots to any model is a separate switch (the
+  organisation's "send screenshots", or `XENON_AI_SCREENSHOTS=send`); leave it off unless
+  legal and privacy have approved it, because screenshots can show anything on a phone.
+- **Email** for invitations and resets: set `XENON_SMTP_URL` and `XENON_SMTP_FROM` for an
+  internal relay. Links are never logged; there is no log fallback.
+- **Audit** (ADR-0014). Export `GET /xenon/api/v1/audit` (NDJSON, `audit:read`) to your SIEM on a
+  schedule, because the Hub's retention (`XENON_AUDIT_RETENTION_DAYS`) deletes old rows and
+  someone with database access can drop the append-only trigger.
+- **Network capture** (ADR-0034) decrypts HTTPS with the Node's own CA and is readable with
+  `devices:control` only. Decide whether your policy permits it on production-like data, and keep
+  `devices:control` narrow.
+
+## 9. iOS signing in an enterprise
+
+The repository currently signs the capture helper with the Mac's own Apple Development
+certificate and the runners with a personal (free) team whose 7-day profiles the Node renews
+(ADR-0022 iOS signing, `docs/spec/security.md` gap 8). For an enterprise lab that is a weak spot:
+the profiles are tied to one Apple ID, free teams are limited to ten App IDs a week, and an
+unattended Node can miss a renewal.
+
+Recommendation: enrol the lab in the **Apple Developer Program** (organisation) and use a
+managed Apple ID, so profiles last a year and App ID limits no longer bite. The repository does not
+yet rely on that; if you decide to, update ADR-0022, `native/ios-input-runner` and
+`native/ios-wda` in the same change. Until then, put the Node's renewal on the monitoring
+checklist (Section 11) and keep the Apple ID's credentials in your secrets manager, never in the
+repository.
+
+## 10. Backup and recovery
+
+| Data                                       | Where                                    | How                                                                                                           |
+| ------------------------------------------ | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Postgres (devices, sessions, audit, users) | `pg-data` volume                         | Nightly `pg_dump` plus WAL archiving if you need point-in-time; test restore monthly                          |
+| Artifacts                                  | `minio-data` volume                      | Replicate the bucket (`mc mirror`) or snapshot the volume; **also back up `MINIO_KMS_SECRET_KEY`** separately |
+| Hub secrets                                | secrets manager                          | As Section 3.2                                                                                                |
+| Node identity                              | `~/.xenon/node-<name>.json`, `*.key.pem` | Not worth backing up: re-enroll with a new token instead                                                      |
+| Node config                                | `~/.xenon/node.env`                      | Rebuildable from your MDM profile or install script                                                           |
+
+```bash
+docker compose -f /opt/xenon/compose.yml exec -T postgres \
+  pg_dump -U xenon -Fc xenon > /backups/xenon-$(date +%F).dump
+```
+
+Recovery order: restore the secrets, bring up Postgres and restore the dump, bring up MinIO with
+the same KMS key and restore the bucket, start the Hub (it runs migrations), then check that
+each Node reconnects (Nodes retry on their own). If a Node cannot, issue a new enrollment token and
+re-enroll the same name.
+
+A Mac mini is cattle: keep the install in a script or MDM profile so a replacement takes under an
+hour, and re-enroll it.
+
+## 11. Monitoring and operations
+
+- **Lab health.** The Hub serves `/xenon/api/v1/lab/health`, `/utilisation`, `/alerts` and
+  Prometheus text at `/xenon/api/v1/metrics` (ADR-0033), per organisation. Scrape it with an API
+  key limited to `viewer`, and alert on Node offline (no heartbeat within 2 minutes), device
+  degraded or quarantined, queue depth, and artifact storage errors. The 3-minute grace after a
+  Hub start is deliberate.
+- **Tracing.** Set `OTEL_EXPORTER_OTLP_ENDPOINT` on the Hub to send spans to your collector
+  (ADR-0040).
+- **Node host health.** Battery, storage and thermal are reported per device, and host resources
+  per Node (ADR-0023). Add MDM checks for free disk on the mini and certificate expiry.
+- **Logs.** Ship the Hub's container logs and the Node's `~/.xenon/logs/node.log`. Do not log or
+  ticket signed URLs, tokens or enrollment tokens.
+- **iOS profile renewal.** Alert if the Node's renewal fails (free team: 7 days).
+
+### Patching and upgrades
+
+1. **Staging first.** Keep a second Mac mini or VM and a copy of the database for upgrade tests.
+2. **Hub:** build and scan a new image, back up Postgres, `docker compose pull && up -d`. Migrations
+   run at start. Roll back by restoring the backup and the previous image tag, since migrations
+   are not reversible.
+3. **Node:** drain the Mac (no running leases; ending leases returns devices through cleanup),
+   then run the installer again with the new archive. Run it again to upgrade; `--uninstall`
+   removes it.
+4. **macOS:** patch with MDM during a window. Check the Xcode version against the iOS versions in
+   the lab, because a new Xcode can break the XCTest runners. Test one Node first.
+5. Keep Hub and Node versions compatible: Node protocol v1 adds only optional fields, so an older
+   Node works with a newer Hub, but upgrade Nodes soon after.
+
+## 12. Known limits to record in your risk register
+
+From `docs/spec/security.md`, still open at the time of writing:
+
+- One Hub process only; no high availability (sign-in rate limiting and revocation are in memory).
+- No built-in TLS for people: the proxy in Section 5 is required.
+- No SSO; email and password sign-in.
+- mTLS opt-in, no Node revocation route (re-enroll), Node key is a file, not in the keychain.
+- Free-team iOS signing and un-notarized helpers (Section 9).
+- The legacy Socket.io `/nodes` namespace still exists until the legacy path is retired. It is
+  protected only by `XENON_NODE_TOKEN`, which Section 3 sets to a random value no Node holds;
+  anyone who obtains that value can register as a legacy Node. Residual risk: keep the token
+  secret and rotate it with the other secrets.
+- Admin CLI changes reach open connections after about 2 seconds, not instantly.
+- Auto-login on the Mac mini conflicts with FileVault (Section 2.2).
+
+## 13. Acceptance checklist
+
+Run this before the lab takes real work, and keep the output with the change record.
+
+**Hub host**
+
+- [ ] `https://xenon.corp.example/xenon/` loads with a valid certificate; `http://` redirects or is
+      closed; port 4723 and 9000 are not reachable from the user network except through the proxy.
+- [ ] `nc -vz <hub> 5432` and `nc -vz <hub> 9000` fail from the lab VLAN (Postgres and MinIO are not
+      exposed).
+- [ ] The Hub started with `NODE_ENV=production`, and an unauthenticated
+      `curl https://xenon.corp.example/xenon/api/v1/devices` returns 401.
+- [ ] The bootstrap `XENON_API_KEY` is removed from the running config
+      (`docker compose exec hub env | grep XENON_API_KEY` prints nothing), and `XENON_NODE_TOKEN`
+      is still set to the random value that no Node uses.
+- [ ] An unauthenticated Socket.io connection to the `/nodes` namespace through the proxy (no
+      `auth.token`) is refused.
+- [ ] The Hub log shows no warning about Node channels running without TLS client certificates
+      (the exact wording is not verified; check the start-up log for any such warning).
+- [ ] A backup restores into a scratch Postgres and MinIO, and an artifact downloads.
+
+**Mac mini Node**
+
+- [ ] The `xenon` account is a standard user; `labadmin` is the only admin, and SSH is key only.
+- [ ] Firewall, stealth mode and `pf` are on; only SSH from the jump host is open inbound.
+- [ ] The Node shows `ONLINE` in the dashboard with the expected certificate fingerprint recorded.
+- [ ] **Reboot test:** reboot the mini with nobody logged in. Confirm the Node, and an iOS
+      stream, return without a person. (Also confirm after a power cut with `pmset autorestart`.)
+- [ ] A throwaway Android and iOS phone each: lease, an Appium session through `/wd/hub`, a
+      screen stream, a recording uploaded to MinIO, and cleanup back to `AVAILABLE`.
+- [ ] An attempt to connect with the wrong Node certificate is refused and audited
+      (`node.certificate_mismatch`).
+- [ ] Network egress from the device Wi-Fi cannot reach the corporate VLAN.
+- [ ] The Node's token file and `~/enroll.token` are gone; `~/.xenon/node.env` is mode 0600.
+
+**Operations**
+
+- [ ] Alerts fire for a Node unplugged, a device quarantined, and Hub down.
+- [ ] Audit export reaches the SIEM.
+- [ ] Runbooks exist for: Hub restore, Node replacement (re-enrol), certificate renewal, key
+      rotation, and an iOS profile renewal failure.
+- [ ] The risk register lists Section 12 with an owner for each item.
