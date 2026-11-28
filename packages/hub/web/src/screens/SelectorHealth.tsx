@@ -301,11 +301,11 @@ export const SelectorHealthScreen = () => {
                     setTab(key);
                     setPage(1);
                   }}
-                  className={`flex h-11 flex-none items-center gap-2 whitespace-nowrap border-b-2 px-2.5 text-sm font-medium transition-colors duration-150 ${
-                    active
-                      ? 'border-ink text-ink'
-                      : 'border-transparent text-text-muted hover:text-ink'
-                  }`}
+                  className={`flex h-11 flex-none items-center gap-2 whitespace-nowrap px-2.5 text-sm font-medium transition-colors duration-150 ${active ? 'text-ink' : 'text-text-muted hover:text-ink'}`}
+                  style={{
+                    borderBottom: `2px solid ${active ? 'var(--text-primary)' : 'transparent'}`,
+                    marginBottom: -1,
+                  }}
                 >
                   <span
                     aria-hidden="true"
