@@ -177,6 +177,10 @@ export interface RunSummary {
   previous: RunCounts | null;
   /** Running now, whatever the range (within the build, for one build). */
   runningNow: number;
+  /** Sessions per UTC day, oldest first, passed and failed; null without a range (all time). */
+  daily: { day: string; passed: number; failed: number }[] | null;
+  /** The most common failure categories among the failed sessions, most first. */
+  failureCategories: { category: string; count: number }[];
 }
 
 /** One device a build ran on, with its sessions' results. */
@@ -333,6 +337,31 @@ export class RunHistory {
         WHERE ${running.sql}`,
       ...running.params,
     );
+    // Per day, for the chart; only with a range, so "all time" is not a thousand bars.
+    let daily: RunSummary['daily'] = null;
+    if (filter.since) {
+      const rows: any[] = await this.db.$queryRawUnsafe(
+        `SELECT to_char(date_trunc('day', s."startTime" AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, ${COUNTS}
+           FROM "Session" s
+           LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+          WHERE ${where.sql}
+          GROUP BY 1 ORDER BY 1 LIMIT 62`,
+        ...where.params,
+      );
+      daily = rows.map((r) => ({ day: r.day, passed: r.passed, failed: r.failed }));
+    }
+    const failedWhere = new Where(orgId)
+      .filter(filter)
+      .add('s.failure_category IS NOT NULL')
+      .add('s.status = ANY(?::text[])', [...STATUS_BUCKETS.failed]);
+    const categories: any[] = await this.db.$queryRawUnsafe(
+      `SELECT s.failure_category AS category, count(*)::int AS n
+         FROM "Session" s
+         LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+        WHERE ${failedWhere.sql}
+        GROUP BY 1 ORDER BY n DESC, 1 LIMIT 5`,
+      ...failedWhere.params,
+    );
     return {
       current: {
         ...counts(row),
@@ -340,6 +369,8 @@ export class RunHistory {
       },
       previous,
       runningNow: now.n,
+      daily,
+      failureCategories: categories.map((c) => ({ category: c.category, count: c.n })),
     };
   }
 

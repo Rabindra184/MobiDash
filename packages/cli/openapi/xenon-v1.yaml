@@ -4875,7 +4875,7 @@ components:
 
     RunSummary:
       type: object
-      required: [current, previous, runningNow]
+      required: [current, previous, runningNow, daily, failureCategories]
       properties:
         current:
           allOf:
@@ -4895,6 +4895,26 @@ components:
         runningNow:
           type: integer
           description: Sessions running now, whatever the time range (within the build, with `build`)
+        daily:
+          type: [array, 'null']
+          description: >-
+            Sessions per UTC day in the range, oldest first; null with no `since` (all time)
+          items:
+            type: object
+            required: [day, passed, failed]
+            properties:
+              day: { type: string, description: 'YYYY-MM-DD' }
+              passed: { type: integer }
+              failed: { type: integer }
+        failureCategories:
+          type: array
+          description: The most common failure categories of the failed sessions, most first (at most 5)
+          items:
+            type: object
+            required: [category, count]
+            properties:
+              category: { type: string }
+              count: { type: integer }
 
     RunBuild:
       type: object

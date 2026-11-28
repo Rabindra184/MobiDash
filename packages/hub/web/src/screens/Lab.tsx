@@ -81,6 +81,9 @@ const share = (r: UtilisationRow, key: (typeof SHARES)[number]['key']): number =
   return ms / r.knownMs;
 };
 
+/** When something began, in ms; an item with no start time sorts last of its severity. */
+const sinceMs = (iso: string | null) => (iso ? Date.parse(iso) : Number.MAX_SAFE_INTEGER);
+
 const caption = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' } as const;
 
 /** One cell of the status strip: a label, a figure and a line under it. */
@@ -158,8 +161,7 @@ export const LabScreen = () => {
     .map((a) => ({ a, tone: (ATTENTION[a.kind] ?? ['warn', a.kind])[0] }))
     .sort(
       (x, y) =>
-        SEVERITY[x.tone].rank - SEVERITY[y.tone].rank ||
-        Date.parse(x.a.since) - Date.parse(y.a.since),
+        SEVERITY[x.tone].rank - SEVERITY[y.tone].rank || sinceMs(x.a.since) - sinceMs(y.a.since),
     );
   const actionable = items.filter((i) => i.tone === 'error' || i.tone === 'warn').length;
   const critical = items.filter((i) => i.tone === 'error').length;
@@ -324,8 +326,10 @@ export const LabScreen = () => {
                         {a.detail && <div style={caption}>{a.detail}</div>}
                       </td>
                       <td className="num" style={{ whiteSpace: 'nowrap' }}>
-                        {ago(Date.now() - Date.parse(a.since))}
-                        <div style={{ ...caption, fontSize: 11 }}>since {fmtDate(a.since)}</div>
+                        {a.since ? ago(Date.now() - Date.parse(a.since)) : '—'}
+                        {a.since && (
+                          <div style={{ ...caption, fontSize: 11 }}>since {fmtDate(a.since)}</div>
+                        )}
                       </td>
                     </tr>
                   ))}

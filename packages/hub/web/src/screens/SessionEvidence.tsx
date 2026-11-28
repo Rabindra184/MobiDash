@@ -11,6 +11,7 @@ import {
   Panel,
   Skeleton,
   Status,
+  StatusBadge,
   Toggle,
   EmptyState,
   IconTerm,
@@ -362,6 +363,7 @@ export function SessionEvidence({
   const [failure, setFailure] = useState<string | null>(null);
   const [onlyFailures, setOnlyFailures] = useState(false);
   const [openShot, setOpenShot] = useState<string | null>(null);
+  const [tab, setTab] = useState('summary');
   const running = session.status === 'running';
 
   useEffect(() => {
@@ -417,249 +419,339 @@ export function SessionEvidence({
       })
       .catch((err) => setFailure(err?.message ?? 'Download failed'));
 
+  const tabs: [string, string][] = [
+    ['summary', 'Summary'],
+    ['timeline', 'Timeline'],
+    ['screens', 'Screenshots'],
+    ['logs', 'Logs'],
+    ['network', 'Network'],
+    ['performance', 'Performance'],
+    ...(recording ? ([['recording', 'Recording']] as [string, string][]) : []),
+  ];
+
   return (
-    <Panel
-      title={session.name ?? `Session ${session.id.slice(0, 8)}`}
-      subtitle={`${session.deviceName ?? session.udid} · ${relTime(session.startedAt)}`}
-      style={sectionStyle}
-      right={
-        <Btn variant="ghost" size="sm" onClick={onClose}>
-          Close
-        </Btn>
-      }
+    <aside
+      aria-label="Session evidence"
+      className="fixed bottom-0 right-0 top-14 z-30 flex w-full sm:w-[600px] lg:w-[720px] flex-col overflow-hidden border-l border-line bg-raised"
+      style={{ boxShadow: 'var(--shadow-menu)' }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        {failure && <FieldError>{failure}</FieldError>}
-
-        <SummaryTiles session={session} entries={entries} />
-
-        <SessionFailure
-          sessionId={session.id}
-          failed={session.status === 'failed'}
-          firstFailed={firstFailed}
-        />
-
-        <section aria-label="Command timeline">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            {sectionHead(
-              'Command timeline',
-              entries
-                ? `${entries.filter((e) => e.kind === 'command').length} commands · ${failures} failed`
-                : undefined,
-            )}
-            <Toggle
-              checked={onlyFailures}
-              onChange={setOnlyFailures}
-              label="Failures and steps only"
-            />
+      <header className="flex-none border-b border-line px-5 pt-4">
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <StatusBadge status={session.status} size="sm" />
+              <span className="mono text-[11px] text-text-faint">{session.id.slice(0, 8)}</span>
+            </div>
+            <h2 className="m-0 mt-1.5 truncate text-[16px] leading-6 font-semibold tracking-[-0.2px] text-ink">
+              {session.name ?? `Session ${session.id.slice(0, 8)}`}
+            </h2>
+            <p className="m-0 mt-0.5 text-xs leading-4 text-text-muted">
+              {session.deviceName ?? session.udid} · {relTime(session.startedAt)}
+            </p>
           </div>
-          {entries === null && !failure && <Skeleton height={20} />}
-          {entries !== null && entries.length === 0 && (
-            <EmptyState
-              icon={IconTerm}
-              title="No commands recorded"
-              note="Sessions run through /wd/hub record every WebDriver command here."
-            />
-          )}
-          {shown.length > 0 && (
-            <div style={{ overflowX: 'auto', border: '1px solid var(--line)', borderRadius: 6 }}>
-              <table className="ds-table">
-                <thead>
-                  <tr>
-                    <th scope="col" className="num">
-                      #
-                    </th>
-                    <th scope="col">Time</th>
-                    <th scope="col">Command</th>
-                    <th scope="col">Result</th>
-                    <th scope="col" className="num">
-                      Took
-                    </th>
-                    <th scope="col">Evidence</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((e) => (
-                    <Fragment key={e.id}>
-                      <tr title={`Command id ${e.id}`}>
-                        <td className="num tabnum" style={{ color: 'var(--text-muted)' }}>
-                          {e.seq}
-                        </td>
-                        <td className="mono" style={{ whiteSpace: 'nowrap' }}>
-                          {offset(e.at, start)}
-                        </td>
-                        <td>
-                          <span
-                            style={{
-                              color: 'var(--text-primary)',
-                              fontWeight: e.kind === 'step' ? 600 : 400,
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {e.kind === 'status' && e.name !== 'session ended'
-                              ? 'Test verdict'
-                              : e.name}
-                          </span>
-                          {e.detail && (
-                            <span
-                              className="mono"
-                              style={{ color: 'var(--text-secondary)', marginLeft: 8 }}
-                            >
-                              {e.detail}
-                            </span>
-                          )}
-                          {e.message && (
-                            <div
-                              className="mono"
-                              style={{
-                                color: 'var(--text-muted)',
-                                fontSize: 12,
-                                marginTop: 2,
-                                whiteSpace: 'pre-wrap',
-                                wordBreak: 'break-word',
-                                maxWidth: 640,
-                              }}
-                            >
-                              {e.message}
-                            </div>
-                          )}
-                          {failed(e) && e.kind === 'command' && (
-                            <div style={{ color: 'var(--text-muted)', fontSize: 12, marginTop: 2 }}>
-                              Command id{' '}
-                              <span className="mono" style={{ userSelect: 'all' }}>
-                                {e.id}
-                              </span>
-                            </div>
-                          )}
-                        </td>
-                        <td style={{ whiteSpace: 'nowrap' }}>
-                          <Result entry={e} />
-                        </td>
-                        <td className="num tabnum" style={{ whiteSpace: 'nowrap' }}>
-                          {e.kind === 'command' ? `${e.durationMs} ms` : '—'}
-                        </td>
-                        <td className="actions">
-                          {e.screenshotArtifactId && (
-                            <Btn
-                              variant="outline"
-                              size="sm"
-                              active={openShot === e.id}
-                              aria-expanded={openShot === e.id}
-                              onClick={() => setOpenShot(openShot === e.id ? null : e.id)}
-                            >
-                              Screenshot
-                            </Btn>
-                          )}
-                        </td>
-                      </tr>
-                      {openShot === e.id && e.screenshotArtifactId && (
-                        <tr>
-                          <td colSpan={6} style={{ background: 'var(--surface-inset)' }}>
-                            <Shot id={e.screenshotArtifactId} label={`Screen at ${e.name}`} />
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {shown.length > 0 && (
-            <p style={{ margin: '8px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
-              Each reply carries its command id as <span className="mono">X-Xenon-Command-Id</span>;
-              a failed command shows it, and any row shows it on hover.
-            </p>
-          )}
-        </section>
+          <Btn variant="ghost" size="sm" onClick={onClose}>
+            Close
+          </Btn>
+        </div>
+        <div
+          role="tablist"
+          aria-label="Evidence"
+          className="-mb-px mt-3 flex gap-1 overflow-x-auto"
+        >
+          {tabs.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className={`relative h-9 flex-none whitespace-nowrap px-2 text-[13px] font-medium transition-colors duration-150 ${
+                tab === key ? 'text-ink' : 'text-text-muted hover:text-ink'
+              }`}
+            >
+              {label}
+              {tab === key && (
+                <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-ink" />
+              )}
+            </button>
+          ))}
+        </div>
+      </header>
 
-        <section aria-label="Screenshots">
-          {sectionHead('Screenshots', shots && shots.length > 0 ? `${shots.length}` : undefined)}
-          {shots === null && !failure && <Skeleton height={20} />}
-          {shots !== null && shots.length === 0 && (
-            <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
-              {running
-                ? 'A screenshot is taken when a command fails or a step asks for one.'
-                : 'None: no command failed and no step asked for one.'}
-            </p>
-          )}
-          {shots !== null && shots.length > 0 && <ScreenshotGallery shots={shots} />}
-        </section>
+      <div className="flex-1 overflow-y-auto px-5 py-5">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {failure && <FieldError>{failure}</FieldError>}
 
-        <section aria-label="Logs">
-          {sectionHead('Logs')}
-          {logs === null && !failure && <Skeleton height={20} />}
-          {logs !== null && logs.length === 0 && (
-            <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
-              {running
-                ? 'The device log is stored when the session ends.'
-                : 'No log has arrived for this session. The device log is uploaded shortly after the session ends, unless the session turned it off (xenon:deviceLogs).'}
-            </p>
+          {tab === 'summary' && (
+            <>
+              <SummaryTiles session={session} entries={entries} />
+
+              <SessionFailure
+                sessionId={session.id}
+                failed={session.status === 'failed'}
+                firstFailed={firstFailed}
+              />
+
+              {!running && <BugReportButtons sessionId={session.id} />}
+
+              <section aria-label="Details">
+                {sectionHead('Details')}
+                <Details session={session} />
+              </section>
+            </>
           )}
-          {logs !== null && logs.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {logs.map((l) => (
-                <div key={l.id} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span style={{ fontWeight: 500 }}>
-                    {isAppiumLog(l.name) ? 'Appium log' : 'Device log'}
-                  </span>
-                  <span className="mono" style={{ color: 'var(--text-muted)' }}>
-                    {l.name}
-                  </span>
-                  <span className="tabnum" style={{ color: 'var(--text-muted)' }}>
-                    {formatSize(l.size)}
-                  </span>
-                  <Btn
-                    variant="outline"
-                    size="sm"
-                    active={openLog === l.id}
-                    aria-expanded={openLog === l.id}
-                    onClick={() => setOpenLog(openLog === l.id ? null : l.id)}
-                  >
-                    {openLog === l.id ? 'Hide' : 'View'}
-                  </Btn>
-                  <Btn
-                    variant="outline"
-                    size="sm"
-                    icon={<IconDownload size={16} />}
-                    onClick={() => void download(l.id)}
-                  >
-                    Download
-                  </Btn>
+          {tab === 'timeline' && (
+            <>
+              <section aria-label="Command timeline">
+                <div
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+                >
+                  {sectionHead(
+                    'Command timeline',
+                    entries
+                      ? `${entries.filter((e) => e.kind === 'command').length} commands · ${failures} failed`
+                      : undefined,
+                  )}
+                  <Toggle
+                    checked={onlyFailures}
+                    onChange={setOnlyFailures}
+                    label="Failures and steps only"
+                  />
                 </div>
-              ))}
-              {!running && !logs.some((l) => isAppiumLog(l.name)) && (
-                <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
-                  Appium&apos;s own log is kept when a session sets{' '}
-                  <span className="mono">xenon:debugLog</span> to true. Typed text, page sources and
-                  credentials are masked.
-                </p>
-              )}
-              {openLog && (
-                <DeviceLogViewer key={openLog} artifactId={openLog} failedAt={firstFailed?.at} />
-              )}
-            </div>
+                {entries === null && !failure && <Skeleton height={20} />}
+                {entries !== null && entries.length === 0 && (
+                  <EmptyState
+                    icon={IconTerm}
+                    title="No commands recorded"
+                    note="Sessions run through /wd/hub record every WebDriver command here."
+                  />
+                )}
+                {shown.length > 0 && (
+                  <div
+                    style={{ overflowX: 'auto', border: '1px solid var(--line)', borderRadius: 6 }}
+                  >
+                    <table className="ds-table">
+                      <thead>
+                        <tr>
+                          <th scope="col" className="num">
+                            #
+                          </th>
+                          <th scope="col">Time</th>
+                          <th scope="col">Command</th>
+                          <th scope="col">Result</th>
+                          <th scope="col" className="num">
+                            Took
+                          </th>
+                          <th scope="col">Evidence</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {shown.map((e) => (
+                          <Fragment key={e.id}>
+                            <tr title={`Command id ${e.id}`}>
+                              <td className="num tabnum" style={{ color: 'var(--text-muted)' }}>
+                                {e.seq}
+                              </td>
+                              <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                                {offset(e.at, start)}
+                              </td>
+                              <td>
+                                <span
+                                  style={{
+                                    color: 'var(--text-primary)',
+                                    fontWeight: e.kind === 'step' ? 600 : 400,
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {e.kind === 'status' && e.name !== 'session ended'
+                                    ? 'Test verdict'
+                                    : e.name}
+                                </span>
+                                {e.detail && (
+                                  <span
+                                    className="mono"
+                                    style={{ color: 'var(--text-secondary)', marginLeft: 8 }}
+                                  >
+                                    {e.detail}
+                                  </span>
+                                )}
+                                {e.message && (
+                                  <div
+                                    className="mono"
+                                    style={{
+                                      color: 'var(--text-muted)',
+                                      fontSize: 12,
+                                      marginTop: 2,
+                                      whiteSpace: 'pre-wrap',
+                                      wordBreak: 'break-word',
+                                      maxWidth: 640,
+                                    }}
+                                  >
+                                    {e.message}
+                                  </div>
+                                )}
+                                {failed(e) && e.kind === 'command' && (
+                                  <div
+                                    style={{
+                                      color: 'var(--text-muted)',
+                                      fontSize: 12,
+                                      marginTop: 2,
+                                    }}
+                                  >
+                                    Command id{' '}
+                                    <span className="mono" style={{ userSelect: 'all' }}>
+                                      {e.id}
+                                    </span>
+                                  </div>
+                                )}
+                              </td>
+                              <td style={{ whiteSpace: 'nowrap' }}>
+                                <Result entry={e} />
+                              </td>
+                              <td className="num tabnum" style={{ whiteSpace: 'nowrap' }}>
+                                {e.kind === 'command' ? `${e.durationMs} ms` : '—'}
+                              </td>
+                              <td className="actions">
+                                {e.screenshotArtifactId && (
+                                  <Btn
+                                    variant="outline"
+                                    size="sm"
+                                    active={openShot === e.id}
+                                    aria-expanded={openShot === e.id}
+                                    onClick={() => setOpenShot(openShot === e.id ? null : e.id)}
+                                  >
+                                    Screenshot
+                                  </Btn>
+                                )}
+                              </td>
+                            </tr>
+                            {openShot === e.id && e.screenshotArtifactId && (
+                              <tr>
+                                <td colSpan={6} style={{ background: 'var(--surface-inset)' }}>
+                                  <Shot id={e.screenshotArtifactId} label={`Screen at ${e.name}`} />
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {shown.length > 0 && (
+                  <p style={{ margin: '8px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
+                    Each reply carries its command id as{' '}
+                    <span className="mono">X-Xenon-Command-Id</span>; a failed command shows it, and
+                    any row shows it on hover.
+                  </p>
+                )}
+              </section>
+            </>
           )}
-        </section>
-
-        <NetworkPanel sessionId={session.id} running={running} />
-
-        <SessionPerformance sessionId={session.id} running={running} />
-
-        {!running && <BugReportButtons sessionId={session.id} />}
-
-        {recording && (
-          <section aria-label="Recording">
-            {sectionHead('Recording')}
-            {recording}
-          </section>
-        )}
-
-        <section aria-label="Details">
-          {sectionHead('Details')}
-          <Details session={session} />
-        </section>
+          {tab === 'screens' && (
+            <>
+              <section aria-label="Screenshots">
+                {sectionHead(
+                  'Screenshots',
+                  shots && shots.length > 0 ? `${shots.length}` : undefined,
+                )}
+                {shots === null && !failure && <Skeleton height={20} />}
+                {shots !== null && shots.length === 0 && (
+                  <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
+                    {running
+                      ? 'A screenshot is taken when a command fails or a step asks for one.'
+                      : 'None: no command failed and no step asked for one.'}
+                  </p>
+                )}
+                {shots !== null && shots.length > 0 && <ScreenshotGallery shots={shots} />}
+              </section>
+            </>
+          )}
+          {tab === 'logs' && (
+            <>
+              <section aria-label="Logs">
+                {sectionHead('Logs')}
+                {logs === null && !failure && <Skeleton height={20} />}
+                {logs !== null && logs.length === 0 && (
+                  <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
+                    {running
+                      ? 'The device log is stored when the session ends.'
+                      : 'No log has arrived for this session. The device log is uploaded shortly after the session ends, unless the session turned it off (xenon:deviceLogs).'}
+                  </p>
+                )}
+                {logs !== null && logs.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {logs.map((l) => (
+                      <div key={l.id} style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        <span style={{ fontWeight: 500 }}>
+                          {isAppiumLog(l.name) ? 'Appium log' : 'Device log'}
+                        </span>
+                        <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                          {l.name}
+                        </span>
+                        <span className="tabnum" style={{ color: 'var(--text-muted)' }}>
+                          {formatSize(l.size)}
+                        </span>
+                        <Btn
+                          variant="outline"
+                          size="sm"
+                          active={openLog === l.id}
+                          aria-expanded={openLog === l.id}
+                          onClick={() => setOpenLog(openLog === l.id ? null : l.id)}
+                        >
+                          {openLog === l.id ? 'Hide' : 'View'}
+                        </Btn>
+                        <Btn
+                          variant="outline"
+                          size="sm"
+                          icon={<IconDownload size={16} />}
+                          onClick={() => void download(l.id)}
+                        >
+                          Download
+                        </Btn>
+                      </div>
+                    ))}
+                    {!running && !logs.some((l) => isAppiumLog(l.name)) && (
+                      <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+                        Appium&apos;s own log is kept when a session sets{' '}
+                        <span className="mono">xenon:debugLog</span> to true. Typed text, page
+                        sources and credentials are masked.
+                      </p>
+                    )}
+                    {openLog && (
+                      <DeviceLogViewer
+                        key={openLog}
+                        artifactId={openLog}
+                        failedAt={firstFailed?.at}
+                      />
+                    )}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+          {tab === 'network' && (
+            <>
+              <NetworkPanel sessionId={session.id} running={running} />
+            </>
+          )}
+          {tab === 'performance' && (
+            <>
+              <SessionPerformance sessionId={session.id} running={running} />
+            </>
+          )}
+          {tab === 'recording' && (
+            <>
+              {recording && (
+                <section aria-label="Recording">
+                  {sectionHead('Recording')}
+                  {recording}
+                </section>
+              )}
+            </>
+          )}
+        </div>
       </div>
-    </Panel>
+    </aside>
   );
 }

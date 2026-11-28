@@ -940,6 +940,10 @@ export interface RunSummary {
   current: RunCounts & { medianDurationMs: number | null };
   previous: RunCounts | null;
   runningNow: number;
+  /** Sessions per UTC day, oldest first; null for all time. */
+  daily: { day: string; passed: number; failed: number }[] | null;
+  /** The commonest failure categories of the failed sessions. */
+  failureCategories: { category: string; count: number }[];
 }
 
 export interface BuildDevice extends RunCounts {

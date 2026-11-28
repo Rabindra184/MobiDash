@@ -204,6 +204,27 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
       expect(await runs.build(B, 'checkout')).to.equal(null);
     });
 
+    it('gives the days of a range and the commonest failure categories for its chart', async () => {
+      const day = (n: number) => new Date(Date.UTC(2026, 10, 20 + n, 12));
+      await session('d1', { status: 'success', start: day(0) });
+      await session('d2', { status: 'failed', start: day(0), failure: 'x' });
+      await session('d3', { status: 'failed', start: day(1), failure: 'y' });
+      await db.session.updateMany({
+        where: { id: { in: ['d2', 'd3'] } },
+        data: { failureCategory: 'ELEMENT_NOT_FOUND' },
+      });
+      const s = await runs.summary(A, { since: day(-1) });
+      expect(s.daily).to.deep.equal([
+        { day: '2026-11-20', passed: 1, failed: 1 },
+        { day: '2026-11-21', passed: 0, failed: 1 },
+      ]);
+      expect(s.failureCategories).to.deep.equal([{ category: 'ELEMENT_NOT_FOUND', count: 2 }]);
+      // All time draws no chart.
+      expect((await runs.summary(A, {})).daily).to.equal(null);
+      // Another organisation sees none of it.
+      expect((await runs.summary(B, { since: day(-1) })).failureCategories).to.deep.equal([]);
+    });
+
     it('filters by an exact tag, and a row with malformed tags only reads as untagged', async () => {
       await session('t1', { tags: JSON.stringify(['smoke', 'login']) });
       await session('t2', { tags: JSON.stringify(['smoke-extended']), start: at(1) });
