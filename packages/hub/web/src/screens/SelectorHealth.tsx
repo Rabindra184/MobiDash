@@ -195,6 +195,7 @@ export const SelectorHealthScreen = () => {
                       : `${Math.abs(delta)} ${delta < 0 ? 'fewer' : 'more'} than the ${days} days before (${prior})`}
                 </span>
               </div>
+              <DailyBars trend={summary.trend} days={days} />
               <dl className="m-0 mt-6 grid grid-cols-2 gap-y-5 border-t border-line pt-5 sm:grid-cols-4 sm:divide-x sm:divide-line">
                 {[
                   ['Selectors', String(summary.current.distinctSelectors), 'healed'],
@@ -468,6 +469,49 @@ export const SelectorHealthScreen = () => {
     </Page>
   );
 };
+
+/** Heals per day over the window, every day drawn (a day with none is a stub), oldest first. */
+function DailyBars({ trend, days }: { trend: { t: string; heals: number }[]; days: number }) {
+  const byDay = new Map(trend.map((r) => [r.t.slice(0, 10), r.heals]));
+  const bars = Array.from({ length: days }, (_, i) => {
+    const day = new Date(Date.now() - (days - 1 - i) * 86_400_000).toISOString().slice(0, 10);
+    return { day, heals: byDay.get(day) ?? 0 };
+  });
+  const max = Math.max(1, ...bars.map((b) => b.heals));
+  const label = (day: string) =>
+    new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, {
+      day: 'numeric',
+      month: 'short',
+      timeZone: 'UTC',
+    });
+  return (
+    <div className="mt-6">
+      <div
+        role="img"
+        aria-label={`Heals per day over the last ${days} days`}
+        className="flex h-16 items-end gap-[3px]"
+      >
+        {bars.map((b) => (
+          <span
+            key={b.day}
+            title={`${label(b.day)}: ${b.heals} ${b.heals === 1 ? 'heal' : 'heals'}`}
+            className="flex-1 rounded-t-[2px]"
+            style={{
+              height: b.heals ? `${Math.max(6, (b.heals / max) * 100)}%` : 2,
+              background: b.heals ? 'var(--text-primary)' : 'var(--line-strong)',
+              opacity: b.heals ? 0.75 : 1,
+            }}
+          />
+        ))}
+      </div>
+      <div className="mt-1.5 flex justify-between text-[11px] text-text-faint tabnum">
+        <span>{label(bars[0].day)}</span>
+        <span>Days in UTC</span>
+        <span>Today</span>
+      </div>
+    </div>
+  );
+}
 
 /** The client languages a healed-to locator can be copied in. */
 const COPY_AS: [CodeLanguage, string][] = [
