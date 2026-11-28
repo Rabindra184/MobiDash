@@ -2,7 +2,6 @@
 
 export type Density = 'compact' | 'balanced' | 'comfortable';
 export type Theme = 'dark' | 'light';
-export type FleetState = 'healthy' | 'incident' | 'scale';
 
 export type Platform = 'android' | 'ios';
 export type DeviceStatus = 'free' | 'busy' | 'offline' | 'reserved' | 'blocked';
@@ -209,6 +208,10 @@ export interface Reservation {
   platform: Platform | null;
   version: string | null;
   reservedBy: string;
+  /** The holder's name, when the Hub knows it (a person, a service account or the bootstrap key). */
+  reservedByName: string | null;
+  /** When the reservation began (epoch ms); an extension does not move it. */
+  reservedAt: number;
   reservedUntil: number;
   remainingMs: number;
   reservationReason: string | null;

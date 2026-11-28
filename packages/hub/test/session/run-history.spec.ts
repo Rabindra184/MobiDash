@@ -14,6 +14,7 @@ describe('Session history filters and export', () => {
         status: 'failed',
         build: ' nightly ',
         tag: 'smoke',
+        device: ' R58M123 ',
         q: '',
         since: '2026-11-20T00:00:00Z',
       }),
@@ -21,6 +22,7 @@ describe('Session history filters and export', () => {
       status: 'failed',
       build: 'nightly',
       tag: 'smoke',
+      device: 'R58M123',
       since: new Date('2026-11-20T00:00:00Z'),
     });
   });

@@ -1,8 +1,9 @@
 //! What an Appium session leaves behind for a tester (XEN-123, docs/adr/0026): a screenshot when
-//! a command fails, and the device's log (logcat, or the iOS syslog) for the session's span.
+//! a command fails, the device's log (logcat, or the iOS syslog) for the session's span, and, only
+//! when the test asks (`xenon:debugLog`), Appium's own server log with typed text masked.
 //!
-//! Both are collected only when the Hub names the session in `automation.start` (`session_id`),
-//! and either can be turned off there (`evidence`). Neither ever delays a cleanup or the next
+//! All are collected only when the Hub names the session in `automation.start` (`session_id`),
+//! and the first two can be turned off there (`evidence`). None ever delays a cleanup or the next
 //! session: capture stops with the session's process tree, and uploads run on their own tasks.
 
 use crate::artifacts::{UploadError, UploadSpec, Uploads};
@@ -43,6 +44,8 @@ pub struct EvidenceRequest {
     pub session_id: String,
     pub failure_screenshots: bool,
     pub device_logs: bool,
+    /// Appium's server log, redacted. Off unless the Hub says so: it holds more than the timeline.
+    pub debug_log: bool,
 }
 
 impl EvidenceRequest {
@@ -62,6 +65,10 @@ impl EvidenceRequest {
             session_id: session_id.to_string(),
             failure_screenshots: on("failure_screenshots"),
             device_logs: on("device_logs"),
+            debug_log: evidence
+                .and_then(|e| e.get("debug_log"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 }
@@ -509,6 +516,372 @@ async fn upload_patiently(uploads: Arc<Uploads>, spec: UploadSpec) {
     let _ = tokio::fs::remove_file(&spec.path).await;
 }
 
+/// The default limit of the Appium log kept for one session (`XENON_APPIUM_LOG_MAX_BYTES`).
+const DEFAULT_APPIUM_LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// A session's Appium server log: what the Appium process wrote, redacted and uploaded as a
+/// `device_log` artifact named `appium-server.log` once Appium has stopped.
+pub struct AppiumLog {
+    path: PathBuf,
+    udid: String,
+    session_id: String,
+    tunnel_id: String,
+}
+
+impl AppiumLog {
+    pub fn new(path: &Path, udid: &str, session_id: &str, tunnel_id: &str) -> Self {
+        AppiumLog {
+            path: path.to_path_buf(),
+            udid: udid.to_string(),
+            session_id: session_id.to_string(),
+            tunnel_id: tunnel_id.to_string(),
+        }
+    }
+
+    /// Read the tail of the log, mask it and upload it on a task of its own. Call after Appium
+    /// has stopped, so the file is complete; never fails the session.
+    pub async fn finish(self, uploads: Arc<Uploads>) {
+        let max = std::env::var("XENON_APPIUM_LOG_MAX_BYTES")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(DEFAULT_APPIUM_LOG_MAX_BYTES);
+        let raw = match read_tail(&self.path, max).await {
+            Ok(raw) => raw,
+            Err(e) => {
+                warn!(device = self.udid, error = %e, "Appium log not read");
+                return;
+            }
+        };
+        if raw.trim().is_empty() {
+            return;
+        }
+        let out = std::env::temp_dir().join(format!(
+            "xenon-appium-redacted-{}.log",
+            safe(&self.tunnel_id)
+        ));
+        let text = format!(
+            "# Appium server log of this session. Typed text, page sources and credentials are masked.\n{}",
+            redact_appium_log(&raw)
+        );
+        if let Err(e) = tokio::fs::write(&out, text).await {
+            warn!(device = self.udid, error = %e, "could not write the Appium log");
+            return;
+        }
+        let spec = UploadSpec {
+            request_id: format!("appium-log:{}", self.tunnel_id),
+            device_udid: self.udid.clone(),
+            session_id: Some(self.session_id.clone()),
+            kind: ArtifactKind::DeviceLog,
+            content_type: "text/plain; charset=utf-8".into(),
+            name: Some("appium-server.log".into()),
+            path: out,
+            media_started_at: None,
+        };
+        tokio::spawn(upload_patiently(uploads, spec));
+    }
+}
+
+/// The last `max` bytes of a file as text, from the start of a line when it was cut.
+async fn read_tail(path: &Path, max: u64) -> Result<String> {
+    use tokio::io::AsyncSeekExt;
+    let mut file = tokio::fs::File::open(path).await?;
+    let len = file.metadata().await?.len();
+    let from = len.saturating_sub(max);
+    file.seek(std::io::SeekFrom::Start(from)).await?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).await?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if from == 0 {
+        return Ok(text);
+    }
+    // A tail starts mid-line: drop the part line (or, with no newline at all, keep what there is).
+    Ok(match text.find('\n') {
+        Some(i) => text[i + 1..].to_string(),
+        None => text,
+    })
+}
+
+/// Words in a JSON key or a `key=value` that mark the value as a secret.
+const SECRET_WORDS: [&str; 9] = [
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "apikey",
+    "api_key",
+    "authorization",
+    "credential",
+];
+
+/// Requests whose body can hold what a person typed or a script's arguments.
+const BODY_HIDDEN_PATHS: [&str; 8] = [
+    "/value",
+    "/keys",
+    "/replace_value",
+    "/actions",
+    "/execute/",
+    "/alert/text",
+    "/clipboard",
+    "/set_value",
+];
+
+/// Appium driver commands whose arguments are typed text or a script.
+const ARGS_HIDDEN: [&str; 10] = [
+    "setValue",
+    "setValueImmediate",
+    "replaceValue",
+    "keys",
+    "performActions",
+    "execute",
+    "executeMobile",
+    "setClipboard",
+    "setAlertText",
+    "mobileType",
+];
+
+/// Appium driver commands whose answer is what is on the screen: its page, a field's text.
+const RESULT_HIDDEN: [&str; 7] = [
+    "getPageSource",
+    "getText",
+    "getAttribute",
+    "getProperty",
+    "getClipboard",
+    "getAlertText",
+    "mobileGetClipboard",
+];
+
+/// Appium's server log with what a test typed, what is on the screen and any credential masked.
+/// It keeps every line, so the order of what happened stays; only the sensitive part of a line is
+/// replaced. Works line by line, with one bit of memory: the body that follows a typing request.
+pub fn redact_appium_log(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut hiding_body = false;
+    for raw in text.lines() {
+        // Appium colours its lines; the colour codes would split every pattern below.
+        let plain = strip_ansi(raw);
+        let line = plain.as_str();
+        // Appium 3 prints a request's body on the request's own line, and a proxied request's
+        // after `with body:`.
+        if let Some(masked) = mask_inline_body(line) {
+            hiding_body = false;
+            out.push_str(&masked);
+            out.push('\n');
+            continue;
+        }
+        let request = line.contains("[HTTP] -->");
+        let response = line.contains("[HTTP] <--");
+        if request || response {
+            hiding_body = request && BODY_HIDDEN_PATHS.iter().any(|p| line.contains(p));
+            out.push_str(&mask_secrets(line));
+        } else if hiding_body && line.trim_start().starts_with("[HTTP] ") {
+            out.push_str("[HTTP] [request body hidden: it may hold typed text]");
+        } else {
+            hiding_body = false;
+            out.push_str(&mask_secrets(&mask_command(line)));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// `text` without terminal colour codes (`ESC [ ... m`).
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for n in chars.by_ref() {
+                if n.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A request line, or a proxied request, whose body may hold typed text: the body is cut off.
+fn mask_inline_body(line: &str) -> Option<String> {
+    let at = BODY_HIDDEN_PATHS
+        .iter()
+        .filter_map(|p| line.find(p))
+        .min()?;
+    if let Some(i) = line.find("with body:") {
+        return Some(format!("{}with body: [hidden]", &line[..i]));
+    }
+    if line.contains("-->") {
+        let body = line[at..].find(['{', '[']).map(|i| at + i)?;
+        return Some(format!(
+            "{}[body hidden: it may hold typed text]",
+            &line[..body]
+        ));
+    }
+    None
+}
+
+/// A driver command's arguments or result, when they are typed text or the screen's content.
+fn mask_command(line: &str) -> String {
+    if let Some(at) = line.find("Calling AppiumDriver.") {
+        let rest = &line[at + "Calling AppiumDriver.".len()..];
+        let name = rest.split('(').next().unwrap_or("");
+        if ARGS_HIDDEN.contains(&name) {
+            if let Some(args) = line.find("with args:") {
+                return format!("{}with args: [hidden]", &line[..args]);
+            }
+        }
+    }
+    if let Some(at) = line.find("Responding to client with driver.") {
+        let rest = &line[at + "Responding to client with driver.".len()..];
+        let name = rest.split('(').next().unwrap_or("");
+        if RESULT_HIDDEN.contains(&name) {
+            if let Some(result) = line.find("result:") {
+                return format!("{}result: [hidden]", &line[..result]);
+            }
+        }
+    }
+    line.to_string()
+}
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '~' | '+' | '/' | '=')
+}
+
+/// Credentials anywhere on a line: `"password":"x"` pairs, `password=x`, bearer and basic
+/// credentials, and the lab's own keys and tokens.
+fn mask_secrets(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let chars: Vec<char> = line.chars().collect();
+    let lower: Vec<char> = line.to_lowercase().chars().collect();
+    // `to_lowercase` can change a character's length; positions only line up when it did not.
+    let aligned = lower.len() == chars.len();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        // "key":"value" with a secret word in the key.
+        if c == '"' {
+            if let Some(end) = chars[i + 1..].iter().position(|x| *x == '"') {
+                let key_end = i + 1 + end;
+                let key: String = chars[i + 1..key_end]
+                    .iter()
+                    .collect::<String>()
+                    .to_lowercase();
+                let is_secret = SECRET_WORDS.iter().any(|w| key.contains(w));
+                let mut j = key_end + 1;
+                while j < chars.len() && chars[j] == ' ' {
+                    j += 1;
+                }
+                if is_secret && j < chars.len() && chars[j] == ':' {
+                    j += 1;
+                    while j < chars.len() && chars[j] == ' ' {
+                        j += 1;
+                    }
+                    if j < chars.len() && chars[j] == '"' {
+                        // Up to the closing quote, honouring \" inside the value.
+                        let mut k = j + 1;
+                        while k < chars.len() && chars[k] != '"' {
+                            k += if chars[k] == '\\' { 2 } else { 1 };
+                        }
+                        out.extend(&chars[i..j]);
+                        out.push_str("\"[secret]\"");
+                        i = (k + 1).min(chars.len());
+                        continue;
+                    }
+                }
+            }
+        }
+        // password=value, token: value
+        if aligned && (i == 0 || !is_token_char(chars[i - 1])) {
+            if let Some(word) = SECRET_WORDS
+                .iter()
+                .find(|w| lower[i..].iter().take(w.len()).collect::<String>() == **w)
+            {
+                let mut j = i + word.len();
+                // The rest of the key (`password_confirm`), then `=` or `:`.
+                while j < chars.len() && is_token_char(chars[j]) && chars[j] != '=' {
+                    j += 1;
+                }
+                if j < chars.len() && (chars[j] == '=' || chars[j] == ':') {
+                    j += 1;
+                    while j < chars.len() && chars[j] == ' ' {
+                        j += 1;
+                    }
+                    let start = j;
+                    while j < chars.len()
+                        && !chars[j].is_whitespace()
+                        && !matches!(chars[j], ',' | ';' | '&' | '"' | '\'')
+                    {
+                        j += 1;
+                    }
+                    // `Authorization: Bearer abc`: the scheme is no secret, what follows it is.
+                    let scheme: String = chars[start..j].iter().collect::<String>().to_lowercase();
+                    if matches!(scheme.as_str(), "bearer" | "basic") {
+                        while j < chars.len() && chars[j] == ' ' {
+                            j += 1;
+                        }
+                        while j < chars.len() && is_token_char(chars[j]) {
+                            j += 1;
+                        }
+                    }
+                    if j > start {
+                        // The key, its separator and any spaces stay; the value goes.
+                        out.extend(&chars[i..start]);
+                        out.push_str("[secret]");
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        // Bearer and basic credentials.
+        if aligned
+            && (i == 0 || !is_token_char(chars[i - 1]))
+            && (lower[i..].starts_with(&['b', 'e', 'a', 'r', 'e', 'r', ' '])
+                || lower[i..].starts_with(&['b', 'a', 's', 'i', 'c', ' ']))
+        {
+            let word_len = if lower[i] == 'b' && lower[i + 1] == 'e' {
+                7
+            } else {
+                6
+            };
+            let mut j = i + word_len;
+            let start = j;
+            while j < chars.len() && is_token_char(chars[j]) {
+                j += 1;
+            }
+            if j - start >= 8 {
+                out.extend(&chars[i..start]);
+                out.push_str("[secret]");
+                i = j;
+                continue;
+            }
+        }
+        // The lab's own keys and tokens.
+        if (i == 0 || !is_token_char(chars[i - 1])) && (c == 'x') {
+            let mut j = i;
+            while j < chars.len() && is_token_char(chars[j]) {
+                j += 1;
+            }
+            let word: String = chars[i..j].iter().collect();
+            let lab = ["xk_", "xk.", "xne_", "xne.", "xwd1.", "xwd1_"]
+                .iter()
+                .any(|p| word.starts_with(p));
+            if lab && word.len() >= 12 {
+                out.push_str("[secret]");
+                i = j;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,7 +899,8 @@ mod tests {
             Some(EvidenceRequest {
                 session_id: "s".into(),
                 failure_screenshots: true,
-                device_logs: true
+                device_logs: true,
+                debug_log: false
             })
         );
         let off = EvidenceRequest::from_params(&params(
@@ -534,6 +908,109 @@ mod tests {
         ))
         .unwrap();
         assert!(off.failure_screenshots && !off.device_logs);
+    }
+
+    #[test]
+    fn asks_for_appium_log_only_when_told() {
+        let params = |v: Value| v.as_object().unwrap().clone();
+        let off = EvidenceRequest::from_params(&params(json!({ "session_id": "s" }))).unwrap();
+        assert!(!off.debug_log);
+        let on = EvidenceRequest::from_params(&params(
+            json!({ "session_id": "s", "evidence": { "debug_log": true } }),
+        ))
+        .unwrap();
+        assert!(on.debug_log && on.failure_screenshots && on.device_logs);
+    }
+
+    const APPIUM: &str = "\
+[Appium] Welcome to Appium v2.11.0
+[HTTP] --> POST /session/abc/element/e1/value
+[HTTP] {\"text\":\"hunter2\",\"value\":[\"h\",\"u\"]}
+[W3C (abc)] Calling AppiumDriver.setValue() with args: [\"hunter2\",\"e1\",\"abc\"]
+[W3C (abc)] Responding to client with driver.setValue() result: null
+[HTTP] <-- POST /session/abc/element/e1/value 200 15 ms - 14
+[HTTP] --> POST /session/abc/element
+[HTTP] {\"using\":\"id\",\"value\":\"com.acme:id/pay\"}
+[HTTP] <-- POST /session/abc/element 404 8 ms - 120
+[W3C (abc)] Responding to client with driver.getPageSource() result: \"<hierarchy><node text='Card 4111'/></hierarchy>\"
+[W3C (abc)] Responding to client with driver.getText() result: \"alice@example.com\"
+";
+
+    #[test]
+    fn masks_what_a_test_typed_and_what_the_screen_shows() {
+        let out = redact_appium_log(APPIUM);
+        for leaked in ["hunter2", "Card 4111", "alice@example.com", "\"h\",\"u\""] {
+            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+        }
+        // The order of what happened stays, and so does what is no secret.
+        assert!(out.contains("[HTTP] --> POST /session/abc/element/e1/value"));
+        assert!(out.contains("with args: [hidden]"));
+        assert!(out.contains("[HTTP] <-- POST /session/abc/element 404"));
+        // A find is not typing: its body, the locator, stays for debugging.
+        assert!(out.contains("com.acme:id/pay"));
+        assert_eq!(out.lines().count(), APPIUM.lines().count());
+    }
+
+    #[test]
+    fn masks_typed_text_in_appium_3_lines_with_colours_and_inline_bodies() {
+        let log = "\
+\u{1b}[38;5;86m[HTTP]\u{1b}[0m \u{1b}[37m-->\u{1b}[39m \u{1b}[37mPOST\u{1b}[39m \u{1b}[37m/session/a/element/e1/value\u{1b}[39m {\"text\":\"hunter2-sentinel\"}
+\u{1b}[38;5;86m[X]\u{1b}[0m Proxying [POST /element/e1/value] to [POST http://127.0.0.1:8200/session/s/element/e1/value] with body: {\"text\":\"hunter2-sentinel\",\"value\":[\"h\",\"u\"]}
+\u{1b}[38;5;86m[HTTP]\u{1b}[0m \u{1b}[37m-->\u{1b}[39m \u{1b}[37mPOST\u{1b}[39m \u{1b}[37m/session/a/element\u{1b}[39m {\"using\":\"id\",\"value\":\"pay\"}
+";
+        let out = redact_appium_log(log);
+        assert!(!out.contains("hunter2"), "leaked:\n{out}");
+        assert!(!out.contains('\u{1b}'), "colour codes kept:\n{out}");
+        assert!(out.contains("/session/a/element/e1/value"));
+        // A find is not typing: its locator stays.
+        assert!(out.contains("\"value\":\"pay\""));
+        assert_eq!(out.lines().count(), 3);
+    }
+
+    #[test]
+    fn masks_credentials_wherever_they_appear() {
+        let out = redact_appium_log(
+            "[HTTP] {\"capabilities\":{\"appium:password\":\"s3cret!\",\"appium:app\":\"a.apk\"}}\n\
+             curl -H 'Authorization: Bearer abcdefghijkl' url\n\
+             login password=hunter2 token: tok-123456 ok\n\
+             key xk_live.abcdefghijk and xne_abcdefghijklm\n",
+        );
+        for leaked in [
+            "s3cret!",
+            "abcdefghijkl",
+            "hunter2",
+            "tok-123456",
+            "xk_live",
+            "xne_abc",
+        ] {
+            assert!(!out.contains(leaked), "{leaked} leaked:\n{out}");
+        }
+        assert!(out.contains("\"appium:app\":\"a.apk\""));
+        assert!(out.contains("login password=[secret]"));
+        assert!(out.contains(" ok"));
+    }
+
+    #[test]
+    fn does_not_mangle_a_log_without_secrets() {
+        let log = "[Appium] Appium REST http interface listener started on http://127.0.0.1:4724\n\
+                   [HTTP] <-- GET /status 200 3 ms - 120\n\
+                   unicode \u{e9}\u{e8} and emoji \u{1f4f1} kept\n";
+        assert_eq!(redact_appium_log(log), log);
+    }
+
+    #[tokio::test]
+    async fn reads_the_tail_of_a_log_from_a_whole_line() {
+        let path = std::env::temp_dir().join(format!("xenon-test-tail-{}.log", std::process::id()));
+        tokio::fs::write(&path, "first line\nsecond line\nthird line\n")
+            .await
+            .unwrap();
+        assert_eq!(
+            read_tail(&path, 1_000).await.unwrap(),
+            "first line\nsecond line\nthird line\n"
+        );
+        // 14 bytes from the end starts inside "second line": the part line goes.
+        assert_eq!(read_tail(&path, 14).await.unwrap(), "third line\n");
+        let _ = tokio::fs::remove_file(&path).await;
     }
 
     #[test]

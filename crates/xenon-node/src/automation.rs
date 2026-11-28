@@ -10,7 +10,8 @@
 
 use crate::artifacts::{UploadSpec, Uploads};
 use crate::evidence::{
-    failure_signature, wants_shot, Capture, DeviceLogs, EvidenceRequest, FailureShots, LogCapture,
+    failure_signature, wants_shot, AppiumLog, Capture, DeviceLogs, EvidenceRequest, FailureShots,
+    LogCapture,
 };
 use crate::http;
 use crate::net_tunnel::{self, NetSession, Network, NetworkRequest};
@@ -50,6 +51,9 @@ struct Running {
     wda: Option<Wda>,
     /// The device's log, captured for the session, and where it goes when the session ends.
     logs: Option<(LogCapture, Arc<Uploads>)>,
+    /// Appium's own log, when the test asked for it (`xenon:debugLog`): masked and uploaded once
+    /// Appium has stopped.
+    debug_log: Option<(AppiumLog, Arc<Uploads>)>,
     /// The session's private-network tunnel (ADR-0025), stopped last: it puts the phone back.
     net: Option<NetSession>,
     /// Its network capture (ADR-0034), and the session it belongs to: the HAR is uploaded at the
@@ -192,6 +196,10 @@ impl Sessions {
                 }
                 // Appium first: during its grace period it can still delete its WDA session.
                 running.appium.stop().await;
+                // Appium has written its last line: keep its log, if the test asked for it.
+                if let Some((debug_log, uploads)) = running.debug_log {
+                    debug_log.finish(uploads).await;
+                }
                 // Then the session's app, so a later `noReset` session starts it in front
                 // instead of finding it running behind the home screen.
                 if let Some(AppToStop::Android(adb, pkg)) = app {
@@ -664,6 +672,15 @@ impl Automation {
             .stderr(log_file);
         let appium = ProcessTree::spawn(command, STOP_GRACE)
             .with_context(|| format!("starting {} (set XENON_APPIUM)", self.appium))?;
+        // Kept even when the session fails to start: that is when it is wanted most.
+        let mut debug_log = collect.as_ref().and_then(|(config, request)| {
+            request.debug_log.then(|| {
+                (
+                    AppiumLog::new(&log, udid, &request.session_id, tunnel_id),
+                    config.uploads.clone(),
+                )
+            })
+        });
         // WebDriverAgent takes longer than Appium to come up; start both at once.
         let start_wda = async {
             match &wda {
@@ -679,11 +696,13 @@ impl Automation {
                     wda.stop().await;
                 }
                 appium.stop().await;
+                keep_appium_log(debug_log.take()).await;
                 return Err(e);
             }
             // WebDriverAgent's reason is the more useful one when both failed.
             (_, Err(e)) => {
                 appium.stop().await;
+                keep_appium_log(debug_log.take()).await;
                 return Err(e);
             }
         };
@@ -709,6 +728,7 @@ impl Automation {
             Ok(net) => net,
             Err(e) => {
                 appium.stop().await;
+                keep_appium_log(debug_log.take()).await;
                 if let Some(wda) = wda {
                     wda.stop().await;
                 }
@@ -755,6 +775,7 @@ impl Automation {
                     appium,
                     wda,
                     logs.take(),
+                    debug_log.take(),
                     shots,
                     net,
                     capture,
@@ -764,6 +785,7 @@ impl Automation {
             }
             Err(e) => {
                 appium.stop().await;
+                keep_appium_log(debug_log.take()).await;
                 if let Some(wda) = wda {
                     wda.stop().await;
                 }
@@ -862,6 +884,7 @@ impl Automation {
         appium: ProcessTree,
         wda: Option<Wda>,
         logs: Option<(LogCapture, Arc<Uploads>)>,
+        debug_log: Option<(AppiumLog, Arc<Uploads>)>,
         shots: Option<Arc<FailureShots>>,
         net: Option<NetSession>,
         capture: Option<CaptureRun>,
@@ -937,11 +960,19 @@ impl Automation {
                 appium,
                 wda,
                 logs,
+                debug_log,
                 net,
                 capture,
                 metrics,
             },
         );
+    }
+}
+
+/// Upload Appium's log once Appium has stopped; nothing when the test did not ask for it.
+async fn keep_appium_log(log: Option<(AppiumLog, Arc<Uploads>)>) {
+    if let Some((log, uploads)) = log {
+        log.finish(uploads).await;
     }
 }
 
@@ -1105,6 +1136,7 @@ mod tests {
                 appium,
                 wda: None,
                 logs: None,
+                debug_log: None,
                 net: None,
                 capture: None,
                 metrics: None,
@@ -1162,6 +1194,7 @@ mod tests {
                 appium,
                 wda: Some(wda),
                 logs: None,
+                debug_log: None,
                 net: None,
                 capture: None,
                 metrics: None,

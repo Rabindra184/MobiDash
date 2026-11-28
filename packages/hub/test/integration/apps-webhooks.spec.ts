@@ -72,6 +72,7 @@ describe('Integration: Apps + Webhooks + Reservations', () => {
           lease: {
             id: 'lease-1',
             ownerId: 'ci-user',
+            acquiredAt: new Date(),
             expiresAt: new Date(Date.now() + 3600000),
             note: 'CI lock',
           },

@@ -1,17 +1,40 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   Btn,
   EmptyState,
   FieldError,
   IconAlert,
-  IconCamera,
-  IconCopy,
   IconDevices,
   IconDownload,
-  Panel,
+  IconSearch,
+  Input,
   Platform as PlatformBadge,
+  STATE_COLOR,
   Status,
 } from '../primitives';
+import {
+  ArrowLeft,
+  Camera,
+  ChevronRight,
+  CircleDot,
+  Clipboard,
+  Download,
+  Eye,
+  Home,
+  Keyboard as KeyboardIcon,
+  LayoutGrid,
+  MousePointerClick,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Power,
+  ScanSearch,
+  Square,
+  Tv,
+  Volume1,
+  Volume2,
+} from 'lucide-react';
+import { PageTitle } from './Sessions';
 import type { StateTone } from '../primitives';
 import {
   artifactDownloadUrl,
@@ -24,6 +47,7 @@ import {
   takeControl,
   takeScreenshot,
   useResource,
+  downloadBugReport,
 } from '../api';
 import {
   decodeScreen,
@@ -31,8 +55,11 @@ import {
   type ScreenDecoder,
   type ScreenMessage,
 } from '../screenStream';
+import { reconnectDelayMs } from '../reconnect';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
+import { DeviceAppsDialog } from './DeviceAppsDialog';
+import { toast } from '../toast';
 import type { FarmDevice } from '../api';
 import { useMe } from '../LoginGate';
 import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
@@ -41,6 +68,10 @@ import { InspectorOverlay, InspectorPanel, useInspector } from './Inspector';
 const KEY_BACK = 4;
 const KEY_HOME = 3;
 const KEY_RECENTS = 187;
+const KEY_VOLUME_UP = 24;
+const KEY_VOLUME_DOWN = 25;
+// Power: locks the screen, or wakes it when it is off.
+const KEY_POWER = 26;
 const KEY_DEL = 67;
 const KEY_ENTER = 66;
 
@@ -72,8 +103,6 @@ export const deviceState = (state: string): { tone: StateTone; label: string } =
     label: state.charAt(0) + state.slice(1).toLowerCase(),
   };
 
-const PLATFORM_LABEL: Record<string, string> = { android: 'Android', ios: 'iOS' };
-
 /** The connection the dashboard shows: a dropped Node makes every device unreachable at once. */
 const connectionOf = (d: FarmDevice) => (d.nodeOnline ? d.connectionState : 'DISCONNECTED');
 
@@ -89,136 +118,306 @@ export const RemoteControlScreen = () => {
   const [selected, setSelected] = useState<string | null>(
     () => localStorage.getItem('xenon.remote.udid') || null,
   );
-  const device = devices.find((d) => d.udid === selected) ?? null;
+  /** Set by the viewer while you control or inspect: the list then folds away. */
+  const [focus, setFocus] = useState(false);
+  const [railPref, setRailPref] = useState<'auto' | 'open' | 'closed'>('auto');
+  const [q, setQ] = useState('');
+  // One udid can be on two Nodes (an old row left behind when a phone moved): the reachable one.
+  const device =
+    devices.find((d) => d.udid === selected && viewable(d)) ??
+    devices.find((d) => d.udid === selected) ??
+    null;
 
   useEffect(() => {
     if (selected) localStorage.setItem('xenon.remote.udid', selected);
   }, [selected]);
 
+  const viewableCount = devices.filter(viewable).length;
+  const collapsed = railPref === 'closed' || (railPref === 'auto' && focus);
+  const needle = q.trim().toLowerCase();
+  const groups = (['ios', 'android'] as const).map((os) => ({
+    os,
+    items: devices
+      .filter(
+        (d) =>
+          d.platform === os &&
+          (!needle ||
+            `${d.name ?? ''} ${d.udid} ${d.nodeName ?? ''}`.toLowerCase().includes(needle)),
+      )
+      .sort((a, b) => (a.name ?? a.udid).localeCompare(b.name ?? b.udid)),
+  }));
+  const statusOf = (d: FarmDevice) => {
+    const conn = connectionOf(d);
+    return conn === 'CONNECTED' ? deviceState(d.state) : connectionState(conn);
+  };
+
   return (
     <div
-      style={{
-        flex: 1,
-        overflow: 'auto',
-        padding: 24,
-        display: 'flex',
-        gap: 24,
-        minHeight: 0,
-        alignItems: 'flex-start',
-      }}
+      className={`flex-1 flex flex-col min-h-0 overflow-y-auto lg:overflow-hidden px-4 sm:px-8 ${
+        focus ? 'py-4' : 'py-6'
+      }`}
     >
-      <Panel
-        title="Devices"
-        subtitle={`${devices.filter(viewable).length} of ${devices.length} can be viewed`}
-        style={{ width: 320, flex: 'none' }}
-        noPad
+      {/* The console starts at the sidebar's edge: the stage is as wide as the phone, and the tools take the rest. */}
+      <div
+        className={`flex min-h-0 w-full max-w-[1600px] flex-1 flex-col ${
+          focus ? 'gap-4' : 'gap-5'
+        }`}
       >
-        {devices.length === 0 ? (
-          <EmptyState
-            compact
-            icon={IconDevices}
-            title="No devices yet"
-            note="Start a Node agent and connect a phone; it appears here."
-          />
-        ) : (
-          <ul aria-label="Devices" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-            {devices.map((d, i) => {
-              const st = deviceState(d.state);
-              const conn = connectionOf(d);
-              const link = connectionState(conn);
-              const isSelected = d.udid === selected;
-              return (
-                <li key={d.id} style={{ borderTop: i === 0 ? 0 : '1px solid var(--line)' }}>
-                  <button
-                    onClick={() => setSelected(d.udid)}
-                    disabled={!viewable(d)}
-                    aria-pressed={isSelected}
-                    className={viewable(d) ? 'hover:bg-inset' : undefined}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      width: '100%',
-                      gap: 2,
-                      padding: 'calc(var(--row-py) + 2px) 16px',
-                      textAlign: 'left',
-                      background: isSelected ? 'var(--surface-inset)' : undefined,
-                      opacity: viewable(d) ? 1 : 0.55,
-                      cursor: viewable(d) ? 'pointer' : 'not-allowed',
-                    }}
-                  >
-                    <span style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-                      <span
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          fontSize: 14,
-                          fontWeight: isSelected ? 500 : 400,
-                          color: 'var(--text-primary)',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {d.name ?? d.udid}
-                      </span>
-                      <Status tone={st.tone} size="sm">
-                        {st.label}
-                      </Status>
-                    </span>
-                    <span style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>
-                      {PLATFORM_LABEL[d.platform ?? ''] ?? d.platform} {d.osVersion} ·{' '}
-                      {d.nodeName ?? 'unknown Node'}
-                    </span>
-                    {conn !== 'CONNECTED' && (
-                      <Status tone={link.tone} size="sm">
-                        {link.label}
-                      </Status>
-                    )}
-                    <span
-                      className="mono"
-                      style={{
-                        fontSize: 12,
-                        lineHeight: '16px',
-                        color: 'var(--text-muted)',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {d.udid}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Panel>
+        <header className="flex flex-wrap items-end gap-4 flex-none">
+          <div className="min-w-0 flex-1">
+            <PageTitle>Remote control</PageTitle>
+            {!focus && (
+              <p className="m-0 mt-1 text-[13px] text-text-muted">
+                Watch a device live, and take control when you need to touch it. {viewableCount} of{' '}
+                {devices.length} can be viewed.
+              </p>
+            )}
+          </div>
+          <Btn
+            variant="secondary"
+            size="md"
+            icon={<Tv size={16} />}
+            onClick={() => {
+              window.location.hash = '#/wall';
+            }}
+            title="Every device on one screen, for a lab display"
+          >
+            Wall view
+          </Btn>
+        </header>
 
-      {device && viewable(device) ? (
-        <DeviceViewer key={device.udid} device={device} onChanged={refetch} />
-      ) : (
-        <div style={{ flex: 1, alignSelf: 'stretch', display: 'grid', placeItems: 'center' }}>
-          <EmptyState
-            icon={IconDevices}
-            title={device ? 'This device cannot be viewed right now' : 'No device selected'}
-            note={
-              !device
-                ? 'Pick a device from the list to see its screen.'
-                : deviceCan(device, 'stream.open', true)
-                  ? 'Its Node is offline or the device is not ready. Pick another device.'
-                  : 'Its Node is not set up to stream this device. Pick another device.'
-            }
-          />
+        <div className="flex-none lg:flex-1 lg:min-h-0 flex flex-col lg:flex-row overflow-hidden rounded-card border border-line bg-raised">
+          {/* On a phone the list is a picker above the viewer, so the screen is not a long scroll
+            away. */}
+          {!collapsed && devices.length > 0 && (
+            <div className="flex flex-none items-center gap-2 border-b border-line p-3 lg:hidden">
+              <label htmlFor="remote-device" className="text-xs font-medium text-text-muted">
+                Device
+              </label>
+              <select
+                id="remote-device"
+                value={device?.id ?? ''}
+                onChange={(e) =>
+                  setSelected(devices.find((d) => d.id === e.target.value)?.udid ?? null)
+                }
+                className="h-9 min-w-0 flex-1 rounded-control border border-line bg-raised px-2 text-sm text-ink"
+              >
+                {!device && <option value="">Pick a device</option>}
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id} disabled={!viewable(d) && d.id !== device?.id}>
+                    {`${d.name ?? d.udid} · ${statusOf(d).label}${d.nodeName ? ` · ${d.nodeName}` : ''}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {collapsed ? (
+            <aside
+              aria-label="Devices"
+              className="flex flex-none items-center gap-1 overflow-x-auto border-b border-line p-2 lg:w-16 lg:flex-col lg:overflow-x-visible lg:overflow-y-auto lg:border-b-0 lg:border-r lg:p-0"
+            >
+              <div className="grid shrink-0 place-items-center lg:h-14 lg:w-full lg:border-b lg:border-line">
+                <button
+                  type="button"
+                  onClick={() => setRailPref('open')}
+                  aria-label="Show device list"
+                  title="Show device list"
+                  className="grid h-9 w-9 place-items-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
+                >
+                  <PanelLeftOpen size={16} aria-hidden="true" />
+                </button>
+              </div>
+              <span className="mx-1 h-6 w-px shrink-0 bg-line lg:hidden" />
+              <div className="flex items-center gap-1 lg:flex-col lg:pt-2">
+                {devices.map((d) => {
+                  const on = d.id === device?.id;
+                  const st = statusOf(d);
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      disabled={!viewable(d) && !on}
+                      onClick={() => setSelected(d.udid)}
+                      aria-pressed={on}
+                      aria-label={`Watch ${d.name ?? d.udid}`}
+                      title={`${d.name ?? d.udid} · ${st.label}`}
+                      className={`relative grid h-10 w-10 shrink-0 place-items-center rounded-control border transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40 ${
+                        on
+                          ? 'border-brand/40 bg-brand-soft text-brand-ink'
+                          : 'border-transparent text-text-secondary hover:bg-inset'
+                      }`}
+                    >
+                      {d.platform === 'ios' || d.platform === 'android' ? (
+                        <PlatformBadge os={d.platform} size={14} />
+                      ) : null}
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-1 right-1 h-2 w-2 rounded-full border-[1.5px] border-raised"
+                        style={{ background: STATE_COLOR[st.tone] }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
+          ) : (
+            <aside
+              aria-label="Devices"
+              className="hidden lg:flex flex-none flex-col min-h-0 lg:max-h-none lg:w-[264px] border-b lg:border-b-0 lg:border-r border-line"
+            >
+              <div className="flex h-14 flex-none items-center gap-2 border-b border-line pl-4 pr-2">
+                <h2 className="m-0 text-sm font-semibold text-ink">Devices</h2>
+                <span className="ml-auto text-xs tabnum text-text-muted">
+                  {viewableCount} viewable
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRailPref('closed')}
+                  aria-label="Hide device list"
+                  title="Hide device list for more room"
+                  className="hidden lg:grid h-8 w-8 place-items-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
+                >
+                  <PanelLeftClose size={16} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="flex-none p-3 pb-0">
+                <Input
+                  placeholder="Filter by name or node"
+                  aria-label="Filter devices"
+                  icon={<IconSearch size={14} style={{ color: 'var(--text-muted)' }} />}
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                />
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 pt-3">
+                {devices.length === 0 ? (
+                  <EmptyState
+                    compact
+                    icon={IconDevices}
+                    title="No devices yet"
+                    note="Start a Node agent and connect a phone; it appears here."
+                  />
+                ) : (
+                  groups.map(
+                    (g) =>
+                      g.items.length > 0 && (
+                        <section key={g.os} className="mb-3">
+                          <h3 className="m-0 flex justify-between px-2 pb-1 text-xs leading-4 font-medium text-text-muted">
+                            <span>{g.os === 'ios' ? 'iOS' : 'Android'}</span>
+                            <span className="tabnum text-text-faint">{g.items.length}</span>
+                          </h3>
+                          <ul
+                            aria-label={g.os === 'ios' ? 'iOS devices' : 'Android devices'}
+                            className="m-0 p-0 list-none"
+                          >
+                            {g.items.map((d) => {
+                              const on = d.id === device?.id;
+                              const st = statusOf(d);
+                              const can = viewable(d);
+                              return (
+                                <li key={d.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelected(d.udid)}
+                                    disabled={!can}
+                                    aria-pressed={on}
+                                    title={
+                                      can
+                                        ? `Watch ${d.name ?? d.udid}`
+                                        : `${st.label}: cannot be viewed now`
+                                    }
+                                    className={`w-full flex items-center gap-3 rounded-control px-2 py-2 text-left transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-50 ${
+                                      on ? 'bg-brand-soft' : 'hover:bg-inset'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`relative grid h-8 w-8 flex-none place-items-center rounded-control border ${
+                                        on
+                                          ? 'border-brand/30 bg-raised text-brand-ink'
+                                          : 'border-line bg-inset text-text-secondary'
+                                      }`}
+                                    >
+                                      {g.os && <PlatformBadge os={g.os} size={14} />}
+                                      <span
+                                        aria-hidden="true"
+                                        className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-raised"
+                                        style={{ background: STATE_COLOR[st.tone] }}
+                                      />
+                                    </span>
+                                    <span className="min-w-0 flex-1">
+                                      <span className="block truncate text-[13px] font-medium text-ink">
+                                        {d.name ?? d.udid}
+                                      </span>
+                                      <span className="block truncate text-xs leading-4 text-text-muted">
+                                        {st.label}
+                                        {d.nodeName ? (
+                                          <>
+                                            {' · '}
+                                            <span className="mono text-[11px]">{d.nodeName}</span>
+                                          </>
+                                        ) : null}
+                                      </span>
+                                    </span>
+                                    {on && (
+                                      <ChevronRight
+                                        size={16}
+                                        className="flex-none text-brand-ink"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </section>
+                      ),
+                  )
+                )}
+              </div>
+            </aside>
+          )}
+
+          {device && viewable(device) ? (
+            <DeviceViewer
+              key={device.udid}
+              device={device}
+              onChanged={refetch}
+              onFocus={setFocus}
+            />
+          ) : (
+            <div className="flex-1 min-w-0 min-h-[420px] grid place-items-center p-6">
+              <EmptyState
+                icon={IconDevices}
+                title={device ? 'This device cannot be viewed right now' : 'No device selected'}
+                note={
+                  !device
+                    ? 'Pick a device from the list to see its screen.'
+                    : deviceCan(device, 'stream.open', true)
+                      ? 'Its Node is offline or the device is not ready. Pick another device.'
+                      : 'Its Node is not set up to stream this device. Pick another device.'
+                }
+              />
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 };
 
 type ViewerState = 'connecting' | 'starting' | 'streaming' | 'ended' | 'error';
 
-function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: () => void }) {
+function DeviceViewer({
+  device,
+  onChanged,
+  onFocus,
+}: {
+  device: FarmDevice;
+  onChanged: () => void;
+  /** Tells the page that the viewer is being controlled or inspected, so it can make room. */
+  onFocus: (focus: boolean) => void;
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const [state, setState] = useState<ViewerState>('connecting');
@@ -227,13 +426,23 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   const [control, setControl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   /** The last screenshot taken under the current control session, to offer as a download. */
-  const [shot, setShot] = useState<{ id: string; name: string } | null>(null);
+  const [shot, setShot] = useState<{ id: string; name: string; url?: string } | null>(null);
   const [shooting, setShooting] = useState(false);
+  const [appsOpen, setAppsOpen] = useState(false);
+  const [reporting, setReporting] = useState(false);
   /** The clipboard as last read, shown until hidden or control ends; never stored. */
   const [clip, setClip] = useState<{ text: string; truncated: boolean } | null>(null);
   const [reading, setReading] = useState(false);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // Automatic reconnection (STR-008): tries in a row without a picture, and the seconds left
+  // before the next one (null when none is waiting).
+  const failures = useRef(0);
+  const [retryIn, setRetryIn] = useState<number | null>(null);
+  const reconnectNow = () => {
+    failures.current = 0;
+    setAttempt((n) => n + 1);
+  };
   const supported = decoderSupported();
   // Control leases a session and sends input: hidden without both permissions (the Hub enforces).
   const { can } = useMe();
@@ -243,6 +452,22 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   const inspecting = !!inspector.session;
   const inputSession = control ?? inspector.session?.sessionId ?? null;
   const selecting = inspecting && inspector.mode === 'select';
+  /**
+   * The room the phone has (the stage minus its padding), from 1024px up where the stage has a
+   * height of its own; null below, where the page scrolls and the viewport decides.
+   */
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageH, setStageH] = useState<number | null>(null);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const h = entries[0]?.contentRect.height ?? 0;
+      setStageH(window.innerWidth >= 1024 && h > 0 ? h : null);
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
   /** The canvas as shown, for the inspector's outlines. */
   const [shown, setShown] = useState<{ width: number; height: number } | null>(null);
   useEffect(() => {
@@ -300,7 +525,15 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
         setMessage(err?.message ?? 'Could not open the stream');
       },
     );
-    const timer = setInterval(() => setFps(screen?.takeFrameCount() ?? 0), 1000);
+    // Frames over the time that really passed: a timer in a background tab fires late, and
+    // counting its frames as one second's would show hundreds of fps.
+    let last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      const frames = screen?.takeFrameCount() ?? 0;
+      setFps(Math.min(120, Math.round((frames * 1000) / Math.max(1, now - last))));
+      last = now;
+    }, 1000);
 
     return () => {
       closed = true;
@@ -309,6 +542,34 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
       screen?.close();
     };
   }, [device.udid, inputSession, supported, attempt]);
+
+  // A picture resets the back-off.
+  useEffect(() => {
+    if (state === 'streaming') failures.current = 0;
+  }, [state]);
+
+  // A stream that ended or failed is opened again after a back-off. The countdown stands still
+  // while the tab is hidden: a forgotten tab does not keep restarting the device's capture.
+  useEffect(() => {
+    if (state !== 'ended' && state !== 'error') {
+      setRetryIn(null);
+      return;
+    }
+    let left = reconnectDelayMs(failures.current);
+    setRetryIn(Math.ceil(left / 1000));
+    const tick = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      left -= 1000;
+      if (left > 0) {
+        setRetryIn(Math.ceil(left / 1000));
+        return;
+      }
+      clearInterval(tick);
+      failures.current += 1;
+      setAttempt((n) => n + 1);
+    }, 1000);
+    return () => clearInterval(tick);
+  }, [state]);
 
   // Keep the lease alive while in control; give it back when leaving the screen.
   useEffect(() => {
@@ -342,6 +603,8 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
     } finally {
       setBusy(false);
       setTimeout(onChanged, 500);
+      // The lease and the device's state settle a moment later.
+      setTimeout(onChanged, 2500);
     }
   };
 
@@ -349,6 +612,12 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   useEffect(() => {
     setShot(null);
     setClip(null);
+  }, [control]);
+  // When control was taken, for the "held for" note.
+  const [heldSince, setHeldSince] = useState<number | null>(null);
+  useEffect(() => {
+    setHeldSince(control ? Date.now() : null);
+    if (!control) setConfirmRelease(false);
   }, [control]);
 
   const clipboard = async () => {
@@ -371,6 +640,10 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
     try {
       const taken = await takeScreenshot(control);
       setShot({ id: taken.id, name: taken.name ?? 'screenshot.png' });
+      // A preview from the same signed link a download uses; none if it cannot be made.
+      artifactDownloadUrl(taken.id)
+        .then((url) => setShot((s) => (s && s.id === taken.id ? { ...s, url } : s)))
+        .catch(() => undefined);
     } catch (err: any) {
       setMessage(err?.message ?? 'The screenshot failed');
     } finally {
@@ -385,6 +658,19 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
         window.location.href = url;
       })
       .catch((err) => setMessage(err?.message ?? 'The download failed'));
+  };
+
+  const bugReport = async () => {
+    if (!control) return;
+    setReporting(true);
+    try {
+      await downloadBugReport(control, 'slice', 60);
+      toast('Bug report saved');
+    } catch (err: any) {
+      toast(`Could not build the bug report: ${err?.message ?? 'the request failed'}`, 'error');
+    } finally {
+      setReporting(false);
+    }
   };
 
   const send = useCallback((msg: object) => {
@@ -461,7 +747,7 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
   const statusText: Record<ViewerState, string> = {
     connecting: 'Connecting…',
     starting: 'Starting the device stream…',
-    streaming: `${fps} fps${size ? ` · ${size.w}×${size.h}` : ''}`,
+    streaming: `${fps} fps`,
     ended: 'Stream ended',
     error: 'Not connected',
   };
@@ -483,138 +769,298 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
           ? 'You are in control. Click and drag on the screen; type to send text.'
           : 'You hold this device. Its Node cannot send touches or keys to it.'
         : mayControl
-          ? 'View only. Take control to interact.'
+          ? 'View only. Watching never changes the device.'
           : 'View only. Your role can watch but not control devices.';
 
-  return (
-    <Panel
-      title={device.name ?? device.udid}
-      subtitle={
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <PlatformBadge os={device.platform === 'ios' ? 'ios' : 'android'} showLabel />
-          <span>{device.osVersion}</span>
-          <span className="mono">{device.udid}</span>
-        </span>
-      }
-      right={
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            flexWrap: 'wrap',
-            gap: 8,
-            columnGap: 16,
-            // May shrink below its content so its items wrap instead of crowding the title.
-            flex: '0 1 auto',
-            minWidth: 0,
-          }}
-        >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            {state === 'streaming' ? (
-              <Status tone="busy" size="sm">
-                Live
-              </Status>
-            ) : state === 'ended' || state === 'error' ? (
-              <Status tone="off" size="sm">
-                {statusText[state]}
-              </Status>
-            ) : (
-              <Status tone="warn" size="sm">
-                {statusText[state]}
-              </Status>
-            )}
-            {state === 'streaming' && (
-              <span className="tabnum" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                {statusText.streaming}
-              </span>
-            )}
-            {device.viewers > 1 && (
-              <span className="tabnum" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                · {device.viewers} watching
-              </span>
-            )}
-          </span>
-          {can('streams:share') && <ShareViewLink udid={device.udid} />}
-          {mayControl && !control && !inspecting && (
-            <Btn
-              variant="secondary"
-              size="md"
-              onClick={() => void inspector.start()}
-              disabled={busy || inspector.starting}
-            >
-              {inspector.starting ? 'Starting…' : 'Inspect'}
-            </Btn>
-          )}
-          {mayControl && !inspecting && (
-            <Btn
-              variant={control ? 'secondary' : 'primary'}
-              size="md"
-              onClick={toggleControl}
-              disabled={busy || inspector.starting}
-            >
-              {control ? 'Release control' : 'Take control'}
-            </Btn>
-          )}
-        </div>
-      }
-      style={{ flex: 1, minWidth: 0 }}
+  const mode: 'view' | 'control' | 'inspect' = control
+    ? 'control'
+    : inspecting
+      ? 'inspect'
+      : 'view';
+  const focus = mode !== 'view';
+  useEffect(() => {
+    onFocus(focus);
+    return () => onFocus(false);
+  }, [focus, onFocus]);
+  const [tab, setTab] = useState<'tools' | 'logs'>('tools');
+  const [text, setText] = useState('');
+  const [confirmRelease, setConfirmRelease] = useState(false);
+  const pendingMode = useRef<'view' | 'control' | 'inspect'>('view');
+  // The mode buttons: Control and Inspect are separate sessions, so changing between them lets
+  // go of one before taking the other.
+  const chooseMode = async (next: 'view' | 'control' | 'inspect', confirmed = false) => {
+    if (next === mode || busy || inspector.starting) return;
+    // Leaving Control gives the lease back: someone else may take the device at once, so a
+    // click on Watch or Inspect asks first.
+    if (control && !confirmed) {
+      setConfirmRelease(true);
+      pendingMode.current = next;
+      return;
+    }
+    setConfirmRelease(false);
+    if (next === 'view') {
+      if (control) await toggleControl();
+      else await inspector.stop();
+    } else if (next === 'control') {
+      if (inspecting) await inspector.stop();
+      await toggleControl();
+    } else {
+      if (control) await toggleControl();
+      await inspector.start();
+    }
+  };
+  const sendText = () => {
+    if (!text || !inputSession) return;
+    send({ t: 'text', s: text });
+    setText('');
+    inspector.screenChanged();
+  };
+
+  const ended = state === 'ended' || state === 'error';
+  const banner = message ?? (!inspecting ? inspector.error : null);
+  const showBanner = ended || focus || !!banner || inspector.starting || !mayControl;
+  const keys: [string, number][] = !canInput
+    ? []
+    : device.platform === 'ios'
+      ? // iOS has no Back key; Recents opens the app switcher.
+        [
+          ['Home', KEY_HOME],
+          ['App switcher', KEY_RECENTS],
+        ]
+      : // Any Android key code reaches the phone through scrcpy; the iOS input runner
+        // maps only Home and the app switcher, so these stay Android-only.
+        [
+          ['Back', KEY_BACK],
+          ['Home', KEY_HOME],
+          ['Recents', KEY_RECENTS],
+          ['Volume down', KEY_VOLUME_DOWN],
+          ['Volume up', KEY_VOLUME_UP],
+          ['Power', KEY_POWER],
+        ];
+  const KEY_ICON: Record<string, typeof Home> = {
+    Back: ArrowLeft,
+    Home,
+    Recents: Square,
+    'App switcher': Square,
+    'Volume down': Volume1,
+    'Volume up': Volume2,
+    Power,
+  };
+  const osLabel = device.platform === 'ios' ? 'iOS' : 'Android';
+  const toolBtn =
+    'flex w-full items-center gap-3 border-b border-line px-3 py-2.5 text-left transition-colors duration-150 ease-out last:border-b-0 hover:bg-canvas disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent';
+
+  const tool = (
+    Ic: typeof Camera,
+    label: string,
+    note: string,
+    onClick: () => void,
+    disabled: boolean,
+    title?: string,
+  ) => (
+    <button
+      key={label}
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      title={title}
+      className={toolBtn}
     >
-      {!supported ? (
-        <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>
-          This browser cannot decode the stream (WebCodecs is missing). Use a current Chrome, Edge
-          or Safari.
-        </FieldError>
-      ) : (
-        <div style={{ display: 'flex', gap: 24, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      <span className="grid h-8 w-8 flex-none place-items-center rounded-control bg-inset text-text-secondary">
+        <Ic size={16} aria-hidden="true" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium text-ink">{label}</span>
+        <span className="block truncate text-xs leading-4 text-text-muted">{note}</span>
+      </span>
+    </button>
+  );
+  const group = (title: string, items: ReactNode[]) =>
+    items.length > 0 && (
+      <div>
+        <div className="mb-1.5 text-xs font-medium text-text-muted">{title}</div>
+        <div className="overflow-hidden rounded-control border border-line">{items}</div>
+      </div>
+    );
+
+  return (
+    <>
+      <section
+        aria-label="Device"
+        // From 1024px the stage is as wide as the phone and its keys, not the room left over.
+        style={
+          { '--stage-w': `${Math.max(440, (shown?.width ?? 360) + 130)}px` } as React.CSSProperties
+        }
+        className="flex min-h-[560px] lg:min-h-0 min-w-0 flex-1 flex-col lg:flex-none lg:w-[var(--stage-w)]"
+      >
+        <div className="flex min-h-14 flex-none flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-2">
+          <div className="min-w-0 flex-1 basis-40">
+            <div className="flex items-center gap-2">
+              <h2 className="m-0 truncate text-[15px] font-semibold text-ink">
+                {device.name ?? device.udid}
+              </h2>
+              {state === 'streaming' ? (
+                <Status tone="ok" size="sm">
+                  Live
+                </Status>
+              ) : ended ? (
+                <Status tone="off" size="sm">
+                  {statusText[state]}
+                </Status>
+              ) : (
+                <Status tone="warn" size="sm">
+                  {statusText[state]}
+                </Status>
+              )}
+            </div>
+            <div className="truncate text-xs leading-4 text-text-muted">
+              {osLabel} {device.osVersion} · <span className="mono text-[11px]">{device.udid}</span>
+            </div>
+          </div>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {can('streams:share') && <ShareViewLink udid={device.udid} />}
+            {mayControl && (
+              <div
+                role="group"
+                aria-label="Mode"
+                className="inline-flex h-9 items-center rounded-control border border-line bg-inset p-0.5"
+              >
+                {(
+                  [
+                    ['view', 'Watch', Eye],
+                    ['control', 'Control', MousePointerClick],
+                    ['inspect', 'Inspect', ScanSearch],
+                  ] as const
+                ).map(([key, label, Ic]) => {
+                  const active = mode === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={active}
+                      disabled={busy || inspector.starting || (ended && key !== 'view')}
+                      onClick={() => void chooseMode(key)}
+                      className={`flex h-full items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-40 ${
+                        active
+                          ? key === 'control'
+                            ? 'bg-brand text-on-brand'
+                            : 'bg-raised text-ink'
+                          : 'text-text-secondary hover:text-ink'
+                      }`}
+                      style={
+                        active && key !== 'control'
+                          ? { boxShadow: '0 0 0 1px var(--line)' }
+                          : undefined
+                      }
+                    >
+                      <Ic size={14} aria-hidden="true" />
+                      {inspector.starting && key === 'inspect' ? 'Starting…' : label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {showBanner && (
           <div
+            role="status"
+            className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2 text-xs"
             style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 16,
-              flex: '0 1 360px',
-              minWidth: 0,
+              background:
+                ended || banner
+                  ? 'color-mix(in srgb, var(--state-warn) 8%, var(--surface-raised))'
+                  : control
+                    ? 'var(--brand-soft)'
+                    : 'var(--surface-canvas)',
+              color: control && !ended && !banner ? 'var(--brand-ink)' : 'var(--text-secondary)',
             }}
           >
-            <div
-              role={message ? 'status' : undefined}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                fontSize: 14,
-                color: 'var(--text-secondary)',
-                minHeight: 20,
-              }}
-            >
-              {(message || (!inspecting && inspector.error)) && (
-                <IconAlert size={16} style={{ color: 'var(--state-warn)' }} />
-              )}
-              <span>
-                {message ?? (!inspecting && inspector.error ? inspector.error : null) ?? hint}
-              </span>
-              {(state === 'ended' || state === 'error') && (
+            {ended || banner ? (
+              <IconAlert size={14} style={{ color: 'var(--state-warn)' }} />
+            ) : control ? (
+              <CircleDot size={14} aria-hidden="true" />
+            ) : (
+              <ScanSearch size={14} aria-hidden="true" />
+            )}
+            <span className="min-w-[12rem] flex-1 basis-60">
+              {confirmRelease
+                ? 'Release control? Your session ends and anyone can take the device.'
+                : (banner ??
+                  (ended ? 'The stream ended. It reconnects on its own, or reconnect now.' : hint))}
+            </span>
+            {control && !ended && !confirmRelease && <Held since={heldSince} />}
+            {confirmRelease && control ? (
+              <span className="flex gap-2">
+                <Btn
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void chooseMode(pendingMode.current, true)}
+                >
+                  Release
+                </Btn>
                 <Btn
                   type="button"
                   variant="secondary"
-                  size="md"
-                  onClick={() => setAttempt((n) => n + 1)}
+                  size="sm"
+                  onClick={() => setConfirmRelease(false)}
                 >
-                  Reconnect
+                  Keep control
                 </Btn>
-              )}
-            </div>
+              </span>
+            ) : ended ? (
+              <>
+                {retryIn !== null && (
+                  <span className="tabnum whitespace-nowrap text-text-muted">
+                    {/* The ticking number would be read out every second in the live region. */}
+                    <span aria-hidden="true">Reconnecting in {retryIn} s</span>
+                    <span className="sr-only">Reconnecting automatically</span>
+                  </span>
+                )}
+                <Btn type="button" variant="primary" size="sm" onClick={reconnectNow}>
+                  Reconnect now
+                </Btn>
+              </>
+            ) : inspecting ? (
+              <Btn
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={busy || inspector.starting}
+                onClick={() => void chooseMode('view')}
+              >
+                Stop inspecting
+              </Btn>
+            ) : null}
+          </div>
+        )}
+
+        {!supported ? (
+          <div className="p-6">
+            <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>
+              This browser cannot decode the stream (WebCodecs is missing). Use a current Chrome,
+              Edge or Safari.
+            </FieldError>
+          </div>
+        ) : (
+          <div
+            ref={stageRef}
+            className={`relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-hidden bg-rail px-4 pt-4 sm:flex-row transition-shadow duration-200 ${
+              mode === 'view' && mayControl && !ended ? 'pb-16' : 'pb-4'
+            }`}
+            style={control ? { boxShadow: 'inset 0 0 0 2px var(--brand)' } : undefined}
+          >
             {/* The inset frame lives on this wrapper: a border or padding on the canvas itself
               would skew the pointer-to-device mapping in point(). */}
             <div
+              className="rounded-[30px] border border-white/10 bg-rail-2"
               style={{
-                padding: 12,
-                background: 'var(--surface-inset)',
-                border: '1px solid var(--line)',
-                borderRadius: 12,
-                outline: inputSession ? '2px solid var(--text-primary)' : 'none',
-                outlineOffset: 2,
+                padding: 10,
+                outline: inputSession ? '2px solid rgba(255,255,255,0.8)' : 'none',
+                outlineOffset: 3,
                 lineHeight: 0,
                 maxWidth: '100%',
               }}
@@ -641,10 +1087,16 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
                   onKeyDown={onKeyDown}
                   style={{
                     display: 'block',
-                    maxHeight: 'calc(100vh - 380px)',
+                    // The frame around the canvas adds 22px; the phone fits the stage, so nothing
+                    // above or below it is covered.
+                    maxHeight:
+                      stageH !== null
+                        ? Math.max(160, stageH - 22)
+                        : `calc(100vh - ${focus ? 300 : 360}px)`,
+                    minHeight: stageH !== null ? 160 : 240,
                     maxWidth: '100%',
-                    borderRadius: 8,
-                    background: 'var(--surface-raised)',
+                    borderRadius: 20,
+                    background: 'var(--rail)',
                     cursor: selecting ? 'pointer' : inputSession ? 'crosshair' : 'default',
                     touchAction: 'none',
                   }}
@@ -652,140 +1104,319 @@ function DeviceViewer({ device, onChanged }: { device: FarmDevice; onChanged: ()
                 {inspecting && <InspectorOverlay inspector={inspector} shown={shown} />}
               </div>
             </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
-              {(!canInput
-                ? []
-                : device.platform === 'ios'
-                  ? // iOS has no Back key; Recents opens the app switcher.
-                    [
-                      ['Home', KEY_HOME],
-                      ['App switcher', KEY_RECENTS],
-                    ]
-                  : [
-                      ['Back', KEY_BACK],
-                      ['Home', KEY_HOME],
-                      ['Recents', KEY_RECENTS],
-                    ]
-              ).map(([label, code]) => (
-                <Btn
-                  key={label}
-                  variant="secondary"
-                  size="md"
-                  disabled={!inputSession}
-                  onClick={() => {
-                    send({ t: 'key', code });
-                    inspector.screenChanged();
-                  }}
-                >
-                  {label}
-                </Btn>
-              ))}
-              {canScreenshot && (
-                <Btn
-                  variant="secondary"
-                  size="md"
-                  icon={<IconCamera size={16} />}
-                  disabled={!control || shooting}
-                  onClick={screenshot}
-                >
-                  {shooting ? 'Taking…' : 'Screenshot'}
-                </Btn>
-              )}
-              {canClipboard && (
-                <Btn
-                  variant="secondary"
-                  size="md"
-                  icon={<IconCopy size={16} />}
-                  disabled={!control || reading}
-                  onClick={clipboard}
-                >
-                  {reading ? 'Reading…' : 'Read clipboard'}
-                </Btn>
-              )}
-            </div>
-            {clip && (
+            {/* Hardware keys sit beside the phone, where they are on a real one. */}
+            {keys.length > 0 && (
               <div
-                role="status"
-                style={{
-                  width: '100%',
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: 8,
-                  padding: 12,
-                  border: '1px solid var(--line)',
-                  borderRadius: 8,
-                  background: 'var(--surface-raised)',
-                  fontSize: 14,
-                }}
+                role="group"
+                aria-label="Hardware keys"
+                className="flex flex-wrap items-center justify-center gap-1 rounded-card border border-white/10 bg-rail-2 p-1 sm:flex-col"
               >
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ color: 'var(--text-secondary)', marginBottom: 4 }}>
-                    Device clipboard{clip.truncated ? ' (first 64 KB)' : ''}
-                  </div>
-                  {clip.text ? (
-                    <pre
-                      className="mono"
-                      style={{
-                        margin: 0,
-                        fontSize: 12,
-                        lineHeight: '18px',
-                        whiteSpace: 'pre-wrap',
-                        wordBreak: 'break-word',
-                        maxHeight: 160,
-                        overflow: 'auto',
+                {keys.map(([label, code]) => {
+                  const Ic = KEY_ICON[label] ?? Square;
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      disabled={!inputSession}
+                      aria-label={label}
+                      title={inputSession ? label : `${label}: take control to use`}
+                      onClick={() => {
+                        send({ t: 'key', code });
+                        inspector.screenChanged();
                       }}
+                      className="grid h-9 w-9 place-items-center rounded-control text-rail-ink transition-colors duration-150 ease-out hover:bg-white/10 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
                     >
-                      {clip.text}
-                    </pre>
-                  ) : (
-                    <span style={{ color: 'var(--text-muted)' }}>The clipboard is empty.</span>
-                  )}
-                </div>
-                {clip.text && (
-                  <Btn
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void navigator.clipboard?.writeText(clip.text)}
-                  >
-                    Copy
-                  </Btn>
-                )}
-                <Btn variant="ghost" size="sm" onClick={() => setClip(null)}>
-                  Hide
-                </Btn>
+                      <Ic size={16} aria-hidden="true" />
+                    </button>
+                  );
+                })}
               </div>
             )}
-            {control && canLogs && (
-              <DeviceLogPanel sessionId={control} platform={device.platform ?? 'android'} />
-            )}
-            {shot && (
-              <div
-                role="status"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: 14,
-                  color: 'var(--text-secondary)',
-                }}
+            {mode === 'view' && mayControl && !ended && (
+              <button
+                type="button"
+                onClick={() => void chooseMode('control')}
+                disabled={busy}
+                className="absolute bottom-4 left-1/2 inline-flex h-9 -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-control bg-white px-3.5 text-[13px] font-medium text-rail shadow-lg transition-colors duration-150 ease-out hover:bg-white/90 disabled:opacity-50"
               >
-                <span>
-                  Saved <span className="mono">{shot.name}</span> to this session
-                </span>
-                <Btn
-                  variant="ghost"
-                  size="sm"
-                  icon={<IconDownload size={16} />}
-                  onClick={downloadShot}
-                >
-                  Download
-                </Btn>
-              </div>
+                <MousePointerClick size={16} aria-hidden="true" />
+                Take control
+              </button>
             )}
           </div>
-          {inspecting && <InspectorPanel inspector={inspector} />}
+        )}
+
+        {/* Stream health */}
+        <div className="flex flex-none flex-wrap items-center gap-x-5 gap-y-1 border-t border-rail-line bg-rail px-4 py-2 mono text-[11px] tabnum text-rail-muted">
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full"
+              style={{
+                background: state === 'streaming' ? 'var(--state-ok)' : 'var(--rail-muted)',
+              }}
+            />
+            {state === 'streaming' ? 'Streaming' : statusText[state]}
+          </span>
+          {state === 'streaming' && <span>{statusText.streaming}</span>}
+          {size && <span>{`${size.w}×${size.h}`}</span>}
+          {device.viewers > 0 && (
+            <span className="ml-auto inline-flex items-center gap-1.5">
+              <Eye size={12} aria-hidden="true" />
+              {device.viewers} watching
+            </span>
+          )}
         </div>
+      </section>
+
+      <aside
+        aria-label={inspecting ? 'Inspector' : 'Tools'}
+        className={`flex flex-none flex-col max-h-[60vh] lg:max-h-none border-t lg:border-t-0 lg:border-l border-line lg:min-w-0 lg:flex-1 ${
+          inspecting ? 'lg:basis-[480px]' : 'lg:basis-[288px]'
+        }`}
+      >
+        {inspecting ? (
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col">
+            <InspectorPanel inspector={inspector} />
+          </div>
+        ) : (
+          <>
+            <div
+              role="tablist"
+              aria-label="Tools"
+              className="flex h-14 flex-none items-end gap-1 border-b border-line px-3"
+            >
+              {(
+                [['tools', 'Tools'], ...(canLogs ? [['logs', 'Device log']] : [])] as [
+                  typeof tab,
+                  string,
+                ][]
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === k}
+                  onClick={() => setTab(k)}
+                  className={`relative flex h-12 items-center px-2.5 text-sm font-medium transition-colors duration-150 ease-out ${
+                    tab === k ? 'text-ink' : 'text-text-muted hover:text-ink'
+                  }`}
+                >
+                  {label}
+                  {tab === k && (
+                    <span className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-ink" />
+                  )}
+                </button>
+              ))}
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-4">
+              {tab === 'logs' && canLogs ? (
+                control ? (
+                  <DeviceLogPanel sessionId={control} platform={device.platform ?? 'android'} />
+                ) : (
+                  <p className="m-0 py-8 text-center text-xs leading-5 text-text-muted">
+                    The device log appears while you hold the device.
+                  </p>
+                )
+              ) : (
+                <div className="flex flex-col gap-5">
+                  <section>
+                    <div className="mb-1 text-xs font-medium text-text-muted">Session</div>
+                    <dl className="m-0">
+                      {(
+                        [
+                          ['Controller', control ? 'You' : inspecting ? 'Inspector' : 'Nobody'],
+                          ['Session', inputSession ? inputSession.slice(0, 8) : 'None'],
+                          ['Node', device.nodeName ?? 'unknown'],
+                        ] as const
+                      ).map(([k, v]) => (
+                        <div
+                          key={k}
+                          className="flex items-center justify-between gap-3 border-b border-line py-2 last:border-b-0"
+                        >
+                          <dt className="text-sm text-text-muted">{k}</dt>
+                          <dd
+                            className={`m-0 truncate text-sm font-medium ${k !== 'Controller' ? 'mono text-xs' : ''}`}
+                          >
+                            {v}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                  {!control && mayControl && (
+                    <p className="m-0 rounded-control bg-inset px-3 py-2.5 text-xs leading-5 text-text-muted">
+                      Take control to capture, manage apps or send text.
+                    </p>
+                  )}
+                  {group(
+                    'Capture',
+                    [
+                      canScreenshot &&
+                        tool(
+                          Camera,
+                          shooting ? 'Taking…' : 'Screenshot',
+                          'Saved to this session',
+                          () => void screenshot(),
+                          !control || shooting,
+                        ),
+                      control &&
+                        can('artifacts:read') &&
+                        tool(
+                          Download,
+                          reporting ? 'Building…' : 'Bug report (60 s)',
+                          'Commands, screenshots and logs as a ZIP',
+                          () => void bugReport(),
+                          reporting,
+                          "A ZIP of this session's last 60 seconds: commands, screenshots, logs and where the recording is",
+                        ),
+                    ].filter(Boolean) as ReactNode[],
+                  )}
+                  {group(
+                    'Device',
+                    [
+                      control &&
+                        can('devices:control') &&
+                        (device.platform === 'android' || device.platform === 'ios') &&
+                        tool(
+                          LayoutGrid,
+                          'Apps',
+                          'Install, open, close or remove',
+                          () => setAppsOpen(true),
+                          false,
+                          'Install, open, close or remove a library app on this device',
+                        ),
+                      canClipboard &&
+                        tool(
+                          Clipboard,
+                          reading ? 'Reading…' : 'Read clipboard',
+                          'Shown here, never stored',
+                          () => void clipboard(),
+                          !control || reading,
+                        ),
+                    ].filter(Boolean) as ReactNode[],
+                  )}
+                  {canInput && (
+                    <div>
+                      <div className="mb-1.5 text-xs font-medium text-text-muted">Send text</div>
+                      <form
+                        className="flex gap-2"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          sendText();
+                        }}
+                      >
+                        <label
+                          className={`flex h-8 min-w-0 flex-1 items-center gap-2 rounded-control border border-line bg-raised px-2.5 text-text-muted focus-within:border-line-strong ${
+                            inputSession ? '' : 'opacity-45'
+                          }`}
+                        >
+                          <KeyboardIcon size={14} aria-hidden="true" />
+                          <input
+                            aria-label="Text to send to the focused field"
+                            placeholder="Type into the focused field"
+                            value={text}
+                            disabled={!inputSession}
+                            onChange={(e) => setText(e.target.value)}
+                            className="min-w-0 flex-1 border-0 bg-transparent text-sm text-ink outline-none placeholder:text-text-faint disabled:cursor-not-allowed"
+                          />
+                        </label>
+                        <Btn
+                          type="submit"
+                          variant="secondary"
+                          size="md"
+                          disabled={!inputSession || !text}
+                        >
+                          Send
+                        </Btn>
+                      </form>
+                    </div>
+                  )}
+                  {shot && (
+                    <div
+                      role="status"
+                      className="flex items-center gap-3 rounded-control border border-line p-2 text-xs text-text-secondary"
+                    >
+                      {shot.url && (
+                        <img
+                          src={shot.url}
+                          alt="The screenshot just taken"
+                          className="h-16 w-9 flex-none rounded-[4px] border border-line object-cover object-top"
+                        />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">
+                        Saved <span className="mono">{shot.name}</span> to this session
+                      </span>
+                      <Btn
+                        variant="ghost"
+                        size="sm"
+                        icon={<IconDownload size={16} />}
+                        onClick={downloadShot}
+                      >
+                        Download
+                      </Btn>
+                    </div>
+                  )}
+                  {clip && (
+                    <div role="status" className="rounded-control border border-line p-3">
+                      <div className="mb-1 flex items-center text-xs text-text-muted">
+                        <span>Device clipboard{clip.truncated ? ' (first 64 KB)' : ''}</span>
+                        <span className="ml-auto flex gap-1">
+                          {clip.text && (
+                            <Btn
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void navigator.clipboard?.writeText(clip.text)}
+                            >
+                              Copy
+                            </Btn>
+                          )}
+                          <Btn variant="ghost" size="sm" onClick={() => setClip(null)}>
+                            Hide
+                          </Btn>
+                        </span>
+                      </div>
+                      {clip.text ? (
+                        <pre className="mono m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs leading-[18px] text-ink">
+                          {clip.text}
+                        </pre>
+                      ) : (
+                        <span className="text-sm text-text-muted">The clipboard is empty.</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </aside>
+      {appsOpen && control && (device.platform === 'android' || device.platform === 'ios') && (
+        <DeviceAppsDialog
+          sessionId={control}
+          platform={device.platform}
+          deviceName={device.name ?? device.udid}
+          onClose={() => setAppsOpen(false)}
+          onChanged={() => inspector.screenChanged()}
+        />
       )}
-    </Panel>
+    </>
+  );
+}
+
+/** How long control has been held, ticking each second. */
+function Held({ since }: { since: number | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  if (since === null) return null;
+  const s = Math.max(0, Math.floor((now - since) / 1000));
+  return (
+    <span className="hidden sm:inline whitespace-nowrap tabnum opacity-80">
+      Held {String(Math.floor(s / 60)).padStart(2, '0')}:{String(s % 60).padStart(2, '0')} · others
+      see view only
+    </span>
   );
 }

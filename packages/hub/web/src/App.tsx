@@ -1,24 +1,27 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { AccountMenu, Sidebar, Topbar, TweaksPanel } from './shell';
 import { OverviewScreen } from './screens/Overview';
 import { SessionsPage, BuildsPage } from './screens/History';
-import { SessionDetailScreen } from './screens/SessionDetail';
-import { DevicesScreen, NodesScreen, SettingsScreen } from './screens/Other';
+import { NodesScreen } from './screens/Nodes';
+import { DevicesScreen } from './screens/Devices';
 import { WebhooksScreen } from './screens/Webhooks';
+import { AiSettingsScreen } from './screens/AiSettings';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
-import { RecordingsScreen } from './screens/Recordings';
 import { RemoteControlScreen } from './screens/RemoteControl';
 import { AccountScreen } from './screens/Account';
 import { OrganizationScreen } from './screens/Organization';
 import { AuditScreen } from './screens/Audit';
 import { SelectorHealthScreen } from './screens/SelectorHealth';
 import { LabScreen } from './screens/Lab';
+import { WallScreen } from './screens/Wall';
+import { LiveGridScreen } from './screens/LiveGrid';
 import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
 import { fetchSessions, useResource, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
-import type { DashboardBuild, Session, Density, FleetState } from './types';
+import { Toaster } from './toast';
+import type { DashboardBuild, Density } from './types';
 
 type RouteKey =
   | 'overview'
@@ -26,30 +29,26 @@ type RouteKey =
   | 'sessions'
   | 'builds'
   | 'healing'
-  | 'recordings'
   | 'devices'
   | 'remote'
+  | 'live'
   | 'nodes'
   | 'reservations'
   | 'apps'
   | 'webhooks'
-  | 'settings'
+  | 'ai'
   | 'account'
   | 'organization'
   | 'audit';
 
 interface Tweaks {
   density: Density;
-  fleetState: FleetState;
   sidebarCollapsed: boolean;
-  live: boolean;
 }
 
 const TWEAK_DEFAULTS: Tweaks = {
-  density: 'comfortable',
-  fleetState: 'healthy',
+  density: 'balanced',
   sidebarCollapsed: false,
-  live: true,
 };
 
 const BREADCRUMBS: Record<RouteKey, [string, string]> = {
@@ -58,14 +57,14 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   sessions: ['Xenon', 'Sessions'],
   builds: ['Xenon', 'Builds'],
   healing: ['Xenon', 'Selector health'],
-  recordings: ['Xenon', 'Runs'],
   devices: ['Xenon', 'Devices'],
   remote: ['Xenon', 'Remote control'],
+  live: ['Xenon', 'Live devices'],
   nodes: ['Xenon', 'Nodes'],
   reservations: ['Xenon', 'Reservations'],
   apps: ['Xenon', 'Apps'],
   webhooks: ['Xenon', 'Webhooks'],
-  settings: ['Xenon', 'Settings'],
+  ai: ['Xenon', 'AI settings'],
   account: ['Xenon', 'Account'],
   organization: ['Xenon', 'Organisation'],
   audit: ['Xenon', 'Audit log'],
@@ -81,15 +80,14 @@ export function App() {
   const { can } = useMe();
   const legacy = can('legacy:access');
   const [route, setRoute] = useState<RouteKey>(() => {
-    const saved = localStorage.getItem('xenon.route') as RouteKey | null;
+    // Runs was folded into Sessions (its recordings are a filter there).
+    const raw = localStorage.getItem('xenon.route');
+    const saved = (
+      raw === 'recordings' ? 'sessions' : raw === 'settings' ? 'account' : raw
+    ) as RouteKey | null;
     if (saved && saved in BREADCRUMBS && (legacy || !LEGACY_ROUTES.has(saved))) return saved;
     return legacy ? 'overview' : 'remote';
   });
-  const [selectedSession, setSelectedSession] = useState<Session | null>(null);
-  // Seeds the Sessions filters when another screen opens it; any other navigation clears it.
-  const [sessionsFilter, setSessionsFilter] = useState<{ q?: string; build?: string } | null>(null);
-  // Remounts the Sessions screen when a new seed arrives while it is already showing.
-  const [sessionsKey, setSessionsKey] = useState(0);
   // The build the Builds screen opens on, when another screen sends the user there.
   const [buildOpen, setBuildOpen] = useState<string | null>(null);
   const [buildsKey, setBuildsKey] = useState(0);
@@ -97,8 +95,11 @@ export function App() {
     try {
       const saved = localStorage.getItem('xenon.tweaks');
       if (!saved) return TWEAK_DEFAULTS;
-      // Older builds stored a theme; the theme now follows the operating system.
-      const { theme: _theme, ...rest } = JSON.parse(saved);
+      // Older builds stored a theme (now the operating system's), a mock fleet state and a live
+      // switch that only the removed mock session view read. Before version 2 every browser saved
+      // the old "Roomy" default without anyone choosing it, so that density is not carried over.
+      const { theme: _theme, fleetState: _fleetState, live: _live, v, ...rest } = JSON.parse(saved);
+      if (v !== 2) delete rest.density;
       return { ...TWEAK_DEFAULTS, ...rest };
     } catch {
       return TWEAK_DEFAULTS;
@@ -106,6 +107,24 @@ export function App() {
   });
   const [tweaksOpen, setTweaksOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // Presentation mode: the wall view at `#/wall`, so a lab screen can keep it as a bookmark.
+  const [wall, setWall] = useState(() => window.location.hash === '#/wall');
+  useEffect(() => {
+    const onHash = () => setWall(window.location.hash === '#/wall');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  const openWall = useCallback(() => {
+    window.location.hash = '#/wall';
+  }, []);
+  const closeWall = useCallback(() => {
+    // Drop the hash without a reload or an extra history entry.
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+    setWall(false);
+  }, []);
+  // The navigation drawer below 1024px.
+  const [navOpen, setNavOpen] = useState(false);
+  const closeNav = useCallback(() => setNavOpen(false), []);
   // Instance-wide counts and sessions would only 403 without `legacy:access`.
   const counts = useSidebarCounts(undefined, legacy, can('webhooks:manage'));
 
@@ -114,12 +133,26 @@ export function App() {
   const activeCount = sessions.filter((s) => s.status === 'running').length;
   const queueCount = sessions.filter((s) => s.status === 'pending').length;
 
-  // Global ⌘K / Ctrl-K opens palette.
+  // ⌘K / Ctrl-K opens the palette; "/" moves to the page's search field, unless the user is
+  // typing or a dialog is open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((o) => !o);
+        return;
+      }
+      // A key a screen already handled (a device canvas sending it on) is not a shortcut.
+      if (e.key !== '/' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      const at = e.target as HTMLElement | null;
+      if (at?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const search = document.querySelector<HTMLInputElement>(
+        'main input[placeholder^="Search" i], main input[placeholder^="Filter" i]',
+      );
+      if (search) {
+        e.preventDefault();
+        search.focus();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -130,82 +163,65 @@ export function App() {
     localStorage.setItem('xenon.route', route);
   }, [route]);
   useEffect(() => {
-    localStorage.setItem('xenon.tweaks', JSON.stringify(tweaks));
+    localStorage.setItem('xenon.tweaks', JSON.stringify({ ...tweaks, v: 2 }));
   }, [tweaks]);
 
-  const breadcrumbs: readonly string[] = selectedSession
-    ? ['Xenon', 'Sessions', selectedSession.title]
-    : BREADCRUMBS[route];
+  const breadcrumbs: readonly string[] = BREADCRUMBS[route];
 
   const goTo = (r: RouteKey) => {
-    setSelectedSession(null);
-    setSessionsFilter(null);
     setBuildOpen(null);
     setRoute(r);
   };
 
-  const openSessions = (filter: { q?: string; build?: string }) => {
-    setSelectedSession(null);
-    setSessionsFilter(filter);
-    setSessionsKey((k) => k + 1);
-    setRoute('sessions');
-  };
   const openBuildByName = (name: string) => {
-    setSelectedSession(null);
     setBuildOpen(name);
     setBuildsKey((k) => k + 1);
     setRoute('builds');
+  };
+  // A device picked in the palette opens on Remote control; the key remounts the screen so it
+  // reads the choice even when it is already showing.
+  const [remoteKey, setRemoteKey] = useState(0);
+  const openDevice = (udid: string) => {
+    try {
+      localStorage.setItem('xenon.remote.udid', udid);
+    } catch {
+      /* the screen then opens on its last device */
+    }
+    setRemoteKey((k) => k + 1);
+    goTo('remote');
   };
   // The legacy Overview's builds carry a name as well as their legacy id.
   const openBuild = (b: DashboardBuild) => openBuildByName(b.name || b.id);
 
   const screen =
-    !selectedSession && !legacy && LEGACY_ROUTES.has(route) ? (
+    !legacy && LEGACY_ROUTES.has(route) ? (
       <div style={{ flex: 1, overflow: 'auto', display: 'grid', placeItems: 'center' }}>
         <NeedsPlatformAdmin />
       </div>
-    ) : selectedSession ? (
-      <SessionDetailScreen
-        session={selectedSession}
-        onBack={() => setSelectedSession(null)}
-        live={tweaks.live}
-        onNav={(k) => goTo(k as RouteKey)}
-        onOpenSessions={openSessions}
-      />
     ) : (
       (
         {
-          overview: (
-            <OverviewScreen
-              fleetState={tweaks.fleetState}
-              onNav={(k) => goTo(k as RouteKey)}
-              onOpenBuild={openBuild}
-            />
-          ),
+          overview: <OverviewScreen onNav={(k) => goTo(k as RouteKey)} onOpenBuild={openBuild} />,
           lab: <LabScreen />,
-          sessions: (
-            <SessionsPage
-              key={sessionsKey}
-              initialFilter={sessionsFilter ?? undefined}
-              onOpenBuild={openBuildByName}
-            />
-          ),
+          sessions: <SessionsPage onOpenBuild={openBuildByName} />,
           builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
           healing: <SelectorHealthScreen />,
-          recordings: <RecordingsScreen />,
-          devices: <DevicesScreen />,
-          remote: <RemoteControlScreen />,
+          devices: <DevicesScreen onOpenDevice={openDevice} />,
+          remote: <RemoteControlScreen key={remoteKey} />,
+          live: <LiveGridScreen onOpenDevice={openDevice} />,
           nodes: <NodesScreen />,
           webhooks: <WebhooksScreen />,
+          ai: <AiSettingsScreen />,
           reservations: <ReservationsScreen />,
           apps: <AppsScreen />,
-          settings: <SettingsScreen />,
           account: <AccountScreen />,
           organization: <OrganizationScreen />,
           audit: <AuditScreen />,
         } as Record<RouteKey, JSX.Element>
       )[route]
     );
+
+  if (wall) return <WallScreen onExit={closeWall} />;
 
   return (
     <div
@@ -217,8 +233,9 @@ export function App() {
         setRoute={(r) => goTo(r as RouteKey)}
         collapsed={tweaks.sidebarCollapsed}
         setCollapsed={(c) => setTweaks({ ...tweaks, sidebarCollapsed: c })}
-        fleetState={tweaks.fleetState}
         counts={counts}
+        drawerOpen={navOpen}
+        onCloseDrawer={closeNav}
       />
       <main style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         <Topbar
@@ -226,28 +243,25 @@ export function App() {
           onOpenTweaks={() => setTweaksOpen((o) => !o)}
           tweaksAvailable
           onOpenPalette={() => setPaletteOpen(true)}
-          onBreadcrumb={(i) => {
-            // [0]=Xenon, [1]=Sessions/Overview/..., [2]=session title (detail view)
-            if (i === 1) {
-              if (selectedSession) {
-                // Back to the list as it was, with any seeded filter kept.
-                setSelectedSession(null);
-                setRoute('sessions');
-              }
-            }
-          }}
-          active={activeCount}
-          queue={queueCount}
+          active={legacy ? activeCount : undefined}
+          queue={legacy ? queueCount : undefined}
+          onOpenNav={() => setNavOpen(true)}
           onOpenApi={() => goTo('account')}
-          right={<AccountMenu onNav={goTo} />}
+          right={<AccountMenu route={route} onNav={(k) => goTo(k as RouteKey)} />}
         />
         {screen}
       </main>
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        onJump={(k) => goTo(k as RouteKey)}
+        onJump={(k) => {
+          if (k === 'wall') openWall();
+          else if (k.startsWith('device:')) openDevice(k.slice('device:'.length));
+          else if (k.startsWith('build:')) openBuildByName(k.slice('build:'.length));
+          else goTo(k as RouteKey);
+        }}
       />
+      <Toaster />
       <TweaksPanel
         open={tweaksOpen}
         onClose={() => setTweaksOpen(false)}

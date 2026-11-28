@@ -5,13 +5,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import {
   Btn,
+  STATE_COLOR,
+  StatusDot,
   EmptyState,
   FieldError,
   IconBuilds,
+  IconChevRight,
   IconCopy,
   IconDownload,
   IconSearch,
   IconSessions,
+  IconVideo,
   Input,
   LoadError,
   Panel,
@@ -24,7 +28,7 @@ import type { StateTone } from '../primitives';
 import { Page, sectionStyle } from './Account';
 import { FilterPill } from './Sessions';
 import { SessionEvidence } from './SessionEvidence';
-import { Player } from './Recordings';
+import { Player } from './RecordingPlayer';
 import {
   downloadRuns,
   fetchFailedRuns,
@@ -33,7 +37,7 @@ import {
   fetchV1Build,
   fetchV1Builds,
 } from '../api';
-import type { BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
+import type { BuildDevice, BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
 import { formatDur, relTime } from '../format';
 
 type Period = '24h' | '7d' | '30d' | 'all';
@@ -63,6 +67,12 @@ const STATUS_OPTIONS: [string, string][] = [
   ['running', 'Running'],
   ['other', 'No verdict'],
 ];
+const STATUS_CHIP_TONE: Record<string, StateTone | undefined> = {
+  passed: 'ok',
+  failed: 'error',
+  running: 'busy',
+  other: 'off',
+};
 
 const BUILD_TONE: Record<BuildSummary['status'], { tone: StateTone; label: string }> = {
   running: { tone: 'busy', label: 'Running' },
@@ -81,81 +91,210 @@ const titleOf = (s: RunSession) => s.name ?? s.id.slice(0, 8);
 const rate = (passed: number, failed: number) =>
   passed + failed > 0 ? Math.round((passed / (passed + failed)) * 100) : null;
 
-// ───────── Summary tiles ─────────
+// ───────── Results panel ─────────
 
-function Tile({ label, value, note }: { label: string; value: ReactNode; note?: ReactNode }) {
-  return (
-    <div
-      style={{
-        flex: '1 1 160px',
-        minWidth: 0,
-        padding: 16,
-        border: '1px solid var(--line)',
-        borderRadius: 12,
-        background: 'var(--surface-raised)',
-      }}
-    >
-      <div style={{ fontSize: 14, color: 'var(--text-secondary)' }}>{label}</div>
-      <div
-        className="tabnum"
-        style={{ fontSize: 24, lineHeight: '32px', fontWeight: 600, marginTop: 4 }}
-      >
-        {value}
-      </div>
-      <div style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)', minHeight: 16 }}>
-        {note}
-      </div>
-    </div>
-  );
-}
+const sentence = (code: string) => {
+  const t = code.replace(/_/g, ' ').toLowerCase();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
 
-function SummaryTiles({
+/**
+ * The page's verdict: pass rate and its change, the numbers beside it, sessions per day as one
+ * stacked bar each, and the commonest reasons sessions failed (a click filters to them).
+ */
+function ResultsPanel({
   summary,
   periodWords,
+  onReason,
 }: {
   summary: RunSummary | null;
-  /** The period in words for the comparison ("7 days"); null for none. */
   periodWords: string | null;
+  onReason: (category: string) => void;
 }) {
   if (!summary) {
     return (
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }} aria-busy="true">
-        {['Pass rate', 'Failed', 'Running now', 'Median length'].map((l) => (
-          <Tile key={l} label={l} value="—" />
-        ))}
-      </div>
+      <Panel style={sectionStyle}>
+        <Skeleton height={140} />
+      </Panel>
     );
   }
-  const { current, previous, runningNow } = summary;
+  const { current, previous, runningNow, daily, failureCategories } = summary;
   const now = rate(current.passed, current.failed);
   const before = previous ? rate(previous.passed, previous.failed) : null;
-  let note: string;
-  if (now !== null && before !== null && periodWords) {
-    const d = now - before;
-    note =
-      d === 0
-        ? `No change on the ${periodWords} before`
-        : `${d > 0 ? '+' : '−'}${Math.abs(d)} points on the ${periodWords} before`;
-  } else if (now !== null) {
-    note = `${current.passed} of ${current.passed + current.failed} passed`;
-  } else {
-    note = 'No finished sessions';
-  }
-  return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-      <Tile label="Pass rate" value={now === null ? '—' : `${now}%`} note={note} />
-      <Tile
-        label="Failed"
-        value={current.failed.toLocaleString()}
-        note={`of ${current.total.toLocaleString()} sessions`}
-      />
-      <Tile label="Running now" value={runningNow.toLocaleString()} />
-      <Tile
-        label="Median length"
-        value={current.medianDurationMs === null ? '—' : formatDur(current.medianDurationMs)}
-        note="of ended sessions"
-      />
+  const delta = now !== null && before !== null && periodWords ? now - before : null;
+  const maxDay = Math.max(1, ...(daily ?? []).map((d) => d.passed + d.failed));
+  const maxReason = Math.max(1, ...failureCategories.map((c) => c.count));
+  const every = Math.max(1, Math.ceil((daily?.length ?? 1) / 8));
+  const stat = (label: string, value: ReactNode, note?: string, bad?: boolean) => (
+    <div>
+      <dt style={{ fontSize: 12, color: 'var(--text-muted)' }}>{label}</dt>
+      <dd
+        className="tabnum"
+        style={{
+          margin: '2px 0 0',
+          fontSize: 18,
+          lineHeight: '24px',
+          fontWeight: 600,
+          color: bad ? 'var(--state-error)' : undefined,
+        }}
+      >
+        {value}
+      </dd>
+      {note && <dd style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>{note}</dd>}
     </div>
+  );
+  return (
+    <section
+      aria-label="Results"
+      className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px] bg-raised border border-line rounded-card overflow-hidden"
+      style={sectionStyle}
+    >
+      <div className="min-w-0 p-5 flex flex-col gap-5">
+        <div className="flex flex-wrap items-end gap-x-8 gap-y-4">
+          <div>
+            <div className="text-sm leading-5 text-text-secondary">Pass rate</div>
+            <div className="tabnum mt-1 text-[34px] leading-10 font-semibold tracking-[-1px]">
+              {now === null ? '—' : `${now}%`}
+            </div>
+            <div
+              className="text-xs leading-4 font-medium"
+              style={{
+                color:
+                  delta === null || delta === 0
+                    ? 'var(--text-muted)'
+                    : delta > 0
+                      ? 'var(--state-ok)'
+                      : 'var(--state-error)',
+              }}
+            >
+              {delta !== null
+                ? delta === 0
+                  ? `No change on the ${periodWords} before`
+                  : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} points on the ${periodWords} before`
+                : now !== null
+                  ? `${current.passed} of ${current.passed + current.failed} passed`
+                  : 'No finished sessions'}
+            </div>
+          </div>
+          <dl className="m-0 flex flex-wrap gap-x-6 gap-y-3 sm:border-l sm:border-line sm:pl-6">
+            {stat(
+              'Failed',
+              current.failed.toLocaleString(),
+              `of ${current.total.toLocaleString()} sessions`,
+              current.failed > 0,
+            )}
+            {stat('Running now', runningNow.toLocaleString())}
+            {stat(
+              'Median length',
+              current.medianDurationMs === null ? '—' : formatDur(current.medianDurationMs),
+              'of ended sessions',
+            )}
+          </dl>
+        </div>
+        {daily && daily.length > 0 && (
+          <div>
+            <div
+              role="img"
+              aria-label="Sessions per day, passed and failed"
+              className="flex h-24 items-end gap-1.5"
+            >
+              {daily.map((d) => {
+                const total = d.passed + d.failed;
+                return (
+                  <div
+                    key={d.day}
+                    className="flex h-full min-w-0 flex-1 flex-col justify-end"
+                    title={`${d.day}: ${d.passed} passed, ${d.failed} failed`}
+                  >
+                    <div
+                      className="flex flex-col overflow-hidden rounded-[3px]"
+                      style={{ height: `${(total / maxDay) * 100}%`, minHeight: total ? 3 : 0 }}
+                    >
+                      <div
+                        style={{
+                          height: `${total ? (d.failed / total) * 100 : 0}%`,
+                          minHeight: d.failed ? 2 : 0,
+                          background: 'var(--state-error)',
+                        }}
+                      />
+                      <div className="flex-1" style={{ background: 'var(--line-strong)' }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="mt-1 flex gap-1.5">
+              {daily.map((d, i) => (
+                <div key={d.day} className="flex-1 min-w-0 text-center text-[11px] text-text-faint">
+                  {i % every === 0
+                    ? new Date(`${d.day}T00:00:00Z`).toLocaleDateString(undefined, {
+                        day: 'numeric',
+                        month: 'short',
+                        timeZone: 'UTC',
+                      })
+                    : ''}
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex gap-4 text-xs text-text-muted">
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--line-strong)' }}
+                />
+                Passed
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  style={{ width: 8, height: 8, borderRadius: 2, background: 'var(--state-error)' }}
+                />
+                Failed
+              </span>
+              <span className="ml-auto">Days in UTC</span>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="min-w-0 border-t border-line lg:border-t-0 lg:border-l flex flex-col">
+        <div className="px-5 pt-4 pb-2 text-[14px] font-semibold">Top failure reasons</div>
+        {failureCategories.length === 0 ? (
+          <p className="m-0 px-5 pb-4 text-sm text-text-muted">
+            {current.failed === 0
+              ? 'Nothing failed in this range.'
+              : 'No failure has a category yet.'}
+          </p>
+        ) : (
+          <ul className="m-0 p-0 list-none px-2 pb-3">
+            {failureCategories.map((c) => (
+              <li key={c.category}>
+                <button
+                  type="button"
+                  onClick={() => onReason(c.category)}
+                  title={`Show sessions that failed with ${sentence(c.category).toLowerCase()}`}
+                  className="w-full flex flex-col gap-1.5 rounded-control px-3 py-2 text-left hover:bg-canvas transition-colors duration-150"
+                >
+                  <span className="flex w-full items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate font-medium text-ink">
+                      {sentence(c.category)}
+                    </span>
+                    <span className="tabnum font-medium">{c.count}</span>
+                  </span>
+                  <span className="h-1 w-full overflow-hidden rounded-full bg-inset">
+                    <span
+                      className="block h-full rounded-full"
+                      style={{
+                        width: `${(c.count / maxReason) * 100}%`,
+                        background: 'var(--state-error)',
+                        opacity: 0.7,
+                      }}
+                    />
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -244,7 +383,7 @@ function SessionTable({
       {loading && sessions.length === 0 && (
         <div
           aria-busy="true"
-          style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
         >
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} height={20} />
@@ -270,7 +409,10 @@ function SessionTable({
             </thead>
             <tbody>
               {sessions.map((s) => (
-                <tr key={s.id}>
+                <tr
+                  key={s.id}
+                  style={openId === s.id ? { background: 'var(--surface-inset)' } : undefined}
+                >
                   <td style={{ maxWidth: 360 }}>
                     <button
                       type="button"
@@ -281,6 +423,19 @@ function SessionTable({
                     >
                       {titleOf(s)}
                     </button>
+                    {s.recording && (
+                      <span
+                        title="Recorded"
+                        aria-label="Recorded"
+                        style={{
+                          marginLeft: 8,
+                          color: 'var(--text-muted)',
+                          verticalAlign: 'middle',
+                        }}
+                      >
+                        <IconVideo size={14} />
+                      </span>
+                    )}
                     {s.failureReason && (
                       <div
                         title={s.failureReason}
@@ -395,12 +550,14 @@ function SessionTable({
   );
 }
 
-function useSummary(filter: RunFilter): RunSummary | null {
+/** The summary of `filter`, refreshed; `null` asks for nothing (and answers null). */
+function useSummary(filter: RunFilter | null): RunSummary | null {
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const key = JSON.stringify(filter);
   useEffect(() => {
     let live = true;
     setSummary(null);
+    if (key === 'null') return;
     const load = () =>
       fetchRunSummary(JSON.parse(key))
         .then((s) => live && setSummary(s))
@@ -440,7 +597,8 @@ function ExportButtons({
     }
   };
   return (
-    <>
+    // One item in the toolbar, so CSV and JSON wrap together, never one without the other.
+    <span style={{ display: 'inline-flex', gap: 4, flex: 'none' }}>
       <Btn
         variant="secondary"
         size="md"
@@ -453,7 +611,7 @@ function ExportButtons({
       <Btn variant="ghost" size="md" disabled={busy} onClick={() => run('json')}>
         JSON
       </Btn>
-    </>
+    </span>
   );
 }
 
@@ -520,6 +678,8 @@ export function SessionsPage({
   const [search, setSearch] = useState(initialFilter?.q ?? '');
   const [q, setQ] = useState(initialFilter?.q ?? '');
   const [tag, setTag] = useState<string | null>(null);
+  const [category, setCategory] = useState<string | null>(null);
+  const [recorded, setRecorded] = useState('');
   const [build, setBuild] = useState<string | null>(initialFilter?.build ?? null);
   const [message, setMessage] = useState<string | null>(null);
   // `since` is taken when the period changes, not on every render.
@@ -530,25 +690,83 @@ export function SessionsPage({
     return () => clearTimeout(t);
   }, [search]);
 
-  const filter: RunFilter = {
-    ...(status ? { status: status as RunFilter['status'] } : {}),
+  const unfiltered: RunFilter = {
     ...(q ? { q } : {}),
     ...(tag ? { tag } : {}),
+    ...(category ? { category } : {}),
+    ...(recorded ? { recorded: true } : {}),
     ...(build ? { build } : {}),
     ...(since ? { since } : {}),
   };
-  const summary = useSummary(filter);
+  const filter: RunFilter = {
+    ...(status ? { status: status as RunFilter['status'] } : {}),
+    ...unfiltered,
+  };
+  // The status buttons count every status, so their numbers come from the summary without one.
+  const all = useSummary(unfiltered);
+  const statusCounts: Record<string, number | undefined> = all
+    ? {
+        '': all.current.total,
+        passed: all.current.passed,
+        failed: all.current.failed,
+        running: all.current.running,
+        other: all.current.other,
+      }
+    : {};
 
   return (
     <Page
       title="Sessions"
       subtitle="Every session your organisation ran, with its result and evidence"
     >
-      <SummaryTiles
-        summary={summary}
-        periodWords={period === 'all' || status || q || tag || build ? null : PERIOD_WORDS[period]}
+      <ResultsPanel
+        summary={all}
+        periodWords={
+          period === 'all' || q || tag || category || recorded || build
+            ? null
+            : PERIOD_WORDS[period]
+        }
+        onReason={(c) => {
+          setStatus('failed');
+          setCategory(c);
+        }}
       />
       <Panel noPad style={sectionStyle}>
+        <div
+          role="tablist"
+          aria-label="Status"
+          className="flex gap-1 overflow-x-auto border-b border-line px-3"
+        >
+          {STATUS_OPTIONS.map(([key, label]) => {
+            const on = status === key;
+            const n = statusCounts[key];
+            return (
+              <button
+                key={key || 'all'}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => setStatus(key)}
+                className={`relative h-11 flex-none inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 text-sm font-medium transition-colors duration-150 ${
+                  on ? 'text-ink' : 'text-text-muted hover:text-ink'
+                }`}
+              >
+                {STATUS_CHIP_TONE[key] && (
+                  <StatusDot color={STATE_COLOR[STATUS_CHIP_TONE[key]!]} size={6} />
+                )}
+                {key === '' ? 'All sessions' : label}
+                {n !== undefined && (
+                  <span
+                    className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-faint'}`}
+                  >
+                    {n.toLocaleString()}
+                  </span>
+                )}
+                {on && <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-ink" />}
+              </button>
+            );
+          })}
+        </div>
         <div style={toolbar}>
           <FilterPill
             label="period"
@@ -556,15 +774,30 @@ export function SessionsPage({
             setValue={(v) => setPeriod(v as Period)}
             options={PERIODS}
           />
-          <FilterPill label="status" value={status} setValue={setStatus} options={STATUS_OPTIONS} />
+          <FilterPill
+            label="recording"
+            value={recorded}
+            setValue={setRecorded}
+            options={[
+              ['', 'Any recording'],
+              ['true', 'Recorded'],
+            ]}
+          />
           {build && <ActiveFilter label="Build" value={build} onClear={() => setBuild(null)} />}
           {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
+          {category && (
+            <ActiveFilter
+              label="Failure"
+              value={sentence(category)}
+              onClear={() => setCategory(null)}
+            />
+          )}
           <Input
             icon={<IconSearch size={14} />}
             placeholder="Search name, device, failure"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ flex: '1 1 220px', maxWidth: 320 }}
+            style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
           />
           <span style={{ flex: 1 }} />
           <ExportButtons filter={filter} onMessage={setMessage} />
@@ -605,12 +838,106 @@ export function BuildsPage({ initialBuild }: { initialBuild?: string | null }) {
   );
 }
 
+const BUILD_STATUSES = ['running', 'failed', 'passed', 'other'] as const;
+
+/** Passed, failed and running sessions of `total`, as one bar. */
+function ResultBar({
+  passed,
+  failed,
+  running,
+  total,
+  className = 'h-1.5 w-28',
+}: {
+  passed: number;
+  failed: number;
+  running: number;
+  total: number;
+  className?: string;
+}) {
+  const pct = (n: number) => `${total ? (n / total) * 100 : 0}%`;
+  return (
+    <div
+      role="img"
+      aria-label={`${passed} passed, ${failed} failed, ${running} running of ${total}`}
+      className={`flex gap-px overflow-hidden rounded-full bg-inset ${className}`}
+    >
+      <span style={{ width: pct(passed), background: 'var(--state-ok)' }} />
+      <span style={{ width: pct(failed), background: 'var(--state-error)' }} />
+      <span
+        style={{
+          width: pct(running),
+          background: 'color-mix(in srgb, var(--state-busy) 50%, transparent)',
+        }}
+      />
+    </div>
+  );
+}
+
+/** First session to latest activity: what the Hub knows of how long a build took. */
+const spanOf = (b: BuildSummary) => Date.parse(b.lastActivityAt) - Date.parse(b.startedAt);
+
+/** A tab strip whose tabs count what they would show, like the other pages. */
+function StatusTabs({
+  value,
+  onChange,
+  options,
+  counts,
+  label,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: [string, string][];
+  counts: Record<string, number | undefined>;
+  label: string;
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label={label}
+      className="flex gap-1 overflow-x-auto border-b border-line px-3"
+    >
+      {options.map(([key, text]) => {
+        const on = value === key;
+        const n = counts[key];
+        return (
+          <button
+            key={key || 'all'}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            onClick={() => onChange(key)}
+            className={`relative h-11 flex-none inline-flex items-center gap-1.5 whitespace-nowrap px-2.5 text-sm font-medium transition-colors duration-150 ease-out ${
+              on ? 'text-ink' : 'text-text-muted hover:text-ink'
+            }`}
+          >
+            {STATUS_CHIP_TONE[key] && (
+              <StatusDot color={STATE_COLOR[STATUS_CHIP_TONE[key]!]} size={6} />
+            )}
+            {text}
+            {n !== undefined && (
+              <span className={`tabnum text-xs ${on ? 'text-text-secondary' : 'text-text-faint'}`}>
+                {n.toLocaleString()}
+              </span>
+            )}
+            {on && <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-ink" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   const [period, setPeriod] = useState<Period>('30d');
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
+  const [chip, setChip] = useState('');
   const [builds, setBuilds] = useState<BuildSummary[] | null>(null);
   const [error, setError] = useState<Error | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  // `since` is taken when the period changes, not on every render: it keys the requests.
+  const [since, setSince] = useState(() => sinceOf(period));
+  useEffect(() => setSince(sinceOf(period)), [period]);
   useEffect(() => {
     const t = setTimeout(() => setQ(search.trim()), 300);
     return () => clearTimeout(t);
@@ -618,82 +945,311 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
   useEffect(() => {
     let live = true;
     setBuilds(null);
-    fetchV1Builds({ q: q || undefined, since: sinceOf(period) })
+    fetchV1Builds({ q: q || undefined, since })
       .then((b) => live && (setBuilds(b), setError(null)))
       .catch((err) => live && setError(err));
     return () => {
       live = false;
     };
-  }, [q, period]);
+  }, [q, since]);
+  // The overview covers the period, not the search: it is the state of the lab, not of a query.
+  const overview = useSummary(since ? { since } : {});
+
+  const counts: Record<string, number | undefined> = builds
+    ? {
+        '': builds.length,
+        ...Object.fromEntries(
+          BUILD_STATUSES.map((st) => [st, builds.filter((b) => b.status === st).length]),
+        ),
+      }
+    : {};
+  const rows = (builds ?? []).filter((b) => !chip || b.status === chip);
+  const attention = (builds ?? [])
+    .filter((b) => b.status === 'failed' || b.status === 'running')
+    .sort(
+      (a, b) =>
+        Number(b.status === 'failed') - Number(a.status === 'failed') ||
+        Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt),
+    )
+    .slice(0, 5);
+  const cur = overview?.current;
+  const now = cur ? rate(cur.passed, cur.failed) : null;
+  const before = overview?.previous
+    ? rate(overview.previous.passed, overview.previous.failed)
+    : null;
+  const delta = now !== null && before !== null ? now - before : null;
+  const daily = overview?.daily ?? null;
+  const dayRates = (daily ?? []).map((d) => rate(d.passed, d.failed));
+  const known = dayRates.filter((r): r is number => r !== null);
+  const floor = Math.min(80, ...(known.length ? [Math.min(...known)] : [80]));
+  const periodWords = period === 'all' ? null : PERIOD_WORDS[period];
 
   return (
-    <Page title="Builds" subtitle="Sessions grouped by the xenon:build capability">
-      <Panel noPad style={sectionStyle}>
-        <div style={toolbar}>
+    <Page
+      title="Builds"
+      subtitle={
+        <>
+          Sessions grouped by the <span className="mono text-[13px]">xenon:build</span> capability
+        </>
+      }
+      right={
+        <div className="flex flex-wrap items-center gap-2">
           <FilterPill
             label="active"
             value={period}
             setValue={(v) => setPeriod(v as Period)}
             options={PERIODS}
           />
+          <ExportButtons filter={since ? { since } : {}} onMessage={setMessage} />
+        </div>
+      }
+    >
+      {message && (
+        <div role="status" className="text-sm text-text-secondary">
+          {message}
+        </div>
+      )}
+
+      <section
+        aria-label="Overview"
+        className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] overflow-hidden rounded-card border border-line bg-raised"
+        style={sectionStyle}
+      >
+        <div className="flex min-w-0 flex-col p-5">
+          {!overview ? (
+            <Skeleton height={180} />
+          ) : (
+            <>
+              <div className="text-sm leading-5 font-medium text-text-secondary">
+                Session pass rate
+              </div>
+              <div className="mt-2 flex flex-wrap items-baseline gap-3">
+                <span className="tabnum text-[40px] leading-none font-semibold tracking-[-1.2px]">
+                  {now === null ? '—' : `${now}%`}
+                </span>
+                {delta !== null && periodWords && (
+                  <span
+                    className="tabnum text-xs font-medium"
+                    style={{
+                      color:
+                        delta === 0
+                          ? 'var(--text-muted)'
+                          : delta > 0
+                            ? 'var(--state-ok)'
+                            : 'var(--state-error)',
+                    }}
+                  >
+                    {delta === 0
+                      ? `No change on the ${periodWords} before`
+                      : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} points on the ${periodWords} before`}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 text-xs leading-4 text-text-muted">
+                {cur && cur.passed + cur.failed > 0
+                  ? `${cur.passed.toLocaleString()} of ${(cur.passed + cur.failed).toLocaleString()} finished sessions passed`
+                  : 'No finished sessions'}
+              </div>
+
+              {daily && daily.length > 0 ? (
+                <>
+                  <div
+                    role="img"
+                    aria-label="Pass rate per day"
+                    className="mt-5 flex h-24 items-end gap-[3px]"
+                  >
+                    {daily.map((d, i) => {
+                      const r = dayRates[i];
+                      return (
+                        <div
+                          key={d.day}
+                          className="flex h-full min-w-0 max-w-8 flex-1 items-end"
+                          title={`${d.day}: ${r === null ? 'no finished sessions' : `${r}% (${d.passed} passed, ${d.failed} failed)`}`}
+                        >
+                          {r === null ? (
+                            <span className="h-[3px] w-full rounded-sm bg-inset" />
+                          ) : (
+                            <span
+                              className="w-full rounded-[3px]"
+                              style={{
+                                height: `${Math.max(8, ((r - floor) / Math.max(1, 100 - floor)) * 100)}%`,
+                                background: r < 90 ? 'var(--state-error)' : 'var(--line-strong)',
+                                opacity: r < 90 ? 0.75 : 1,
+                              }}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-2 flex justify-between text-[11px] text-text-faint tabnum">
+                    <span>
+                      {new Date(`${daily[0].day}T00:00:00Z`).toLocaleDateString(undefined, {
+                        day: 'numeric',
+                        month: 'short',
+                        timeZone: 'UTC',
+                      })}
+                    </span>
+                    {known.length > 0 && (
+                      <span>
+                        Low {Math.min(...known)}% · High {Math.max(...known)}% · days in UTC
+                      </span>
+                    )}
+                    <span>
+                      {new Date(`${daily[daily.length - 1].day}T00:00:00Z`).toLocaleDateString(
+                        undefined,
+                        { day: 'numeric', month: 'short', timeZone: 'UTC' },
+                      )}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <p className="m-0 mt-5 text-sm text-text-muted">
+                  Pick a period to see the pass rate day by day.
+                </p>
+              )}
+
+              <dl className="m-0 mt-5 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-line pt-4 sm:grid-cols-4">
+                {(
+                  [
+                    ['Builds', builds ? builds.length.toLocaleString() : '—'],
+                    ['Sessions', cur ? cur.total.toLocaleString() : '—'],
+                    [
+                      'Median session',
+                      cur?.medianDurationMs != null ? formatDur(cur.medianDurationMs) : '—',
+                    ],
+                    ['Running now', overview ? overview.runningNow.toLocaleString() : '—'],
+                  ] as const
+                ).map(([label, value]) => (
+                  <div key={label} className="min-w-0">
+                    <dt className="truncate text-xs text-text-muted">{label}</dt>
+                    <dd className="tabnum m-0 mt-0.5 text-[17px] font-semibold">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </>
+          )}
+        </div>
+
+        <div className="flex min-w-0 flex-col border-t border-line bg-canvas lg:border-l lg:border-t-0">
+          <div className="flex items-center justify-between px-5 pb-2 pt-5">
+            <h2 className="m-0 text-sm font-semibold text-ink">Needs attention</h2>
+            <span className="tabnum text-xs text-text-muted">
+              {attention.length} {attention.length === 1 ? 'build' : 'builds'}
+            </span>
+          </div>
+          {attention.length === 0 ? (
+            <p className="m-0 px-5 pb-5 text-sm text-text-muted">
+              {builds ? 'No build is failing or running.' : 'Reading builds…'}
+            </p>
+          ) : (
+            <ul className="m-0 list-none p-0 px-2 pb-3">
+              {attention.map((b) => (
+                <li key={b.name}>
+                  <button
+                    type="button"
+                    onClick={() => onOpen(b.name)}
+                    className="group flex w-full items-start gap-3 rounded-control px-3 py-2.5 text-left transition-colors duration-150 ease-out hover:bg-raised"
+                  >
+                    <span className="mt-1.5 flex-none">
+                      <StatusDot color={STATE_COLOR[BUILD_TONE[b.status].tone]} size={8} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-ink">{b.name}</span>
+                      <span
+                        className="block truncate text-xs leading-4"
+                        style={{
+                          color: b.status === 'failed' ? 'var(--state-error)' : 'var(--text-muted)',
+                        }}
+                      >
+                        {b.status === 'failed'
+                          ? `${b.failed} failed of ${b.total} sessions`
+                          : `${b.running} of ${b.total} sessions running · started ${relTime(Date.parse(b.startedAt))}`}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      <Panel noPad style={sectionStyle}>
+        <StatusTabs
+          label="Status"
+          value={chip}
+          onChange={setChip}
+          options={[
+            ['', 'All builds'],
+            ['running', 'Running'],
+            ['failed', 'Failed'],
+            ['passed', 'Passed'],
+            ['other', 'No verdict'],
+          ]}
+          counts={counts}
+        />
+        <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
           <Input
             icon={<IconSearch size={14} />}
             placeholder="Search builds"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            style={{ flex: '1 1 220px', maxWidth: 320 }}
+            style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
           />
         </div>
         {error && <LoadError error={error} />}
         {!builds && !error && (
-          <div
-            aria-busy="true"
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
-          >
+          <div aria-busy="true" className="flex flex-col gap-3 p-4">
             {[0, 1, 2].map((i) => (
               <Skeleton key={i} height={20} />
             ))}
           </div>
         )}
-        {builds && builds.length === 0 && (
+        {builds && rows.length === 0 && (
           <EmptyState
             icon={IconBuilds}
-            title="No builds"
-            note="A session joins a build when it sets the capability xenon:build (or the plugin's xe:build). Change the period to see older builds."
+            title={builds.length === 0 ? 'No builds' : 'No builds match'}
+            note={
+              builds.length === 0
+                ? "A session joins a build when it sets the capability xenon:build (or the plugin's xe:build). Change the period to see older builds."
+                : 'Try another status, widen the period, or clear the search.'
+            }
           />
         )}
-        {builds && builds.length > 0 && (
+        {rows.length > 0 && (
           <div style={{ overflowX: 'auto' }}>
             <table className="ds-table">
               <thead>
                 <tr>
                   <th scope="col">Build</th>
                   <th scope="col">Status</th>
-                  <th scope="col" className="num">
-                    Sessions
-                  </th>
-                  <th scope="col" className="num">
-                    Passed
-                  </th>
-                  <th scope="col" className="num">
-                    Failed
-                  </th>
+                  <th scope="col">Results</th>
                   <th scope="col" className="num">
                     Pass rate
                   </th>
+                  <th scope="col" className="num">
+                    Duration
+                  </th>
                   <th scope="col">Last activity</th>
+                  <th scope="col">
+                    <span className="sr-only">Open</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {builds.map((b) => {
+                {rows.map((b) => {
                   const r = rate(b.passed, b.failed);
                   return (
-                    <tr key={b.name}>
+                    <tr key={b.name} onClick={() => onOpen(b.name)} style={{ cursor: 'pointer' }}>
                       <td>
                         <button
                           type="button"
                           className="primary"
-                          onClick={() => onOpen(b.name)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpen(b.name);
+                          }}
                           style={{
                             background: 'none',
                             border: 0,
@@ -706,24 +1262,57 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                         >
                           {b.name}
                         </button>
+                        <div className="text-xs leading-4 text-text-muted">
+                          Started {relTime(Date.parse(b.startedAt))}
+                        </div>
                       </td>
                       <td>
                         <Status tone={BUILD_TONE[b.status].tone} size="sm">
                           {BUILD_TONE[b.status].label}
                         </Status>
                       </td>
-                      <td className="num tabnum">{b.total}</td>
-                      <td className="num tabnum">{b.passed}</td>
-                      <td className="num tabnum">{b.failed}</td>
-                      <td className="num tabnum">{r === null ? '—' : `${r}%`}</td>
+                      <td>
+                        <div className="flex items-center gap-3">
+                          <ResultBar {...b} />
+                          <span className="tabnum whitespace-nowrap text-xs text-text-muted">
+                            <span className="text-text-secondary">{b.passed}</span>/{b.total}
+                            {b.failed > 0 && (
+                              <span className="ml-1.5" style={{ color: 'var(--state-error)' }}>
+                                {b.failed} failed
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      </td>
+                      <td
+                        className="num tabnum"
+                        style={r !== null && r < 90 ? { color: 'var(--state-error)' } : undefined}
+                      >
+                        {r === null ? '—' : `${r}%`}
+                      </td>
+                      <td
+                        className="num tabnum"
+                        title="From the first session's start to the latest activity"
+                      >
+                        {formatDur(Math.max(0, spanOf(b)))}
+                      </td>
                       <td className="tabnum" title={new Date(b.lastActivityAt).toLocaleString()}>
                         {relTime(Date.parse(b.lastActivityAt))}
+                      </td>
+                      <td>
+                        <IconChevRight size={16} style={{ color: 'var(--text-faint)' }} />
                       </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
+          </div>
+        )}
+        {builds && builds.length > 0 && (
+          <div className="border-t border-line px-4 py-2.5 text-xs leading-4 text-text-muted">
+            Showing <span className="font-medium text-text-secondary">{rows.length}</span> of{' '}
+            {builds.length} builds
           </div>
         )}
       </Panel>
@@ -735,7 +1324,11 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
   const [build, setBuild] = useState<BuildSummary | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [status, setStatus] = useState('');
+  const [device, setDevice] = useState('');
   const [tag, setTag] = useState<string | null>(null);
+  const [category, setCategory] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [q, setQ] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
   useEffect(() => {
@@ -747,20 +1340,50 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
       live = false;
     };
   }, [name]);
-  const filter: RunFilter = {
+  useEffect(() => {
+    const t = setTimeout(() => setQ(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  // A test on several phones runs one session per phone: the device is what tells them apart.
+  const devices = build?.devices ?? [];
+  const unfiltered: RunFilter = {
     build: name,
-    ...(status ? { status: status as RunFilter['status'] } : {}),
+    ...(device ? { device } : {}),
     ...(tag ? { tag } : {}),
+    ...(category ? { category } : {}),
+    ...(q ? { q } : {}),
   };
-  const summary = useSummary({ build: name });
+  const filter: RunFilter = {
+    ...(status ? { status: status as RunFilter['status'] } : {}),
+    ...unfiltered,
+  };
+  // The status tabs count every status of what the device and search leave in.
+  const all = useSummary(unfiltered);
+  // The reasons are of the whole build, whichever device or reason is chosen.
+  const whole = useSummary({ build: name });
+  const statusCounts: Record<string, number | undefined> = all
+    ? {
+        '': all.current.total,
+        passed: all.current.passed,
+        failed: all.current.failed,
+        running: all.current.running,
+        other: all.current.other,
+      }
+    : {};
+  const deviceTone = (d: BuildDevice): StateTone =>
+    d.failed > 0 ? 'error' : d.running > 0 ? 'warn' : d.passed > 0 ? 'ok' : 'off';
 
   /** Every failed session of the build, not just the loaded page: one per line, with its reason. */
   const copyFailed = async () => {
     setCopying(true);
     try {
-      const { sessions, truncated } = await fetchFailedRuns({ build: name });
+      const { sessions, truncated } = await fetchFailedRuns(unfiltered);
       if (sessions.length === 0) {
-        setMessage('No failed sessions in this build.');
+        setMessage(
+          device || q || tag || category
+            ? 'No failed sessions match.'
+            : 'No failed sessions in this build.',
+        );
         return;
       }
       const text = sessions
@@ -777,6 +1400,10 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
     }
   };
 
+  const done = build ? build.passed + build.failed : 0;
+  const r = build ? rate(build.passed, build.failed) : null;
+  const reasons = whole?.failureCategories ?? [];
+
   return (
     <Page
       title={
@@ -787,7 +1414,27 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
           )}
         </span>
       }
-      subtitle={build ? `Started ${new Date(build.startedAt).toLocaleString()}` : undefined}
+      subtitle={
+        build
+          ? `Started ${new Date(build.startedAt).toLocaleString()}${
+              devices.length > 1 ? ` · ${devices.length} devices` : ''
+            } · ${formatDur(Math.max(0, spanOf(build)))} so far`
+          : undefined
+      }
+      right={
+        <div className="flex flex-wrap items-center gap-2">
+          <Btn
+            variant="secondary"
+            size="md"
+            icon={<IconCopy size={16} />}
+            disabled={copying || (all?.current.failed ?? 0) === 0}
+            onClick={copyFailed}
+          >
+            Copy failed sessions
+          </Btn>
+          <ExportButtons filter={filter} onMessage={setMessage} />
+        </div>
+      }
     >
       <div>
         <Btn variant="ghost" size="sm" onClick={onBack}>
@@ -795,38 +1442,218 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
         </Btn>
       </div>
       {error && <FieldError>{error.message}</FieldError>}
-      <SummaryTiles summary={summary} periodWords={null} />
-      <Panel noPad style={sectionStyle}>
-        <div style={toolbar}>
-          <FilterPill label="status" value={status} setValue={setStatus} options={STATUS_OPTIONS} />
-          {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
-          <span style={{ flex: 1 }} />
-          <Btn
-            variant="secondary"
-            size="md"
-            icon={<IconCopy size={16} />}
-            disabled={copying || (summary?.current.failed ?? 0) === 0}
-            onClick={copyFailed}
-          >
-            Copy failed sessions
-          </Btn>
-          <ExportButtons filter={{ build: name }} onMessage={setMessage} />
+      {message && (
+        <div role="status" className="text-sm text-text-secondary">
+          {message}
         </div>
-        {message && (
-          <div
-            role="status"
-            style={{ padding: '8px 12px', fontSize: 14, color: 'var(--text-secondary)' }}
-          >
-            {message}
+      )}
+
+      {build && (
+        <section
+          aria-label="Progress"
+          className="rounded-card border border-line bg-raised p-5"
+          style={sectionStyle}
+        >
+          <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
+            <div>
+              <div className="text-sm leading-5 font-medium text-text-secondary">
+                {build.running > 0 ? 'Progress' : 'Result'}
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-2">
+                <span className="tabnum text-[34px] leading-none font-semibold tracking-[-1px]">
+                  {done}
+                </span>
+                <span className="tabnum text-[15px] text-text-muted">
+                  of {build.total} sessions finished
+                </span>
+              </div>
+            </div>
+            <dl className="m-0 flex flex-wrap gap-x-8 gap-y-3">
+              {(
+                [
+                  ['Passed', build.passed, 'var(--state-ok)'],
+                  ['Failed', build.failed, 'var(--state-error)'],
+                  ['Running', build.running, 'var(--state-busy)'],
+                ] as const
+              ).map(([label, value, color]) => (
+                <div key={label}>
+                  <dt className="flex items-center gap-1.5 text-xs text-text-muted">
+                    <StatusDot color={color} size={8} />
+                    {label}
+                  </dt>
+                  <dd
+                    className="tabnum m-0 mt-0.5 text-xl font-semibold"
+                    style={
+                      label === 'Failed' && value > 0 ? { color: 'var(--state-error)' } : undefined
+                    }
+                  >
+                    {value}
+                  </dd>
+                </div>
+              ))}
+              <div className="border-l border-line pl-8">
+                <dt className="text-xs text-text-muted">Pass rate</dt>
+                <dd className="tabnum m-0 mt-0.5 text-xl font-semibold">
+                  {r === null ? '—' : `${r}%`}
+                </dd>
+              </div>
+            </dl>
           </div>
-        )}
-        <SessionTable
-          filter={filter}
-          onTag={setTag}
-          hideBuild
-          empty={<EmptyState icon={IconSessions} title="No sessions match" compact />}
-        />
-      </Panel>
+          <ResultBar {...build} className="mt-5 h-2.5 w-full" />
+        </section>
+      )}
+
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <Panel noPad style={{ ...sectionStyle, minWidth: 0 }}>
+          <StatusTabs
+            label="Status"
+            value={status}
+            onChange={setStatus}
+            options={STATUS_OPTIONS.map(([key, label]) => [
+              key,
+              key === '' ? 'All sessions' : label,
+            ])}
+            counts={statusCounts}
+          />
+          <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
+            <Input
+              icon={<IconSearch size={14} />}
+              placeholder="Search name, device, failure"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{ flex: '1 1 140px', minWidth: 120, maxWidth: 320 }}
+            />
+            {device && (
+              <ActiveFilter
+                label="Device"
+                value={devices.find((d) => d.udid === device)?.name ?? device}
+                onClear={() => setDevice('')}
+              />
+            )}
+            {category && (
+              <ActiveFilter
+                label="Failure"
+                value={sentence(category)}
+                onClear={() => setCategory(null)}
+              />
+            )}
+            {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
+          </div>
+          <SessionTable
+            filter={filter}
+            onTag={setTag}
+            hideBuild
+            empty={<EmptyState icon={IconSessions} title="No sessions match" compact />}
+          />
+        </Panel>
+
+        <aside className="flex min-w-0 flex-col gap-6">
+          {devices.length > 0 && (
+            <section
+              aria-label="Devices"
+              className="rounded-card border border-line bg-raised"
+              style={sectionStyle}
+            >
+              <div className="flex items-baseline justify-between px-4 pb-1 pt-4">
+                <h2 className="m-0 text-sm font-semibold text-ink">Devices</h2>
+                <span className="text-xs text-text-muted">Select to filter</span>
+              </div>
+              <ul className="m-0 list-none p-2">
+                {devices.map((d) => {
+                  const on = device === d.udid;
+                  return (
+                    <li key={d.udid}>
+                      <button
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => setDevice(on ? '' : d.udid)}
+                        className={`flex w-full items-center gap-3 rounded-control px-2.5 py-2.5 text-left transition-colors duration-150 ease-out ${
+                          on ? 'bg-brand-soft' : 'hover:bg-inset'
+                        }`}
+                      >
+                        <span
+                          className={`relative grid h-8 w-8 flex-none place-items-center rounded-control border ${
+                            on
+                              ? 'border-brand/30 bg-raised text-brand-ink'
+                              : 'border-line bg-inset text-text-secondary'
+                          }`}
+                        >
+                          <PlatformBadge os={d.platform === 'ios' ? 'ios' : 'android'} size={14} />
+                          <span
+                            aria-hidden="true"
+                            className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-raised"
+                            style={{ background: STATE_COLOR[deviceTone(d)] }}
+                          />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center justify-between gap-2">
+                            <span className="truncate text-[13px] font-medium text-ink">
+                              {d.name}
+                            </span>
+                            <span
+                              className="tabnum flex-none text-[11.5px] text-text-muted"
+                              style={d.failed > 0 ? { color: 'var(--state-error)' } : undefined}
+                            >
+                              {d.failed > 0
+                                ? `${d.failed} failed`
+                                : d.running > 0
+                                  ? `${d.running} running`
+                                  : 'All passed'}
+                            </span>
+                          </span>
+                          <ResultBar {...d} className="mt-1.5 h-1 w-full" />
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+
+          {reasons.length > 0 && (
+            <section
+              aria-label="Failure reasons"
+              className="rounded-card border border-line bg-raised p-4"
+              style={sectionStyle}
+            >
+              <h2 className="m-0 text-sm font-semibold text-ink">Why sessions failed</h2>
+              <ul className="m-0 mt-3 flex list-none flex-col gap-2 p-0">
+                {reasons.map((c) => {
+                  const on = category === c.category;
+                  return (
+                    <li key={c.category}>
+                      <button
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => {
+                          setCategory(on ? null : c.category);
+                          setStatus('failed');
+                        }}
+                        className="w-full rounded-control border px-3 py-2.5 text-left transition-colors duration-150 ease-out hover:bg-inset"
+                        style={{
+                          borderColor: on
+                            ? 'var(--state-error)'
+                            : 'color-mix(in srgb, var(--state-error) 20%, var(--line))',
+                        }}
+                      >
+                        <span className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[13px] font-medium text-ink">
+                            {sentence(c.category)}
+                          </span>
+                          <span className="tabnum text-xs text-text-muted">
+                            {c.count} {c.count === 1 ? 'session' : 'sessions'}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+        </aside>
+      </div>
     </Page>
   );
 }

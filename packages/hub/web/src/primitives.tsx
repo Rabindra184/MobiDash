@@ -8,7 +8,7 @@ import type {
   ChangeEventHandler,
 } from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, RefObject } from 'react';
 import type { Platform as PlatformOS } from './types';
 import { isLegacyForbidden } from './api';
 
@@ -325,6 +325,59 @@ export const StatusBadge = ({ status, size = 'md', style, children }: StatusBadg
   );
 };
 
+export interface CountChip {
+  key: string;
+  label: string;
+  /** Left out while it is not known yet. */
+  count?: number;
+  /** A status dot beside the word; none for "All". */
+  tone?: StateTone;
+}
+
+/**
+ * A one-click filter: each choice with how many it holds now (the plugin's status bar). For a
+ * handful of choices only; a longer list belongs in a FilterPill.
+ */
+export const CountChips = ({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: string;
+  onChange: (key: string) => void;
+  options: CountChip[];
+}) => (
+  <div
+    role="group"
+    aria-label={label}
+    className="flex-none max-w-full overflow-x-auto inline-flex items-center gap-0.5 p-0.5 rounded-control border border-line bg-inset"
+  >
+    {options.map((o) => {
+      const on = value === o.key;
+      return (
+        <button
+          key={o.key}
+          type="button"
+          aria-pressed={on}
+          onClick={() => onChange(o.key)}
+          className={`h-7 px-2.5 rounded inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 ease-out ${
+            on ? 'bg-raised text-ink font-medium' : 'text-text-secondary hover:text-ink'
+          }`}
+          style={on ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+        >
+          {o.tone && <StatusDot color={STATE_COLOR[o.tone]} size={6} />}
+          {o.label}
+          {o.count !== undefined && (
+            <span className="tabnum text-text-muted">{o.count.toLocaleString()}</span>
+          )}
+        </button>
+      );
+    })}
+  </div>
+);
+
 export interface StatusDotProps {
   color?: string;
   size?: number;
@@ -394,10 +447,20 @@ export interface BtnProps {
   disabled?: boolean;
   /** Left unset, a Btn inside a form submits it, as before. */
   type?: 'button' | 'submit';
+  /** Extra classes, such as responsive visibility (`hidden md:inline-flex`). */
+  className?: string;
+  /** Accessible name when the visible label can be hidden (a label shown only at some widths). */
+  ariaLabel?: string;
+  /**
+   * A toggle's state and a disclosure's, passed to the button. Named here because JSX accepts
+   * any hyphenated attribute on a component, so an unnamed one compiles and is silently dropped.
+   */
+  'aria-pressed'?: boolean;
+  'aria-expanded'?: boolean;
 }
 
 const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
-  primary: 'bg-ink text-on-primary border border-ink hover:bg-ink/85',
+  primary: 'bg-brand text-on-brand border border-brand hover:bg-brand-ink hover:border-brand-ink',
   secondary: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
   outline: 'bg-raised text-ink border border-line hover:bg-inset hover:border-line-strong',
   ghost:
@@ -406,10 +469,10 @@ const BTN_VARIANT: Record<NonNullable<BtnProps['variant']>, string> = {
   destructive: 'bg-state-error text-on-primary border border-state-error hover:bg-state-error/85',
 };
 
-// 32px controls (sm is the tighter-padded variant for table rows); 36px in forms.
+// 28px in table rows and toolbars (sm), 32px elsewhere (md), 36px in forms (lg).
 const BTN_SIZE: Record<NonNullable<BtnProps['size']>, string> = {
-  sm: 'h-8 px-2.5 text-sm',
-  md: 'h-8 px-3 text-sm',
+  sm: 'h-7 px-2.5 text-[13px]',
+  md: 'h-8 px-3 text-[13px]',
   lg: 'h-9 px-4 text-sm',
 };
 
@@ -425,14 +488,20 @@ export const Btn = ({
   title,
   disabled,
   type,
+  className = '',
+  ariaLabel,
+  'aria-pressed': ariaPressed,
+  'aria-expanded': ariaExpanded,
 }: BtnProps) => (
   <button
     type={type}
     onClick={onClick}
     title={title}
-    aria-label={!children ? title : undefined}
+    aria-label={ariaLabel ?? (!children ? title : undefined)}
+    aria-pressed={ariaPressed}
+    aria-expanded={ariaExpanded}
     disabled={disabled}
-    className={`inline-flex items-center justify-center gap-1.5 rounded-control font-medium whitespace-nowrap transition-colors duration-150 ease-out disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${BTN_SIZE[size]} ${BTN_VARIANT[variant]} ${active ? '!bg-inset' : ''}`}
+    className={`inline-flex items-center justify-center gap-1.5 rounded-control font-medium whitespace-nowrap transition-colors duration-150 ease-out disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${BTN_SIZE[size]} ${BTN_VARIANT[variant]} ${active ? '!bg-inset' : ''} ${className}`}
     style={style}
   >
     {icon}
@@ -579,10 +648,11 @@ export const Panel = ({
     style={style}
   >
     {(title || right) && (
-      <header className="flex items-center gap-3 px-5 py-4 border-b border-line flex-none">
-        <div className="flex-1 min-w-0">
+      // The right-hand controls wrap under the title when the panel is too narrow for both.
+      <header className="flex flex-wrap items-center gap-3 px-4 py-2.5 border-b border-line flex-none">
+        <div className="flex-1 min-w-[min(100%,12rem)]">
           {title && (
-            <h2 className="m-0 text-[16px] leading-6 font-semibold tracking-[-0.32px] text-ink">
+            <h2 className="m-0 text-[14px] leading-5 font-semibold tracking-[-0.14px] text-ink">
               {title}
             </h2>
           )}
@@ -591,7 +661,7 @@ export const Panel = ({
         {right}
       </header>
     )}
-    <div className={noPad ? 'flex-1 min-h-0' : 'flex-1 min-h-0 p-5'} style={bodyStyle}>
+    <div className={noPad ? 'flex-1 min-h-0' : 'flex-1 min-h-0 p-4'} style={bodyStyle}>
       {children}
     </div>
   </section>
@@ -802,31 +872,54 @@ export interface EmptyStateProps {
   note?: string;
   action?: ReactNode;
   compact?: boolean;
+  /**
+   * One left-aligned line inside a panel, for an empty list that is good news ("Nothing needs
+   * attention"): no icon, the note beside the title.
+   */
+  inline?: boolean;
 }
 
 /** What is missing, in one sentence, and the one action that fixes it. */
-export const EmptyState = ({ icon: Ic, title, note, action, compact }: EmptyStateProps) => (
-  <div
-    role="status"
-    style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      gap: compact ? 8 : 12,
-      padding: compact ? '24px 16px' : '40px 24px',
-      color: 'var(--text-muted)',
-    }}
-  >
-    {Ic && <Ic size={20} />}
-    <div style={{ textAlign: 'center', maxWidth: 400 }}>
-      <div style={{ fontSize: 14, color: 'var(--text-primary)', fontWeight: 500 }}>{title}</div>
-      {note && (
-        <div style={{ fontSize: 14, color: 'var(--text-secondary)', marginTop: 4 }}>{note}</div>
-      )}
+export const EmptyState = ({ icon: Ic, title, note, action, compact, inline }: EmptyStateProps) =>
+  inline ? (
+    <div
+      role="status"
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'baseline',
+        gap: '4px 8px',
+        padding: '12px 16px',
+        fontSize: 13,
+        lineHeight: '20px',
+      }}
+    >
+      <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{title}</span>
+      {note && <span style={{ color: 'var(--text-muted)' }}>{note}</span>}
+      {action}
     </div>
-    {action}
-  </div>
-);
+  ) : (
+    <div
+      role="status"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: compact ? 8 : 12,
+        padding: compact ? '16px' : '32px 24px',
+        color: 'var(--text-muted)',
+      }}
+    >
+      {Ic && <Ic size={20} />}
+      <div style={{ textAlign: 'center', maxWidth: 400 }}>
+        <div style={{ fontSize: 14, color: 'var(--text-primary)', fontWeight: 500 }}>{title}</div>
+        {note && (
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>{note}</div>
+        )}
+      </div>
+      {action}
+    </div>
+  );
 
 /**
  * Shown where a screen reads an instance-wide (legacy) Hub route, which answers 403
@@ -916,6 +1009,51 @@ export const Skeleton = ({ width = '100%', height = 14, style }: SkeletonProps) 
   />
 );
 
+// ======================== FOCUS TRAP ========================
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+// Open traps, newest last: only the top one handles Tab, so a dialog opened over another keeps
+// focus in itself.
+const trapStack: RefObject<HTMLElement>[] = [];
+
+/**
+ * Keeps Tab and Shift+Tab inside `ref` while `active` (default: while mounted): for modals
+ * (Dialog, the navigation drawer, the command palette), whose page behind is covered.
+ */
+export function useFocusTrap(ref: RefObject<HTMLElement>, active = true) {
+  useEffect(() => {
+    if (!active) return;
+    trapStack.push(ref);
+    const onKey = (e: KeyboardEvent) => {
+      const box = ref.current;
+      if (e.key !== 'Tab' || !box || trapStack[trapStack.length - 1] !== ref) return;
+      const items = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+        (el) => el.getClientRects().length > 0,
+      );
+      if (items.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = items[0]!;
+      const last = items[items.length - 1]!;
+      const at = document.activeElement;
+      if (e.shiftKey && (at === first || !box.contains(at))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (at === last || !box.contains(at))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      trapStack.splice(trapStack.indexOf(ref), 1);
+    };
+  }, [ref, active]);
+}
+
 // ======================== DIALOG ========================
 export interface DialogProps {
   title: string;
@@ -931,8 +1069,25 @@ export interface DialogProps {
 }
 
 /**
+ * Closes a side panel on Escape, unless a modal dialog or a menu already took the key: a dialog
+ * opened from the panel closes first and leaves the panel where it was.
+ */
+export function useEscapeToClose(onClose: () => void): void {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+}
+
+/**
  * A modal dialog: raised surface, menu border and shadow, 12px radius. Escape and a backdrop click
- * close it; focus moves into it on open and back to where it was on close.
+ * close it; focus moves into it on open, Tab stays inside it, and focus goes back to where it was
+ * on close.
  */
 export const Dialog = ({
   title,
@@ -945,6 +1100,7 @@ export const Dialog = ({
 }: DialogProps) => {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
+  useFocusTrap(box);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const first = box.current?.querySelector<HTMLElement>(
@@ -955,7 +1111,8 @@ export const Dialog = ({
   }, []);
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !busy) onClose();
+      // An Escape a menu inside the dialog already took (preventDefault) closes only that menu.
+      if (ev.key === 'Escape' && !busy && !ev.defaultPrevented) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -1053,15 +1210,19 @@ export const Menu = ({
     const onDown = (e: MouseEvent) => {
       if (!wrap.current?.contains(e.target as Node)) setOpen(false);
     };
+    // Capture phase, before a Dialog's own Escape listener: an open menu takes Escape for itself
+    // and marks it handled, so the Dialog around it stays open.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     wrap.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
     return () => {
       document.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
 

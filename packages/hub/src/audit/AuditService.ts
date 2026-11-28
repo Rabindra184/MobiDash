@@ -36,6 +36,8 @@ export type AuditAction =
   | 'selector.mute'
   | 'selector.unmute'
   | 'lab.alert_settings'
+  | 'ai_settings.update'
+  | 'ai_settings.test'
   | 'session.network_capture'
   | 'control.take'
   | 'control.release'
@@ -121,6 +123,8 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'selector.mute',
   'selector.unmute',
   'lab.alert_settings',
+  'ai_settings.update',
+  'ai_settings.test',
   'session.network_capture',
   'control.take',
   'control.release',

@@ -26,7 +26,7 @@ info:
     | --- | --- |
     | `viewer` | `devices:read`, `streams:view`, `artifacts:read` |
     | `engineer` | viewer's, and `sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`, `streams:share`, `apps:manage`, `network_tunnels:use` |
-    | `org_admin` | engineer's, and `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage` |
+    | `org_admin` | engineer's, and `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`, `ai:manage` |
     | platform admin (a flag on a user) | org admin's, and `nodes:manage`, `orgs:manage`, `legacy:access` |
 
     **Errors.** No credential, or one that does not resolve, is `401 { "error": "Unauthorized" }`
@@ -87,6 +87,8 @@ tags:
     description: Locators the Hub healed, and selector health
   - name: Lab
     description: Health, utilisation, alerts and Prometheus metrics
+  - name: AI
+    description: The organisation's AI provider, model and key for failure diagnosis and vision
   - name: Webhooks
     description: Signed event deliveries to your own endpoints
   - name: Streams
@@ -414,6 +416,7 @@ paths:
                     properties:
                       udid: { type: string }
                       reservedBy: { type: string, description: The owner's actor id }
+                      reservedAt: { type: integer, description: Epoch milliseconds when it began }
                       reservedUntil: { type: integer, description: Epoch milliseconds }
                       reservationReason: { type: [string, 'null'] }
                       expiresAt: { type: string, format: date-time }
@@ -520,7 +523,7 @@ paths:
       tags: [Artifacts]
       summary: Get a short-lived signed URL for an artifact's bytes
       description: |
-        The Hub never serves the bytes. Fetch `url` with a plain GET and no Xenon credential
+        The Hub serves no bytes here. Fetch `url` with a plain GET and no Xenon credential
         before `expiresAt` (60 seconds by default). 503 `artifact_storage_unavailable` when
         object storage is not configured.
       x-xenon-permissions: ['artifacts:read']
@@ -535,6 +538,74 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /xenon/api/v1/artifacts/{artifactId}/har:
+    get:
+      operationId: getArtifactHar
+      tags: [Artifacts]
+      summary: Read a network capture's HAR through the Hub
+      description: |
+        The one artifact whose bytes the Hub serves: a `network_capture` (docs/adr/0034), streamed
+        as HAR 1.2 JSON so the dashboard can show it (a browser may not read the store's signed
+        URLs). Needs `devices:control`; any other kind, and a capture the caller may not read,
+        answers 404 as an unknown id does. Over 50 MiB answers 413: download it instead.
+      x-xenon-permissions: ['artifacts:read', 'devices:control']
+      parameters:
+        - { name: artifactId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The HAR
+          content:
+            application/json:
+              schema: { type: object, description: 'HAR 1.2 (`log.entries`)' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413':
+          description: Larger than the Hub streams (`too_large`); use `/download`
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: Object storage did not answer (`artifact_store_unreachable`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /xenon/api/v1/artifacts/{artifactId}/log:
+    get:
+      operationId: getArtifactLog
+      tags: [Artifacts]
+      summary: Read the end of a device log through the Hub
+      description: |
+        A `device_log` artifact's last 2 MiB as text (docs/adr/0026), cut at a line start, so the
+        dashboard can show it (a browser may not read the store's signed URLs). Any other kind,
+        and a log the caller may not read, answers 404 as an unknown id does. The whole log is
+        `/download`.
+      x-xenon-permissions: ['artifacts:read']
+      parameters:
+        - { name: artifactId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The log's end
+          headers:
+            X-Xenon-Log-Size:
+              description: The whole log's size in bytes
+              schema: { type: integer }
+            X-Xenon-Log-From:
+              description: Where the returned text starts in the log (0 when nothing was left out)
+              schema: { type: integer }
+          content:
+            text/plain:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '502':
+          description: Object storage did not answer (`artifact_store_unreachable`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /xenon/api/v1/apps:
     get:
@@ -867,6 +938,18 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
           description: One tag, exactly
+        - name: device
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One device, by udid exactly
+        - name: category
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One failure category, exactly
+        - name: recorded
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+          description: Only sessions that were recorded (`true`) or were not (`false`)
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -968,6 +1051,18 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
           description: One tag, exactly
+        - name: device
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One device, by udid exactly
+        - name: category
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One failure category, exactly
+        - name: recorded
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+          description: Only sessions that were recorded (`true`) or were not (`false`)
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -1027,6 +1122,18 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
           description: One tag, exactly
+        - name: device
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One device, by udid exactly
+        - name: category
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One failure category, exactly
+        - name: recorded
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+          description: Only sessions that were recorded (`true`) or were not (`false`)
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -3065,6 +3172,107 @@ paths:
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
 
+  /xenon/api/v1/ai/settings:
+    get:
+      operationId: getAiSettings
+      tags: [AI]
+      summary: The organisation's AI provider
+      description: |
+        Which provider answers failure diagnosis and the vision commands, its model and address,
+        whether an API key is stored (never the key: only its last four characters), what is in
+        effect, and the providers Xenon knows. With nothing saved here the Hub's environment
+        (`XENON_AI_PROVIDER`) applies. `canStoreKey` is false on a Hub with no `XENON_SECRETS_KEY`.
+      x-xenon-permissions: ['ai:manage']
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: updateAiSettings
+      tags: [AI]
+      summary: Choose the provider, model, address and key
+      description: |
+        Fields left out keep their value. `apiKey` stores a key (encrypted, bound to the
+        organisation); `clearApiKey: true` removes it. Changing the provider or the address drops
+        a stored key unless a new `apiKey` comes with the change, so a key is never sent where it
+        was not saved for. 400 `bad_request` with the `field` that is wrong; 409
+        `secrets_unavailable` when the Hub cannot encrypt a key. Audited (`ai_settings.update`),
+        never with the key or the address.
+      x-xenon-permissions: ['ai:manage']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiSettingsUpdate' }
+      responses:
+        '200':
+          description: The settings after the change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+    delete:
+      operationId: resetAiSettings
+      tags: [AI]
+      summary: Forget the organisation's own AI settings
+      description: |
+        Deletes the saved provider and key, so the Hub's environment (or nothing) applies again.
+        Audited (`ai_settings.update`).
+      x-xenon-permissions: ['ai:manage']
+      responses:
+        '200':
+          description: The settings after the reset
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/ai/settings/test:
+    post:
+      operationId: testAiSettings
+      tags: [AI]
+      summary: Ask the provider a trivial question
+      description: |
+        Tries what is in the body, saved or not, so a key can be checked before it is kept; fields
+        left out come from the saved settings. A stored key is used only for the provider and
+        address it was saved for. A failed call is a 200 with `ok: false` and a message that
+        names the fix and never quotes the key. Audited (`ai_settings.test`).
+      x-xenon-permissions: ['ai:manage']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiSettingsUpdate' }
+      responses:
+        '200':
+          description: The outcome
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiTestResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
   /xenon/api/v1/metrics:
     get:
       operationId: getLabMetrics
@@ -4496,7 +4704,14 @@ components:
         host: { type: string }
         name: { type: [string, 'null'] }
         platform: { type: [string, 'null'] }
+        version: { type: [string, 'null'], description: The device's OS version }
         reservedBy: { type: string, description: The owner's actor id }
+        reservedByName:
+          type: [string, 'null']
+          description: The holder's name (a user, a service account or the bootstrap key); null for a free-text owner
+        reservedAt:
+          type: integer
+          description: Epoch milliseconds when the reservation began; extending it does not change this
         reservedUntil: { type: integer, description: Epoch milliseconds }
         reservationReason: { type: [string, 'null'] }
         remainingMs: { type: integer }
@@ -4692,7 +4907,7 @@ components:
 
     RunSummary:
       type: object
-      required: [current, previous, runningNow]
+      required: [current, previous, runningNow, daily, failureCategories]
       properties:
         current:
           allOf:
@@ -4712,6 +4927,26 @@ components:
         runningNow:
           type: integer
           description: Sessions running now, whatever the time range (within the build, with `build`)
+        daily:
+          type: [array, 'null']
+          description: >-
+            Sessions per UTC day in the range, oldest first; null with no `since` (all time)
+          items:
+            type: object
+            required: [day, passed, failed]
+            properties:
+              day: { type: string, description: 'YYYY-MM-DD' }
+              passed: { type: integer }
+              failed: { type: integer }
+        failureCategories:
+          type: array
+          description: The most common failure categories of the failed sessions, most first (at most 5)
+          items:
+            type: object
+            required: [category, count]
+            properties:
+              category: { type: string }
+              count: { type: integer }
 
     RunBuild:
       type: object
@@ -4734,6 +4969,23 @@ components:
           type: string
           format: date-time
           description: The latest end (or start, while running) of its sessions
+        devices:
+          type: array
+          description: >-
+            Only when one build is read by name: the devices it ran on, most sessions first, each
+            with its sessions' results. A test on several phones has several.
+          items:
+            type: object
+            required: [udid, name, platform, total, passed, failed, running, other]
+            properties:
+              udid: { type: string }
+              name: { type: string }
+              platform: { type: string }
+              total: { type: integer }
+              passed: { type: integer }
+              failed: { type: integer }
+              running: { type: integer }
+              other: { type: integer }
 
     RunBuildList:
       type: object
@@ -6258,6 +6510,89 @@ components:
         deviceOfflineMinutes: { type: integer, minimum: 0, maximum: 10080 }
         queueWaitMinutes: { type: integer, minimum: 0, maximum: 10080 }
 
+    # ── AI provider
+    AiProviderName:
+      type: string
+      enum: [anthropic, openai, gemini, ollama]
+    AiProviderInfo:
+      type: object
+      required: [id, name, keyRequired, baseUrl, defaultModel, models, note]
+      properties:
+        id: { $ref: '#/components/schemas/AiProviderName' }
+        name: { type: string }
+        keyRequired: { type: boolean }
+        baseUrl:
+          type: object
+          required: [allowed, default]
+          properties:
+            allowed: { type: boolean, description: Whether the provider may be pointed elsewhere }
+            default: { type: string }
+        defaultModel: { type: string }
+        models: { type: array, items: { type: string }, description: Examples; any name works }
+        note: { type: string }
+    AiSettings:
+      type: object
+      required:
+        [provider, diagnosis, sendScreenshots, source, key, canStoreKey, allowPrivate, providers]
+      properties:
+        provider: { oneOf: [{ $ref: '#/components/schemas/AiProviderName' }, { type: 'null' }] }
+        model: { type: [string, 'null'] }
+        baseUrl: { type: [string, 'null'] }
+        diagnosis: { type: boolean, description: Whether a failed session gets a likely cause }
+        sendScreenshots:
+          { type: boolean, description: Whether the vision commands may send screenshots }
+        source:
+          type: [string, 'null']
+          enum: [organisation, environment, null]
+        key:
+          type: object
+          required: [set, hint, from]
+          properties:
+            set: { type: boolean }
+            hint: { type: [string, 'null'], description: The last four characters of a stored key }
+            from: { type: [string, 'null'], enum: [organisation, environment, null] }
+        effective:
+          type: [object, 'null']
+          properties:
+            provider: { $ref: '#/components/schemas/AiProviderName' }
+            model: { type: string }
+            baseUrl: { type: [string, 'null'] }
+        off: { type: [string, 'null'], description: Why nothing is in effect }
+        canStoreKey: { type: boolean }
+        allowPrivate: { type: boolean }
+        providers: { type: array, items: { $ref: '#/components/schemas/AiProviderInfo' } }
+        updatedAt: { type: [string, 'null'], format: date-time }
+    AiSettingsUpdate:
+      type: object
+      properties:
+        provider: { $ref: '#/components/schemas/AiProviderName' }
+        model:
+          {
+            type: [string, 'null'],
+            maxLength: 200,
+            description: No spaces; empty for the provider's default,
+          }
+        baseUrl: { type: [string, 'null'], description: OpenAI-compatible and Ollama only }
+        apiKey:
+          {
+            type: string,
+            minLength: 8,
+            maxLength: 512,
+            description: Stored encrypted; never returned,
+          }
+        clearApiKey: { type: boolean }
+        diagnosis: { type: boolean }
+        sendScreenshots: { type: boolean }
+    AiTestResult:
+      type: object
+      required: [ok, provider, model, latencyMs, message]
+      properties:
+        ok: { type: boolean }
+        provider: { $ref: '#/components/schemas/AiProviderName' }
+        model: { type: string }
+        latencyMs: { type: integer }
+        message: { type: string }
+
     # ── Webhooks
     WebhookEventName:
       type: string
@@ -6871,6 +7206,8 @@ components:
         - selector.mute
         - selector.unmute
         - lab.alert_settings
+        - ai_settings.update
+        - ai_settings.test
         - session.network_capture
         - control.take
         - control.release

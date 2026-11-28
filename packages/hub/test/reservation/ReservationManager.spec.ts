@@ -6,11 +6,19 @@ import { ReservationManager } from '../../src/reservation/ReservationManager';
 /** Any organisation: the manager passes the caller's through to every lookup. */
 const ORG = 'org_b';
 const UNTIL = new Date('2026-04-10T14:00:00Z');
+const SINCE = new Date('2026-04-10T12:00:00Z');
 
 function held(ownerId: string, note: string | null = null) {
   return {
-    lease: { id: 'lease-1', fencingToken: 7n, ownerId, expiresAt: UNTIL, note },
-    device: { id: 'd-1', udid: 'dev-1', host: 'node-1', name: 'Pixel', platform: 'android' },
+    lease: { id: 'lease-1', fencingToken: 7n, ownerId, expiresAt: UNTIL, acquiredAt: SINCE, note },
+    device: {
+      id: 'd-1',
+      udid: 'dev-1',
+      host: 'node-1',
+      name: 'Pixel',
+      platform: 'android',
+      sdk: '14',
+    },
   };
 }
 
@@ -59,6 +67,9 @@ describe('ReservationManager', () => {
       reservedBy: 'alice',
       reservedUntil: UNTIL.getTime(),
       reservationReason: 'debugging',
+      version: '14',
+      reservedAt: SINCE.getTime(),
+      reservedByName: null,
     });
   });
 
@@ -135,6 +146,24 @@ describe('ReservationManager', () => {
       ['alice', 'why'],
       ['bob', null],
     ]);
+  });
+
+  it('lists when each reservation began and the device version, and names the bootstrap key', async () => {
+    leases.listActive.resolves([held('bootstrap')]);
+    const [r] = await manager.listReservations(ORG);
+    expect(r).to.include({
+      reservedAt: SINCE.getTime(),
+      reservedUntil: UNTIL.getTime(),
+      version: '14',
+      reservedByName: 'Bootstrap key',
+    });
+  });
+
+  it('still lists when the names cannot be read', async () => {
+    leases.listActive.resolves([held('alice')]);
+    prisma.$queryRawUnsafe = sinon.stub().rejects(new Error('db down'));
+    const [r] = await manager.listReservations(ORG);
+    expect([r.reservedBy, r.reservedByName]).to.deep.equal(['alice', null]);
   });
 
   it('should parse duration strings correctly', () => {

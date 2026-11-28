@@ -17,13 +17,17 @@ import {
   IconPlus,
   IconRefresh,
   Menu,
-  Panel,
   Skeleton,
   Status,
+  StatusDot,
   Toggle,
   controlStyle,
+  useEscapeToClose,
 } from '../primitives';
+import { ChevronDown, ChevronRight, Copy, Search, X } from 'lucide-react';
 import { useResource, type ApiError } from '../api';
+import { relTime } from '../format';
+import { copyWithToast } from '../toast';
 import {
   createV1Webhook,
   deleteV1Webhook,
@@ -37,7 +41,6 @@ import {
   updateV1Webhook,
 } from '../adminApi';
 import {
-  DELIVERY_STATUSES,
   FORMATS,
   MAX_NAME,
   canRedeliver,
@@ -45,6 +48,7 @@ import {
   deliveryResponse,
   deliveryStatus,
   emptyForm,
+  errorWords,
   bodyLabel,
   formOf,
   formProblems,
@@ -59,12 +63,11 @@ import {
   type WebhookView,
 } from '../webhookModel';
 import { useMe } from '../LoginGate';
-import { Page, RevealOnce, compactFieldStyle, fmtDate, sectionStyle } from './Account';
+import { Page, RevealOnce, fmtDate, sectionStyle } from './Account';
 
 const caption: CSSProperties = { fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' };
 const body: CSSProperties = { fontSize: 14, lineHeight: '20px', color: 'var(--text-secondary)' };
 const strong: CSSProperties = { color: 'var(--text-primary)', fontWeight: 500 };
-const dash = <span style={{ color: 'var(--text-faint)' }}>—</span>;
 
 type Notice = { tone: 'ok' | 'error'; text: string } | null;
 type Open =
@@ -103,6 +106,30 @@ export const WebhooksScreen = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const selected = webhooks.find((w) => w.id === selectedId) ?? null;
+  const [filter, setFilter] = useState<'all' | 'attention' | 'off'>('all');
+  const [q, setQ] = useState('');
+  const [catalog, setCatalog] = useState(false);
+  const needsAttention = (w: WebhookView) =>
+    webhookStatus(w).tone !== 'ok' && w.active ? true : !w.active && w.disabledReason === 'failing';
+  const flagged = webhooks.filter(needsAttention);
+  const counts = {
+    all: webhooks.length,
+    attention: flagged.length,
+    off: webhooks.filter((w) => !w.active).length,
+  };
+  const rows = webhooks.filter(
+    (w) =>
+      (filter === 'all' || (filter === 'attention' ? needsAttention(w) : !w.active)) &&
+      `${w.name} ${w.url} ${w.events.join(' ')}`.toLowerCase().includes(q.trim().toLowerCase()),
+  );
+  const waiting = webhooks.reduce((n, w) => n + w.backlog.waiting, 0);
+  const lastOk = webhooks.reduce<{ at: string; name: string } | null>(
+    (best, w) =>
+      w.health.lastSuccessAt && (!best || w.health.lastSuccessAt > best.at)
+        ? { at: w.health.lastSuccessAt, name: w.name }
+        : best,
+    null,
+  );
 
   if (!allowed) {
     return (
@@ -146,7 +173,27 @@ export const WebhooksScreen = () => {
   return (
     <Page
       title="Webhooks"
-      subtitle={`Device, session and lab events of ${me.organization?.name ?? 'this organisation'}, posted to your services`}
+      subtitle={`Device, session and lab events of ${me.organization?.name ?? 'this organisation'}, signed and posted to your services.`}
+      right={
+        <>
+          <Btn type="button" variant="outline" size="sm" onClick={() => setCatalog(true)}>
+            Event catalog
+          </Btn>
+          <Btn
+            type="button"
+            variant="primary"
+            size="sm"
+            icon={<IconPlus size={16} />}
+            disabled={missing}
+            onClick={() => {
+              setNotice(null);
+              setOpen({ kind: 'create' });
+            }}
+          >
+            New webhook
+          </Btn>
+        </>
+      }
     >
       {error &&
         (missing ? (
@@ -161,47 +208,158 @@ export const WebhooksScreen = () => {
             onRetry={refetch}
           />
         ))}
-      <Panel
-        title="Endpoints"
-        subtitle={
-          loading
-            ? 'Loading…'
-            : `${webhooks.length} ${webhooks.length === 1 ? 'webhook' : 'webhooks'}`
-        }
-        style={sectionStyle}
-        noPad
-        right={
-          <Btn
-            type="button"
-            variant="primary"
-            size="sm"
-            icon={<IconPlus size={16} />}
-            disabled={missing}
-            onClick={() => {
-              setNotice(null);
-              setOpen({ kind: 'create' });
-            }}
-          >
-            New webhook
-          </Btn>
-        }
-      >
-        {notice && (
-          <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--line)' }}>
-            {notice.tone === 'ok' ? (
-              <Status tone="ok" size="sm">
-                {notice.text}
-              </Status>
+      {notice && !selected && (
+        <div>
+          {notice.tone === 'ok' ? (
+            <Status tone="ok" size="sm">
+              {notice.text}
+            </Status>
+          ) : (
+            <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>{notice.text}</FieldError>
+          )}
+        </div>
+      )}
+
+      {webhooks.length > 0 && (
+        <section
+          aria-label="Overview"
+          className="grid overflow-hidden rounded-card border border-line bg-raised lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]"
+          style={sectionStyle}
+        >
+          <dl className="m-0 grid grid-cols-2 gap-y-6 p-5">
+            {[
+              [
+                'Endpoints on',
+                String(webhooks.filter((w) => w.active).length),
+                `of ${webhooks.length}`,
+              ],
+              ['Waiting to send', String(waiting), waiting === 1 ? 'event' : 'events'],
+              [
+                'Need attention',
+                String(flagged.length),
+                flagged.length ? 'failing or off' : 'all delivering',
+              ],
+              [
+                'Last delivered',
+                lastOk ? ago(lastOk.at) : '—',
+                lastOk ? lastOk.name : 'nothing yet',
+              ],
+            ].map(([k, v, n]) => (
+              <div key={k}>
+                <dt className="text-xs text-text-muted">{k}</dt>
+                <dd className="m-0 mt-1 flex flex-wrap items-baseline gap-x-2">
+                  <span className="tabnum text-[28px] font-semibold leading-9 tracking-[-0.02em] text-ink">
+                    {v}
+                  </span>
+                  <span className="text-xs text-text-muted">{n}</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <div className="flex min-w-0 flex-col border-t border-line bg-canvas lg:border-l lg:border-t-0">
+            <div className="flex items-baseline justify-between gap-3 px-5 pb-2 pt-5">
+              <h2 className="m-0 text-sm font-semibold text-ink">Needs attention</h2>
+              <span className="text-xs text-text-muted">
+                {flagged.length} of {webhooks.length}
+              </span>
+            </div>
+            {flagged.length === 0 ? (
+              <div className="flex flex-1 items-center gap-2 px-5 pb-5 text-sm text-text-secondary">
+                <StatusDot color="var(--state-ok)" />
+                Every endpoint is delivering.
+              </div>
             ) : (
-              <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>{notice.text}</FieldError>
+              <ul className="m-0 flex-1 list-none px-2 pb-2">
+                {flagged.map((w) => {
+                  const s = webhookStatus(w);
+                  return (
+                    <li key={w.id}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(w.id)}
+                        className="group flex w-full items-center gap-3 rounded-control px-3 py-2.5 text-left transition-colors duration-150 hover:bg-raised"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium text-ink">
+                            {w.name}
+                          </span>
+                          <Status tone={s.tone} size="sm">
+                            {s.label}
+                            {s.detail ? ` · ${s.detail}` : ''}
+                          </Status>
+                        </span>
+                        <span className="text-right">
+                          <span className="tabnum block text-sm font-semibold text-ink">
+                            {w.backlog.waiting}
+                          </span>
+                          <span className="block text-[11px] text-text-muted">waiting</span>
+                        </span>
+                        <ChevronRight size={16} className="text-text-faint" aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
             )}
+            <div className="border-t border-line px-5 py-3 text-xs text-text-muted">
+              After 72 hours of failures the Hub turns an endpoint off.
+            </div>
           </div>
-        )}
+        </section>
+      )}
+
+      <section
+        aria-label="Endpoints"
+        className="min-w-0 overflow-hidden rounded-card border border-line bg-raised"
+        style={sectionStyle}
+      >
+        <div className="flex flex-wrap items-center gap-x-3 border-b border-line px-3 sm:px-4">
+          <div
+            role="tablist"
+            aria-label="Show"
+            className="-mb-px flex flex-1 gap-1 overflow-x-auto"
+          >
+            {(
+              [
+                ['all', 'All endpoints'],
+                ['attention', 'Needs attention'],
+                ['off', 'Off'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={filter === k}
+                onClick={() => setFilter(k)}
+                className={`flex h-11 flex-none items-center gap-2 whitespace-nowrap px-2.5 text-sm font-medium transition-colors duration-150 ${filter === k ? 'text-ink' : 'text-text-muted hover:text-ink'}`}
+                style={{
+                  borderBottom: `2px solid ${filter === k ? 'var(--text-primary)' : 'transparent'}`,
+                  marginBottom: -1,
+                }}
+              >
+                {label}
+                <span className="tabnum text-xs text-text-muted">{counts[k]}</span>
+              </button>
+            ))}
+          </div>
+          <label className="my-2 flex h-8 w-full items-center gap-2 rounded-control border border-line bg-raised px-2.5 text-text-faint focus-within:border-brand sm:w-72">
+            <Search size={14} aria-hidden="true" />
+            <input
+              aria-label="Search webhooks"
+              placeholder="Search name, address or event"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-text-faint"
+              style={{ height: 'auto', padding: 0 }}
+            />
+          </label>
+        </div>
         {loading && webhooks.length === 0 ? (
           <div
             aria-busy="true"
             aria-label="Loading webhooks"
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
+            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
           >
             {[0, 1].map((i) => (
               <Skeleton key={i} height={40} />
@@ -225,15 +383,16 @@ export const WebhooksScreen = () => {
               }
             />
           )
+        ) : rows.length === 0 ? (
+          <EmptyState compact title="No webhooks match" note="Change the tab or the search." />
         ) : (
           <div style={{ overflowX: 'auto' }}>
-            <table className="ds-table">
+            <table className="ds-table" style={{ minWidth: 860 }}>
               <thead>
                 <tr>
-                  <th scope="col">Name</th>
+                  <th scope="col">Endpoint</th>
                   <th scope="col">Status</th>
                   <th scope="col">Events</th>
-                  <th scope="col">Format</th>
                   <th scope="col">Last delivered</th>
                   <th scope="col" className="num">
                     Waiting
@@ -245,56 +404,64 @@ export const WebhooksScreen = () => {
                 </tr>
               </thead>
               <tbody>
-                {webhooks.map((w) => {
+                {rows.map((w) => {
                   const status = webhookStatus(w);
                   const busy = busyId === w.id;
                   return (
                     <tr
                       key={w.id}
-                      style={
-                        w.id === selectedId ? { background: 'var(--surface-inset)' } : undefined
-                      }
+                      onClick={() => setSelectedId(w.id)}
+                      style={{
+                        cursor: 'pointer',
+                        background: w.id === selectedId ? 'var(--brand-soft)' : undefined,
+                      }}
                     >
-                      <td style={{ minWidth: 200 }}>
-                        <div style={strong}>{w.name}</div>
-                        <div className="mono" style={{ ...caption, wordBreak: 'break-all' }}>
+                      <td style={{ minWidth: 220, maxWidth: 320 }}>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate font-medium text-ink">{w.name}</span>
+                          <span className="flex-none rounded border border-line bg-inset px-1.5 text-[11px] font-medium text-text-secondary">
+                            {bodyLabel(w)}
+                          </span>
+                        </div>
+                        <div className="mono truncate text-xs text-text-muted" title={w.url}>
                           {w.url}
                         </div>
                       </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
+                      <td style={{ minWidth: 150 }}>
                         <Status tone={status.tone} size="sm">
                           {status.label}
                         </Status>
                         {status.detail && <div style={caption}>{status.detail}</div>}
                         {w.health.lastFailureAt && status.tone !== 'ok' && (
-                          <div style={caption}>last failed {fmtDate(w.health.lastFailureAt)}</div>
+                          <div style={caption}>last failed {ago(w.health.lastFailureAt)}</div>
                         )}
                       </td>
-                      <td>
-                        <div
-                          className="mono"
-                          style={{ fontSize: 13, display: 'flex', flexDirection: 'column' }}
-                        >
-                          {w.events.map((e) => (
-                            <span key={e}>{e}</span>
-                          ))}
+                      <td style={{ maxWidth: 240 }}>
+                        <div className="flex min-w-0 items-center gap-1">
+                          <span className="mono truncate rounded border border-line bg-canvas px-1.5 text-[11.5px] text-text-secondary">
+                            {w.events[0] ?? '—'}
+                          </span>
+                          {w.events.length > 1 && (
+                            <span className="flex-none px-1 text-xs text-text-muted">
+                              +{w.events.length - 1}
+                            </span>
+                          )}
                         </div>
                       </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>{bodyLabel(w)}</td>
-                      <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
-                        {w.health.lastSuccessAt ? fmtDate(w.health.lastSuccessAt) : dash}
-                      </td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{ago(w.health.lastSuccessAt)}</td>
                       <td className="num">
-                        {w.backlog.waiting}
+                        <span className={w.backlog.full ? 'font-semibold' : undefined}>
+                          {w.backlog.waiting}
+                        </span>
                         {w.backlog.full && (
                           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                             <Status tone="warn" size="sm">
-                              Full: new events are dropped
+                              Queue full
                             </Status>
                           </div>
                         )}
                       </td>
-                      <td>
+                      <td onClick={(e) => e.stopPropagation()}>
                         <Toggle
                           checked={w.active}
                           disabled={busy}
@@ -305,7 +472,7 @@ export const WebhooksScreen = () => {
                           title={w.active ? `Turn ${w.name} off` : `Turn ${w.name} on`}
                         />
                       </td>
-                      <td className="actions">
+                      <td className="actions" onClick={(e) => e.stopPropagation()}>
                         <Menu
                           label={`Actions for ${w.name}`}
                           icon={<IconMore size={16} />}
@@ -339,17 +506,42 @@ export const WebhooksScreen = () => {
             </table>
           </div>
         )}
-      </Panel>
+        {webhooks.length > 0 && (
+          <div className="flex items-center justify-between gap-3 border-t border-line px-4 py-2.5 text-xs text-text-muted">
+            <span className="tabnum">
+              Showing {rows.length} of {webhooks.length}
+            </span>
+            <span className="hidden sm:inline">
+              Requests are signed in the{' '}
+              <span className="mono text-text-secondary">X-Xenon-Signature</span> header
+            </span>
+          </div>
+        )}
+      </section>
 
       {selected && (
-        <DeliveriesPanel
+        <WebhookDrawer
           key={selected.id}
           webhook={selected}
+          busy={busyId === selected.id}
+          notice={notice}
           onClose={() => setSelectedId(null)}
           onGone={() => {
             setSelectedId(null);
             refetch();
           }}
+          onTest={() => void sendTest(selected)}
+          onEdit={() => setOpen({ kind: 'edit', webhook: selected })}
+          onRotate={() => setOpen({ kind: 'rotate', webhook: selected })}
+          onDelete={() => setOpen({ kind: 'delete', webhook: selected })}
+        />
+      )}
+      {catalog && (
+        <EventCatalog
+          events={events}
+          error={eventsError}
+          onRetry={refetchEvents}
+          onClose={() => setCatalog(false)}
         />
       )}
 
@@ -758,17 +950,232 @@ function WebhookFormDialog({
 }
 
 const PAGE = 25;
+const ago = (iso: string | null | undefined) => (iso ? relTime(Date.parse(iso)) : '—');
 
-/** One webhook's deliveries, newest first, with a finished one queued again on request. */
-function DeliveriesPanel({
+/** Every event the Hub can send, with when it fires and the fields a template may use. */
+function EventCatalog({
+  events,
+  error,
+  onRetry,
+  onClose,
+}: {
+  events: readonly WebhookEventInfo[];
+  error: Error | null;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog title="Event catalog" width={600} onClose={onClose}>
+      {events.length === 0 && error && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <FieldError>Could not load the events this Hub sends: {error.message}</FieldError>
+          <Btn type="button" variant="secondary" size="sm" onClick={onRetry}>
+            Retry
+          </Btn>
+        </div>
+      )}
+      {events.length === 0 && !error && <Skeleton height={80} />}
+      <ul
+        className="m-0 list-none divide-y divide-line p-0"
+        style={{ maxHeight: '60vh', overflowY: 'auto' }}
+      >
+        {events.map((e) => (
+          <li key={e.name} className="py-3">
+            <div className="mono text-[13px] font-medium text-ink">{e.name}</div>
+            <div style={body}>{e.when}</div>
+            {e.fields.length > 0 && (
+              <div className="mono mt-1 text-xs text-text-muted">{e.fields.join(', ')}</div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Dialog>
+  );
+}
+
+/** One webhook: its deliveries, newest first, and its settings. */
+function WebhookDrawer({
   webhook,
+  busy,
+  notice,
   onClose,
   onGone,
+  onTest,
+  onEdit,
+  onRotate,
+  onDelete,
 }: {
   webhook: WebhookView;
+  busy: boolean;
+  notice: Notice;
   onClose: () => void;
   onGone: () => void;
+  onTest: () => void;
+  onEdit: () => void;
+  onRotate: () => void;
+  onDelete: () => void;
 }) {
+  const [tab, setTab] = useState<'deliveries' | 'settings'>('deliveries');
+  const status = webhookStatus(webhook);
+  useEscapeToClose(onClose);
+
+  return (
+    <aside
+      aria-label={webhook.name}
+      className="fixed bottom-0 right-0 top-14 z-30 flex w-full flex-col overflow-hidden border-l border-line bg-raised sm:w-[560px]"
+      style={{ boxShadow: 'var(--shadow-menu)' }}
+    >
+      <header className="flex-none px-5 pt-5">
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h2 className="m-0 truncate text-[17px] font-semibold leading-6 text-ink">
+                {webhook.name}
+              </h2>
+              <span className="flex-none rounded border border-line bg-inset px-1.5 text-[11px] font-medium text-text-secondary">
+                {bodyLabel(webhook)}
+              </span>
+            </div>
+            <div className="mono truncate text-xs text-text-muted">{webhook.url}</div>
+          </div>
+          <button
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+            className="grid h-8 w-8 flex-none place-items-center rounded-control text-text-secondary transition-colors duration-150 hover:bg-inset"
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Status tone={status.tone} size="sm">
+            {status.label}
+          </Status>
+          {status.detail && <span className="text-xs text-text-muted">{status.detail}</span>}
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Btn type="button" variant="primary" size="sm" disabled={busy} onClick={onTest}>
+            Send test event
+          </Btn>
+          <Btn type="button" variant="secondary" size="sm" onClick={onEdit}>
+            Edit
+          </Btn>
+        </div>
+        {notice && (
+          <div className="mt-3">
+            {notice.tone === 'ok' ? (
+              <Status tone="ok" size="sm">
+                {notice.text}
+              </Status>
+            ) : (
+              <FieldError>{notice.text}</FieldError>
+            )}
+          </div>
+        )}
+        <dl className="-mx-5 m-0 mt-5 grid grid-cols-3 divide-x divide-line border-y border-line">
+          {[
+            ['Waiting', String(webhook.backlog.waiting)],
+            ['Last delivered', ago(webhook.health.lastSuccessAt)],
+            ['Failures in a row', String(webhook.health.consecutiveFailures)],
+          ].map(([k, v]) => (
+            <div key={k} className="px-5 py-3">
+              <dt className="text-xs text-text-muted">{k}</dt>
+              <dd className="tabnum m-0 mt-0.5 text-lg font-semibold text-ink">{v}</dd>
+            </div>
+          ))}
+        </dl>
+        <div role="tablist" className="-mx-5 flex gap-1 border-b border-line px-4">
+          {(['deliveries', 'settings'] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              aria-selected={tab === t}
+              onClick={() => setTab(t)}
+              className={`h-11 px-2.5 text-sm font-medium capitalize transition-colors duration-150 ${tab === t ? 'text-ink' : 'text-text-muted hover:text-ink'}`}
+              style={{
+                borderBottom: `2px solid ${tab === t ? 'var(--text-primary)' : 'transparent'}`,
+                marginBottom: -1,
+              }}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+      </header>
+      <div className="flex-1 overflow-y-auto">
+        {tab === 'deliveries' ? (
+          <DeliveryList webhook={webhook} onGone={onGone} />
+        ) : (
+          <div className="divide-y divide-line">
+            <SettingRow
+              label="Address"
+              hint="Only the host is shown; the Hub keeps the rest secret."
+            >
+              <span className="mono break-all text-[12.5px]">{webhook.url}</span>
+            </SettingRow>
+            <SettingRow label="Events" hint={`${webhook.events.length} subscribed`}>
+              <div className="flex flex-wrap gap-1">
+                {webhook.events.map((e) => (
+                  <span
+                    key={e}
+                    className="mono rounded border border-line bg-canvas px-1.5 text-[11.5px] text-text-secondary"
+                  >
+                    {e}
+                  </span>
+                ))}
+              </div>
+            </SettingRow>
+            <SettingRow label="Signing secret" hint="Shown once, when created or rotated.">
+              <div style={body}>
+                Check <span className="mono">X-Xenon-Signature</span> on every request. Lost it?
+                Rotate the secret.
+              </div>
+              <div className="mt-2">
+                <Btn type="button" variant="secondary" size="sm" onClick={onRotate}>
+                  Rotate secret
+                </Btn>
+              </div>
+            </SettingRow>
+            <SettingRow label="Retries" hint="When a delivery fails.">
+              <span style={body}>
+                The Hub retries, then turns the webhook off if it keeps failing for 72 hours.
+              </span>
+            </SettingRow>
+            <div className="px-5 py-5">
+              <Btn type="button" variant="outline" size="sm" onClick={onDelete}>
+                Delete webhook
+              </Btn>
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function SettingRow({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="grid gap-2 px-5 py-4 sm:grid-cols-[140px_minmax(0,1fr)] sm:gap-5">
+      <div>
+        <div className="text-sm font-medium text-ink">{label}</div>
+        <div className="text-xs text-text-muted">{hint}</div>
+      </div>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
+/** One webhook's deliveries, newest first, with a finished one queued again on request. */
+function DeliveryList({ webhook, onGone }: { webhook: WebhookView; onGone: () => void }) {
   const [status, setStatus] = useState('');
   const [rows, setRows] = useState<DeliveryView[]>([]);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
@@ -776,6 +1183,7 @@ function DeliveriesPanel({
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
   // Answers that arrive after the filter changed are dropped.
   const request = useRef(0);
 
@@ -837,46 +1245,39 @@ function DeliveriesPanel({
   };
 
   return (
-    <Panel
-      title={`Deliveries to ${webhook.name}`}
-      subtitle="Newest first. The Hub deletes finished deliveries after its retention period."
-      style={sectionStyle}
-      noPad
-      right={
-        <>
-          <select
-            aria-label="Delivery status"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-            style={compactFieldStyle}
-          >
-            <option value="">All statuses</option>
-            {DELIVERY_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {s === 'pending'
-                  ? 'Queued or retrying'
-                  : deliveryStatus({ status: s, attempts: 0 }).label}
-              </option>
-            ))}
-          </select>
-          <Btn
+    <div>
+      <div className="flex flex-wrap items-center gap-1 px-5 py-3">
+        {[
+          ['', 'All'],
+          ['delivered', 'Delivered'],
+          ['failed', 'Failed'],
+          ['pending', 'Queued or retrying'],
+        ].map(([s, label]) => (
+          <button
+            key={s}
             type="button"
-            variant="secondary"
-            size="sm"
-            icon={<IconRefresh size={16} />}
-            disabled={loading}
-            onClick={() => void load()}
+            aria-pressed={status === s}
+            onClick={() => setStatus(s)}
+            className={`h-7 whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ${
+              status === s ? 'bg-inset text-ink' : 'text-text-muted hover:text-ink'
+            }`}
           >
-            Refresh
-          </Btn>
-          <Btn type="button" variant="ghost" size="sm" onClick={onClose}>
-            Close
-          </Btn>
-        </>
-      }
-    >
+            {label}
+          </button>
+        ))}
+        <button
+          type="button"
+          aria-label="Refresh deliveries"
+          title="Refresh"
+          disabled={loading}
+          onClick={() => void load()}
+          className="ml-auto grid h-7 w-7 place-items-center rounded text-text-secondary hover:bg-inset disabled:opacity-50"
+        >
+          <IconRefresh size={14} />
+        </button>
+      </div>
       {rowError && (
-        <div style={{ padding: '12px 20px', borderBottom: '1px solid var(--line)' }}>
+        <div className="px-5 pb-2">
           <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>{rowError}</FieldError>
         </div>
       )}
@@ -892,7 +1293,7 @@ function DeliveriesPanel({
         <div
           aria-busy="true"
           aria-label="Loading deliveries"
-          style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 20 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
         >
           {[0, 1, 2].map((i) => (
             <Skeleton key={i} height={20} />
@@ -909,72 +1310,93 @@ function DeliveriesPanel({
           }
         />
       ) : (
-        <div style={{ overflowX: 'auto' }}>
-          <table className="ds-table">
-            <thead>
-              <tr>
-                <th scope="col">Status</th>
-                <th scope="col">Event</th>
-                <th scope="col">Response</th>
-                <th scope="col" className="num">
-                  Attempts
-                </th>
-                <th scope="col">Queued</th>
-                <th scope="col">Last attempt</th>
-                <th scope="col">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((d) => {
-                const s = deliveryStatus(d);
-                return (
-                  <tr key={d.id}>
-                    <td style={{ whiteSpace: 'nowrap' }}>
-                      <Status tone={s.tone} size="sm">
-                        {s.label}
-                      </Status>
-                      {d.nextAttemptAt && (
-                        <div style={caption}>next try {fmtDate(d.nextAttemptAt)}</div>
-                      )}
-                    </td>
-                    <td className="mono primary">{d.event}</td>
-                    <td className="tabnum">{deliveryResponse(d) || dash}</td>
-                    <td className="num">{d.attempts}</td>
-                    <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
-                      {fmtDate(d.createdAt)}
-                    </td>
-                    <td className="tabnum" style={{ whiteSpace: 'nowrap' }}>
-                      {d.lastAttemptAt ? fmtDate(d.lastAttemptAt) : dash}
-                    </td>
-                    <td className="actions">
-                      {(d.status === 'delivered' || d.status === 'failed') && (
-                        // A disabled button shows no tooltip, so the reason sits on the wrapper.
-                        <span
-                          title={
-                            webhook.active ? undefined : 'Turn the webhook on before sending again'
+        <ul className="m-0 list-none p-0">
+          {rows.map((d) => {
+            const s = deliveryStatus(d);
+            const response = deliveryResponse(d);
+            const open = expanded === d.id;
+            return (
+              <li key={d.id} className="border-t border-line">
+                <button
+                  type="button"
+                  onClick={() => setExpanded(open ? null : d.id)}
+                  aria-expanded={open}
+                  className="flex w-full items-center gap-3 px-5 py-3 text-left transition-colors duration-150 hover:bg-canvas"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="mono truncate text-[12.5px] font-medium text-ink">
+                      {d.event}
+                    </div>
+                    <div className="truncate text-xs text-text-muted">
+                      {ago(d.createdAt)} · {d.attempts} {d.attempts === 1 ? 'attempt' : 'attempts'}
+                      {response ? ` · ${response}` : ''}
+                    </div>
+                  </div>
+                  <Status tone={s.tone} size="sm">
+                    {s.label}
+                  </Status>
+                  <ChevronDown
+                    size={16}
+                    aria-hidden="true"
+                    className={`flex-none text-text-faint transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {open && (
+                  <div className="space-y-3 bg-canvas px-5 pb-4 pt-2">
+                    {d.nextAttemptAt && (
+                      <div className="text-xs text-text-muted">
+                        Next try {fmtDate(d.nextAttemptAt)}
+                      </div>
+                    )}
+                    {d.error && (
+                      <div className="text-xs text-text-secondary">{errorWords(d.error)}</div>
+                    )}
+                    <div className="flex items-center justify-between text-xs text-text-muted">
+                      <span>Request body</span>
+                      <span className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyWithToast(
+                              JSON.stringify(d.payload, null, 2),
+                              'the request body',
+                            )
                           }
-                          style={{ display: 'inline-flex' }}
+                          className="inline-flex items-center gap-1 font-medium text-text-secondary hover:text-ink"
                         >
-                          <Btn
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            disabled={busyId === d.id || !canRedeliver(webhook, d)}
-                            onClick={() => void again(d)}
+                          <Copy size={14} aria-hidden="true" />
+                          Copy
+                        </button>
+                        {(d.status === 'delivered' || d.status === 'failed') && (
+                          <span
+                            title={
+                              webhook.active
+                                ? undefined
+                                : 'Turn the webhook on before sending again'
+                            }
                           >
-                            {busyId === d.id ? 'Queuing…' : 'Send again'}
-                          </Btn>
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                            <Btn
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              disabled={busyId === d.id || !canRedeliver(webhook, d)}
+                              onClick={() => void again(d)}
+                            >
+                              {busyId === d.id ? 'Queuing…' : 'Send again'}
+                            </Btn>
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    <pre className="mono m-0 max-h-64 overflow-auto rounded-control border border-line bg-raised p-3 text-xs leading-relaxed">
+                      {JSON.stringify(d.payload, null, 2)}
+                    </pre>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
       )}
       {nextBefore && !error && (
         <div style={{ padding: 12, borderTop: '1px solid var(--line)', textAlign: 'center' }}>
@@ -989,6 +1411,6 @@ function DeliveriesPanel({
           </Btn>
         </div>
       )}
-    </Panel>
+    </div>
   );
 }

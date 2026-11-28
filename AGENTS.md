@@ -98,13 +98,20 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   editable field's text. Heals, selector states (`active`, `pending`, `resolved`, `muted`) and
   clean finds per build are in Postgres; routes at `/xenon/api/v1/healing` and the plugin's
   `/xenon/api/healing`, plus two MCP tools. Only the plugin's Fuzzy XML tier is built.
+- **AI provider** (ADR-0043, `packages/hub/src/ai/`): each organisation chooses Anthropic, OpenAI or
+  compatible, Gemini or Ollama on the dashboard's AI settings (`/xenon/api/v1/ai`, `ai:manage`),
+  else the Hub's `XENON_AI_PROVIDER` environment applies. Its key is stored encrypted
+  (`XENON_SECRETS_KEY`, bound to the organisation), never returned or audited, and dropped when the
+  provider or address changes. Calls go through `ai/providers.ts`; address checks are the webhook
+  guard's, and private addresses need `XENON_AI_ALLOW_PRIVATE=1`. Diagnosis and vision ask
+  `AiSettingsService.resolve(orgId)` per call.
 - **OCR and AI vision** (ADR-0041, `packages/hub/src/vision/`): the Hub answers the plugin's
   `xe:smartTap`, `omniClick`, `visualTap`, `uiInventory`, `analyzeScreen`, `assertVisualState`,
   the `-custom:ai-text` / `-custom:ai-icon` locators (virtual `omni_*` elements kept with the
   session) and `verify-locator` itself, through the session's tunnel (`evidence: false`). OCR is
   tesseract.js in the Hub with the vendored data in `packages/hub/vendor/` (SHA-256 checked,
-  never downloaded). Anything that sends a screenshot to Claude needs `XENON_AI_PROVIDER`, a key
-  and `XENON_AI_SCREENSHOTS=send`; `xenon:aiVision: false` withholds a session. Each AI call is
+  never downloaded). Anything that sends a screenshot to a model needs a provider (ADR-0043) and
+  the organisation's "send screenshots" (or `XENON_AI_SCREENSHOTS=send`); `xenon:aiVision: false` withholds a session. Each AI call is
   audited (`session.ai_vision`). The dashboard's live inspector (ADR-0042, Remote control,
   `web/src/screens/Inspector.tsx`) starts its own Appium session through `/wd/hub` with the
   viewer's sign-in and checks locators with `verify-locator`.
@@ -125,7 +132,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Failures and bug reports** (ADR-0036, `packages/hub/src/failures/`): a failed v1 session is
   filed under the plugin's categories (ported unchanged; the Hub's own end reasons matched whole
   first) after its end commits (`SessionHistory.onFailed`), into `Session.failure_category`.
-  `XENON_AI_PROVIDER=anthropic` plus a key adds a likely cause (`ai_analysis`, plain text) from
+  A provider (ADR-0043) adds a likely cause (`ai_analysis`, plain text) from
   redacted reasons and command names only; a key alone turns nothing on. `GET .../failure` and
   `POST .../bug-report?mode=full|slice` (a ZIP, `artifacts:read`; the HAR needs
   `devices:control`, via `hiddenKindsFor`; never capabilities).
@@ -185,7 +192,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (`packages/hub/src/stream/`) fans it out at `/xenon/api/v1/devices/:udid/screen`. Input is forwarded
   only for the session holding the lease. Browser elements that cannot send headers use signed,
   view-only stream tokens (`POST /xenon/api/v1/stream-tokens`, ADR-0015), also behind share links
-  (`/xenon/#/watch/<token>`). Device list: `GET /xenon/api/v1/devices`, one device's state history
+  (`/xenon/#/watch/<token>`). Live devices (`web/src/screens/LiveGrid.tsx`) shows chosen devices'
+  streams in a grid, view only; its Record composes the tiles, drawings (Annotate: draw, rectangle, circle,
+  arrow) and marks (Mark
+  error, M) into a video in the browser and never uploads it. Device list: `GET /xenon/api/v1/devices`, one device's state history
   `GET /xenon/api/v1/devices/:id/history`; Node list:
   `GET /xenon/api/v1/nodes` (the dashboard's Devices, Nodes and Overview read both).
 - **iOS on the Node** (macOS only): discovery polls `idevice_id`, never `xcrun devicectl` (it makes
@@ -205,6 +215,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `GET /xenon/api/v1/sessions/:id/commands`; `xenon: step` / `xenon: status` scripts are answered by
   the Hub. The Node (`crates/xenon-node/src/evidence.rs`) screenshots a failed command before it
   replies and uploads the session's logcat or iOS syslog as a `device_log` artifact at its end.
+  `xenon:screenshotOnEveryCommand` makes the Hub ask for a screenshot after each command that
+  changes the screen, filed on its timeline entry (`StepShots`); `xenon:debugLog` makes the Node
+  upload Appium's own log, masked, as a second `device_log` named `appium-server.log`.
 - **Private-network tunnels** (ADR-0025, `packages/hub/src/network/`,
   `crates/xenon-node/src/net_tunnel.rs`, client `packages/tunnel`): a tester's `xenon-tunnel`
   attaches to `/xenon/api/v1/network-tunnels/:id/connect` with its key and dials only its own
@@ -219,7 +232,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `node.hello`), upstream TLS is always verified, and a host whose client refuses our certificate
   is passed through untouched from then on. Upstreams go through the session's tunnel, or from
   the Node to public addresses only (the webhook guard, ported). Credential headers are redacted
-  at capture. The HAR is a `network_capture` artifact readable with `devices:control` only.
+  at capture. The HAR is a `network_capture` artifact readable with `devices:control` only; the
+  dashboard reads it through `/xenon/api/v1/artifacts/:id/har` (50 MiB at most). The only
+  other artifact route that serves bytes is `/log`: a `device_log`'s last 2 MiB as text, cut at a
+  line, for the session page's log viewer (`web/src/screens/DeviceLogViewer.tsx`).
 - **Native automation** (ADR-0009, ADR-0010): on-device agents answer JSON-line commands;
   `xenon-node run-test` runs YAML tests against them (`crates/xenon-node/src/native`). Agents never
   wait; waits, retries and assertions live in the runtime. Not yet driven by the Hub. Tests may
@@ -412,9 +428,15 @@ logged; there is no log fallback.
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
 `XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).
-`XENON_AI_PROVIDER=anthropic` with `XENON_ANTHROPIC_API_KEY` (or `ANTHROPIC_API_KEY`) and
-optional `XENON_AI_MODEL` turn on failure diagnosis (ADR-0036; off otherwise); with
-`XENON_AI_SCREENSHOTS=send` as well, the vision commands may send screenshots (ADR-0041).
+`XENON_AI_PROVIDER` (`anthropic`, `openai`, `gemini` or `ollama`) with the provider's key
+(`XENON_ANTHROPIC_API_KEY`, `XENON_OPENAI_API_KEY`, `XENON_GEMINI_API_KEY`, or the usual
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`; Ollama needs none), optional
+`XENON_AI_MODEL` and `XENON_AI_BASE_URL` set the Hub's own provider for failure diagnosis
+(ADR-0036; off otherwise); with `XENON_AI_SCREENSHOTS=send` as well, the vision commands may send
+screenshots (ADR-0041). Organisations can choose their own on the dashboard (ADR-0043):
+`XENON_SECRETS_KEY` (32 characters or more, comma-separated to rotate) encrypts the keys they
+store, and `XENON_AI_ALLOW_PRIVATE=1` lets the Hub call a local or private address (an Ollama on
+the LAN).
 `XENON_METRICS_RETENTION_DAYS` (session CPU and memory, default 30; 0 keeps forever).
 `XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
 `xenon:selfHealing` true or false wins) and
@@ -447,8 +469,8 @@ Running things locally:
   with `scripts/test-install-node-dry-run.sh` (anywhere), `scripts/test-install-node-macos.sh`
   (sandboxed `HOME`, registers nothing) and `scripts/test-install-node.sh <linux archive>`, which
   needs Docker.
-- Dashboard dev loop: `pnpm --filter @xenon/hub dev:web` (Vite on 5173, proxying `/xenon/api` and
-  `/socket.io` to 4723).
+- Dashboard dev loop: `pnpm --filter @xenon/hub dev:web` (Vite on 5173, proxying `/xenon/api`,
+  `/wd/hub` and `/socket.io` to 4723, or to the Hub named by `XENON_DEV_HUB`).
 - Docker: `docker/docker-compose.yml` (single machine), `docker/docker-compose.multi.yml` (Hub plus
   Nodes), `bash docker/smoke-test.sh`. `docker/hub-entrypoint.sh` runs `prisma migrate deploy` first.
 

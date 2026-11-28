@@ -246,14 +246,61 @@ export function suggestLocators(node: InspectorNode, platform: Platform): Locato
 /** A locator as the Java expression that finds its element: `driver.findElement(AppiumBy...)`. */
 export function findExpression(locator: Locator): string {
   const s = quoted(locator.selector);
-  const by: Record<string, string> = {
+  const appiumBy: Record<string, string> = {
     'accessibility id': 'accessibilityId',
     id: 'id',
+    name: 'name',
+    'class name': 'className',
+    xpath: 'xpath',
     '-android uiautomator': 'androidUIAutomator',
     '-ios predicate string': 'iOSNsPredicateString',
     '-ios class chain': 'iOSClassChain',
   };
-  return `driver.findElement(AppiumBy.${by[locator.strategy] ?? 'xpath'}(${s}))`;
+  const by = appiumBy[locator.strategy];
+  if (by) return `driver.findElement(AppiumBy.${by}(${s}))`;
+  if (locator.strategy === 'css selector') return `driver.findElement(By.cssSelector(${s}))`;
+  // java-client has no By for other strategies: a comment, not code that would not compile. A
+  // recorder step appends to it, which stays inside the comment.
+  return `// java-client has no By for ${quoted(locator.strategy)}: ${s}`;
+}
+
+const PYTHON_BY: Record<string, string> = {
+  'accessibility id': 'ACCESSIBILITY_ID',
+  id: 'ID',
+  name: 'NAME',
+  'class name': 'CLASS_NAME',
+  xpath: 'XPATH',
+  '-android uiautomator': 'ANDROID_UIAUTOMATOR',
+  '-ios predicate string': 'IOS_PREDICATE',
+  '-ios class chain': 'IOS_CLASS_CHAIN',
+};
+
+export type CodeLanguage = 'java' | 'python' | 'javascript';
+
+/**
+ * A find for `locator` in an Appium client: Java (java-client), Python (Appium-Python-Client) or
+ * JavaScript (WebdriverIO). A strategy a client has no constant for is passed by its protocol name.
+ */
+export function locatorCode(locator: Locator, language: CodeLanguage): string {
+  const s = quoted(locator.selector);
+  if (language === 'java') return `${findExpression(locator)};`;
+  if (language === 'python') {
+    const by = PYTHON_BY[locator.strategy];
+    return `driver.find_element(${by ? `AppiumBy.${by}` : quoted(locator.strategy)}, ${s})`;
+  }
+  // WebdriverIO: a `$` selector, which returns an element to act on, where it has a prefix for
+  // the strategy; otherwise the protocol command, which returns only a reference.
+  const prefix: Record<string, string> = {
+    'accessibility id': '~',
+    '-android uiautomator': 'android=',
+    '-ios predicate string': '-ios predicate string:',
+    '-ios class chain': '-ios class chain:',
+    xpath: '',
+    id: 'id=',
+  };
+  const p = prefix[locator.strategy];
+  if (p !== undefined) return `await driver.$(${quoted(p + locator.selector)});`;
+  return `await driver.findElement(${quoted(locator.strategy)}, ${s}); // a reference, not an element`;
 }
 
 /** A locator as a line of Java for the Appium client. */

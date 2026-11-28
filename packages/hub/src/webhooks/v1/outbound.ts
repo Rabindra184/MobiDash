@@ -60,7 +60,7 @@ class RefusedAddressError extends Error {
 }
 
 /** `dns.lookup` that only ever answers with addresses the Hub may connect to. */
-function guardedLookup(allowPrivate: boolean): net.LookupFunction {
+export function guardedLookup(allowPrivate: boolean): net.LookupFunction {
   return ((hostname: string, options: any, callback: any) => {
     const opts = typeof options === 'object' && options !== null ? options : {};
     dns.lookup(hostname, { ...opts, all: true }, (err, found) => {

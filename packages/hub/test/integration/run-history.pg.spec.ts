@@ -51,7 +51,9 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
         name?: string;
         tags?: string | null;
         failure?: string;
+        recorded?: boolean;
         caps?: string;
+        device?: { udid: string; name: string; platform?: string };
       } = {},
     ) {
       const org = o.org ?? A;
@@ -76,10 +78,11 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
           startTime: o.start ?? T0,
           endTime: o.end === undefined ? at(1) : o.end,
           failureReason: o.failure ?? null,
-          deviceUdid: 'pixel',
-          devicePlatform: 'android',
+          videoRecordingEnabled: o.recorded ?? true,
+          deviceUdid: o.device?.udid ?? 'pixel',
+          devicePlatform: o.device?.platform ?? 'android',
           deviceVersion: '17',
-          deviceName: 'Pixel 9',
+          deviceName: o.device?.name ?? 'Pixel 9',
           tags: o.tags === undefined ? null : o.tags,
         },
       });
@@ -88,6 +91,20 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
     beforeEach(async () => {
       await db.session.deleteMany();
       await db.build.deleteMany();
+    });
+
+    it('narrows to recorded or unrecorded sessions on request', async () => {
+      await session('r1', { recorded: true });
+      await session('r2', { recorded: false });
+      await session('r3', { recorded: true });
+      const ids = async (recorded?: boolean) =>
+        (await runs.list(A, recorded === undefined ? {} : { recorded })).sessions
+          .map((x) => x.id)
+          .sort();
+      expect(await ids(true)).to.deep.equal(['r1', 'r3']);
+      expect(await ids(false)).to.deep.equal(['r2']);
+      expect(await ids()).to.deep.equal(['r1', 'r2', 'r3']);
+      expect((await runs.summary(A, { recorded: true })).current.total).to.equal(2);
     });
 
     it('buckets the legacy statuses with the v1 ones, in filters and counts alike', async () => {
@@ -175,6 +192,60 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
         'pr-12',
         'pr-11',
       ]);
+    });
+
+    it("lists a build's devices with their results, and narrows sessions to one of them", async () => {
+      const pixel = { udid: 'pixel', name: 'Pixel 9' };
+      const iphone = { udid: 'iph-1', name: 'iPhone 15', platform: 'ios' };
+      await session('m1', { build: 'checkout', device: pixel, status: 'success', start: at(1) });
+      await session('m2', { build: 'checkout', device: pixel, status: 'failed', start: at(2) });
+      await session('m3', { build: 'checkout', device: iphone, status: 'success', start: at(3) });
+      await session('other', { build: 'nightly', device: iphone, start: at(4) });
+      const build = await runs.build(A, 'checkout');
+      expect(
+        build!.devices!.map((d) => [d.udid, d.name, d.total, d.failed, d.passed]),
+      ).to.deep.equal([
+        ['pixel', 'Pixel 9', 2, 1, 1],
+        ['iph-1', 'iPhone 15', 1, 0, 1],
+      ]);
+      expect(
+        (await runs.list(A, { build: 'checkout', device: 'iph-1' })).sessions.map((s) => s.id),
+      ).to.deep.equal(['m3']);
+      expect(
+        (await runs.summary(A, { build: 'checkout', device: 'pixel' })).current,
+      ).to.deep.include({ total: 2, failed: 1, passed: 1 });
+      // The list of builds stays light: devices only come with one build.
+      expect((await runs.builds(A)).builds[0].devices).to.equal(undefined);
+      // Another organisation sees none of it.
+      expect(await runs.build(B, 'checkout')).to.equal(null);
+    });
+
+    it('gives the days of a range and the commonest failure categories for its chart', async () => {
+      const day = (n: number) => new Date(Date.UTC(2026, 10, 20 + n, 12));
+      await session('d1', { status: 'success', start: day(0) });
+      await session('d2', { status: 'failed', start: day(0), failure: 'x' });
+      await session('d3', { status: 'failed', start: day(1), failure: 'y' });
+      await db.session.updateMany({
+        where: { id: { in: ['d2', 'd3'] } },
+        data: { failureCategory: 'ELEMENT_NOT_FOUND' },
+      });
+      const s = await runs.summary(A, { since: day(-1) });
+      expect(s.daily).to.deep.equal([
+        { day: '2026-11-20', passed: 1, failed: 1 },
+        { day: '2026-11-21', passed: 0, failed: 1 },
+      ]);
+      expect(s.failureCategories).to.deep.equal([{ category: 'ELEMENT_NOT_FOUND', count: 2 }]);
+      // A reason's list is its category exactly, not a text match: a reason that only says the
+      // words is left out.
+      await session('d4', { status: 'failed', start: day(1), failure: 'ELEMENT_NOT_FOUND text' });
+      expect(
+        (await runs.list(A, { category: 'ELEMENT_NOT_FOUND' })).sessions.map((x) => x.id).sort(),
+      ).to.deep.equal(['d2', 'd3']);
+      expect((await runs.summary(A, { category: 'ELEMENT_NOT_FOUND' })).current.total).to.equal(2);
+      // All time draws no chart.
+      expect((await runs.summary(A, {})).daily).to.equal(null);
+      // Another organisation sees none of it.
+      expect((await runs.summary(B, { since: day(-1) })).failureCategories).to.deep.equal([]);
     });
 
     it('filters by an exact tag, and a row with malformed tags only reads as untagged', async () => {

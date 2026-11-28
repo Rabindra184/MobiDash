@@ -14,16 +14,16 @@ touched (see "Migration").
 
 ## Decisions where the sources disagree
 
-| Question                    | Decision                                                                                                                                                   | Why                                                                                                        |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Chrome color                | Ink (`#171717` light, `#ededed` dark). No brand accent on buttons, nav or borders                                                                          | Geist and the report guidance agree; InsightDeck's teal-for-actions would compete with data color          |
-| Where color lives           | Only in data (charts) and state (device, session, node status, errors), always with a text label or shape                                                  | Keeps status readable at a glance on a wall of devices; color alone fails colour-blind users and dark mode |
-| Themes                      | Light and dark, following the operating system (`prefers-color-scheme`). No visible switcher                                                               | Report guidance; labs run dashboards on wall screens in dark rooms, engineers on light desktops            |
-| Section labels              | No all-caps or tracked eyebrows. Sentence-case headings that say what the section shows                                                                    | The report guidance rejects eyebrows; the Geist analysis's mono eyebrows are marketing styling             |
-| Geist Mono                  | Only for identifiers and machine text: UDIDs, serials, session and lease ids, key prefixes, fencing tokens, paths, commands, log lines, timestamps in logs | Matches both sources and suits a device farm, where identifiers are copied and compared                    |
-| Button shape                | 6px radius for every control. No pills                                                                                                                     | We have no marketing surface                                                                               |
-| Status chips                | A small dot plus a text label, not a filled pill                                                                                                           | Report guidance avoids pills for ordinary labels; dot + word keeps a colour-independent cue                |
-| Decorative gradients, glows | None. A gradient appears only as a labelled continuous data scale (e.g. a heatmap legend)                                                                  | Both sources                                                                                               |
+| Question                    | Decision                                                                                                                                                                                                        | Why                                                                                                                                                                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Chrome color                | Ink for text and lines; one indigo brand (`--brand`) for the primary button, the selected-nav marker, the logo tile and inline links; the navigation rail is dark in both themes (`--rail`). Updated 2026-11-28 | The product owner asked for a more premium look. One brand hue gives the tool an identity; it is a blue-violet, away from the teal of busy and the purple of held, and never carries state |
+| Where color lives           | Only in data (charts) and state (device, session, node status, errors), always with a text label or shape                                                                                                       | Keeps status readable at a glance on a wall of devices; color alone fails colour-blind users and dark mode                                                                                 |
+| Themes                      | Light and dark, following the operating system (`prefers-color-scheme`). No visible switcher                                                                                                                    | Report guidance; labs run dashboards on wall screens in dark rooms, engineers on light desktops                                                                                            |
+| Section labels              | No all-caps or tracked eyebrows. Sentence-case headings that say what the section shows                                                                                                                         | The report guidance rejects eyebrows; the Geist analysis's mono eyebrows are marketing styling                                                                                             |
+| Geist Mono                  | Only for identifiers and machine text: UDIDs, serials, session and lease ids, key prefixes, fencing tokens, paths, commands, log lines, timestamps in logs                                                      | Matches both sources and suits a device farm, where identifiers are copied and compared                                                                                                    |
+| Button shape                | 6px radius for every control. No pills                                                                                                                                                                          | We have no marketing surface                                                                                                                                                               |
+| Status chips                | A small dot plus a text label, not a filled pill                                                                                                                                                                | Report guidance avoids pills for ordinary labels; dot + word keeps a colour-independent cue                                                                                                |
+| Decorative gradients, glows | None. A gradient appears only as a labelled continuous data scale (e.g. a heatmap legend)                                                                                                                       | Both sources                                                                                                                                                                               |
 
 ## Tokens
 
@@ -46,6 +46,15 @@ components.
 | `--line-strong`    | `#d4d4d4` | `#3d3d3d` | focused or hovered borders                          |
 | `--on-primary`     | `#ffffff` | `#0a0a0a` | text on the ink button                              |
 | `--focus`          | `#0070f3` | `#3291ff` | focus ring and inline links only                    |
+| `--brand`          | `#4f46e5` | `#818cf8` | primary button fill, selected-nav marker, logo tile |
+| `--brand-ink`      | `#4338ca` | `#a5b4fc` | primary button hover                                |
+| `--on-brand`       | `#ffffff` | `#0a0a0a` | text on the brand fill                              |
+| `--brand-soft`     | `#eef0ff` | `#1b1d36` | selected backgrounds (reserved)                     |
+| `--rail`           | `#0f1218` | `#0d0f14` | navigation rail background, both themes             |
+| `--rail-2`         | `#1b2029` | `#181b23` | rail hover and selected item                        |
+| `--rail-ink`       | `#d7dae3` | `#d7dae3` | rail text                                           |
+| `--rail-muted`     | `#8b92a3` | `#8b92a3` | rail group labels and counts                        |
+| `--rail-line`      | `#252b36` | `#232834` | rail borders                                        |
 
 ### State (always paired with a word or icon)
 
@@ -76,19 +85,26 @@ from Google Fonts (`Geist:wght@400..600`, `Geist+Mono:wght@400..600`); fall back
 | `display` | 32 / 40     | 600    | -1.28px  | one page-defining number or statement |
 | `title`   | 24 / 32     | 600    | -0.96px  | page title                            |
 | `heading` | 20 / 28     | 600    | -0.4px   | section heading                       |
-| `subhead` | 16 / 24     | 600    | -0.32px  | card or panel heading                 |
-| `body`    | 14 / 20     | 400    | 0        | default text, table cells             |
+| `subhead` | 14 / 20     | 600    | -0.14px  | card or panel heading                 |
+| `body`    | 14 / 20     | 400    | 0        | default text                          |
+| `dense`   | 13 / 20     | 400    | 0        | table cells, navigation, buttons      |
 | `label`   | 14 / 20     | 500    | -0.28px  | control labels, emphasised names      |
 | `caption` | 12 / 16     | 400    | 0        | metadata, chart captions, helper text |
 | `mono`    | 13 / 20     | 400    | 0        | identifiers, logs, code               |
+
+The dashboard is a data-dense operations tool (2026-11-27, measured against the plugin dashboard):
+tables, navigation and controls use `dense`, panel headings `subhead` at 14px.
 
 Weights are 400, 500 and 600 only. Numbers that line up (tables, stats, counters) use
 `font-variant-numeric: tabular-nums`.
 
 ### Space, radius, depth
 
-- Spacing steps of 4px: 4, 8, 12, 16, 24, 32, 40, 64. Within a group 8–16, between groups 24–32,
-  between page sections 40–64.
+- Spacing steps of 4px: 4, 8, 12, 16, 24, 32, 40, 64. Within a group 8–12, between cards 12,
+  between page sections 16, page gutter 24 (16 on phones). Panels: header 10px by 16px, body 16px.
+- Table rows: 32px by default ("Med" in Tweaks); 28px ("Dense") and 40px ("Roomy") on request.
+- Sidebar 216px (56px as icons). Content up to 1280px wide.
+- Empty lists that are good news ("Nothing needs attention") take one line, not a block.
 - Radius: 6px controls and inputs, 12px cards and panels, full circle for avatars and status dots.
 - Depth: a 1px `--line` border first. Menus, popovers and dialogs add one soft layered shadow
   (`0 2px 2px rgb(0 0 0 / 4%), 0 8px 16px -4px rgb(0 0 0 / 8%)`; in dark mode, a lighter border
@@ -98,7 +114,8 @@ Weights are 400, 500 and 600 only. Numbers that line up (tables, stats, counters
 
 - **Buttons.** Primary: ink fill, `--on-primary` text. Secondary: `--surface-raised` with a `--line`
   border. Destructive: `--state-error` text on a raised button; a filled red button only inside the
-  confirming dialog. Height 32px (36px in forms), 6px radius, label weight 500.
+  confirming dialog. Height 28px in tables and toolbars, 32px elsewhere, 36px in forms; 6px radius,
+  label weight 500.
 - **Inputs.** Raised surface, 1px line, 6px radius, visible label above, helper or error below in
   caption size. Errors use `--state-error` text and an icon, and keep the entered value.
 - **Status.** Dot (8px circle in the state color) followed by the state word. Never color alone.
@@ -129,6 +146,29 @@ Weights are 400, 500 and 600 only. Numbers that line up (tables, stats, counters
 - Pages are one continuous canvas. Earn a card only for a real group (a device, a form, a chart),
   never to wrap every section. No cards inside cards.
 
+### Breakpoints
+
+Tailwind's `md` (768px), `lg` (1024px) and `xl` (1280px). Every screen works from 375px wide with
+no sideways page scroll.
+
+| Width          | Navigation                                 | Top bar                                                                  |
+| -------------- | ------------------------------------------ | ------------------------------------------------------------------------ |
+| below 768px    | drawer from the menu button                | page name only; search, refresh, Tweaks and account as icons; API hidden |
+| 768 to 1023px  | drawer from the menu button                | breadcrumb and search field; Tweaks and API as icons                     |
+| 1024 to 1279px | sidebar (full or icons, the user's choice) | adds the Live / Offline state                                            |
+| 1280px and up  | sidebar                                    | adds Active and Queue (platform administrators only) and button labels   |
+
+- The drawer is a modal: Escape and the backdrop close it, focus starts on the current page and
+  returns to the menu button.
+- Below 1280px a table wider than its panel scrolls sideways inside the panel (`tokens.css`);
+  never clip it. At desktop width tables must fit.
+- A side rail (Overview's health and activity) sits beside the page from 1280px and follows it in
+  one scroll below. A list-and-detail screen (Remote control) puts the list above the detail
+  below 1024px.
+- Multi-column card rows step down: four KPI cards become two below 1024px; paired panels stack.
+- Responsive layout belongs in Tailwind classes or a named class in `tokens.css`; an inline
+  `style` cannot take a breakpoint.
+
 ## Motion
 
 Still by default. Motion only explains a change (a row appearing, a panel opening) and lasts at
@@ -137,8 +177,13 @@ parallax or pulsing indicators.
 
 ## Presentation mode
 
-A wall view for lab screens (from InsightDeck): hides the sidebar and top bar, enlarges device
-tiles or charts to fill the screen, keeps the status dots and words. Planned; not built yet.
+A wall view for lab screens (from InsightDeck), built in `screens/Wall.tsx` and opened at
+`#/wall` (so a lab display can keep it as a bookmark), from the command palette ("Wall view") or
+from Remote control. It hides the sidebar and top bar and shows every device of the organisation as
+a tile sized to fill the screen, with one status dot and word per tile and a count per state at the
+top. Tiles keep a stable order (by name) so nothing moves while someone reads from across the room.
+"Live screens" adds each reachable device's screen; it is off by default because every live tile
+makes its Node start a stream. Escape or Exit leaves it.
 
 ## Accessibility
 

@@ -21,7 +21,9 @@ import {
   createApiKey,
   fetchApiKeys,
   fetchTeams,
+  getApiKey,
   revokeApiKey,
+  setApiKey,
   useResource,
   type ApiError,
   type ApiKeyRecord,
@@ -50,50 +52,58 @@ export function Labeled({ label, children }: { label: string; children: ReactNod
 export function Page({
   title,
   subtitle,
+  right,
   children,
 }: {
   title: ReactNode;
   subtitle?: ReactNode;
+  /** Controls at the right of the title, such as a period and an export. */
+  right?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <div style={{ flex: 1, overflow: 'auto' }}>
       <div
         style={{
-          maxWidth: 1200,
+          maxWidth: 1280,
           padding: 24,
           display: 'flex',
           flexDirection: 'column',
-          gap: 24,
+          gap: 16,
         }}
       >
-        <h1
-          style={{
-            margin: 0,
-            fontSize: 24,
-            lineHeight: '32px',
-            fontWeight: 600,
-            letterSpacing: '-0.96px',
-            color: 'var(--text-primary)',
-          }}
-        >
-          {title}
-          {subtitle && (
-            <span
-              style={{
-                display: 'block',
-                marginTop: 4,
-                fontSize: 14,
-                lineHeight: '20px',
-                fontWeight: 400,
-                letterSpacing: 0,
-                color: 'var(--text-secondary)',
-              }}
-            >
-              {subtitle}
-            </span>
-          )}
-        </h1>
+        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
+          <h1
+            style={{
+              margin: 0,
+              flex: '1 1 240px',
+              minWidth: 0,
+              fontSize: 24,
+              lineHeight: '32px',
+              fontWeight: 600,
+              letterSpacing: '-0.96px',
+              color: 'var(--text-primary)',
+            }}
+          >
+            {title}
+            {subtitle && (
+              <span
+                style={{
+                  display: 'block',
+                  marginTop: 4,
+                  fontSize: 14,
+                  lineHeight: '20px',
+                  fontWeight: 400,
+                  letterSpacing: 0,
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {subtitle}
+              </span>
+            )}
+          </h1>
+          {right}
+        </div>
         {children}
       </div>
     </div>
@@ -105,7 +115,7 @@ export const sectionStyle: CSSProperties = { flex: 'none' };
 
 /** The form area at the top of a panel, above its table. */
 export const formArea: CSSProperties = {
-  padding: 20,
+  padding: 16,
   borderBottom: '1px solid var(--line)',
   display: 'flex',
   flexDirection: 'column',
@@ -407,7 +417,7 @@ export function KeyTable({
 
   if (keys.length === 0) {
     return (
-      <div style={{ padding: 20, fontSize: 14, color: 'var(--text-muted)' }}>No API keys yet.</div>
+      <div style={{ padding: 16, fontSize: 13, color: 'var(--text-muted)' }}>No API keys yet.</div>
     );
   }
   return (
@@ -532,11 +542,77 @@ export const AccountScreen = () => {
         </dl>
       </Panel>
 
+      {mode === 'key' && <ThisBrowserPanel />}
       {isUser && <ChangePasswordPanel />}
       {canKeys && <OwnKeysPanel />}
     </Page>
   );
 };
+
+/** The key this browser holds, for key sign-in only: a cookie session keeps no secret here. */
+function ThisBrowserPanel() {
+  const [showKey, setShowKey] = useState(false);
+  const key = getApiKey() ?? '';
+  const masked = key ? '•'.repeat(Math.min(32, key.length)) : '(no key stored)';
+  const rotate = () => {
+    const next = window.prompt('Paste the new Xenon API key:');
+    if (!next) return;
+    setApiKey(next.trim());
+    window.location.reload();
+  };
+  const logout = () => {
+    setApiKey(null);
+    window.location.reload();
+  };
+  return (
+    <Panel
+      title="This browser"
+      subtitle="The key it uses for /xenon/api requests and the live connection"
+      style={sectionStyle}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <code
+            className="mono"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 32,
+              lineHeight: '30px',
+              padding: '0 12px',
+              background: 'var(--surface-inset)',
+              border: '1px solid var(--line)',
+              borderRadius: 6,
+              color: 'var(--text-primary)',
+              fontSize: 13,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {showKey ? key || '(no key stored)' : masked}
+          </code>
+          <Btn variant="outline" size="sm" onClick={() => setShowKey((v) => !v)}>
+            {showKey ? 'Hide' : 'Reveal'}
+          </Btn>
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <Btn variant="outline" size="sm" onClick={rotate}>
+            Rotate
+          </Btn>
+          <Btn variant="outline" size="sm" onClick={logout}>
+            Forget this key
+          </Btn>
+        </div>
+        <div style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)' }}>
+          Kept in this browser’s local storage under <code className="mono">xenon.apiKey</code>. The
+          Hub answers <code className="mono">401</code> when it does not match its{' '}
+          <code className="mono">XENON_API_KEY</code>.
+        </div>
+      </div>
+    </Panel>
+  );
+}
 
 function ChangePasswordPanel() {
   const [current, setCurrent] = useState('');

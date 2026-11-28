@@ -10,11 +10,11 @@ import {
   Hammer,
   Smartphone,
   MonitorSmartphone,
+  LayoutGrid,
   Server,
   CalendarClock,
   Box,
   Webhook,
-  Settings as SettingsIcon,
   ChevronsLeft,
   Search,
   RefreshCw,
@@ -27,16 +27,17 @@ import {
   UserRound,
   Building2,
   ScrollText,
-  Video,
   Stethoscope,
   Activity,
+  Menu,
+  Sparkles,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { STATE_COLOR, Status, StatusDot, Btn, Kbd, Toggle } from './primitives';
+import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
 import { getApiKey, refreshAll, setApiKey } from './api';
 import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
-import type { Density, FleetState } from './types';
+import type { Density } from './types';
 
 // =============== Route registry ===============
 interface IconComponentProps {
@@ -58,22 +59,26 @@ export const ROUTES: readonly Route[] = [
   { key: 'sessions', label: 'Sessions', icon: Monitor, group: 'monitor' },
   { key: 'builds', label: 'Builds', icon: Hammer, group: 'monitor' },
   { key: 'healing', label: 'Selector health', icon: Stethoscope, group: 'monitor' },
-  { key: 'recordings', label: 'Runs', icon: Video, group: 'monitor' },
   { key: 'devices', label: 'Devices', icon: Smartphone, group: 'fleet' },
   { key: 'remote', label: 'Remote control', icon: MonitorSmartphone, group: 'fleet' },
+  { key: 'live', label: 'Live devices', icon: LayoutGrid, group: 'fleet' },
   { key: 'nodes', label: 'Nodes', icon: Server, group: 'fleet' },
   { key: 'reservations', label: 'Reservations', icon: CalendarClock, group: 'fleet' },
   { key: 'apps', label: 'Apps', icon: Box, group: 'assets' },
-  { key: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'assets' },
-  { key: 'audit', label: 'Audit log', icon: ScrollText, group: 'assets' },
-  { key: 'settings', label: 'Settings', icon: SettingsIcon, group: 'assets' },
+  // Reached from the account menu, not the sidebar.
+  { key: 'account', label: 'Account', icon: UserRound, group: 'admin' },
+  { key: 'organization', label: 'Organisation', icon: Building2, group: 'admin' },
+  { key: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'admin' },
+  { key: 'ai', label: 'AI settings', icon: Sparkles, group: 'admin' },
+  { key: 'audit', label: 'Audit log', icon: ScrollText, group: 'admin' },
 ];
 
 /** Sentence-case names of the navigation groups. */
 export const GROUP_LABEL: Record<string, string> = {
   monitor: 'Monitor',
   fleet: 'Fleet',
-  assets: 'Config',
+  assets: 'Library',
+  admin: 'Organisation',
 };
 
 // =============== XENON LOGO ===============
@@ -104,114 +109,232 @@ export interface SidebarProps {
   setRoute: (r: string) => void;
   collapsed: boolean;
   setCollapsed: (c: boolean) => void;
-  fleetState: FleetState;
   counts: Partial<Record<string, number | null>>;
+  /** Below 1024px the navigation is a drawer; these open state and close it. */
+  drawerOpen: boolean;
+  onCloseDrawer: () => void;
 }
 
 const navItem = (active: boolean) =>
-  `w-full flex items-center gap-2.5 h-8 px-2.5 rounded-control text-sm transition-colors duration-150 ease-out ${
-    active ? 'bg-inset text-ink font-medium' : 'text-text-secondary hover:text-ink hover:bg-inset'
+  `w-full flex items-center gap-2.5 h-8 px-2.5 rounded-control text-[13px] transition-colors duration-150 ease-out ${
+    active
+      ? 'bg-rail-2 text-white font-medium shadow-[inset_2px_0_0_var(--brand)]'
+      : 'text-rail-ink hover:text-white hover:bg-rail-2'
   }`;
 
 /** Routes that need a permission to be worth showing; the Hub refuses them anyway. */
 const ROUTE_PERMISSION: Partial<Record<string, string>> = {
   audit: 'audit:read',
-  recordings: 'artifacts:read',
   webhooks: 'webhooks:manage',
+  ai: 'ai:manage',
 };
 
-export const Sidebar = ({ route, setRoute, collapsed, setCollapsed, counts }: SidebarProps) => {
-  const groups = ['monitor', 'fleet', 'assets'];
-  const { can } = useMe();
-  const visible = ROUTES.filter((r) => {
-    const perm = ROUTE_PERMISSION[r.key];
-    return !perm || can(perm);
-  });
-  if (collapsed) {
-    return (
-      <aside className="w-14 flex-none bg-canvas border-r border-line flex flex-col z-20">
-        <button
-          onClick={() => setCollapsed(false)}
-          className="h-14 flex items-center justify-center border-b border-line text-ink"
-          aria-label="Expand sidebar"
-        >
-          <XenonMark size={18} />
-        </button>
-        <nav aria-label="Main" className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
-          {visible.map((r) => {
-            const Ic = r.icon as LucideIcon;
-            const active = r.key === route;
-            return (
-              <button
-                key={r.key}
-                onClick={() => setRoute(r.key)}
-                title={r.label}
-                aria-label={r.label}
-                aria-current={active ? 'page' : undefined}
-                className={`${navItem(active)} justify-center !px-0`}
-              >
-                <Ic size={16} />
-              </button>
-            );
-          })}
-        </nav>
-        <SidebarFooter collapsed />
-      </aside>
-    );
-  }
-  return (
-    <aside className="w-[240px] flex-none bg-canvas border-r border-line flex flex-col z-20">
-      <div className="flex items-center justify-between pl-5 pr-3 h-14 border-b border-line">
-        <div className="flex items-center gap-2.5 text-ink">
-          <XenonMark size={16} />
-          <span className="text-[16px] font-semibold tracking-[-0.32px]">Xenon</span>
-        </div>
-        <button
-          onClick={() => setCollapsed(true)}
-          className="p-1.5 rounded-control hover:bg-inset transition-colors duration-150 text-text-muted hover:text-ink"
-          aria-label="Collapse sidebar"
-        >
-          <ChevronsLeft size={16} />
-        </button>
-      </div>
+/** Whether this person may see a route: the Hub refuses the rest anyway. */
+const routeVisible = (r: Route, can: (permission: string) => boolean): boolean => {
+  // Organisation is for those who manage members or keys.
+  if (r.key === 'organization') return can('members:manage') || can('keys:manage');
+  const perm = ROUTE_PERMISSION[r.key];
+  return !perm || can(perm);
+};
 
-      <nav aria-label="Main" className="flex-1 py-4 px-3 space-y-6 overflow-y-auto">
-        {groups.map((g) => (
-          <div key={g}>
-            <div className="px-2.5 mb-1 text-xs leading-4 font-medium text-text-muted">
-              {GROUP_LABEL[g]}
-            </div>
-            <div className="space-y-0.5">
-              {visible
-                .filter((r) => r.group === g)
-                .map((r) => {
-                  const Ic = r.icon as LucideIcon;
-                  const active = r.key === route;
-                  const n = counts[r.key];
-                  const showCount = typeof n === 'number' && n > 0;
-                  return (
-                    <button
-                      key={r.key}
-                      onClick={() => setRoute(r.key)}
-                      aria-current={active ? 'page' : undefined}
-                      className={navItem(active)}
-                    >
-                      <Ic size={16} className={active ? 'text-ink' : 'text-text-muted'} />
-                      <span>{r.label}</span>
-                      {showCount && (
-                        <span className="ml-auto text-xs text-text-muted font-normal tabnum">
-                          {n}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-            </div>
-          </div>
-        ))}
-      </nav>
-      <SidebarFooter collapsed={false} />
-    </aside>
+/**
+ * Navigation. At 1024px and wider it is a sidebar beside the content (full or icons only);
+ * narrower, it is hidden and opens as a drawer over the content from the top bar's menu button.
+ */
+export const Sidebar = ({
+  route,
+  setRoute,
+  collapsed,
+  setCollapsed,
+  counts,
+  drawerOpen,
+  onCloseDrawer,
+}: SidebarProps) => {
+  const { can } = useMe();
+  // The admin group lives in the account menu.
+  const visible = ROUTES.filter((r) => r.group !== 'admin' && routeVisible(r, can));
+  return (
+    <>
+      {collapsed ? (
+        <aside className="hidden lg:flex w-14 flex-none bg-rail border-r border-rail-line flex-col z-20">
+          <button
+            onClick={() => setCollapsed(false)}
+            className="h-14 flex items-center justify-center border-b border-rail-line text-white"
+            aria-label="Expand sidebar"
+          >
+            <span className="grid h-7 w-7 place-items-center rounded-control bg-brand text-on-brand">
+              <XenonMark size={14} />
+            </span>
+          </button>
+          <nav aria-label="Main" className="flex-1 py-3 px-2 space-y-0.5 overflow-y-auto">
+            {visible.map((r) => {
+              const Ic = r.icon as LucideIcon;
+              const active = r.key === route;
+              return (
+                <button
+                  key={r.key}
+                  onClick={() => setRoute(r.key)}
+                  title={r.label}
+                  aria-label={r.label}
+                  aria-current={active ? 'page' : undefined}
+                  className={`${navItem(active)} justify-center !px-0`}
+                >
+                  <Ic size={16} />
+                </button>
+              );
+            })}
+          </nav>
+          <SidebarFooter collapsed />
+        </aside>
+      ) : (
+        <aside className="hidden lg:flex w-[216px] flex-none bg-rail border-r border-rail-line flex-col z-20">
+          <SidebarBrand
+            action={
+              <button
+                onClick={() => setCollapsed(true)}
+                className="p-1.5 rounded-control hover:bg-rail-2 transition-colors duration-150 text-rail-muted hover:text-white"
+                aria-label="Collapse sidebar"
+              >
+                <ChevronsLeft size={16} />
+              </button>
+            }
+          />
+          <SidebarNav visible={visible} route={route} setRoute={setRoute} counts={counts} />
+          <SidebarFooter collapsed={false} />
+        </aside>
+      )}
+      {drawerOpen && (
+        <NavDrawer onClose={onCloseDrawer}>
+          <SidebarBrand
+            action={
+              <button
+                onClick={onCloseDrawer}
+                className="p-1.5 rounded-control hover:bg-rail-2 transition-colors duration-150 text-rail-muted hover:text-white"
+                aria-label="Close navigation"
+              >
+                <X size={16} />
+              </button>
+            }
+          />
+          <SidebarNav
+            visible={visible}
+            route={route}
+            setRoute={(r) => {
+              setRoute(r);
+              onCloseDrawer();
+            }}
+            counts={counts}
+          />
+          <SidebarFooter collapsed={false} />
+        </NavDrawer>
+      )}
+    </>
+  );
+};
+
+const SidebarBrand = ({ action }: { action: ReactNode }) => (
+  <div className="flex items-center justify-between pl-4 pr-3 h-14 flex-none border-b border-rail-line">
+    <div className="flex items-center gap-2.5 text-white">
+      <span className="grid h-7 w-7 place-items-center rounded-control bg-brand text-on-brand">
+        <XenonMark size={14} />
+      </span>
+      <span className="text-[16px] font-semibold tracking-[-0.32px]">Xenon</span>
+    </div>
+    {action}
+  </div>
+);
+
+interface SidebarNavProps {
+  visible: readonly Route[];
+  route: string;
+  setRoute: (r: string) => void;
+  counts: Partial<Record<string, number | null>>;
+}
+
+const SidebarNav = ({ visible, route, setRoute, counts }: SidebarNavProps) => (
+  <nav aria-label="Main" className="flex-1 py-3 px-2.5 space-y-4 overflow-y-auto">
+    {['monitor', 'fleet', 'assets'].map((g) => (
+      <div key={g}>
+        <div className="px-2.5 mb-1 text-xs leading-4 font-medium text-rail-muted">
+          {GROUP_LABEL[g]}
+        </div>
+        <div className="space-y-0.5">
+          {visible
+            .filter((r) => r.group === g)
+            .map((r) => {
+              const Ic = r.icon as LucideIcon;
+              const active = r.key === route;
+              const n = counts[r.key];
+              const showCount = typeof n === 'number' && n > 0;
+              return (
+                <button
+                  key={r.key}
+                  onClick={() => setRoute(r.key)}
+                  aria-current={active ? 'page' : undefined}
+                  className={navItem(active)}
+                >
+                  <Ic size={16} className={active ? 'text-white' : 'text-rail-muted'} />
+                  <span>{r.label}</span>
+                  {showCount && (
+                    <span className="ml-auto text-xs text-rail-muted font-normal tabnum">{n}</span>
+                  )}
+                </button>
+              );
+            })}
+        </div>
+      </div>
+    ))}
+  </nav>
+);
+
+/**
+ * The navigation as a modal drawer below 1024px. Escape and the backdrop close it; focus moves
+ * into it on open and back to the menu button on close. It never shows at desktop width, so a
+ * window widened while it is open is not left with two navigations.
+ */
+const NavDrawer = ({ onClose, children }: { onClose: () => void; children: ReactNode }) => {
+  const panel = useRef<HTMLDivElement>(null);
+  useFocusTrap(panel);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    const nav = panel.current;
+    (
+      nav?.querySelector<HTMLElement>('nav [aria-current="page"]') ??
+      nav?.querySelector<HTMLElement>('nav button')
+    )?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    // Close if the window grows past the breakpoint, where the sidebar takes over.
+    const wide = window.matchMedia('(min-width: 1024px)');
+    const onWide = () => wide.matches && onClose();
+    window.addEventListener('keydown', onKey);
+    wide.addEventListener('change', onWide);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      wide.removeEventListener('change', onWide);
+      before?.focus?.();
+    };
+  }, [onClose]);
+  return (
+    <div className="lg:hidden fixed inset-0 z-50">
+      <div
+        className="absolute inset-0"
+        style={{ background: 'color-mix(in srgb, var(--surface-canvas) 70%, transparent)' }}
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Navigation"
+        className="absolute inset-y-0 left-0 w-[280px] max-w-[85vw] bg-rail border-r border-rail-line flex flex-col"
+        style={{ boxShadow: 'var(--shadow-menu)' }}
+      >
+        {children}
+      </div>
+    </div>
   );
 };
 
@@ -221,17 +344,16 @@ const SidebarFooter = ({ collapsed }: { collapsed: boolean }) => {
   const word = connected ? 'Hub connected' : 'Hub offline';
   if (collapsed) {
     return (
-      <div className="py-3 border-t border-line flex justify-center" title={word}>
+      <div className="py-3 border-t border-rail-line flex justify-center" title={word}>
         <StatusDot color={STATE_COLOR[tone]} />
         <span className="sr-only">{word}</span>
       </div>
     );
   }
   return (
-    <div className="px-5 py-3.5 border-t border-line">
-      <Status tone={tone} size="sm">
-        {word}
-      </Status>
+    <div className="px-5 py-3.5 border-t border-rail-line flex items-center gap-2 text-xs leading-4 text-rail-ink">
+      <StatusDot color={STATE_COLOR[tone]} size={6} />
+      {word}
     </div>
   );
 };
@@ -245,10 +367,16 @@ export interface TopbarProps {
   tweaksAvailable: boolean;
   onBreadcrumb?: (index: number) => void;
   onOpenPalette?: () => void;
+  /**
+   * Running and waiting sessions. Left undefined when the viewer cannot read them (they come from
+   * an instance-wide route), so the top bar never shows a zero it does not know.
+   */
   active?: number;
   queue?: number;
   /** Opens where API keys are made (Account); without it the API button is hidden. */
   onOpenApi?: () => void;
+  /** Opens the navigation drawer; the button shows below 1024px only. */
+  onOpenNav: () => void;
 }
 
 export const Topbar = ({
@@ -262,28 +390,43 @@ export const Topbar = ({
   active,
   queue,
   onOpenApi,
+  onOpenNav,
 }: TopbarProps) => {
   const { connected } = useRealtime();
+  const showCounts = active !== undefined && queue !== undefined;
   return (
-    <header className="h-14 flex-none border-b border-line flex items-center justify-between px-6 bg-canvas sticky top-0 z-10">
-      <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
+    <header className="h-14 flex-none border-b border-line flex items-center gap-2 md:gap-3 px-2 md:px-6 bg-raised sticky top-0 z-10">
+      <Btn
+        variant="ghost"
+        size="md"
+        title="Open navigation"
+        onClick={onOpenNav}
+        icon={<Menu size={16} />}
+        className="lg:hidden flex-none !px-2"
+      />
+      <nav
+        aria-label="Breadcrumb"
+        className="flex items-center gap-2 text-sm min-w-0 flex-1 md:flex-none"
+      >
         {breadcrumbs ? (
           breadcrumbs.map((c, i) => {
             const last = i === breadcrumbs.length - 1;
             const linkable = !last && !!onBreadcrumb && i > 0;
+            // Below 768px only the page itself is named; the trail is in the drawer.
+            const narrow = last ? '' : 'hidden md:inline';
             return (
               <Fragment key={i}>
-                {i > 0 && <span className="text-text-faint">/</span>}
+                {i > 0 && <span className="text-text-faint hidden md:inline">/</span>}
                 {linkable ? (
                   <button
                     onClick={() => onBreadcrumb!(i)}
-                    className="text-text-muted hover:text-ink transition-colors"
+                    className={`text-text-muted hover:text-ink transition-colors ${narrow}`}
                   >
                     {c}
                   </button>
                 ) : (
                   <span
-                    className={last ? 'text-ink font-medium truncate' : 'text-text-muted'}
+                    className={last ? 'text-ink font-medium truncate' : `text-text-muted ${narrow}`}
                     aria-current={last ? 'page' : undefined}
                   >
                     {c}
@@ -293,15 +436,16 @@ export const Topbar = ({
             );
           })
         ) : (
-          <span className="text-ink font-medium">{title}</span>
+          <span className="text-ink font-medium truncate">{title}</span>
         )}
       </nav>
 
-      <div className="flex-1 max-w-md mx-8">
+      {/* The palette: a search field from 768px, an icon button below. */}
+      <div className="hidden md:block ml-auto w-64 lg:w-72 flex-none">
         <button
           onClick={onOpenPalette}
           aria-label="Open command palette"
-          className="relative w-full h-8 flex items-center pl-9 pr-14 bg-raised border border-line rounded-control text-left text-sm text-text-muted hover:border-line-strong transition-colors"
+          className="relative w-full h-8 flex items-center pl-9 pr-14 bg-canvas border border-line rounded-control text-left text-sm text-text-muted hover:border-line-strong transition-colors duration-150 ease-out"
         >
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
           <span className="truncate whitespace-nowrap">Jump to anywhere…</span>
@@ -311,43 +455,57 @@ export const Topbar = ({
         </button>
       </div>
 
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-4 mr-2 text-sm">
-          <Count label="Active" value={active ?? 0} />
-          <Count label="Queue" value={queue ?? 0} />
+      <div className="flex items-center gap-1 md:gap-3 ml-auto md:ml-0 flex-none">
+        <div className="hidden lg:flex items-center gap-4 mr-2 text-sm">
+          {showCounts && (
+            <span className="hidden xl:flex items-center gap-4">
+              <Count label="Active" value={active} />
+              <Count label="Queue" value={queue} />
+            </span>
+          )}
           <Status tone={connected ? 'ok' : 'error'} size="sm">
             {connected ? 'Live' : 'Offline'}
           </Status>
         </div>
-        <div className="w-px h-5 bg-line" />
+        <div className="hidden lg:block w-px h-5 bg-line" />
         <div className="flex items-center gap-1">
+          <Btn
+            variant="ghost"
+            size="md"
+            title="Search"
+            onClick={onOpenPalette}
+            icon={<Search size={16} />}
+            className="md:hidden !px-2"
+          />
           <Btn
             variant="ghost"
             size="md"
             title="Refresh"
             onClick={refreshAll}
             icon={<RefreshCw size={16} />}
+            className="!px-2 md:!px-3"
           />
           {tweaksAvailable && (
             <Btn
               variant="ghost"
               size="md"
               onClick={onOpenTweaks}
+              title="Tweaks"
+              ariaLabel="Tweaks"
               icon={<SlidersHorizontal size={16} />}
-            >
-              Tweaks
-            </Btn>
+              className="!px-2 md:!px-3"
+            ></Btn>
           )}
           {onOpenApi && (
             <Btn
-              variant="secondary"
+              variant="ghost"
               size="md"
               icon={<Code size={16} />}
               onClick={onOpenApi}
               title="API keys for scripts and CI"
-            >
-              API
-            </Btn>
+              ariaLabel="API keys"
+              className="hidden md:inline-flex !px-2"
+            />
           )}
         </div>
         {right}
@@ -367,32 +525,10 @@ function Count({ label, value }: { label: string; value: number }) {
   );
 }
 
-// Small component that "drifts" a number to simulate live updates
-export interface LiveCounterProps {
-  base: number;
-  range?: number;
-  ms?: number;
-}
-
-export const LiveCounter = ({ base, range = 2, ms = 3200 }: LiveCounterProps) => {
-  const [v, setV] = useState<number>(base);
-  useEffect(() => {
-    const t = setInterval(() => {
-      setV((prev) =>
-        Math.max(0, prev + (Math.random() > 0.5 ? 1 : -1) * Math.floor(Math.random() * range + 1)),
-      );
-    }, ms);
-    return () => clearInterval(t);
-  }, [range, ms]);
-  return <span>{v}</span>;
-};
-
 // =============== Tweaks Panel ===============
 export interface Tweaks {
   density: Density;
-  fleetState: FleetState;
   sidebarCollapsed: boolean;
-  live: boolean;
 }
 
 export interface TweaksPanelProps {
@@ -412,6 +548,7 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
         right: 16,
         bottom: 16,
         width: 288,
+        maxWidth: 'calc(100vw - 32px)',
         background: 'var(--surface-raised)',
         border: '1px solid var(--line-menu)',
         borderRadius: 12,
@@ -451,18 +588,7 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
             onChange={(v) => setState({ ...state, density: v })}
           />
         </TweakRow>
-        <TweakRow label="Fleet state">
-          <SegGroup<FleetState>
-            value={state.fleetState}
-            options={[
-              ['healthy', 'Healthy'],
-              ['incident', 'Incident'],
-              ['scale', 'Scale'],
-            ]}
-            onChange={(v) => setState({ ...state, fleetState: v })}
-          />
-        </TweakRow>
-        <TweakRow label="Sidebar">
+        <TweakRow label="Sidebar (1024px and wider)">
           <SegGroup<'expanded' | 'collapsed'>
             value={state.sidebarCollapsed ? 'collapsed' : 'expanded'}
             options={[
@@ -471,9 +597,6 @@ export const TweaksPanel = ({ open, onClose, state, setState }: TweaksPanelProps
             ]}
             onChange={(v) => setState({ ...state, sidebarCollapsed: v === 'collapsed' })}
           />
-        </TweakRow>
-        <TweakRow label="Live updates">
-          <Toggle checked={state.live} onChange={(v) => setState({ ...state, live: v })} />
         </TweakRow>
         {mode === 'key' && (
           // Only under key sign-in: a cookie session keeps no secret in this browser.
@@ -581,12 +704,16 @@ const ROLE_LABEL: Record<string, string> = {
 export const roleLabel = (role: string | undefined): string =>
   (role && ROLE_LABEL[role]) ?? role ?? '';
 
-export interface AccountMenuProps {
-  onNav: (route: 'account' | 'organization') => void;
-}
+/** Two letters for the avatar: the name's initials, or the first two of what there is. */
+export const initialsOf = (who: string): string => {
+  const name = who.includes('@') ? who.split('@')[0] : who;
+  const parts = name.split(/[\s._-]+/).filter(Boolean);
+  const letters = parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] ?? '').slice(0, 2);
+  return letters.toUpperCase() || '?';
+};
 
 /** Who is signed in, the organisation switcher, and sign out. */
-export const AccountMenu = ({ onNav }: AccountMenuProps) => {
+export const AccountMenu = ({ route, onNav }: { route: string; onNav: (key: string) => void }) => {
   const { me, mode, can } = useMe();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -617,7 +744,6 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
         : me.actor.id);
   const orgName = me.organization?.name ?? me.organization?.id;
   const canSwitch = mode === 'cookie' && (me.organizations?.length ?? 0) > 1;
-  const showOrg = can('members:manage') || can('keys:manage');
 
   const switchTo = async (id: string) => {
     setError(null);
@@ -639,21 +765,25 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
         aria-expanded={open}
         className="flex items-center gap-2 pl-1.5 pr-1.5 py-1 rounded-control hover:bg-inset transition-colors text-left"
       >
-        <div className="w-7 h-7 rounded-full bg-inset border border-line flex items-center justify-center text-ink flex-none">
-          <UserRound size={16} />
+        <div
+          aria-hidden="true"
+          className="w-8 h-8 rounded-full bg-ink text-canvas flex items-center justify-center text-xs font-medium flex-none"
+        >
+          {initialsOf(who)}
         </div>
-        <div className="max-w-[180px]">
+        <div className="hidden md:block max-w-[180px]">
           <div className="text-sm leading-5 text-ink font-medium truncate">{who}</div>
           <div className="text-xs leading-4 text-text-muted truncate">
             {orgName} · {roleLabel(me.role)}
           </div>
         </div>
-        <ChevronDown size={16} className="text-text-muted" />
+        <ChevronDown size={16} className="hidden md:block text-text-muted" />
+        <span className="sr-only md:hidden">Account</span>
       </button>
       {open && (
         <div
           role="menu"
-          className="absolute right-0 mt-2 w-72 bg-raised border border-line-menu rounded-card overflow-hidden z-50"
+          className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-16px)] bg-raised border border-line-menu rounded-card overflow-hidden z-50"
           style={{ boxShadow: 'var(--shadow-menu)' }}
         >
           <div className="px-3 py-3 border-b border-line">
@@ -692,29 +822,31 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
               {error && <div className="px-3 py-1 text-xs text-state-error">{error}</div>}
             </div>
           )}
+          <div className="py-1 border-b border-line">
+            {ROUTES.filter((r) => r.group === 'admin' && routeVisible(r, can)).map((r) => {
+              const Ic = r.icon as LucideIcon;
+              return (
+                <button
+                  key={r.key}
+                  role="menuitem"
+                  className={
+                    r.key === route
+                      ? item.replace('text-text-secondary', 'text-ink font-medium')
+                      : item
+                  }
+                  aria-current={r.key === route ? 'page' : undefined}
+                  onClick={() => {
+                    setOpen(false);
+                    onNav(r.key);
+                  }}
+                >
+                  <Ic size={16} />
+                  {r.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="py-1">
-            <button
-              role="menuitem"
-              className={item}
-              onClick={() => {
-                setOpen(false);
-                onNav('account');
-              }}
-            >
-              <UserRound size={16} /> Account
-            </button>
-            {showOrg && (
-              <button
-                role="menuitem"
-                className={item}
-                onClick={() => {
-                  setOpen(false);
-                  onNav('organization');
-                }}
-              >
-                <Building2 size={16} /> Organisation
-              </button>
-            )}
             <button role="menuitem" className={item} onClick={() => void signOut(mode)}>
               <LogOut size={16} /> {mode === 'open' ? 'Sign in' : 'Sign out'}
             </button>

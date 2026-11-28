@@ -2,7 +2,7 @@
 // (organisation admins). A token is a secret shown once: it lives in the dialog's state only and
 // goes when the dialog closes. It is never put in a URL, in storage or in a command.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, FormEvent } from 'react';
 import {
   Btn,
@@ -45,7 +45,14 @@ const body: CSSProperties = { fontSize: 14, lineHeight: '20px', color: 'var(--te
 const dash = <span style={{ color: 'var(--text-faint)' }}>—</span>;
 
 /** The enrollment tokens of this organisation. Renders nothing without `nodes:enroll`. */
-export function EnrollmentTokens({ nodes }: { nodes: readonly DashboardNode[] }) {
+export function EnrollmentTokens({
+  nodes,
+  createSignal = 0,
+}: {
+  nodes: readonly DashboardNode[];
+  /** A page's own "Enroll a Node" button counts this up to open the new-token dialog. */
+  createSignal?: number;
+}) {
   const { can } = useMe();
   const allowed = can('nodes:enroll');
   const {
@@ -55,6 +62,9 @@ export function EnrollmentTokens({ nodes }: { nodes: readonly DashboardNode[] })
     refetch,
   } = useResource(fetchEnrollmentTokens, { enabled: allowed, pollMs: 10_000 });
   const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    if (createSignal > 0 && allowed) setCreating(true);
+  }, [createSignal, allowed]);
   const [revoking, setRevoking] = useState<EnrollmentToken | null>(null);
   const [showSpent, setShowSpent] = useState(false);
 

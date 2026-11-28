@@ -311,6 +311,52 @@ interface AutomationSession {
   /** Its span (ADR-0040), ended with the session, and the context its commands start under. */
   span?: Span;
   spanContext?: Context;
+  /** Screenshots after each command that changes the screen (`xenon:screenshotOnEveryCommand`). */
+  stepShots: StepShots | null;
+}
+
+/**
+ * One session's per-command screenshots: taken one at a time, in order, a little after the
+ * command's reply (never before it, so a command is not slower), up to a cap that bounds storage.
+ */
+export class StepShots {
+  private chain: Promise<unknown> = Promise.resolve();
+  private waiting = 0;
+  taken = 0;
+
+  constructor(
+    private readonly max = MAX_STEP_SHOTS,
+    private readonly maxWaiting = MAX_STEP_SHOTS_WAITING,
+  ) {}
+
+  /** Queue `take` unless the cap is reached or too many are already waiting. */
+  enqueue(take: () => Promise<void>): boolean {
+    if (this.taken >= this.max || this.waiting >= this.maxWaiting) return false;
+    this.taken++;
+    this.waiting++;
+    // A failed shot must not stop the ones behind it.
+    this.chain = this.chain
+      .then(take)
+      .catch(() => undefined)
+      .finally(() => this.waiting--);
+    return true;
+  }
+}
+
+/** Per session, as many screenshots as this: 200 is about a long test's every step. */
+const MAX_STEP_SHOTS = 200;
+/** Behind a slow device the queue drops newer steps instead of growing. */
+const MAX_STEP_SHOTS_WAITING = 8;
+
+/**
+ * Whether a command that succeeded may have changed what the screen shows: a tap, typing, a
+ * gesture, navigation, an alert answered, a `mobile:` script. Finds and reads never do.
+ */
+export function changesScreen(method: string, rest: string, status: number): boolean {
+  if (method !== 'POST' || status >= 400) return false;
+  return /^\/(element\/[^/]+\/(click|value|clear)|(url|back|forward|refresh|actions|keys|orientation)$|alert\/(accept|dismiss|text)$|appium\/|execute\/|touch\/)/.test(
+    rest,
+  );
 }
 
 /** A network profile the device could not take. */
@@ -423,16 +469,26 @@ export function capabilitiesForDevice(
 }
 
 /**
- * What the Node collects for the session (docs/adr/0026), sent with `automation.start`. On unless
- * the client turns it off: `xenon:failureScreenshots: false`, `xenon:deviceLogs: false`.
+ * What the Node collects for the session (docs/adr/0026), sent with `automation.start`. Failure
+ * screenshots and the device log are on unless the client turns them off:
+ * `xenon:failureScreenshots: false`, `xenon:deviceLogs: false`. Appium's own log holds more than
+ * the timeline, so it is off unless the test asks: `xenon:debugLog: true`.
  */
+export function stepScreenshotsRequested(requested: Record<string, unknown>): boolean {
+  const v = requested['xenon:screenshotOnEveryCommand'];
+  return v === true || v === 'true';
+}
+
 export function evidenceFor(requested: Record<string, unknown>): {
   failure_screenshots: boolean;
   device_logs: boolean;
+  debug_log: boolean;
 } {
+  const debug = requested['xenon:debugLog'];
   return {
     failure_screenshots: requested['xenon:failureScreenshots'] !== false,
     device_logs: requested['xenon:deviceLogs'] !== false,
+    debug_log: debug === true || debug === 'true',
   };
 }
 
@@ -926,6 +982,7 @@ export class AutomationService {
       ),
       network: NORMAL,
       capturing: !!capture,
+      stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
     });
     if (capture) this.auditCapture(principal, outcome.sessionId, capture as CaptureParams);
     if (profile && profile !== 'Normal') {
@@ -1107,6 +1164,7 @@ export class AutomationService {
       tunnelRequestId: requestId,
       ...correlation,
     });
+    this.stepShotAfter(session, method, rest, reply.status, headers['X-Xenon-Command-Id']);
     if (healing && locator && healed) {
       this.recordHeal(session, healing, locator, healed, headers['X-Xenon-Command-Id'] ?? null);
       headers['X-Xenon-Healed'] = 'Fuzzy XML';
@@ -1655,6 +1713,27 @@ export class AutomationService {
       appiumSessionId: session.appiumId,
       tunnelId: session.tunnel.id,
       ...correlation,
+    });
+  }
+
+  /**
+   * With `xenon:screenshotOnEveryCommand`, a screenshot of what the command left on screen, filed
+   * on the command's timeline entry. Taken after the reply has gone, so it never slows the test.
+   */
+  private stepShotAfter(
+    session: AutomationSession,
+    method: string,
+    rest: string,
+    status: number,
+    commandId: string | undefined,
+  ): void {
+    const shots = session.stepShots;
+    if (!shots || !commandId || !changesScreen(method, rest, status)) return;
+    shots.enqueue(async () => {
+      const shot = await this.stepScreenshot(session);
+      if (shot.artifactId) {
+        await this.timeline?.attachScreenshot(session.timeline, commandId, shot.artifactId);
+      }
     });
   }
 

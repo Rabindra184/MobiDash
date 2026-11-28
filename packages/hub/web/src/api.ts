@@ -4,7 +4,7 @@
    fetching. The pure rules live in auth.ts.
 
    Shape adapters normalise backend responses to the flatter shape the
-   screens expect (see mockdata.ts for the canonical shape). */
+   screens expect (see types.ts). */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -772,6 +772,8 @@ interface RawReservation {
   platform?: string | null;
   version?: string | null;
   reservedBy: string;
+  reservedByName?: string | null;
+  reservedAt?: number | null;
   reservedUntil: number;
   reservationReason?: string | null;
   remainingMs?: number | null;
@@ -788,6 +790,9 @@ function adaptReservation(raw: RawReservation): Reservation {
     platform,
     version: raw.version ?? null,
     reservedBy: raw.reservedBy,
+    reservedByName: raw.reservedByName ?? null,
+    // An older Hub does not say: the reservation then starts "now" as far as the page can tell.
+    reservedAt: raw.reservedAt ?? Date.now(),
     reservedUntil: raw.reservedUntil,
     remainingMs,
     reservationReason: raw.reservationReason ?? null,
@@ -922,6 +927,12 @@ export interface RunFilter {
   status?: 'passed' | 'failed' | 'running' | 'other';
   build?: string;
   tag?: string;
+  /** One device, by udid. */
+  device?: string;
+  /** One failure category, exactly. */
+  category?: string;
+  /** Only recorded sessions. */
+  recorded?: boolean;
   q?: string;
   since?: string;
 }
@@ -938,6 +949,16 @@ export interface RunSummary {
   current: RunCounts & { medianDurationMs: number | null };
   previous: RunCounts | null;
   runningNow: number;
+  /** Sessions per UTC day, oldest first; null for all time. */
+  daily: { day: string; passed: number; failed: number }[] | null;
+  /** The commonest failure categories of the failed sessions. */
+  failureCategories: { category: string; count: number }[];
+}
+
+export interface BuildDevice extends RunCounts {
+  udid: string;
+  name: string;
+  platform: string;
 }
 
 export interface BuildSummary extends RunCounts {
@@ -945,11 +966,13 @@ export interface BuildSummary extends RunCounts {
   status: 'running' | 'failed' | 'passed' | 'other';
   startedAt: string;
   lastActivityAt: string;
+  /** Only for one build read by name: the devices it ran on. */
+  devices?: BuildDevice[];
 }
 
 const runQuery = (filter: RunFilter, extra: Record<string, string> = {}): string => {
   const q = new URLSearchParams();
-  for (const [k, v] of Object.entries({ ...filter, ...extra })) if (v) q.set(k, v);
+  for (const [k, v] of Object.entries({ ...filter, ...extra })) if (v) q.set(k, String(v));
   const s = q.toString();
   return s ? `?${s}` : '';
 };
@@ -1160,7 +1183,7 @@ export const fetchSessionMetrics = (
 /** A session's stored files of one kind (`screenshot`, `device_log`), oldest first. */
 export const fetchSessionArtifacts = (
   sessionId: string,
-  kind: 'screenshot' | 'device_log',
+  kind: 'screenshot' | 'device_log' | 'network_capture',
 ): Promise<import('./types').SessionArtifact[]> =>
   apiFetch<{
     items: { id: string; name: string | null; sizeBytes: number | string; createdAt: string }[];
@@ -1174,6 +1197,32 @@ export const fetchSessionArtifacts = (
       }))
       .sort((x, y) => x.createdAt - y.createdAt),
   );
+
+/**
+ * A network capture's HAR, read through the Hub (docs/adr/0034): the store's signed URLs are not
+ * readable from a page. Needs `devices:control`; 413 over 50 MiB.
+ */
+/** A device log's end as the Hub reads it: the text, the whole log's size, and where it starts. */
+export interface DeviceLogTail {
+  text: string;
+  size: number;
+  from: number;
+}
+
+export async function fetchDeviceLog(id: string): Promise<DeviceLogTail> {
+  const res = await hubFetch(`/v1/artifacts/${encodeURIComponent(id)}/log`, {
+    headers: { Accept: 'text/plain' },
+  });
+  if (!res.ok) throw await failureOf(res);
+  return {
+    text: await res.text(),
+    size: Number(res.headers.get('X-Xenon-Log-Size') ?? 0),
+    from: Number(res.headers.get('X-Xenon-Log-From') ?? 0),
+  };
+}
+
+export const fetchHar = (id: string): Promise<unknown> =>
+  apiFetch<unknown>(`/v1/artifacts/${encodeURIComponent(id)}/har`);
 
 /** A short-lived signed link to an artifact's bytes in storage. */
 export const artifactDownloadUrl = (id: string): Promise<string> =>
@@ -1347,6 +1396,19 @@ export const terminateSession = (id: string): Promise<void> =>
     `/v1/sessions/${encodeURIComponent(id)}?result=failed&reason=terminated_from_dashboard`,
     { method: 'DELETE' },
   ).then(() => undefined);
+
+/** What the dashboard can do with a library app on a device a session holds (XEN-111). */
+export type AppDeviceAction = 'install' | 'uninstall' | 'launch' | 'terminate';
+
+/** Runs `action` for a library app on the device `sessionId` holds; only its creator may. */
+export const appAction = (
+  appId: string,
+  action: AppDeviceAction,
+  sessionId: string,
+): Promise<void> =>
+  apiFetch(`/v1/apps/${encodeURIComponent(appId)}/${action}`, jsonBody('POST', { sessionId })).then(
+    () => undefined,
+  );
 
 export const deleteApp = (id: string): Promise<void> =>
   apiFetch(`/v1/apps/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => undefined);

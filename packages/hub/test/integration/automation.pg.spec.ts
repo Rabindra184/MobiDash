@@ -392,7 +392,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const [startCmd] = commandsOf('automation.start');
       expect(startCmd.params).to.deep.include({
         session_id: sessionId,
-        evidence: { failure_screenshots: true, device_logs: true },
+        evidence: { failure_screenshots: true, device_logs: true, debug_log: false },
       });
 
       await wd().get(`/wd/hub/session/${appiumId}/source`).set('Authorization', BASIC).expect(200);
@@ -522,6 +522,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(startCmd.params.evidence).to.deep.equal({
         failure_screenshots: true,
         device_logs: false,
+        debug_log: false,
       });
       // The plugin's credentials reach neither the queue, the record nor the Node.
       const request = await db.sessionRequest.findFirst();
@@ -589,6 +590,54 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const history = new SessionHistory(db);
       expect(await history.rename('org_other', sessionId, 'x')).to.be.a('string');
       expect(await history.addTag('org_other', sessionId, 'x')).to.be.a('string');
+    });
+
+    it('files a screenshot on each command that changes the screen with xenon:screenshotOnEveryCommand, and on no other', async () => {
+      await start();
+      const send = gateway.sendCommand.bind(gateway);
+      const supports = gateway.supports.bind(gateway);
+      let shots = 0;
+      // An Appium that finds the element and does what it is told.
+      node.appium = (req) =>
+        req.path.endsWith('/element')
+          ? { status: 200, value: { 'element-6066-11e4-a52e-4f735466cecf': 'el-1' } }
+          : /\/element\/el-1\/(click|value)$/.test(req.path)
+            ? { status: 200, value: null }
+            : undefined;
+      (gateway as any).supports = (nodeId: string, command: string) =>
+        command === 'device.screenshot' || supports(nodeId, command as any);
+      (gateway as any).sendCommand = (nodeId: string, command: any) =>
+        command.commandType === 'device.screenshot'
+          ? Promise.resolve({ artifact_id: `step-${++shots}` })
+          : send(nodeId, command);
+      const created = await wd()
+        .post('/wd/hub/session')
+        .set('Authorization', BASIC)
+        .send({
+          capabilities: {
+            alwaysMatch: {
+              ...ANDROID.capabilities.alwaysMatch,
+              'xenon:screenshotOnEveryCommand': true,
+            },
+          },
+        })
+        .expect(200);
+      const appiumId = created.body.value.sessionId;
+      const sessionId = created.headers['x-xenon-session-id'];
+      const post = (path: string, body: object) =>
+        wd().post(`/wd/hub/session/${appiumId}${path}`).set('Authorization', BASIC).send(body);
+      await post('/element', { using: 'id', value: 'pay' }).expect(200);
+      await post('/element/el-1/click', {}).expect(200);
+      await post('/element/el-1/value', { text: 'x' }).expect(200);
+      // The screenshots go on their own tasks, after the replies.
+      await new Promise((r) => setTimeout(r, 100));
+      await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC).expect(200);
+      const items = (await timeline.list('org_default', sessionId))!.items;
+      const by = (name: string) => items.find((c) => c.name === name);
+      expect(by('find element')!.screenshotArtifactId).to.equal(null);
+      expect(by('click')!.screenshotArtifactId).to.equal('step-1');
+      expect(by('send keys')!.screenshotArtifactId).to.equal('step-2');
+      expect(shots).to.equal(2);
     });
 
     it('keeps the screenshot of xenon: captureEvidence on the timeline', async () => {

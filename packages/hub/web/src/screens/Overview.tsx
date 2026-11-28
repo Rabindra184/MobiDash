@@ -3,7 +3,7 @@
 // state color only as a dot beside a word, still (no entrance or streaming animation).
 
 import type { ComponentType } from 'react';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 
 import {
   STATE_COLOR,
@@ -29,36 +29,22 @@ import {
 } from '../primitives';
 import type { IconProps, StateTone } from '../primitives';
 import { fetchDevices, fetchNodes, fetchSessions, fetchBuilds, useResource } from '../api';
-import type {
-  Alert,
-  ActivityItem,
-  DashboardBuild,
-  DashboardNode,
-  FleetState,
-  Session,
-} from '../types';
+import type { Alert, ActivityItem, DashboardBuild, DashboardNode, Session } from '../types';
 import { formatDur, relTime } from '../format';
 import { useEventStream, DashboardEvents, type DashboardEnvelope } from '../realtime';
 
 interface OverviewScreenProps {
-  fleetState: FleetState;
   onNav?: (routeKey: string) => void;
   /** Opens the sessions of one build; without it, build rows have no open control. */
   onOpenBuild?: (build: DashboardBuild) => void;
 }
 
 /** Panel and rail section heading: subhead role, 16/24 600. */
-const HEADING = 'm-0 text-[16px] leading-6 font-semibold tracking-[-0.32px] text-ink';
+const HEADING = 'm-0 text-[14px] leading-5 font-semibold tracking-[-0.14px] text-ink';
 /** Sentence-case group label inside a panel: 12/16 500 muted. */
 const GROUP_LABEL = 'text-xs leading-4 font-medium text-text-muted';
 
-export const OverviewScreen = ({
-  fleetState: _fleetState,
-  onNav,
-  onOpenBuild,
-}: OverviewScreenProps) => {
-  void _fleetState;
-
+export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
   const { data: devices, loading: devLoad } = useResource(fetchDevices);
   const { data: nodes, loading: nodeLoad } = useResource(fetchNodes);
   const { data: sessions, loading: sessLoad } = useResource(fetchSessions);
@@ -74,14 +60,28 @@ export const OverviewScreen = ({
   const completed = counts.success + counts.failed;
   const passRate = completed > 0 ? +((counts.success / completed) * 100).toFixed(1) : 0;
 
+  const heals = sessions.reduce((n, x) => n + (x.healing_count ?? 0), 0);
+  const healedSessions = sessions.filter((x) => (x.healing_count ?? 0) > 0).length;
+  // Pass rate leads: it is the number a lab is judged by.
   const kpis: KpiCardProps[] = [
+    {
+      label: 'Pass rate',
+      value: completed > 0 ? passRate : '—',
+      unit: completed > 0 ? '%' : '',
+      color: STATE_COLOR.ok,
+      deltaGood: passRate >= 90,
+      sub:
+        completed > 0
+          ? `${counts.success} of ${completed} finished sessions`
+          : 'No finished sessions yet',
+    },
     {
       label: 'Active sessions',
       value: counts.running,
       unit: '',
       color: STATE_COLOR.busy,
       deltaGood: true,
-      sub: `${sessions.length} total in DB`,
+      sub: `${sessions.length} sessions recorded`,
     },
     {
       label: 'Queue depth',
@@ -92,20 +92,12 @@ export const OverviewScreen = ({
       sub: counts.pending > 0 ? 'Awaiting capacity' : 'Queue clear',
     },
     {
-      label: 'Pass rate',
-      value: completed > 0 ? passRate : '—',
-      unit: completed > 0 ? '%' : '',
-      color: STATE_COLOR.ok,
-      deltaGood: passRate >= 90,
-      sub: `${counts.success} / ${completed} sessions`,
-    },
-    {
-      label: 'Healing rate',
-      value: '—',
+      label: 'Self-healed finds',
+      value: heals,
       unit: '',
       color: STATE_COLOR.held,
       deltaGood: true,
-      sub: 'No heals captured yet',
+      sub: heals > 0 ? `in ${healedSessions} sessions` : 'None needed',
     },
   ];
 
@@ -190,20 +182,41 @@ export const OverviewScreen = ({
     return list;
   }, [nodes, counts.pending, devices]);
 
+  const topAlert = alerts.find((x) => x.level === 'error') ?? alerts[0];
+  const [tab, setTab] = useState<'all' | 'failed' | 'running'>('all');
+
   return (
-    <div className="flex flex-1 min-h-0">
-      <div className="flex-1 flex flex-col min-w-0">
-        <div className="flex-1 p-6 space-y-6 overflow-y-auto">
+    // From 1280px the health and activity rail sits beside the page, each scrolling on its own;
+    // narrower, it follows the page in one scroll.
+    <div className="flex flex-col xl:flex-row flex-1 min-h-0 overflow-y-auto xl:overflow-hidden">
+      <div className="xl:flex-1 flex flex-col min-w-0">
+        <div className="flex-1 p-4 md:p-6 space-y-4 xl:overflow-y-auto">
           <h1 className="m-0 text-[24px] leading-8 font-semibold tracking-[-0.96px] text-ink">
             Overview
           </h1>
 
-          {/* KPI row */}
-          <div className="grid grid-cols-4 gap-4">
+          {topAlert && (
+            <AlertBanner
+              alert={topAlert}
+              more={alerts.length - 1}
+              onNodes={() => onNav?.('nodes')}
+            />
+          )}
+
+          {/* Key numbers, one strip: pass rate is wider because it is the one with a target */}
+          <div className="grid grid-cols-2 xl:grid-cols-[1.4fr_1fr_1fr_1fr] gap-px bg-line border border-line rounded-card overflow-hidden">
             {kpis.map((k, i) => (
               <KpiCard key={k.label} {...k} loading={initialLoading} index={i} />
             ))}
           </div>
+
+          <RecentSessionsPanel
+            sessions={sessions}
+            tab={tab}
+            onTab={setTab}
+            loading={sessLoad}
+            onViewAll={() => onNav?.('sessions')}
+          />
 
           <FleetDevicesPanel
             devices={devices}
@@ -213,7 +226,7 @@ export const OverviewScreen = ({
             byPlatform={byPlatform}
           />
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <SessionDurationPanel sessions={sessions} />
             <NodesListPanel
               nodes={nodes}
@@ -235,6 +248,174 @@ export const OverviewScreen = ({
   );
 };
 
+// ====== ALERT BANNER ======
+
+/** The most serious alert, above the numbers; the rest are in the rail. State color, with words. */
+const AlertBanner = ({
+  alert,
+  more,
+  onNodes,
+}: {
+  alert: Alert;
+  more: number;
+  onNodes: () => void;
+}) => {
+  const tone = ALERT_TONE[alert.level];
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-3 rounded-card border px-4 py-3"
+      style={{
+        borderColor: `color-mix(in srgb, ${STATE_COLOR[tone]} 40%, var(--line))`,
+        background: `color-mix(in srgb, ${STATE_COLOR[tone]} 7%, var(--surface-raised))`,
+      }}
+    >
+      <span className="mt-1.5 flex-none">
+        <StatusDot color={STATE_COLOR[tone]} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="text-sm leading-5 font-semibold text-ink">{alert.title}</div>
+        <div className="text-sm leading-5 text-text-secondary">
+          {alert.sub}
+          {more > 0 && (
+            <span className="text-text-muted"> · and {more} more in the health rail</span>
+          )}
+        </div>
+      </div>
+      <Btn variant="outline" size="sm" onClick={onNodes}>
+        View nodes
+      </Btn>
+    </div>
+  );
+};
+
+// ====== RECENT SESSIONS ======
+
+const RecentSessionsPanel = ({
+  sessions,
+  tab,
+  onTab,
+  loading,
+  onViewAll,
+}: {
+  sessions: Session[];
+  tab: 'all' | 'failed' | 'running';
+  onTab: (t: 'all' | 'failed' | 'running') => void;
+  loading: boolean;
+  onViewAll: () => void;
+}) => {
+  const recent = [...sessions].sort((a, b) => b.started_at - a.started_at);
+  const failed = recent.filter((x) => x.status === 'failed');
+  const running = recent.filter((x) => x.status === 'running');
+  const rows = (tab === 'failed' ? failed : tab === 'running' ? running : recent).slice(0, 8);
+  const tabs = [
+    { id: 'all' as const, label: 'All', n: recent.length },
+    { id: 'failed' as const, label: 'Failed', n: failed.length },
+    { id: 'running' as const, label: 'Running', n: running.length },
+  ];
+  return (
+    <Panel
+      title="Recent sessions"
+      noPad
+      right={
+        <div className="flex items-center gap-2">
+          <div role="group" aria-label="Show" className="flex items-center gap-1">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={tab === t.id}
+                onClick={() => onTab(t.id)}
+                className={`h-7 px-2 rounded-control text-xs font-medium inline-flex items-center gap-1.5 transition-colors duration-150 ${
+                  tab === t.id ? 'bg-inset text-ink' : 'text-text-muted hover:text-ink'
+                }`}
+              >
+                {t.label}
+                <span
+                  className={`tabnum ${t.id === 'failed' && t.n > 0 ? 'text-state-error' : 'text-text-faint'}`}
+                >
+                  {t.n}
+                </span>
+              </button>
+            ))}
+          </div>
+          <Btn
+            variant="ghost"
+            size="sm"
+            onClick={onViewAll}
+            iconRight={<IconChevRight size={16} />}
+          >
+            View all
+          </Btn>
+        </div>
+      }
+    >
+      {loading && sessions.length === 0 ? (
+        <div className="p-4 space-y-3">
+          <Skeleton height={16} />
+          <Skeleton height={16} />
+          <Skeleton height={16} />
+        </div>
+      ) : rows.length === 0 ? (
+        <EmptyState
+          compact
+          title={tab === 'all' ? 'No sessions yet' : `No ${tab} sessions`}
+          note="Sessions appear here as soon as a test starts."
+        />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="ds-table">
+            <thead>
+              <tr>
+                <th scope="col">Status</th>
+                <th scope="col">Test</th>
+                <th scope="col">Device</th>
+                <th scope="col" className="num">
+                  Duration
+                </th>
+                <th scope="col" className="num">
+                  Started
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((x) => (
+                <tr key={x.id}>
+                  <td>
+                    <StatusBadge status={x.status} size="sm" />
+                  </td>
+                  <td className="primary">
+                    <div className="truncate max-w-[220px]" title={x.title}>
+                      {x.title}
+                    </div>
+                    {x.status === 'failed' && x.failure_reason ? (
+                      <div
+                        className="text-xs leading-4 text-state-error font-normal truncate max-w-[220px]"
+                        title={x.failure_reason}
+                      >
+                        {x.failure_reason}
+                      </div>
+                    ) : (
+                      x.build_name && (
+                        <div className="mono text-xs leading-4 text-text-muted font-normal truncate max-w-[220px]">
+                          {x.build_name}
+                        </div>
+                      )
+                    )}
+                  </td>
+                  <td className="whitespace-nowrap">{x.device_name}</td>
+                  <td className="num">{x.status === 'running' ? '—' : formatDur(x.duration_ms)}</td>
+                  <td className="num whitespace-nowrap">{relTime(x.started_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+};
+
 // ====== KPI CARD ======
 export interface KpiCardProps {
   label: string;
@@ -252,7 +433,7 @@ export interface KpiCardProps {
 
 /** A label, a plain number and a caption on a raised card. No color, no animation. */
 export const KpiCard = ({ label, value, unit, sub, loading }: KpiCardProps) => (
-  <div className="bg-raised border border-line rounded-card p-5 min-h-[108px] flex flex-col">
+  <div className="bg-raised p-4 min-h-[92px] flex flex-col">
     <div className="text-sm leading-5 font-medium text-text-secondary">{label}</div>
     <div aria-live="polite" aria-atomic="true" className="flex items-baseline gap-1 mt-2 min-h-8">
       {loading ? (
@@ -704,9 +885,10 @@ const FleetDevicesPanel = ({
     subtitle={`${devices.length} total across ${nodesCount} ${nodesCount === 1 ? 'node' : 'nodes'}`}
     right={<LiveDot />}
   >
-    <div className="flex">
+    {/* Side by side from 768px; stacked, with a rule between, on phones. */}
+    <div className="flex flex-col md:flex-row gap-5 md:gap-0">
       {/* By status */}
-      <div className="flex-1 pr-6">
+      <div className="flex-1 md:pr-6">
         <div className={`${GROUP_LABEL} mb-3`}>By status</div>
         <div aria-hidden="true" className="h-1.5 rounded-sm bg-inset overflow-hidden mb-4 flex">
           {devicesByStatus
@@ -736,10 +918,10 @@ const FleetDevicesPanel = ({
         </div>
       </div>
 
-      <div className="w-px bg-line" />
+      <div className="h-px md:h-auto md:w-px bg-line" />
 
       {/* By platform */}
-      <div className="flex-1 pl-6">
+      <div className="flex-1 md:pl-6">
         <div className={`${GROUP_LABEL} mb-3`}>By platform</div>
         <div className="space-y-4">
           {byPlatform.map((p) => {
@@ -916,8 +1098,8 @@ const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
   const { events, connected } = useEventStream(80);
   const items: ActivityItem[] = events.map(eventToActivity);
   return (
-    <aside className="w-[300px] border-l border-line bg-raised flex flex-col overflow-y-auto">
-      <section className="p-5 border-b border-line">
+    <aside className="xl:w-[300px] flex-none border-t xl:border-t-0 xl:border-l border-line bg-raised flex flex-col xl:overflow-y-auto">
+      <section className="p-4 border-b border-line">
         <h2 className={HEADING}>Health alerts</h2>
         <p className="m-0 mt-0.5 mb-4 text-xs leading-4 text-text-muted">
           {alerts.length === 0 ? 'All systems healthy' : `${alerts.length} active`}
@@ -938,7 +1120,7 @@ const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
         )}
       </section>
 
-      <section className="p-5 flex-1 min-h-0 flex flex-col">
+      <section className="p-4 flex-1 min-h-0 flex flex-col">
         <div className="flex items-center justify-between">
           <h2 className={HEADING}>Activity</h2>
           <SocketState connected={connected} />
@@ -946,7 +1128,7 @@ const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
         <p className="m-0 mt-0.5 mb-4 text-xs leading-4 text-text-muted">
           {items.length > 0 ? `${items.length} recent events` : 'Listening for events'}
         </p>
-        <div className="flex-1 overflow-y-auto -mx-3">
+        <div className="flex-1 overflow-y-auto -mx-3 max-h-[480px] xl:max-h-none">
           {items.length === 0 ? (
             <p className="m-0 mt-6 text-xs leading-4 text-text-muted text-center">
               No recent activity

@@ -25,6 +25,19 @@
   --on-primary: #ffffff;
   --focus: #0070f3;
 
+  /* ---------- Brand: one indigo, for the primary action, the selected nav marker and links ---------- */
+  --brand: #4f46e5;
+  --brand-ink: #4338ca;
+  --on-brand: #ffffff;
+  --brand-soft: #eef0ff;
+
+  /* ---------- Navigation rail: dark in both themes ---------- */
+  --rail: #0f1218;
+  --rail-2: #1b2029;
+  --rail-ink: #d7dae3;
+  --rail-muted: #8b92a3;
+  --rail-line: #252b36;
+
   /* ---------- State: always beside a word or shape ---------- */
   --state-ok: #10b981;
   --state-busy: #0d9488;
@@ -49,8 +62,8 @@
   --font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, monospace;
 
   /* ---------- Density: vertical padding of table and list rows ---------- */
-  /* Roomy (the default) is the spec's spacing: 40px single-line table rows. */
-  --row-py: 10px;
+  /* The default ("Med"): 32px single-line table rows, as dense as the plugin dashboard's. */
+  --row-py: 6px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -66,6 +79,15 @@
     --line-strong: #3d3d3d;
     --on-primary: #0a0a0a;
     --focus: #3291ff;
+
+    --brand: #818cf8;
+    --brand-ink: #a5b4fc;
+    --on-brand: #0a0a0a;
+    --brand-soft: #1b1d36;
+
+    --rail: #0d0f14;
+    --rail-2: #181b23;
+    --rail-line: #232834;
 
     --state-ok: #34d399;
     --state-busy: #2dd4bf;
@@ -87,6 +109,9 @@
 }
 
 /* Density, set by the Tweaks panel on the app root (data-density). */
+[data-density='comfortable'] {
+  --row-py: 10px; /* 40px single-line rows */
+}
 [data-density='balanced'] {
   --row-py: 6px; /* 32px single-line rows */
 }
@@ -203,7 +228,7 @@ a {
 }
 .ds-table td {
   padding: var(--row-py) 12px;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 20px;
   color: var(--text-secondary);
   border-bottom: 1px solid var(--line);
@@ -225,6 +250,15 @@ a {
 }
 .ds-table .primary {
   color: var(--text-primary);
+}
+/* Below 1280px a table wider than its panel scrolls sideways inside the panel instead of being
+   clipped at its edge. The table itself stays full width. Not at desktop width, where tables fit:
+   the rule makes the parent a scroll container, and a sticky header (stickyTh) then sticks to it
+   rather than to the page. */
+@media (max-width: 1279px) {
+  :where(*):has(> table.ds-table) {
+    overflow-x: auto;
+  }
 }
 
 /* SessionDetail two-column above 960px; stack below. */

@@ -4,7 +4,16 @@
  * its attributes and locators checked live, and actions on it through the same session.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Btn, IconChevDown, IconChevRight, IconCopy, IconRefresh, Status } from '../primitives';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  MousePointerClick,
+  RefreshCw,
+  ScanSearch,
+} from 'lucide-react';
+import { Btn, IconChevDown, IconChevRight, IconCopy, Status } from '../primitives';
 import type { StateTone } from '../primitives';
 import {
   findByKey,
@@ -289,9 +298,16 @@ const sectionTitle: React.CSSProperties = {
 };
 
 /** The tree, the picked element and its locators and actions. */
+type InspectorTab = 'details' | 'locators' | 'actions' | 'recorder';
+
+/**
+ * The inspector beside the live screen: the element tree on one side, and on the other the picked
+ * element's attributes, locators, actions and the recorder, a tab each so nothing is a long scroll.
+ */
 export function InspectorPanel({ inspector }: { inspector: Inspector }) {
   const { tree, selected, locators, checks, unique, busy, mode, setMode, session } = inspector;
   const [text, setText] = useState('');
+  const [tab, setTab] = useState<InspectorTab>('details');
   const platform = session?.platform ?? 'android';
   const disabled = !!busy || !selected;
   const swipe = (dx: number, dy: number, label: string) => {
@@ -306,360 +322,375 @@ export function InspectorPanel({ inspector }: { inspector: Inspector }) {
     };
     void inspector.act(label, (s) => pointer(s, from, to, 0), { kind: 'swipe', from, to });
   };
+  const heading = 'm-0 mb-1.5 text-xs font-medium text-text-muted';
+  const tabs: [InspectorTab, string][] = [
+    ['details', 'Details'],
+    ['locators', 'Locators'],
+    ['actions', 'Actions'],
+    ['recorder', 'Recorder'],
+  ];
+  const message = busy ? `${busy}…` : (inspector.error ?? inspector.note);
 
   return (
-    <section
-      aria-label="Inspector"
-      style={{
-        flex: '1 1 320px',
-        minWidth: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 24,
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <Status tone="busy" size="sm">
-          Inspecting
-        </Status>
-        <span style={{ flex: 1 }} />
+    <section aria-label="Inspector" className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-14 flex-none flex-wrap items-center gap-2 border-b border-line px-4 py-2">
+        <h2 className="m-0 text-sm font-semibold text-ink">Inspector</h2>
         <div
           role="group"
           aria-label="What a click on the screen does"
-          style={{ display: 'inline-flex', gap: 4 }}
+          className="ml-auto inline-flex h-9 items-center rounded-control border border-line bg-inset p-0.5"
         >
-          <Btn
-            variant="secondary"
-            size="md"
-            active={mode === 'select'}
-            aria-pressed={mode === 'select'}
-            onClick={() => setMode('select')}
-          >
-            Select elements
-          </Btn>
-          <Btn
-            variant="secondary"
-            size="md"
-            active={mode === 'interact'}
-            aria-pressed={mode === 'interact'}
-            onClick={() => setMode('interact')}
-          >
-            Interact
-          </Btn>
+          {(
+            [
+              [
+                'select',
+                'Pick element',
+                ScanSearch,
+                'A click on the screen picks the element under it',
+              ],
+              [
+                'interact',
+                'Touch device',
+                MousePointerClick,
+                'A click on the screen goes to the device',
+              ],
+            ] as const
+          ).map(([key, label, Ic, hint]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={mode === key}
+              title={hint}
+              onClick={() => setMode(key)}
+              className={`flex h-full items-center gap-1.5 whitespace-nowrap rounded px-2.5 text-xs font-medium transition-colors duration-150 ease-out ${
+                mode === key ? 'bg-raised text-ink' : 'text-text-secondary hover:text-ink'
+              }`}
+              style={mode === key ? { boxShadow: '0 0 0 1px var(--line)' } : undefined}
+            >
+              <Ic size={14} aria-hidden="true" />
+              {label}
+            </button>
+          ))}
         </div>
-        <Btn
-          variant="secondary"
-          size="md"
-          icon={<IconRefresh size={16} />}
+        <button
+          type="button"
+          aria-label="Read the screen again"
+          title="Read the screen again"
           disabled={inspector.loading}
           onClick={() => void inspector.refresh()}
+          className="grid h-9 w-9 place-items-center rounded-control border border-line bg-raised text-text-secondary transition-colors duration-150 ease-out hover:bg-inset hover:text-ink disabled:opacity-50"
         >
-          {inspector.loading ? 'Reading…' : 'Refresh'}
-        </Btn>
-        <Btn variant="secondary" size="md" onClick={() => void inspector.stop()}>
-          Stop inspecting
-        </Btn>
+          <RefreshCw
+            size={16}
+            aria-hidden="true"
+            className={inspector.loading ? 'animate-spin' : ''}
+          />
+        </button>
       </div>
 
-      <div>
-        <h3 style={sectionTitle}>Elements</h3>
-        <p
-          style={{
-            margin: '4px 0 8px',
-            fontSize: 12,
-            lineHeight: '16px',
-            color: 'var(--text-muted)',
-          }}
-        >
-          {mode === 'select'
-            ? 'Click the screen or a row to pick an element.'
-            : 'Clicks on the screen go to the device. Switch to Select elements to pick one.'}
-        </p>
-        <div
-          data-tree
-          style={{
-            maxHeight: 320,
-            overflow: 'auto',
-            border: '1px solid var(--line)',
-            borderRadius: 8,
-            background: 'var(--surface-raised)',
-            padding: '4px 0',
-          }}
-        >
-          {tree ? (
-            <TreeRow node={tree} depth={0} inspector={inspector} />
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:overflow-hidden xl:grid-cols-2 xl:grid-rows-1">
+        {/* The tree */}
+        <div className="flex min-h-0 min-w-0 flex-col border-b border-line xl:border-b-0 xl:border-r">
+          <div className="flex-none px-4 pb-1 pt-3">
+            <h3 className="m-0 text-sm font-semibold text-ink">Elements</h3>
+            <p className="m-0 mt-0.5 text-xs leading-4 text-text-muted">
+              {mode === 'select'
+                ? 'Click the screen or a row to pick an element.'
+                : 'Clicks on the screen go to the device. Switch to Pick element to choose one.'}
+            </p>
+          </div>
+          <div
+            data-tree
+            className="max-h-[40vh] min-h-[160px] overflow-auto py-1 lg:max-h-none lg:min-h-0 lg:flex-1"
+          >
+            {tree ? (
+              <TreeRow node={tree} depth={0} inspector={inspector} />
+            ) : (
+              <div className="p-4 text-sm text-text-muted">Reading the page source…</div>
+            )}
+          </div>
+        </div>
+
+        {/* The picked element */}
+        <div className="flex min-h-0 min-w-0 flex-col">
+          {selected ? (
+            <>
+              <div className="flex-none px-4 pb-1 pt-3">
+                <h3 className="m-0 truncate text-sm font-semibold text-ink">
+                  {labelOf(selected).type}
+                </h3>
+                {selected.rect && (
+                  <p className="tabnum mono m-0 mt-0.5 text-xs leading-4 text-text-muted">
+                    {selected.rect.x}, {selected.rect.y} · {selected.rect.width}×
+                    {selected.rect.height}
+                  </p>
+                )}
+              </div>
+              <div
+                role="tablist"
+                aria-label="Element"
+                className="flex flex-none gap-1 border-b border-line px-3"
+              >
+                {tabs.map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === key}
+                    onClick={() => setTab(key)}
+                    className={`relative flex h-10 items-center gap-1.5 px-2 text-[13px] font-medium transition-colors duration-150 ease-out ${
+                      tab === key ? 'text-ink' : 'text-text-muted hover:text-ink'
+                    }`}
+                  >
+                    {label}
+                    {key === 'recorder' && inspector.recording && (
+                      <span
+                        aria-label="Recording"
+                        className="h-1.5 w-1.5 rounded-full bg-state-error"
+                      />
+                    )}
+                    {tab === key && (
+                      <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-ink" />
+                    )}
+                  </button>
+                ))}
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                {tab === 'details' && (
+                  <dl className="m-0">
+                    {Object.entries(selected.attributes).map(([k, v]) => (
+                      <div key={k} className="flex gap-3 border-b border-line py-2 last:border-b-0">
+                        <dt className="w-28 flex-none text-xs leading-5 text-text-muted">{k}</dt>
+                        <dd className="mono m-0 min-w-0 break-all text-xs leading-5 text-ink">
+                          {v === '' ? '—' : v}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+                {tab === 'locators' && (
+                  <>
+                    <p className="m-0 mb-3 text-xs leading-4 text-text-muted">
+                      Each runs on the device. Actions use the first one that matches only this
+                      element.
+                    </p>
+                    <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                      {locators.map((l) => {
+                        const st = checkStatus(checks[locatorKey(l)]);
+                        const isUsed = unique && locatorKey(unique) === locatorKey(l);
+                        return (
+                          <li
+                            key={locatorKey(l)}
+                            className={`rounded-control border px-3 py-2 ${
+                              isUsed ? 'border-brand/40 bg-brand-soft' : 'border-line'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-medium text-ink">{l.label}</span>
+                              <Status tone={st.tone} size="sm">
+                                {st.label}
+                              </Status>
+                              <button
+                                type="button"
+                                aria-label={`Copy ${l.label} as Java`}
+                                title="Copy as Java"
+                                onClick={() => void navigator.clipboard?.writeText(javaFor(l))}
+                                className="ml-auto inline-flex h-7 items-center gap-1 rounded-control px-2 text-xs text-text-secondary transition-colors duration-150 ease-out hover:bg-inset hover:text-ink"
+                              >
+                                <IconCopy size={14} />
+                                Java
+                              </button>
+                            </div>
+                            <div className="mono mt-1 break-all text-xs leading-5 text-text-secondary">
+                              {l.selector}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
+                )}
+                {tab === 'actions' && (
+                  <div className="flex flex-col gap-5">
+                    <p className="m-0 text-xs leading-4 text-text-muted">
+                      {unique ? (
+                        <>
+                          Through <span className="mono">{unique.strategy}</span>; the tree is read
+                          again after each.
+                        </>
+                      ) : (
+                        'Tap, clear and type need a locator that matches only this element.'
+                      )}
+                    </p>
+                    <div>
+                      <h4 className={heading}>Element</h4>
+                      <div className="flex flex-wrap gap-2">
+                        <Btn
+                          variant="secondary"
+                          size="md"
+                          disabled={disabled || !unique}
+                          onClick={() =>
+                            inspector.act('Tap', async (s) => runVerified(s, unique!, 'tap'), {
+                              kind: 'tap',
+                              locator: unique!,
+                            })
+                          }
+                        >
+                          Tap
+                        </Btn>
+                        <Btn
+                          variant="secondary"
+                          size="md"
+                          disabled={disabled || !selected.rect}
+                          onClick={() =>
+                            inspector.act(
+                              'Long press',
+                              async (s) => {
+                                await pointer(s, centreOf(selected)!, null, 1_000);
+                              },
+                              { kind: 'longPress', at: centreOf(selected)!, ms: 1_000 },
+                            )
+                          }
+                        >
+                          Long press
+                        </Btn>
+                        <Btn
+                          variant="secondary"
+                          size="md"
+                          disabled={disabled || !unique}
+                          onClick={() =>
+                            inspector.act('Clear', async (s) => runVerified(s, unique!, 'clear'), {
+                              kind: 'clear',
+                              locator: unique!,
+                            })
+                          }
+                        >
+                          Clear
+                        </Btn>
+                        <Btn
+                          variant="secondary"
+                          size="md"
+                          disabled={disabled || !unique}
+                          onClick={() =>
+                            inspector.act(
+                              'Read text',
+                              async (s) => {
+                                const value = await elementText(s, unique!);
+                                return value ? `Text: ${value}` : 'The element has no text';
+                              },
+                              { kind: 'readText', locator: unique! },
+                            )
+                          }
+                        >
+                          Read text
+                        </Btn>
+                      </div>
+                    </div>
+                    <div>
+                      <h4 className={heading}>Swipe from this element</h4>
+                      <div className="inline-flex gap-1 rounded-control border border-line bg-inset p-0.5">
+                        {(
+                          [
+                            ['up', ArrowUp],
+                            ['down', ArrowDown],
+                            ['left', ArrowLeft],
+                            ['right', ArrowRight],
+                          ] as const
+                        ).map(([dir, Ic]) => (
+                          <button
+                            key={dir}
+                            type="button"
+                            aria-label={`Swipe ${dir}`}
+                            title={`Swipe ${dir}`}
+                            disabled={disabled || !selected.rect || !inspector.window}
+                            onClick={() =>
+                              swipe(
+                                dir === 'left' ? -1 : dir === 'right' ? 1 : 0,
+                                dir === 'up' ? -1 : dir === 'down' ? 1 : 0,
+                                `Swipe ${dir}`,
+                              )
+                            }
+                            className="grid h-8 w-10 place-items-center rounded text-text-secondary transition-colors duration-150 ease-out hover:bg-raised hover:text-ink disabled:opacity-40 disabled:hover:bg-transparent"
+                          >
+                            <Ic size={16} aria-hidden="true" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {platform === 'android' && (
+                      <div>
+                        <h4 className={heading}>Device</h4>
+                        <Btn
+                          variant="secondary"
+                          size="md"
+                          disabled={!!busy}
+                          onClick={() =>
+                            inspector.act('Back', async (s) => back(s), { kind: 'back' })
+                          }
+                        >
+                          Back
+                        </Btn>
+                      </div>
+                    )}
+                    <form
+                      className="flex items-end gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!unique) return;
+                        const value = text;
+                        void inspector.act(
+                          'Type',
+                          async (s) => runVerified(s, unique, 'sendKeys', value),
+                          { kind: 'type', locator: unique, text: value },
+                        );
+                      }}
+                    >
+                      <label className="flex min-w-0 flex-1 flex-col gap-1">
+                        <span className={heading + ' !mb-0'}>Type into this element</span>
+                        <input
+                          value={text}
+                          onChange={(e) => setText(e.target.value)}
+                          className="h-8 rounded-control border border-line bg-raised px-2.5 text-sm text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                        />
+                      </label>
+                      <Btn
+                        type="submit"
+                        variant="secondary"
+                        size="md"
+                        disabled={disabled || !unique}
+                      >
+                        Type
+                      </Btn>
+                    </form>
+                  </div>
+                )}
+                {tab === 'recorder' && <Recorder inspector={inspector} />}
+              </div>
+            </>
           ) : (
-            <div style={{ padding: 12, fontSize: 14, color: 'var(--text-muted)' }}>
-              Reading the page source…
+            <div className="grid flex-1 place-items-center p-8 text-center">
+              <div>
+                <div className="mx-auto grid h-10 w-10 place-items-center rounded-full bg-inset text-text-muted">
+                  <ScanSearch size={18} aria-hidden="true" />
+                </div>
+                <p className="m-0 mt-3 text-sm font-medium text-ink">No element picked</p>
+                <p className="m-0 mt-1 text-xs leading-5 text-text-muted">
+                  {tree
+                    ? 'Click the screen or a row in the tree to see its details, locators and actions.'
+                    : 'Reading the page source…'}
+                </p>
+              </div>
             </div>
           )}
         </div>
       </div>
 
-      {selected ? (
-        <>
-          <div>
-            <h3 style={sectionTitle}>
-              {labelOf(selected).type}
-              {selected.rect && (
-                <span
-                  className="tabnum"
-                  style={{
-                    marginLeft: 8,
-                    fontSize: 12,
-                    fontWeight: 400,
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  {selected.rect.x}, {selected.rect.y} · {selected.rect.width}×
-                  {selected.rect.height}
-                </span>
-              )}
-            </h3>
-            <table
-              style={{ width: '100%', marginTop: 8, borderCollapse: 'collapse', fontSize: 14 }}
-            >
-              <tbody>
-                {Object.entries(selected.attributes).map(([k, v]) => (
-                  <tr key={k} style={{ borderTop: '1px solid var(--line)' }}>
-                    <th
-                      scope="row"
-                      style={{
-                        textAlign: 'left',
-                        fontWeight: 400,
-                        color: 'var(--text-secondary)',
-                        padding: '6px 12px 6px 0',
-                        verticalAlign: 'top',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {k}
-                    </th>
-                    <td
-                      className="mono"
-                      style={{
-                        padding: '6px 0',
-                        fontSize: 13,
-                        wordBreak: 'break-all',
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      {v}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div>
-            <h3 style={sectionTitle}>Locators</h3>
-            <p
-              style={{
-                margin: '4px 0 8px',
-                fontSize: 12,
-                lineHeight: '16px',
-                color: 'var(--text-muted)',
-              }}
-            >
-              Each runs on the device. Actions use the first one that matches only this element.
-            </p>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
-              <tbody>
-                {locators.map((l) => {
-                  const st = checkStatus(checks[locatorKey(l)]);
-                  const isUsed = unique && locatorKey(unique) === locatorKey(l);
-                  return (
-                    <tr key={locatorKey(l)} style={{ borderTop: '1px solid var(--line)' }}>
-                      <td style={{ padding: '8px 12px 8px 0', verticalAlign: 'top', width: '30%' }}>
-                        <div style={{ fontWeight: isUsed ? 500 : 400 }}>{l.label}</div>
-                        <div style={{ marginTop: 4 }}>
-                          <Status tone={st.tone} size="sm">
-                            {st.label}
-                          </Status>
-                        </div>
-                      </td>
-                      <td
-                        className="mono"
-                        style={{
-                          padding: '8px 8px 8px 0',
-                          fontSize: 13,
-                          wordBreak: 'break-all',
-                          verticalAlign: 'top',
-                        }}
-                      >
-                        {l.selector}
-                      </td>
-                      <td style={{ padding: '8px 0', verticalAlign: 'top', textAlign: 'right' }}>
-                        <Btn
-                          variant="ghost"
-                          size="sm"
-                          icon={<IconCopy size={16} />}
-                          aria-label={`Copy ${l.label} as Java`}
-                          onClick={() => void navigator.clipboard?.writeText(javaFor(l))}
-                        >
-                          Java
-                        </Btn>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <div>
-            <h3 style={sectionTitle}>Actions</h3>
-            <p
-              style={{
-                margin: '4px 0 8px',
-                fontSize: 12,
-                lineHeight: '16px',
-                color: 'var(--text-muted)',
-              }}
-            >
-              {unique ? (
-                <>
-                  Through <span className="mono">{unique.strategy}</span>; the tree is read again
-                  after each.
-                </>
-              ) : (
-                'Tap, clear and type need a locator that matches only this element.'
-              )}
-            </p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              <Btn
-                variant="secondary"
-                size="md"
-                disabled={disabled || !unique}
-                onClick={() =>
-                  inspector.act('Tap', async (s) => runVerified(s, unique!, 'tap'), {
-                    kind: 'tap',
-                    locator: unique!,
-                  })
-                }
-              >
-                Tap
-              </Btn>
-              <Btn
-                variant="secondary"
-                size="md"
-                disabled={disabled || !selected.rect}
-                onClick={() =>
-                  inspector.act(
-                    'Long press',
-                    async (s) => {
-                      await pointer(s, centreOf(selected)!, null, 1_000);
-                    },
-                    { kind: 'longPress', at: centreOf(selected)!, ms: 1_000 },
-                  )
-                }
-              >
-                Long press
-              </Btn>
-              <Btn
-                variant="secondary"
-                size="md"
-                disabled={disabled || !unique}
-                onClick={() =>
-                  inspector.act('Clear', async (s) => runVerified(s, unique!, 'clear'), {
-                    kind: 'clear',
-                    locator: unique!,
-                  })
-                }
-              >
-                Clear
-              </Btn>
-              <Btn
-                variant="secondary"
-                size="md"
-                disabled={disabled || !unique}
-                onClick={() =>
-                  inspector.act(
-                    'Read text',
-                    async (s) => {
-                      const value = await elementText(s, unique!);
-                      return value ? `Text: ${value}` : 'The element has no text';
-                    },
-                    { kind: 'readText', locator: unique! },
-                  )
-                }
-              >
-                Read text
-              </Btn>
-              {(['up', 'down', 'left', 'right'] as const).map((dir) => (
-                <Btn
-                  key={dir}
-                  variant="secondary"
-                  size="md"
-                  disabled={disabled || !selected.rect || !inspector.window}
-                  onClick={() =>
-                    swipe(
-                      dir === 'left' ? -1 : dir === 'right' ? 1 : 0,
-                      dir === 'up' ? -1 : dir === 'down' ? 1 : 0,
-                      `Swipe ${dir}`,
-                    )
-                  }
-                >
-                  Swipe {dir}
-                </Btn>
-              ))}
-              {platform === 'android' && (
-                <Btn
-                  variant="secondary"
-                  size="md"
-                  disabled={!!busy}
-                  onClick={() => inspector.act('Back', async (s) => back(s), { kind: 'back' })}
-                >
-                  Back
-                </Btn>
-              )}
-            </div>
-            <form
-              style={{ display: 'flex', gap: 8, marginTop: 12 }}
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!unique) return;
-                const value = text;
-                void inspector.act('Type', async (s) => runVerified(s, unique, 'sendKeys', value), {
-                  kind: 'type',
-                  locator: unique,
-                  text: value,
-                });
-              }}
-            >
-              <label style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 14, fontWeight: 500 }}>Text to type</span>
-                <input
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  className="h-8 px-2.5 bg-raised border border-line rounded-control text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
-                  style={{ fontSize: 14 }}
-                />
-              </label>
-              <Btn
-                type="submit"
-                variant="secondary"
-                size="md"
-                disabled={disabled || !unique}
-                style={{ alignSelf: 'flex-end' }}
-              >
-                Type
-              </Btn>
-            </form>
-          </div>
-        </>
-      ) : (
-        <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>
-          {tree ? 'No element picked. Click the screen or a row above.' : null}
-        </p>
-      )}
-
-      <Recorder inspector={inspector} />
-
-      {(inspector.note || inspector.error) && (
-        <p role="status" style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>
-          {busy ? `${busy}…` : (inspector.error ?? inspector.note)}
+      {message && (
+        <p
+          role="status"
+          className="m-0 flex-none border-t border-line px-4 py-2 text-xs leading-5 text-text-secondary"
+        >
+          {message}
         </p>
       )}
     </section>

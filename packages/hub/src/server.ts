@@ -695,19 +695,33 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const timeline = new CommandTimeline(db);
       // Why failed sessions failed (ADR-0036): filed after the failed end is committed.
       const { FailureAnalysis } = await import('./failures/FailureAnalysis');
-      // A likely cause from Claude, only when the operator turned it on (XENON_AI_PROVIDER).
-      let diagnoser: import('./failures/FailureDiagnosis').FailureDiagnosis | null = null;
+      // The AI provider each organisation chose on the dashboard, else the operator's
+      // (XENON_AI_PROVIDER), else none (docs/adr/0043).
+      const { AiSettingsService, aiFromEnv } = await import('./ai/AiSettingsService');
+      const { secretsFromEnv } = await import('./ai/secrets');
+      let envAi: import('./ai/AiSettingsService').ResolvedAi | null = null;
       try {
-        const { FailureDiagnosis, diagnosisConfigFromEnv } =
-          await import('./failures/FailureDiagnosis');
-        const aiConfig = diagnosisConfigFromEnv(process.env);
-        if (aiConfig) {
-          diagnoser = new FailureDiagnosis({ db, config: aiConfig, audit });
-          log.info(`Failure diagnosis on (${aiConfig.model})`);
-        }
+        envAi = aiFromEnv(process.env);
       } catch (err: any) {
-        log.error(`Failure diagnosis is off: ${err.message}`);
+        log.error(`The AI provider in the environment is ignored: ${err.message}`);
       }
+      let secrets: import('./ai/secrets').Secrets;
+      try {
+        secrets = secretsFromEnv(process.env);
+      } catch (err: any) {
+        log.error(`Stored AI keys are off: ${err.message}`);
+        secrets = secretsFromEnv({});
+      }
+      const aiSettings = new AiSettingsService({
+        db,
+        secrets,
+        audit,
+        env: envAi,
+        allowPrivate: /^(1|true|yes)$/i.test(process.env.XENON_AI_ALLOW_PRIVATE ?? ''),
+      });
+      const { FailureDiagnosis } = await import('./failures/FailureDiagnosis');
+      const diagnoser = new FailureDiagnosis({ db, ai: aiSettings, audit });
+      if (envAi) log.info(`AI provider from the environment: ${envAi.target.provider}`);
       const failures = new FailureAnalysis({
         db,
         flushTimeline: () => timeline.flush(),
@@ -765,23 +779,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       try {
         const { VisionCommands } = await import('./vision/VisionCommands');
         const { TesseractOcr } = await import('./vision/ocr');
-        const { AnthropicVisionAi, visionConfigFromEnv } = await import('./vision/visionAi');
-        let ai: import('./vision/visionAi').VisionAi | null = null;
-        let aiOff = '';
-        try {
-          const found = visionConfigFromEnv(process.env);
-          if ('config' in found) {
-            ai = new AnthropicVisionAi(found.config);
-            log.info(`AI vision on (${found.config.model}); screenshots are sent for it`);
-          } else {
-            aiOff = found.off;
-          }
-        } catch (err: any) {
-          aiOff = `AI vision is off: ${err.message}`;
-        }
         const ocr = new TesseractOcr();
         closers.push(() => ocr.close());
-        vision = new VisionCommands({ ocr, ai, aiOff, audit });
+        vision = new VisionCommands({ ocr, ai: null, aiOff: '', resolver: aiSettings, audit });
       } catch (err: any) {
         log.warn('Vision commands not started: ' + err.message);
       }
@@ -857,6 +857,13 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         app.use('/xenon/api/v1/metrics', makeMetricsRouter(lab, labAlerts));
       } catch (err: any) {
         log.warn('Lab operations not mounted: ' + err.message);
+      }
+      // The organisation's AI provider and key (ADR-0043). Its own try, like the lab's.
+      try {
+        const { makeAiRouter } = await import('./routers/v1-ai.router');
+        app.use('/xenon/api/v1/ai', makeAiRouter(aiSettings));
+      } catch (err: any) {
+        log.warn('AI settings not mounted: ' + err.message);
       }
       const { ScreenshotService } = await import('./session/ScreenshotService');
       // Without artifact storage the route answers 503; with it, the Node stores the image.
