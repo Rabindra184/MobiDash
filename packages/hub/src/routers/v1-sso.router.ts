@@ -207,7 +207,7 @@ export function makeSsoPublicRouter({
  * The organisation's SSO settings, mounted behind the authentication guard and the CSRF guard at
  * `/xenon/api/v1/auth`. All need `sso:manage` (org admins). The client secret is never returned.
  *
- *   GET    /sso/config           the settings, or 404 before any are saved
+ *   GET    /sso/config           the settings, or 404 before any are saved (with redirectUri)
  *   PUT    /sso/config           save (a secret is sent only when it changes)
  *   POST   /sso/config/enable    409 until a test sign-in succeeded
  *   POST   /sso/config/disable
@@ -241,7 +241,11 @@ export function makeSsoAdminRouter(config: SsoConfigService, login: SsoLoginServ
     manage,
     handler('read SSO settings', async (req, res) => {
       const view = await config.get(req.principal!.orgId);
-      if (!view) throw new SsoConfigError('not_configured');
+      // Before the first save the page still shows the address to register in Entra.
+      if (!view) {
+        res.status(404).json({ error: 'not_configured', redirectUri: config.redirectUri() });
+        return;
+      }
       res.json(view);
     }),
   );

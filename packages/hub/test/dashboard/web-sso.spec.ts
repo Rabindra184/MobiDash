@@ -36,7 +36,6 @@ const ALL: Record<DeniedReason, true> = {
   no_email: true,
   email_taken: true,
   user_disabled: true,
-  local_only: true,
 };
 
 describe('dashboard SSO (web/src/ssoModel)', () => {
@@ -84,7 +83,8 @@ describe('dashboard SSO (web/src/ssoModel)', () => {
     const bad = (over: Partial<SsoForm>, re: RegExp) =>
       expect(validateSsoForm(form(over)).join(' ')).to.match(re);
     bad({ sessionMaxMinutes: '4' }, /session/i);
-    bad({ sessionMaxMinutes: '43201' }, /session/i);
+    // The Hub caps every session at 7 days, so a longer maximum would mean nothing.
+    bad({ sessionMaxMinutes: '10081' }, /session/i);
     bad({ sessionMaxMinutes: '60.5' }, /session/i);
     bad({ apiKeyMaxDays: '0' }, /key/i);
     bad({ apiKeyMaxDays: '3651' }, /key/i);
@@ -95,7 +95,7 @@ describe('dashboard SSO (web/src/ssoModel)', () => {
     bad({ roleViewer: 'Xenon.Admin' }, /different/i);
     expect(validateSsoForm(form({ sessionMaxMinutes: '5', apiKeyMaxDays: '1' }))).to.deep.equal([]);
     expect(
-      validateSsoForm(form({ sessionMaxMinutes: '43200', apiKeyMaxDays: '3650' })),
+      validateSsoForm(form({ sessionMaxMinutes: '10080', apiKeyMaxDays: '3650' })),
     ).to.deep.equal([]);
   });
 
@@ -122,6 +122,7 @@ describe('dashboard SSO (web/src/ssoModel)', () => {
         apiKeyMaxDays: 30,
         testedAt: null,
         updatedAt: null,
+        redirectUri: 'https://hub.example.com/xenon/api/v1/auth/sso/callback',
       },
       true,
     );

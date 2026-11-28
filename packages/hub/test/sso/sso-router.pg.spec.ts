@@ -405,7 +405,10 @@ const ROLE_MAP = {
     it('a missing config is 404, and a saved one is returned without its secret', async () => {
       const o = await org();
       const admin = withSession(await signedIn(o.id, 'org_admin'));
-      await request(server).get(`${V1}/auth/sso/config`).set(admin).expect(404);
+      const missing = await request(server).get(`${V1}/auth/sso/config`).set(admin).expect(404);
+      // Before the first save the page still needs the address to register in Entra.
+      const CALLBACK = 'http://localhost:4723/xenon/api/v1/auth/sso/callback';
+      expect(missing.body).to.deep.equal({ error: 'not_configured', redirectUri: CALLBACK });
 
       const put = await request(server).put(`${V1}/auth/sso/config`).set(admin).send({
         tenantId: entra.tenantId,
@@ -423,6 +426,8 @@ const ROLE_MAP = {
         expect(res.body).to.not.have.property('clientSecret');
         expect(res.body).to.not.have.property('clientSecretEnc');
         expect(res.body.clientSecretHint).to.equal('9876');
+        // Built from XENON_PUBLIC_URL, never from the address the request came in on.
+        expect(res.body.redirectUri).to.equal(CALLBACK);
       }
       // Enabling before a test sign-in is refused.
       const en = await request(server).post(`${V1}/auth/sso/config/enable`).set(admin).send({});

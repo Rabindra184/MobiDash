@@ -65,6 +65,8 @@ export interface SsoConfigView {
   apiKeyMaxDays: number;
   testedAt: string | null;
   updatedAt: string | null;
+  /** What to register in Entra: built from XENON_PUBLIC_URL; null while it is unset. */
+  redirectUri: string | null;
 }
 
 export interface SsoConfigInput {
@@ -79,6 +81,17 @@ export interface SsoConfigInput {
 }
 
 const ROLES: readonly string[] = ['org_admin', 'engineer', 'viewer'];
+/** Every session ends after 7 days (`UserSessionService`), so a longer maximum would mean nothing. */
+export const SESSION_MAX_MINUTES = 7 * 24 * 60;
+
+/** Appended to `XENON_PUBLIC_URL`, never to anything read from a request. */
+export const SSO_CALLBACK_PATH = '/xenon/api/v1/auth/sso/callback';
+
+/** The callback Entra must be told about: the public URL's, or null while there is none. */
+export function ssoRedirectUri(publicUrl: string | null | undefined): string | null {
+  const base = (publicUrl ?? '').trim().replace(/\/+$/, '');
+  return base ? `${base}${SSO_CALLBACK_PATH}` : null;
+}
 const SECRET_MIN = 8;
 const SECRET_MAX = 512;
 const DISCOVERY_TIMEOUT_MS = 10_000;
@@ -129,6 +142,11 @@ export class SsoConfigService {
     /** Tests point this at a fake; the real authority otherwise. */
     private readonly authorityBase: string = ENTRA_AUTHORITY,
   ) {}
+
+  /** The redirect URI to register, also before any settings are saved. */
+  redirectUri(): string | null {
+    return ssoRedirectUri(this.publicUrl);
+  }
 
   async get(orgId: string): Promise<SsoConfigView | null> {
     const row = await this.db.ssoConfig.findUnique({ where: { organizationId: orgId } });
@@ -317,6 +335,7 @@ export class SsoConfigService {
       apiKeyMaxDays: row.apiKeyMaxDays,
       testedAt: row.testedAt ? new Date(row.testedAt).toISOString() : null,
       updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+      redirectUri: this.redirectUri(),
     };
   }
 
@@ -329,7 +348,7 @@ export class SsoConfigService {
       Number.isInteger(n) && (n as number) >= min && (n as number) <= max;
     if (
       typeof i.localPasswords !== 'boolean' ||
-      !int(i.sessionMaxMinutes, 5, 60 * 24 * 30) ||
+      !int(i.sessionMaxMinutes, 5, SESSION_MAX_MINUTES) ||
       !int(i.apiKeyMaxDays, 1, 3650)
     ) {
       throw new SsoConfigError('bad_input');

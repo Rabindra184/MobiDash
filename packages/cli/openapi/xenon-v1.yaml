@@ -3809,7 +3809,8 @@ paths:
       summary: The organisation's Entra sign-in settings
       description: |
         Never the client secret, only the last four characters of it. 404 `not_configured` before
-        anything is saved.
+        anything is saved; that answer still carries `redirectUri`, the address to register in
+        Entra, built from `XENON_PUBLIC_URL` (null while it is unset), never from the request.
       x-xenon-permissions: ['sso:manage']
       responses:
         '200':
@@ -3819,7 +3820,16 @@ paths:
               schema: { $ref: '#/components/schemas/SsoConfig' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '404': { $ref: '#/components/responses/NotFound' }
+        '404':
+          description: No settings saved yet (`not_configured`), with the redirect URI to register
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, redirectUri]
+                properties:
+                  error: { type: string, enum: [not_configured] }
+                  redirectUri: { type: [string, 'null'] }
     put:
       operationId: saveSsoConfig
       tags: [Auth]
@@ -3831,7 +3841,8 @@ paths:
         `tenant_taken` when another organisation uses the tenant, `no_break_glass` when turning
         local passwords off would leave no admin who can still sign in with one; 503
         `secrets_unavailable` without `XENON_SECRETS_KEY`. Audited (`sso.update`), never with the
-        secret. A new tenant or secret clears the last test and turns SSO off.
+        secret. A new tenant, client id, secret or role map clears the last test and turns SSO off;
+        local passwords, the session maximum and the API-key maximum do not.
       x-xenon-permissions: ['sso:manage']
       security:
         - { ApiKey: [] }
@@ -4736,6 +4747,7 @@ components:
           apiKeyMaxDays,
           testedAt,
           updatedAt,
+          redirectUri,
         ]
       properties:
         tenantId: { type: string }
@@ -4752,6 +4764,11 @@ components:
         apiKeyMaxDays: { type: integer }
         testedAt: { type: [string, 'null'], format: date-time }
         updatedAt: { type: [string, 'null'], format: date-time }
+        redirectUri:
+          type: [string, 'null']
+          description: |
+            The redirect URI to register in Entra, built from `XENON_PUBLIC_URL`; null while it is
+            unset
     SsoConfigInput:
       type: object
       required: [tenantId, clientId, roleMap, localPasswords, sessionMaxMinutes, apiKeyMaxDays]
@@ -4764,8 +4781,12 @@ components:
           type: object
           additionalProperties: { type: string, enum: [org_admin, engineer, viewer] }
         localPasswords: { type: boolean }
-        sessionMaxMinutes: { type: integer }
-        apiKeyMaxDays: { type: integer }
+        sessionMaxMinutes:
+          type: integer
+          minimum: 5
+          maximum: 10080
+          description: Every session ends after 7 days anyway, so the maximum stops there
+        apiKeyMaxDays: { type: integer, minimum: 1, maximum: 3650 }
     Error:
       type: object
       required: [error]

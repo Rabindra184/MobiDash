@@ -246,6 +246,23 @@ const CLIENT_SECRET = 'super-secret-client-value-9876';
     expect(v.enabled).to.equal(false);
   });
 
+  it('a session maximum above 7 days is refused (sessions never last longer)', async () => {
+    expect(await code(svc.save(orgA, admin(orgA), input({ sessionMaxMinutes: 10_081 })))).to.equal(
+      'bad_input',
+    );
+    expect(
+      (await svc.save(orgA, admin(orgA), input({ sessionMaxMinutes: 10_080 }))).sessionMaxMinutes,
+    ).to.equal(10_080);
+  });
+
+  it('the view carries the redirect URI built from the public URL', async () => {
+    const v = await svc.save(orgA, admin(orgA), input());
+    expect(v.redirectUri).to.equal('https://hub.example.com/xenon/api/v1/auth/sso/callback');
+    expect(make('https://hub.example.com/').redirectUri()).to.equal(v.redirectUri);
+    expect(make(null).redirectUri()).to.equal(null);
+    expect(make('  ').redirectUri()).to.equal(null);
+  });
+
   describe('what must be tested again', () => {
     /** Saved, tested and enabled, as an organisation runs SSO. */
     async function enabled() {

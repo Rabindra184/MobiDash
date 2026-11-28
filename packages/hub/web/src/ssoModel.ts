@@ -11,8 +11,7 @@ export type DeniedReason =
   | 'no_role'
   | 'no_email'
   | 'email_taken'
-  | 'user_disabled'
-  | 'local_only';
+  | 'user_disabled';
 
 export const DENIED_REASONS: readonly DeniedReason[] = [
   'unavailable',
@@ -24,7 +23,6 @@ export const DENIED_REASONS: readonly DeniedReason[] = [
   'no_email',
   'email_taken',
   'user_disabled',
-  'local_only',
 ];
 
 const DENIED: Record<DeniedReason, string> = {
@@ -43,8 +41,6 @@ const DENIED: Record<DeniedReason, string> = {
     'Microsoft did not share an email address for this account, so Xenon cannot tell who you are. Ask your administrator to add one to your Entra profile.',
   email_taken: 'An account with this email already exists. Ask your administrator to resolve it.',
   user_disabled: 'Your Xenon account is disabled. Ask your administrator to turn it back on.',
-  local_only:
-    'Your account signs in with a password, not with Microsoft. Use your email and password instead.',
 };
 
 /** A plain sentence for a person who was turned away; unknown codes read as "unavailable". */
@@ -90,6 +86,8 @@ export interface SsoConfigView {
   apiKeyMaxDays: number;
   testedAt: string | null;
   updatedAt: string | null;
+  /** What to register in Entra, built by the Hub from XENON_PUBLIC_URL; null while it is unset. */
+  redirectUri: string | null;
 }
 
 /** The settings form: numbers are text while they are being typed. */
@@ -116,7 +114,8 @@ export const DEFAULT_ROLES = {
   viewer: 'Xenon.Viewer',
 } as const;
 
-export const SESSION_MINUTES = { min: 5, max: 43200 } as const;
+/** The Hub ends every session after 7 days, so the maximum stops there. */
+export const SESSION_MINUTES = { min: 5, max: 10080 } as const;
 export const KEY_DAYS = { min: 1, max: 3650 } as const;
 
 export const emptySsoForm = (): SsoForm => ({
@@ -228,10 +227,6 @@ export function buildSavePayload(f: SsoForm): SsoSavePayload {
     apiKeyMaxDays: Number(f.apiKeyMaxDays),
   };
 }
-
-/** The address the admin registers in Entra, from the origin the dashboard was opened on. */
-export const redirectUri = (origin: string): string =>
-  `${origin.replace(/\/+$/, '')}/xenon/api/v1/auth/sso/callback`;
 
 /** The hint for a stored secret: the last four characters, never the secret. */
 export const secretHint = (hint: string | null): string => (hint ? `••••${hint}` : 'Not set');

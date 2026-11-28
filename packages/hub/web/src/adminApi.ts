@@ -28,6 +28,7 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     // The Hub names the field a 400 is about; a form shows the message beside it.
     (err as { field?: string }).field = (parseJson(raw) as { field?: string } | null)?.field;
     err.kind = classifyFailure(res.status, parseJson(raw));
+    (err as { body?: unknown }).body = parseJson(raw);
     if (err.kind === 'unauthenticated') clearApiKeyAndSignalUnauth();
     throw err;
   }
@@ -168,12 +169,21 @@ export const testAiSettings = (body: Record<string, unknown>): Promise<AiTestRes
 
 // ───────── Microsoft Entra single sign-on (`sso:manage`) ─────────
 /** `null` before any settings are saved (the Hub answers 404). */
-export const fetchSsoConfig = async (): Promise<SsoConfigView | null> => {
+/** The settings, or null before any are saved; the redirect URI to register either way. */
+export const fetchSsoConfig = async (): Promise<{
+  config: SsoConfigView | null;
+  redirectUri: string | null;
+}> => {
   try {
-    return await adminFetch<SsoConfigView>('/v1/auth/sso/config');
+    const config = await adminFetch<SsoConfigView>('/v1/auth/sso/config');
+    return { config, redirectUri: config.redirectUri ?? null };
   } catch (err) {
-    if ((err as ApiError).status === 404) return null;
-    throw err;
+    if ((err as ApiError).status !== 404) throw err;
+    const body = (err as { body?: { redirectUri?: unknown } }).body;
+    return {
+      config: null,
+      redirectUri: typeof body?.redirectUri === 'string' ? body.redirectUri : null,
+    };
   }
 };
 

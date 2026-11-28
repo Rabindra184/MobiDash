@@ -20,7 +20,6 @@ import {
   formOfConfig,
   hasBreakGlassAdmin,
   isSafeSsoRedirect,
-  redirectUri,
   secretHint,
   ssoErrorText,
   validateSsoForm,
@@ -45,6 +44,8 @@ export function SsoSettingsScreen() {
   const [notice, setNotice] = useState<string | null>(null);
   const [replacing, setReplacing] = useState(false);
   const [copied, setCopied] = useState(false);
+  // From the Hub (XENON_PUBLIC_URL), never from the address this page happens to be open on.
+  const [uri, setUri] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -53,8 +54,9 @@ export function SsoSettingsScreen() {
       // Without members:manage the list is refused; then break-glass cannot be judged here.
       fetchMembers().catch(() => null),
     ])
-      .then(([cfg, members]) => {
+      .then(([{ config: cfg, redirectUri }, members]) => {
         const glass = members ? hasBreakGlassAdmin(members) : true;
+        setUri(redirectUri);
         setView(cfg);
         setForm(cfg ? formOfConfig(cfg, glass) : { ...emptySsoForm(), hasBreakGlassAdmin: glass });
       })
@@ -102,7 +104,6 @@ export function SsoSettingsScreen() {
     setNotice(null);
   };
 
-  const uri = redirectUri(window.location.origin);
   const tested = view?.testedAt ? Date.parse(view.testedAt) : null;
   const enabled = !!view?.enabled;
   const showSecretField = !form.hasSecret || replacing;
@@ -171,6 +172,7 @@ export function SsoSettingsScreen() {
   };
 
   const copy = async () => {
+    if (!uri) return;
     try {
       await navigator.clipboard.writeText(uri);
       setCopied(true);
@@ -280,17 +282,24 @@ export function SsoSettingsScreen() {
                 <p className="m-0 mt-1 text-xs text-text-muted">
                   Add this as a Web redirect URI of the app registration. It must be exactly this.
                 </p>
-                <div className="mt-2 flex gap-2">
-                  <code
-                    id="sso-redirect-uri"
-                    className="mono block min-w-0 flex-1 break-all rounded-control bg-canvas px-3 py-2 text-[12.5px] text-ink"
-                  >
-                    {uri}
-                  </code>
-                  <Btn type="button" variant="outline" size="sm" onClick={() => void copy()}>
-                    {copied ? 'Copied' : 'Copy'}
-                  </Btn>
-                </div>
+                {uri ? (
+                  <div className="mt-2 flex gap-2">
+                    <code
+                      id="sso-redirect-uri"
+                      className="mono block min-w-0 flex-1 break-all rounded-control bg-canvas px-3 py-2 text-[12.5px] text-ink"
+                    >
+                      {uri}
+                    </code>
+                    <Btn type="button" variant="outline" size="sm" onClick={() => void copy()}>
+                      {copied ? 'Copied' : 'Copy'}
+                    </Btn>
+                  </div>
+                ) : (
+                  <p id="sso-redirect-uri" className="m-0 mt-2 text-xs text-text-secondary">
+                    Not known yet: it is built from the Hub's public address, and XENON_PUBLIC_URL
+                    is not set. Set it to the https address people use, then restart the Hub.
+                  </p>
+                )}
               </div>
               <Field label="Tenant ID" help="The directory (tenant) ID: a GUID.">
                 <input

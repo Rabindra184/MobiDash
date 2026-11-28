@@ -28,7 +28,13 @@ import {
   verifyIdToken,
 } from './oidc';
 import { mapRole, type SsoRole } from './roles';
-import { isSecurePublicUrl, type SsoConfigRow, type SsoConfigService } from './SsoConfigService';
+import {
+  SSO_CALLBACK_PATH,
+  isSecurePublicUrl,
+  ssoRedirectUri,
+  type SsoConfigRow,
+  type SsoConfigService,
+} from './SsoConfigService';
 
 const log = createLogger('SsoLoginService');
 
@@ -41,8 +47,7 @@ export type DeniedReason =
   | 'no_role'
   | 'no_email'
   | 'email_taken'
-  | 'user_disabled'
-  | 'local_only';
+  | 'user_disabled';
 
 /** Thrown by `start`: an unknown slug and an organisation without SSO are the same answer. */
 export class SsoDenied extends Error {
@@ -54,8 +59,6 @@ export class SsoDenied extends Error {
 
 export const SSO_BIND_COOKIE = 'xenon_sso_bind';
 export const SSO_STATE_TTL_S = 600;
-/** Appended to `XENON_PUBLIC_URL`, never to anything read from a request. */
-export const SSO_CALLBACK_PATH = '/xenon/api/v1/auth/sso/callback';
 
 export interface SsoStart {
   redirectUrl: string;
@@ -509,8 +512,9 @@ export class SsoLoginService {
     return !!p && p.orgId === orgId && p.role === 'org_admin';
   }
 
+  /** Only reached with a secure public URL (`start` and `finish` check it first). */
   private redirectUri(): string {
-    return `${(this.deps.publicUrl ?? '').replace(/\/+$/, '')}${SSO_CALLBACK_PATH}`;
+    return ssoRedirectUri(this.deps.publicUrl) ?? SSO_CALLBACK_PATH;
   }
 
   /** One key set per tenant: jose caches the keys and refetches on an unknown `kid`. */
