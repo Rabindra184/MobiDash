@@ -105,6 +105,11 @@ const UNAUTHENTICATED = new Set([
   // Public by design: the sign-in page asks before anyone signs in (XEN-188).
   'GET /xenon/api/v1/auth/options',
   'POST /xenon/api/v1/auth/forgot-password',
+  // Sign in with Entra: navigations made before there is a session (the binding cookie, not a
+  // principal, ties a callback to its start).
+  'GET /xenon/api/v1/auth/sso/options',
+  'GET /xenon/api/v1/auth/sso/start',
+  'GET /xenon/api/v1/auth/sso/callback',
 ]);
 const isUnauthenticated = (p: Probe) => UNAUTHENTICATED.has(`${p.method.toUpperCase()} ${p.path}`);
 
@@ -204,6 +209,9 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const open = probes.filter(isUnauthenticated).map((p) => `${p.method} ${p.path}`);
       expect(open).to.deep.equal([
         'post /xenon/api/v1/auth/login',
+        'get /xenon/api/v1/auth/sso/options',
+        'get /xenon/api/v1/auth/sso/start',
+        'get /xenon/api/v1/auth/sso/callback',
         'get /xenon/api/v1/auth/options',
         'post /xenon/api/v1/auth/forgot-password',
         'post /xenon/api/v1/auth/token',
@@ -282,6 +290,11 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'put', path: '/xenon/api/v1/ai/settings' },
         { method: 'delete', path: '/xenon/api/v1/ai/settings' },
         { method: 'post', path: '/xenon/api/v1/ai/settings/test' },
+        { method: 'get', path: '/xenon/api/v1/auth/sso/config' },
+        { method: 'put', path: '/xenon/api/v1/auth/sso/config' },
+        { method: 'post', path: '/xenon/api/v1/auth/sso/config/enable' },
+        { method: 'post', path: '/xenon/api/v1/auth/sso/config/disable' },
+        { method: 'post', path: '/xenon/api/v1/auth/sso/config/test' },
         { method: 'get', path: '/xenon/api/v1/metrics' },
         { method: 'get', path: '/xenon/api/v1/network-capture/ca' },
         { method: 'get', path: '/xenon/api/v1/healing/events' },

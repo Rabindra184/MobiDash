@@ -3699,6 +3699,219 @@ paths:
                   passwordResetByEmail: { type: boolean }
       security: []
 
+  /xenon/api/v1/auth/sso/options:
+    get:
+      operationId: getSsoOptions
+      tags: [Auth]
+      summary: Whether an organisation signs in with Microsoft Entra
+      description: |
+        `org` is the organisation's slug. An unknown slug and an organisation without SSO (or on a
+        Hub whose public address is not HTTPS) answer the same `{ enabled: false }`.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      parameters:
+        - { name: org, in: query, required: true, schema: { type: string, maxLength: 200 } }
+      responses:
+        '200':
+          description: Whether the sign-in page may offer "Sign in with Microsoft"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled]
+                properties:
+                  enabled: { type: boolean }
+      security: []
+
+  /xenon/api/v1/auth/sso/start:
+    get:
+      operationId: startSsoSignIn
+      tags: [Auth]
+      summary: Send the browser to the organisation's Entra tenant
+      description: |
+        A navigation, not an API call. Answers `302` to Microsoft's authorization endpoint and sets
+        the `xenon_sso_bind` cookie (HttpOnly, SameSite=Lax, Path `/xenon/api/v1/auth/sso`, 10
+        minutes), which only this browser has and the callback requires. An unknown slug and an
+        organisation without SSO both answer `302` to `/xenon/#/sso-denied?reason=unavailable`,
+        with no cookie. Rate limited with the sign-in limiter (429 with `Retry-After`).
+      x-xenon-permissions: []
+      x-xenon-open: true
+      parameters:
+        - { name: org, in: query, required: true, schema: { type: string, maxLength: 200 } }
+        - { name: login_hint, in: query, required: false, schema: { type: string, maxLength: 256 } }
+      responses:
+        '302':
+          description: Redirect to Entra, or to the denied page
+          headers:
+            Location: { schema: { type: string } }
+            Set-Cookie:
+              description: The `xenon_sso_bind` binding cookie (a secret); only on the Entra redirect
+              schema: { type: string }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+      security: []
+
+  /xenon/api/v1/auth/sso/callback:
+    get:
+      operationId: finishSsoSignIn
+      tags: [Auth]
+      summary: Where Entra sends the browser back
+      description: |
+        A navigation, not an API call; its address is the redirect URI registered in the Entra app.
+        On success sets the `xenon_session` cookie exactly as `POST /auth/login` does and answers
+        `302` to `/xenon/`. Every refusal is `302` to `/xenon/#/sso-denied?reason=<reason>` with no
+        session cookie (`unavailable`, `cancelled`, `bad_state`, `bad_token`, `wrong_tenant`,
+        `no_role`, `no_email`, `email_taken`, `user_disabled`, `local_only`). A test sign-in
+        started from the settings page answers `302` to
+        `/xenon/#/sso-test?role=<role or none>&claims=<names>` and signs nobody in. The binding
+        cookie is cleared in every outcome. Rate limited with the sign-in limiter.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      parameters:
+        - { name: state, in: query, required: false, schema: { type: string } }
+        - { name: code, in: query, required: false, schema: { type: string } }
+        - { name: error, in: query, required: false, schema: { type: string } }
+      responses:
+        '302':
+          description: Redirect to the dashboard, the denied page or the test result page
+          headers:
+            Location: { schema: { type: string } }
+            Set-Cookie:
+              description: |
+                `xenon_session=<token>` on success (flags as for `POST /auth/login`); always
+                clears `xenon_sso_bind`
+              schema: { type: string }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+      security: []
+
+  /xenon/api/v1/auth/sso/config:
+    get:
+      operationId: getSsoConfig
+      tags: [Auth]
+      summary: The organisation's Entra sign-in settings
+      description: |
+        Never the client secret, only the last four characters of it. 404 `not_configured` before
+        anything is saved.
+      x-xenon-permissions: ['sso:manage']
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SsoConfig' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: saveSsoConfig
+      tags: [Auth]
+      summary: Save the Entra tenant, app and role mapping
+      description: |
+        `clientSecret` is sent only when it changes (and must be sent when the tenant changes).
+        Saving needs an HTTPS `XENON_PUBLIC_URL` (409 `not_https`) and reaches the tenant's
+        discovery document (400 `discovery_failed`); 400 `bad_tenant` / `bad_input`; 409
+        `tenant_taken` when another organisation uses the tenant, `no_break_glass` when turning
+        local passwords off would leave no admin who can still sign in with one; 503
+        `secrets_unavailable` without `XENON_SECRETS_KEY`. Audited (`sso.update`), never with the
+        secret. A new tenant or secret clears the last test and turns SSO off.
+      x-xenon-permissions: ['sso:manage']
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SsoConfigInput' }
+      responses:
+        '200':
+          description: The saved settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SsoConfig' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /xenon/api/v1/auth/sso/config/enable:
+    post:
+      operationId: enableSso
+      tags: [Auth]
+      summary: Turn Entra sign-in on
+      description: |
+        409 `not_tested` until a test sign-in succeeded with the saved settings; 404
+        `not_configured`. Audited (`sso.enable`).
+      x-xenon-permissions: ['sso:manage']
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      responses:
+        '200':
+          description: The settings, now enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SsoConfig' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /xenon/api/v1/auth/sso/config/disable:
+    post:
+      operationId: disableSso
+      tags: [Auth]
+      summary: Turn Entra sign-in off
+      description: Audited (`sso.disable`). 404 `not_configured`.
+      x-xenon-permissions: ['sso:manage']
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      responses:
+        '200':
+          description: The settings, now disabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SsoConfig' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /xenon/api/v1/auth/sso/config/test:
+    post:
+      operationId: testSsoConfig
+      tags: [Auth]
+      summary: Start a test sign-in with the saved settings
+      description: |
+        Returns the Entra address to open in this browser and sets the `xenon_sso_bind` cookie on
+        the response. Needs the caller's browser session (a key answers 403 `bad_state`); allowed
+        before SSO is enabled; signs nobody in. The callback then lands on `/xenon/#/sso-test`.
+      x-xenon-permissions: ['sso:manage']
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      responses:
+        '200':
+          description: Where to send the browser
+          headers:
+            Set-Cookie:
+              description: The `xenon_sso_bind` binding cookie (a secret)
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redirectUrl]
+                properties:
+                  redirectUrl: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /xenon/api/v1/auth/forgot-password:
     post:
       operationId: forgotPassword
@@ -4440,6 +4653,50 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    SsoConfig:
+      type: object
+      required:
+        [
+          tenantId,
+          clientId,
+          clientSecretHint,
+          roleMap,
+          enabled,
+          localPasswords,
+          sessionMaxMinutes,
+          apiKeyMaxDays,
+          testedAt,
+          updatedAt,
+        ]
+      properties:
+        tenantId: { type: string }
+        clientId: { type: string }
+        clientSecretHint:
+          { type: [string, 'null'], description: Last four characters of the stored secret }
+        roleMap:
+          type: object
+          description: Entra app role value to Xenon role
+          additionalProperties: { type: string, enum: [org_admin, engineer, viewer] }
+        enabled: { type: boolean }
+        localPasswords: { type: boolean }
+        sessionMaxMinutes: { type: integer }
+        apiKeyMaxDays: { type: integer }
+        testedAt: { type: [string, 'null'], format: date-time }
+        updatedAt: { type: [string, 'null'], format: date-time }
+    SsoConfigInput:
+      type: object
+      required: [tenantId, clientId, roleMap, localPasswords, sessionMaxMinutes, apiKeyMaxDays]
+      properties:
+        tenantId: { type: string, description: The Entra tenant GUID }
+        clientId: { type: string, maxLength: 200 }
+        clientSecret:
+          { type: string, minLength: 8, maxLength: 512, description: Only when it changes }
+        roleMap:
+          type: object
+          additionalProperties: { type: string, enum: [org_admin, engineer, viewer] }
+        localPasswords: { type: boolean }
+        sessionMaxMinutes: { type: integer }
+        apiKeyMaxDays: { type: integer }
     Error:
       type: object
       required: [error]

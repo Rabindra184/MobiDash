@@ -55,13 +55,13 @@ export function cookieIsSecure(req: Request): boolean {
   return req.secure === true;
 }
 
-function cookieOptions(req: Request): CookieOptions {
+export function cookieOptions(req: Request): CookieOptions {
   // Path=/ so the cookie also reaches /socket.io (the /dashboard namespace) and /wd/hub.
   return { httpOnly: true, sameSite: 'lax', path: '/', secure: cookieIsSecure(req) };
 }
 
 /** The client's address: the socket's, or X-Forwarded-For's only when `trust proxy` is on. */
-function clientIp(req: Request): string {
+export function clientIp(req: Request): string {
   return req.ip ?? req.socket?.remoteAddress ?? '';
 }
 

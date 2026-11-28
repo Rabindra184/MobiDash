@@ -1,0 +1,313 @@
+/** The SSO routes on the real Hub, against a real Postgres and a fake Entra. */
+import { expect } from 'chai';
+import { randomUUID } from 'crypto';
+import http from 'http';
+import request from 'supertest';
+import { secretsFromEnv } from '../../src/ai/secrets';
+import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
+import { UserService } from '../../src/auth/UserService';
+import { createHubServer } from '../../src/server';
+import { FAKE_CLIENT_ID, FakeEntra } from '../support/FakeEntra';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const V1 = '/xenon/api/v1';
+const SECRET_KEY = 'z'.repeat(40);
+const CLIENT_SECRET = 'fake-client-secret-value-9876';
+const PASSWORD = 'sso router test password';
+const CODE = 'auth-code-from-entra-xyz';
+const ROLE_MAP = {
+  'Xenon.Admin': 'org_admin',
+  'Xenon.Engineer': 'engineer',
+  'Xenon.Viewer': 'viewer',
+} as const;
+
+(TEST_DATABASE_URL ? describe : describe.skip)('SSO routes (real Postgres)', function () {
+  this.timeout(120_000);
+  let testDb: TestDb;
+  let db: any;
+  let entra: FakeEntra;
+  let base: string;
+  let users: UserService;
+  let server: http.Server;
+  const servers: http.Server[] = [];
+  let savedSecretsKey: string | undefined;
+  let n = 0;
+
+  async function boot(limiter: LoginRateLimiter): Promise<http.Server> {
+    const s = await createHubServer({
+      port: 0,
+      dbProvider: 'postgresql',
+      databaseUrl: process.env.DATABASE_URL!,
+      nodeToken: null,
+      apiKey: 'sso-router-bootstrap',
+      allowedOrigins: [],
+      isMultiNode: false,
+      devMode: false,
+      publicUrl: 'http://localhost:4723',
+      loginLimiter: limiter,
+      ssoAuthorityBase: base,
+    });
+    await new Promise<void>((resolve) => s.listen(0, '127.0.0.1', resolve));
+    servers.push(s);
+    return s;
+  }
+
+  async function org(label = 'org') {
+    const id = `${label}_${++n}_${randomUUID().slice(0, 6)}`;
+    const slug = `s-${id}`.replace(/_/g, '-');
+    await db.organization.create({ data: { id, name: `Org ${id}`, slug } });
+    return { id, slug };
+  }
+
+  async function configure(orgId: string, over: Record<string, unknown> = {}) {
+    const secrets = secretsFromEnv({ XENON_SECRETS_KEY: SECRET_KEY } as any);
+    await db.ssoConfig.create({
+      data: {
+        organizationId: orgId,
+        tenantId: entra.tenantId,
+        clientId: FAKE_CLIENT_ID,
+        clientSecretEnc: secrets.seal(CLIENT_SECRET, orgId),
+        clientSecretHint: '9876',
+        roleMap: ROLE_MAP,
+        enabled: true,
+        sessionMaxMinutes: 60,
+        testedAt: new Date(),
+        ...over,
+      },
+    });
+  }
+
+  async function signedIn(orgId: string, role: 'org_admin' | 'engineer' | 'viewer') {
+    const email = `p${++n}-${randomUUID().slice(0, 6)}@example.com`;
+    const u = await users.createUser({ email, name: `P${n}`, password: PASSWORD });
+    await users.addMembership(u.id, orgId, role);
+    const res = await request(server)
+      .post(`${V1}/auth/login`)
+      .send({ email, password: PASSWORD })
+      .expect(200);
+    return {
+      cookie: (res.headers['set-cookie'] as any)[0].split(';')[0] as string,
+      csrf: res.body.csrfToken as string,
+    };
+  }
+  const withSession = (s: { cookie: string; csrf: string }) => ({
+    Cookie: s.cookie,
+    'X-Xenon-CSRF': s.csrf,
+  });
+
+  const cookiesOf = (res: request.Response): string[] =>
+    ((res.headers['set-cookie'] as unknown as string[] | undefined) ?? []).map(String);
+
+  before(async () => {
+    savedSecretsKey = process.env.XENON_SECRETS_KEY;
+    process.env.XENON_SECRETS_KEY = SECRET_KEY;
+    testDb = createTestDb('sso_router_test');
+    db = testDb.db;
+    users = new UserService(db);
+    entra = new FakeEntra();
+    base = (await entra.start()).baseUrl;
+    server = await boot(new LoginRateLimiter({ emailLimit: 1000 }));
+  });
+
+  // The tenant is unique across organisations and the fake has one, so each test starts clean.
+  beforeEach(async () => {
+    await db.ssoLoginState.deleteMany({});
+    await db.ssoConfig.deleteMany({});
+  });
+
+  after(async () => {
+    for (const s of servers) {
+      const closed = new Promise((resolve) => s.close(resolve));
+      s.closeAllConnections();
+      await closed;
+    }
+    await entra.stop();
+    if (testDb) await testDb.drop();
+    if (savedSecretsKey === undefined) delete process.env.XENON_SECRETS_KEY;
+    else process.env.XENON_SECRETS_KEY = savedSecretsKey;
+  });
+
+  describe('public routes', () => {
+    it('start and callback work without a principal and without CSRF header', async () => {
+      const o = await org();
+      await configure(o.id);
+      const start = await request(server).get(`${V1}/auth/sso/start`).query({ org: o.slug });
+      expect(start.status).to.equal(302);
+      const target = new URL(start.headers.location);
+      expect(target.origin).to.equal(base);
+      const state = target.searchParams.get('state')!;
+      const binding = cookiesOf(start)
+        .find((c) => c.startsWith('xenon_sso_bind='))!
+        .split(';')[0];
+
+      entra.nextIdToken = await entra.issue({
+        nonce: target.searchParams.get('nonce')!,
+        oid: randomUUID(),
+        email: `new.${randomUUID().slice(0, 6)}@contoso.com`,
+        name: 'New Person',
+        roles: ['Xenon.Engineer'],
+      });
+      const cb = await request(server)
+        .get(`${V1}/auth/sso/callback`)
+        .query({ state, code: CODE })
+        .set('Cookie', binding);
+      expect(cb.status).to.equal(302);
+      expect(cb.headers.location).to.equal('/xenon/');
+      const session = cookiesOf(cb).find((c) => c.startsWith('xenon_session='))!;
+      expect(session)
+        .to.match(/HttpOnly/i)
+        .and.match(/SameSite=Lax/i)
+        .and.match(/Path=\//);
+      // The cookie works: it is a real session of the organisation.
+      const me = await request(server)
+        .get(`${V1}/me`)
+        .set('Cookie', session.split(';')[0])
+        .expect(200);
+      expect(me.body.organization.id).to.equal(o.id);
+      expect(me.body.role).to.equal('engineer');
+      // Spent: the binding cookie is cleared.
+      expect(cookiesOf(cb).some((c) => /^xenon_sso_bind=;/.test(c))).to.equal(true);
+    });
+
+    it('the binding cookie is HttpOnly and SameSite=Lax', async () => {
+      const o = await org();
+      await configure(o.id);
+      const start = await request(server).get(`${V1}/auth/sso/start`).query({ org: o.slug });
+      const c = cookiesOf(start).find((x) => x.startsWith('xenon_sso_bind='))!;
+      expect(c)
+        .to.match(/HttpOnly/i)
+        .and.match(/SameSite=Lax/i)
+        .and.match(/Max-Age=600/);
+    });
+
+    it('callback with a denied reason redirects to the denied page without setting any session cookie', async () => {
+      const o = await org();
+      await configure(o.id);
+      const cb = await request(server)
+        .get(`${V1}/auth/sso/callback`)
+        .query({ state: 'nope', code: CODE });
+      expect(cb.status).to.equal(302);
+      expect(cb.headers.location).to.equal('/xenon/#/sso-denied?reason=bad_state');
+      expect(cookiesOf(cb).some((c) => c.startsWith('xenon_session='))).to.equal(false);
+      const cancelled = await request(server)
+        .get(`${V1}/auth/sso/callback`)
+        .query({ error: 'access_denied', error_description: 'AADSTS50105 secret words' });
+      expect(cancelled.headers.location).to.equal('/xenon/#/sso-denied?reason=cancelled');
+    });
+
+    it('unknown slug and SSO-off org give the same response', async () => {
+      const off = await org();
+      await configure(off.id, { enabled: false });
+      const a = await request(server).get(`${V1}/auth/sso/options`).query({ org: off.slug });
+      const b = await request(server).get(`${V1}/auth/sso/options`).query({ org: 'no-such-org' });
+      expect([a.status, a.body]).to.deep.equal([200, { enabled: false }]);
+      expect([b.status, b.body]).to.deep.equal([a.status, a.body]);
+      const sa = await request(server).get(`${V1}/auth/sso/start`).query({ org: off.slug });
+      const sb = await request(server).get(`${V1}/auth/sso/start`).query({ org: 'no-such-org' });
+      expect([sa.status, sa.headers.location]).to.deep.equal([
+        302,
+        '/xenon/#/sso-denied?reason=unavailable',
+      ]);
+      expect([sb.status, sb.headers.location]).to.deep.equal([sa.status, sa.headers.location]);
+      expect(cookiesOf(sa)).to.deep.equal([]);
+      expect(cookiesOf(sb)).to.deep.equal([]);
+    });
+
+    it('options says enabled for an organisation with SSO on', async () => {
+      const o = await org();
+      await configure(o.id);
+      const res = await request(server).get(`${V1}/auth/sso/options`).query({ org: o.slug });
+      expect(res.body).to.deep.equal({ enabled: true });
+    });
+
+    it('start and callback are rate limited with the sign-in limiter', async () => {
+      const limiter = new LoginRateLimiter();
+      const s = await boot(limiter);
+      // Failed attempts count against the same allowance `/login` draws on.
+      let status = 0;
+      for (let i = 0; i < 8 && status !== 429; i++) {
+        status = (await request(s).get(`${V1}/auth/sso/callback`).query({ state: 'x' })).status;
+      }
+      expect(status).to.equal(429);
+      const start = await request(s).get(`${V1}/auth/sso/start`).query({ org: 'any' });
+      expect(start.status).to.equal(429);
+      expect(start.headers['retry-after']).to.match(/^\d+$/);
+      expect(limiter.check('sso:127.0.0.1', '127.0.0.1').allowed).to.equal(false);
+    });
+  });
+
+  describe('config routes', () => {
+    it('config routes need sso:manage (viewer and engineer get 403)', async () => {
+      const o = await org();
+      const viewer = withSession(await signedIn(o.id, 'viewer'));
+      const engineer = withSession(await signedIn(o.id, 'engineer'));
+      for (const h of [viewer, engineer]) {
+        await request(server).get(`${V1}/auth/sso/config`).set(h).expect(403);
+        await request(server).put(`${V1}/auth/sso/config`).set(h).send({}).expect(403);
+        await request(server).post(`${V1}/auth/sso/config/enable`).set(h).send({}).expect(403);
+        await request(server).post(`${V1}/auth/sso/config/disable`).set(h).send({}).expect(403);
+        await request(server).post(`${V1}/auth/sso/config/test`).set(h).send({}).expect(403);
+      }
+      await request(server).get(`${V1}/auth/sso/config`).expect(401);
+    });
+
+    it('a missing config is 404, and a saved one is returned without its secret', async () => {
+      const o = await org();
+      const admin = withSession(await signedIn(o.id, 'org_admin'));
+      await request(server).get(`${V1}/auth/sso/config`).set(admin).expect(404);
+
+      const put = await request(server).put(`${V1}/auth/sso/config`).set(admin).send({
+        tenantId: entra.tenantId,
+        clientId: FAKE_CLIENT_ID,
+        clientSecret: CLIENT_SECRET,
+        roleMap: ROLE_MAP,
+        localPasswords: true,
+        sessionMaxMinutes: 60,
+        apiKeyMaxDays: 30,
+      });
+      expect(put.status, JSON.stringify(put.body)).to.equal(200);
+      const got = await request(server).get(`${V1}/auth/sso/config`).set(admin).expect(200);
+      for (const res of [put, got]) {
+        expect(JSON.stringify(res.body)).to.not.contain(CLIENT_SECRET);
+        expect(res.body).to.not.have.property('clientSecret');
+        expect(res.body).to.not.have.property('clientSecretEnc');
+        expect(res.body.clientSecretHint).to.equal('9876');
+      }
+      // Enabling before a test sign-in is refused.
+      const en = await request(server).post(`${V1}/auth/sso/config/enable`).set(admin).send({});
+      expect([en.status, en.body.error]).to.deep.equal([409, 'not_tested']);
+      const bad = await request(server)
+        .put(`${V1}/auth/sso/config`)
+        .set(admin)
+        .send({ tenantId: 'nope' });
+      expect(bad.status).to.equal(400);
+    });
+
+    it("another organisation's config is invisible (404)", async () => {
+      const a = await org('a');
+      const b = await org('b');
+      await configure(a.id);
+      const adminB = withSession(await signedIn(b.id, 'org_admin'));
+      await request(server).get(`${V1}/auth/sso/config`).set(adminB).expect(404);
+      await request(server).post(`${V1}/auth/sso/config/enable`).set(adminB).send({}).expect(404);
+      await request(server).post(`${V1}/auth/sso/config/disable`).set(adminB).send({}).expect(404);
+      expect(await db.ssoConfig.count({ where: { organizationId: a.id, enabled: true } })).to.equal(
+        1,
+      );
+    });
+
+    it('test returns the Entra address and sets the binding cookie, for a browser session only', async () => {
+      const o = await org();
+      await configure(o.id, { enabled: false, testedAt: null });
+      const admin = await signedIn(o.id, 'org_admin');
+      const res = await request(server)
+        .post(`${V1}/auth/sso/config/test`)
+        .set(withSession(admin))
+        .send({});
+      expect(res.status, JSON.stringify(res.body)).to.equal(200);
+      expect(new URL(res.body.redirectUrl).origin).to.equal(base);
+      expect(cookiesOf(res).some((c) => c.startsWith('xenon_sso_bind='))).to.equal(true);
+    });
+  });
+});

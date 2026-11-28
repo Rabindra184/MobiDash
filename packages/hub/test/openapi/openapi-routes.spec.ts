@@ -30,6 +30,9 @@ const OPEN = [
   'POST /xenon/api/v1/auth/reset-password',
   'GET /xenon/api/v1/auth/options',
   'POST /xenon/api/v1/auth/forgot-password',
+  'GET /xenon/api/v1/auth/sso/options',
+  'GET /xenon/api/v1/auth/sso/start',
+  'GET /xenon/api/v1/auth/sso/callback',
 ];
 
 const config: HubConfig = {

@@ -208,12 +208,52 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     users: userService,
     limiter: loginLimiter,
   };
+  // Entra sign-in (docs/superpowers/specs/2026-11-28-entra-sso-and-https-design.md). Stored client
+  // secrets need XENON_SECRETS_KEY; without it saving settings answers 503 and nothing else is lost.
+  const { secretsFromEnv: ssoSecretsFromEnv } = await import('./ai/secrets');
+  let ssoSecrets: import('./ai/secrets').Secrets;
+  try {
+    ssoSecrets = ssoSecretsFromEnv(process.env);
+  } catch (err: any) {
+    log.error(`Stored SSO secrets are off: ${err.message}`);
+    ssoSecrets = ssoSecretsFromEnv({});
+  }
+  const { SsoConfigService } = await import('./sso/SsoConfigService');
+  const { SsoLoginService } = await import('./sso/SsoLoginService');
+  const ssoConfig = new SsoConfigService(
+    lazyDb,
+    ssoSecrets,
+    config.publicUrl ?? null,
+    audit,
+    undefined,
+    config.ssoAuthorityBase,
+  );
+  const ssoLogin = new SsoLoginService({
+    db: lazyDb,
+    config: ssoConfig,
+    sessions: userSessions,
+    publicUrl: config.publicUrl ?? null,
+    audit,
+    authorityBase: config.ssoAuthorityBase,
+  });
+  const { makeSsoPublicRouter, makeSsoAdminRouter } = await import('./routers/v1-sso.router');
   const csrf = csrfGuard(userSessions);
   // Signing in needs no principal yet: the one route mounted ahead of the guard. Logout and
   // password change are mounted behind it (and behind csrfGuard) below.
   // Every /xenon/api request runs in an audit context: anonymous here, the principal once known.
   app.use('/xenon/api', openAuditContext(audit));
   app.use('/xenon/api/v1/auth', makeLoginRouter(authDeps));
+  // Sign in with Entra: navigations the browser makes before it has a session. They share the
+  // sign-in limiter, and the binding cookie (not a CSRF header) ties a callback to its start.
+  app.use(
+    '/xenon/api/v1/auth',
+    makeSsoPublicRouter({
+      config: ssoConfig,
+      login: ssoLogin,
+      publicUrl: config.publicUrl ?? null,
+      limiter: loginLimiter,
+    }),
+  );
   // The one-time-link endpoints (invite, reset) are public too: the token is the credential.
   app.use(
     '/xenon/api/v1/auth',
@@ -240,6 +280,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Cookie-authenticated POST/PUT/PATCH/DELETE need X-Xenon-CSRF; API-key requests are exempt.
   app.use('/xenon/api', csrf);
   app.use('/xenon/api/v1/auth', makeAuthRouter(authDeps));
+  app.use('/xenon/api/v1/auth', makeSsoAdminRouter(ssoConfig, ssoLogin));
   // Identity management (/me, organisation switch, keys, members, service accounts, organisations).
   app.use(
     '/xenon/api/v1',

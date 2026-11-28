@@ -33,6 +33,8 @@ export interface HubConfig {
   /** The sign-in limiter, shared with accept-invite's password check; tests inject their own. */
   loginLimiter?: LoginRateLimiter;
   tokenLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
+  /** Tests only: where SSO sends its Entra calls (a fake), instead of login.microsoftonline.com. */
+  ssoAuthorityBase?: string;
   isMultiNode: boolean;
   /**
    * True unless NODE_ENV is 'production'. With no API key, dev mode admits every request until
