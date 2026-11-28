@@ -10,6 +10,13 @@ import path from 'path';
 import { expect } from 'chai';
 import request from 'supertest';
 import { disconnectDb } from '@xenon/core';
+
+/**
+ * There is no database in the unit-test job. A background sweep may be mid-connection when a
+ * test ends, and a disconnect then rejects with the connection error: that says nothing about
+ * what these tests check, so cleanup ignores it.
+ */
+const disconnectQuietly = () => disconnectDb().catch(() => undefined);
 import { createHubServer } from '../../src/server';
 import type { HubConfig } from '../../src/config';
 
@@ -120,12 +127,12 @@ describe('route inventory: no /xenon/api route without a principal', function ()
   // OpenAPI route spec does.
   let savedUrl: string | undefined;
   before(async () => {
-    await disconnectDb();
+    await disconnectQuietly();
     savedUrl = process.env.DATABASE_URL;
     process.env.DATABASE_URL = 'postgresql://unused:unused@127.0.0.1:1/unused';
   });
   after(async () => {
-    await disconnectDb();
+    await disconnectQuietly();
     if (savedUrl === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = savedUrl;
   });
@@ -141,7 +148,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
 
     after(async () => {
       await new Promise((resolve) => server.close(resolve));
-      await disconnectDb();
+      await disconnectQuietly();
     });
 
     it('finds the routers it expects, so the walk is not vacuous', () => {
@@ -391,7 +398,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'stale').expect(200);
       } finally {
         await new Promise((resolve) => server.close(resolve));
-        await disconnectDb();
+        await disconnectQuietly();
       }
     });
 
@@ -402,7 +409,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'any').expect(401);
       } finally {
         await new Promise((resolve) => server.close(resolve));
-        await disconnectDb();
+        await disconnectQuietly();
       }
     });
   });
@@ -437,7 +444,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       if (saved) require.cache[modulePath] = saved;
       else delete require.cache[modulePath];
       await new Promise((resolve) => server.close(resolve));
-      await disconnectDb();
+      await disconnectQuietly();
     });
 
     it('still answers 401 on the control proxy', async () => {
