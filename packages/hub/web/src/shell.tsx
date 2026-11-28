@@ -28,7 +28,6 @@ import {
   UserRound,
   Building2,
   ScrollText,
-  Video,
   Stethoscope,
   Activity,
   Menu,
@@ -61,7 +60,6 @@ export const ROUTES: readonly Route[] = [
   { key: 'sessions', label: 'Sessions', icon: Monitor, group: 'monitor' },
   { key: 'builds', label: 'Builds', icon: Hammer, group: 'monitor' },
   { key: 'healing', label: 'Selector health', icon: Stethoscope, group: 'monitor' },
-  { key: 'recordings', label: 'Runs', icon: Video, group: 'monitor' },
   { key: 'devices', label: 'Devices', icon: Smartphone, group: 'fleet' },
   { key: 'remote', label: 'Remote control', icon: MonitorSmartphone, group: 'fleet' },
   { key: 'live', label: 'Live devices', icon: LayoutGrid, group: 'fleet' },
@@ -127,7 +125,6 @@ const navItem = (active: boolean) =>
 /** Routes that need a permission to be worth showing; the Hub refuses them anyway. */
 const ROUTE_PERMISSION: Partial<Record<string, string>> = {
   audit: 'audit:read',
-  recordings: 'artifacts:read',
   webhooks: 'webhooks:manage',
   ai: 'ai:manage',
 };

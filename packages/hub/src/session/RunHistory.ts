@@ -37,6 +37,8 @@ export interface RunFilter {
   device?: string;
   /** One failure category, exactly (`failure_category`), as the top failure reasons filter. */
   category?: string;
+  /** Only sessions that were recorded (true) or were not (false): `video_recording_enabled`. */
+  recorded?: boolean;
   /** Text in the name, id, failure reason, device or build name. Never the capabilities. */
   q?: string;
   /** Sessions that started at or after `since` and before `until`. */
@@ -80,12 +82,18 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
   if (status !== undefined && !STATUSES.includes(status as StatusBucket)) {
     throw new RunFilterError(`status must be one of ${STATUSES.join(', ')}`);
   }
+  const recordedText = text('recorded');
+  if (recordedText !== undefined && recordedText !== 'true' && recordedText !== 'false') {
+    throw new RunFilterError('recorded must be true or false');
+  }
+  const recorded = recordedText === undefined ? undefined : recordedText === 'true';
   const filter: RunFilter = {
     ...(status ? { status: status as StatusBucket } : {}),
     ...(text('build') ? { build: text('build') } : {}),
     ...(text('tag') ? { tag: text('tag') } : {}),
     ...(text('device') ? { device: text('device') } : {}),
     ...(text('category') ? { category: text('category') } : {}),
+    ...(recorded !== undefined ? { recorded } : {}),
     ...(text('q') ? { q: text('q') } : {}),
     ...(time('since') ? { since: time('since') } : {}),
     ...(time('until') ? { until: time('until') } : {}),
@@ -128,6 +136,7 @@ class Where {
     if (f.tag !== undefined) this.add('strpos(s.tags, ?) > 0', JSON.stringify(f.tag));
     if (f.device !== undefined) this.add('s.device_udid = ?', f.device);
     if (f.category !== undefined) this.add('s.failure_category = ?', f.category);
+    if (f.recorded !== undefined) this.add('s.video_recording_enabled = ?', f.recorded);
     if (f.q !== undefined) {
       const pattern = `%${likeLiteral(f.q)}%`;
       this.add(

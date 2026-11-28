@@ -931,6 +931,8 @@ export interface RunFilter {
   device?: string;
   /** One failure category, exactly. */
   category?: string;
+  /** Only recorded sessions. */
+  recorded?: boolean;
   q?: string;
   since?: string;
 }
@@ -970,7 +972,7 @@ export interface BuildSummary extends RunCounts {
 
 const runQuery = (filter: RunFilter, extra: Record<string, string> = {}): string => {
   const q = new URLSearchParams();
-  for (const [k, v] of Object.entries({ ...filter, ...extra })) if (v) q.set(k, v);
+  for (const [k, v] of Object.entries({ ...filter, ...extra })) if (v) q.set(k, String(v));
   const s = q.toString();
   return s ? `?${s}` : '';
 };

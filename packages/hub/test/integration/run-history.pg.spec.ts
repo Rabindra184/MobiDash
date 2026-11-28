@@ -51,6 +51,7 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
         name?: string;
         tags?: string | null;
         failure?: string;
+        recorded?: boolean;
         caps?: string;
         device?: { udid: string; name: string; platform?: string };
       } = {},
@@ -77,6 +78,7 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
           startTime: o.start ?? T0,
           endTime: o.end === undefined ? at(1) : o.end,
           failureReason: o.failure ?? null,
+          videoRecordingEnabled: o.recorded ?? true,
           deviceUdid: o.device?.udid ?? 'pixel',
           devicePlatform: o.device?.platform ?? 'android',
           deviceVersion: '17',
@@ -89,6 +91,20 @@ const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
     beforeEach(async () => {
       await db.session.deleteMany();
       await db.build.deleteMany();
+    });
+
+    it('narrows to recorded or unrecorded sessions on request', async () => {
+      await session('r1', { recorded: true });
+      await session('r2', { recorded: false });
+      await session('r3', { recorded: true });
+      const ids = async (recorded?: boolean) =>
+        (await runs.list(A, recorded === undefined ? {} : { recorded })).sessions
+          .map((x) => x.id)
+          .sort();
+      expect(await ids(true)).to.deep.equal(['r1', 'r3']);
+      expect(await ids(false)).to.deep.equal(['r2']);
+      expect(await ids()).to.deep.equal(['r1', 'r2', 'r3']);
+      expect((await runs.summary(A, { recorded: true })).current.total).to.equal(2);
     });
 
     it('buckets the legacy statuses with the v1 ones, in filters and counts alike', async () => {

@@ -15,6 +15,7 @@ import {
   IconDownload,
   IconSearch,
   IconSessions,
+  IconVideo,
   Input,
   LoadError,
   Panel,
@@ -27,7 +28,7 @@ import type { StateTone } from '../primitives';
 import { Page, sectionStyle } from './Account';
 import { FilterPill } from './Sessions';
 import { SessionEvidence } from './SessionEvidence';
-import { Player } from './Recordings';
+import { Player } from './RecordingPlayer';
 import {
   downloadRuns,
   fetchFailedRuns,
@@ -422,6 +423,19 @@ function SessionTable({
                     >
                       {titleOf(s)}
                     </button>
+                    {s.recording && (
+                      <span
+                        title="Recorded"
+                        aria-label="Recorded"
+                        style={{
+                          marginLeft: 8,
+                          color: 'var(--text-muted)',
+                          verticalAlign: 'middle',
+                        }}
+                      >
+                        <IconVideo size={14} />
+                      </span>
+                    )}
                     {s.failureReason && (
                       <div
                         title={s.failureReason}
@@ -665,6 +679,7 @@ export function SessionsPage({
   const [q, setQ] = useState(initialFilter?.q ?? '');
   const [tag, setTag] = useState<string | null>(null);
   const [category, setCategory] = useState<string | null>(null);
+  const [recorded, setRecorded] = useState('');
   const [build, setBuild] = useState<string | null>(initialFilter?.build ?? null);
   const [message, setMessage] = useState<string | null>(null);
   // `since` is taken when the period changes, not on every render.
@@ -679,6 +694,7 @@ export function SessionsPage({
     ...(q ? { q } : {}),
     ...(tag ? { tag } : {}),
     ...(category ? { category } : {}),
+    ...(recorded ? { recorded: true } : {}),
     ...(build ? { build } : {}),
     ...(since ? { since } : {}),
   };
@@ -706,7 +722,9 @@ export function SessionsPage({
       <ResultsPanel
         summary={all}
         periodWords={
-          period === 'all' || q || tag || category || build ? null : PERIOD_WORDS[period]
+          period === 'all' || q || tag || category || recorded || build
+            ? null
+            : PERIOD_WORDS[period]
         }
         onReason={(c) => {
           setStatus('failed');
@@ -755,6 +773,15 @@ export function SessionsPage({
             value={period}
             setValue={(v) => setPeriod(v as Period)}
             options={PERIODS}
+          />
+          <FilterPill
+            label="recording"
+            value={recorded}
+            setValue={setRecorded}
+            options={[
+              ['', 'Any recording'],
+              ['true', 'Recorded'],
+            ]}
           />
           {build && <ActiveFilter label="Build" value={build} onClear={() => setBuild(null)} />}
           {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}

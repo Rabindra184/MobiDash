@@ -9,7 +9,6 @@ import { WebhooksScreen } from './screens/Webhooks';
 import { AiSettingsScreen } from './screens/AiSettings';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
-import { RecordingsScreen } from './screens/Recordings';
 import { RemoteControlScreen } from './screens/RemoteControl';
 import { AccountScreen } from './screens/Account';
 import { OrganizationScreen } from './screens/Organization';
@@ -31,7 +30,6 @@ type RouteKey =
   | 'sessions'
   | 'builds'
   | 'healing'
-  | 'recordings'
   | 'devices'
   | 'remote'
   | 'live'
@@ -61,7 +59,6 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   sessions: ['Xenon', 'Sessions'],
   builds: ['Xenon', 'Builds'],
   healing: ['Xenon', 'Selector health'],
-  recordings: ['Xenon', 'Runs'],
   devices: ['Xenon', 'Devices'],
   remote: ['Xenon', 'Remote control'],
   live: ['Xenon', 'Live devices'],
@@ -86,7 +83,9 @@ export function App() {
   const { can } = useMe();
   const legacy = can('legacy:access');
   const [route, setRoute] = useState<RouteKey>(() => {
-    const saved = localStorage.getItem('xenon.route') as RouteKey | null;
+    // Runs was folded into Sessions (its recordings are a filter there).
+    const raw = localStorage.getItem('xenon.route');
+    const saved = (raw === 'recordings' ? 'sessions' : raw) as RouteKey | null;
     if (saved && saved in BREADCRUMBS && (legacy || !LEGACY_ROUTES.has(saved))) return saved;
     return legacy ? 'overview' : 'remote';
   });
@@ -208,7 +207,6 @@ export function App() {
           sessions: <SessionsPage onOpenBuild={openBuildByName} />,
           builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
           healing: <SelectorHealthScreen />,
-          recordings: <RecordingsScreen />,
           devices: <DevicesScreen onOpenDevice={openDevice} />,
           remote: <RemoteControlScreen key={remoteKey} />,
           live: <LiveGridScreen onOpenDevice={openDevice} />,
