@@ -1069,6 +1069,22 @@ export interface DialogProps {
 }
 
 /**
+ * Closes a side panel on Escape, unless a modal dialog or a menu already took the key: a dialog
+ * opened from the panel closes first and leaves the panel where it was.
+ */
+export function useEscapeToClose(onClose: () => void): void {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+}
+
+/**
  * A modal dialog: raised surface, menu border and shadow, 12px radius. Escape and a backdrop click
  * close it; focus moves into it on open, Tab stays inside it, and focus goes back to where it was
  * on close.

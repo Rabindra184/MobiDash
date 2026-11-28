@@ -829,7 +829,11 @@ export const AccountMenu = ({ route, onNav }: { route: string; onNav: (key: stri
                 <button
                   key={r.key}
                   role="menuitem"
-                  className={`${item} ${r.key === route ? 'text-ink font-medium' : ''}`}
+                  className={
+                    r.key === route
+                      ? item.replace('text-text-secondary', 'text-ink font-medium')
+                      : item
+                  }
                   aria-current={r.key === route ? 'page' : undefined}
                   onClick={() => {
                     setOpen(false);

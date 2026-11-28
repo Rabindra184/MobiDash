@@ -22,6 +22,7 @@ import {
   StatusDot,
   Toggle,
   controlStyle,
+  useEscapeToClose,
 } from '../primitives';
 import { ChevronDown, ChevronRight, Copy, Search, X } from 'lucide-react';
 import { useResource, type ApiError } from '../api';
@@ -1016,11 +1017,7 @@ function WebhookDrawer({
 }) {
   const [tab, setTab] = useState<'deliveries' | 'settings'>('deliveries');
   const status = webhookStatus(webhook);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscapeToClose(onClose);
 
   return (
     <aside

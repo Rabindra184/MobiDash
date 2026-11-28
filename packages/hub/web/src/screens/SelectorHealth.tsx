@@ -3,9 +3,9 @@
  * them in the test before they break for good. One tab per decision: to fix, verifying (marked
  * fixed, waiting for three clean builds), fixed and muted.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, Copy, Search, X } from 'lucide-react';
-import { Btn, EmptyState, FieldError, Skeleton, Status } from '../primitives';
+import { Btn, EmptyState, FieldError, Skeleton, Status, useEscapeToClose } from '../primitives';
 import { locatorCode } from '../inspector/source';
 import type { CodeLanguage } from '../inspector/source';
 import { copyWithToast } from '../toast';
@@ -493,19 +493,20 @@ function SelectorDrawer({
   const [reason, setReason] = useState('');
   const [lang, setLang] = useState<CodeLanguage>('java');
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscapeToClose(onClose);
 
+  // A slower answer for a selector that is no longer open is dropped.
+  const current = useRef(`${days} ${item.appId} ${item.strategy} ${item.selector}`);
+  current.current = `${days} ${item.appId} ${item.strategy} ${item.selector}`;
   const load = useCallback(() => {
+    const mine = current.current;
     fetchSelectorDetail(item, days)
-      .then(setDetail)
-      .catch((err) => setError(errText(err)));
+      .then((d) => mine === current.current && setDetail(d))
+      .catch((err) => mine === current.current && setError(errText(err)));
   }, [item, days]);
   useEffect(() => {
     setDetail(null);
+    setError(null);
     load();
   }, [load]);
 

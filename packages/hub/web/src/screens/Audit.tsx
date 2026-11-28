@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { Btn, EmptyState, FieldError, Skeleton, IconAlert } from '../primitives';
+import { Btn, EmptyState, FieldError, Skeleton, IconAlert, useEscapeToClose } from '../primitives';
 import { Page, errText, sectionStyle } from './Account';
 import { relTime } from '../format';
 import { copyWithToast } from '../toast';
@@ -261,9 +261,8 @@ export const AuditScreen = () => {
     invitesMore: boolean;
   } | null>(null);
 
-  // `from` is fixed per range choice, so the request key is stable between renders.
-  const [from, setFrom] = useState(() => sinceOf('7d'));
-  useEffect(() => setFrom(sinceOf(range)), [range]);
+  // `from` is taken once per range choice, so the request key is stable between renders.
+  const from = useMemo(() => sinceOf(range), [range]);
   const filter: AuditFilter = { action, outcome, actorId: actorId.trim(), from };
   const key = JSON.stringify(filter);
 
@@ -806,11 +805,7 @@ function RecordDrawer({
   onActor: (id: string) => void;
 }) {
   const [raw, setRaw] = useState(false);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscapeToClose(onClose);
   const a = actorKind(r.actor);
   const json = JSON.stringify(r, null, 2);
   const fields = Object.entries(r.detail ?? {}).filter(([, v]) => v !== null && v !== '');

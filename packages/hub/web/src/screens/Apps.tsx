@@ -23,6 +23,7 @@ import {
   Skeleton,
   StatusDot,
   controlStyle,
+  useEscapeToClose,
 } from '../primitives';
 import { Page, compactFieldStyle, sectionStyle } from './Account';
 import { useMe } from '../LoginGate';
@@ -612,11 +613,7 @@ function AppDrawer({
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscapeToClose(onClose);
   const latest = group.builds[0];
   const s = signingOf(latest);
   const blocked = s.kind === 'expired';

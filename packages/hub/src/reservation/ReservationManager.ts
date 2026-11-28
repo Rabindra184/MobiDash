@@ -329,7 +329,7 @@ function toReservation({ lease, device }: AcquireResult): Reservation {
     reservedBy: lease.ownerId,
     reservedUntil: lease.expiresAt.getTime(),
     reservationReason: lease.note,
-    version: device.sdk ?? null,
+    version: device.sdk && device.sdk !== 'unknown' ? device.sdk : null,
     reservedAt: lease.acquiredAt.getTime(),
     reservedByName: null,
   };
