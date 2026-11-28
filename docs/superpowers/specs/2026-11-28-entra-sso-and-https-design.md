@@ -117,13 +117,18 @@ API keys, service accounts, stream tokens and the MCP endpoint are not affected.
 ### HTTPS enforcement and proxy behaviour
 
 - The settings route refuses to save or enable SSO, and `/start` refuses to run, unless
-  `XENON_PUBLIC_URL` is `https://` (or localhost). The Hub itself always starts. **[As built: the
-  boot warning for an enabled SSO organisation with a non-https public URL was not built; only the
-  refusals are.]** Redirect URIs are built from `XENON_PUBLIC_URL`, never from
-  request headers.
+  `XENON_PUBLIC_URL` is `https://` (or localhost). The Hub itself always starts. **[As built: a
+  boot warning names each organisation with SSO enabled and local passwords off while the public
+  URL is neither `https://` nor plain http on a local host (only its break-glass admins can sign
+  in); saving, enabling, `/start` and `/options` refuse as well.]** Redirect URIs are built from
+  `XENON_PUBLIC_URL`, never from request headers **[As built: `GET /sso/config` returns it as
+  `redirectUri`, also in its 404 before the first save, and the settings page shows that, not the
+  page's own origin]**.
 - `Strict-Transport-Security` is sent when the request is HTTPS (directly or via
   `XENON_TRUST_PROXY`); the cookie is `Secure` whenever the public URL is HTTPS, even if a
-  misconfigured proxy drops `X-Forwarded-Proto`.
+  misconfigured proxy drops `X-Forwarded-Proto` **[As built: for every installation, with or
+  without SSO, so a Hub whose public URL says `https://` but is reached over plain HTTP cannot keep
+  anyone signed in]**.
 - A plain-HTTP request when `XENON_PUBLIC_URL` is HTTPS is refused or redirected **[As built: every
   path except health, `/wd/hub`, `/xenon/mcp` and `/ws/nodes*`, not only dashboard and API; and
   WebSocket upgrades bypass the middleware entirely]**.
@@ -146,10 +151,12 @@ query string.
 show the button) are unauthenticated by nature: they take the same exemption from the auth guard and
 from the cookie CSRF check that `POST /auth/login` has today. **[As built: they are rate limited per
 client address by a limiter instance of their own (`emailLimit` 20, as the token routes do), never
-`/login`'s, so SSO probing cannot lock out password sign-in; every start counts, a callback counts
-only for a state nobody started or a crash, and a success does not reset the count. There is no
-separate cap on outbound discovery and JWKS fetches: `jose` caches keys, discovery is fetched at
-save only.]** Each
+`/login`'s, so SSO probing cannot lock out password sign-in. It counts probes only: a start for an
+unknown or SSO-off organisation, a callback for a state nobody started, and a crash; people signing
+in are never counted. Starts are bounded separately at 60 a minute per address. A limited start or
+callback is a 302 to `#/sso-denied?reason=unavailable` with `Retry-After`. There is no separate cap
+on outbound discovery and JWKS fetches: `jose` caches keys, discovery is fetched at save only, and
+the code exchange times out after 10 s.]** Each
 new `/xenon/api/v1` route (options, start, callback, SSO settings, test) gets an operation in
 `packages/cli/openapi/xenon-v1.yaml`, a row in `isolation-matrix.pg.spec.ts` and coverage in
 `route-inventory.spec.ts`; the unauthenticated two are listed there as public.
@@ -180,7 +187,10 @@ New ADR (next number after 0043); `docs/spec/security.md` (gaps 3 and 14); `feat
 2. **Role removed in Entra.** At that user's next sign-in the sign-in is denied, their sessions in
    that organisation are revoked, and a membership that SSO created (marked with a `source` of
    `sso`) is deleted. Memberships made by other means, and other organisations, are untouched.
-   Existing sessions otherwise last to the 8-hour cap.
+   Existing sessions otherwise last to the 8-hour cap **[As built: the deletion also takes the
+   person off the organisation's device pools and teams, as removing a member does; SSO's joins,
+   role changes and removals are audited as `member.join`, `member.role_change` and
+   `member.remove` with `source: sso`. The session maximum is 5 to 10 080 minutes]**.
 3. **Break-glass.** A flag on the membership (per organisation), set by org admins only, never by
    SSO. The account needs a local password set through the existing reset-link flow. It uses the
    existing sign-in rate limiting. The "at least one must exist" rule is also enforced when the
@@ -193,7 +203,10 @@ New ADR (next number after 0043); `docs/spec/security.md` (gaps 3 and 14); `feat
 4. **Linking local users: deferred (architect decision).** Not in release 1. Existing local
    admins stay as break-glass accounts; everyone else starts fresh in Entra. A collision between an
    Entra email and an existing local account is resolved by an admin changing the local account's
-   email **[As built: first sign-in is denied `email_taken`]**. When linking is added (with SCIM), it uses a one-time link token bound to the admin's
+   email **[As built: first sign-in is denied `email_taken`; on the local account the admin runs
+   `xenon-hub admin set-email --email <current> --new-email <new>`, which refuses an address
+   another account holds and an SSO-managed user. Users are global, so on a multi-organisation Hub
+   another organisation's tenant admin can squat an address Hub-wide by signing in first]**. When linking is added (with SCIM), it uses a one-time link token bound to the admin's
    request and the user's own signed-in session; no claim string (`preferred_username`, email) may
    complete a link, and there is no automatic email matching.
 5. **Local passwords off.** Password sign-in, forgot-password and reset are refused for people who
@@ -208,8 +221,10 @@ New ADR (next number after 0043); `docs/spec/security.md` (gaps 3 and 14); `feat
    with no identity row in that organisation]**.
 6. **HTTPS check timing.** Per-organisation SSO is validated when the settings are saved and at
    `/start`, not by scanning at boot; the Hub only warns at boot if an enabled SSO organisation
-   exists while `XENON_PUBLIC_URL` is not `https://` **[As built: that boot warning does not exist;
-   enabling, saving and `/start` refuse instead]**. `http://localhost` is allowed for development
+   exists while `XENON_PUBLIC_URL` is not `https://` **[As built: the boot warning names enabled
+   organisations with local passwords off (those that depend on Entra sign-in), and is not given
+   for plain http on a local host, where sign-in works; enabling, saving and `/start` refuse as
+   well]**. `http://localhost` is allowed for development
    (Entra permits it).
 7. **Plain-HTTP refusal.** A 308 redirect of GET/HEAD requests **[As built: of every path not excluded below]**; any
    other method on the plain-HTTP side is refused with 403 and an explicit message (never
@@ -217,7 +232,10 @@ New ADR (next number after 0043); `docs/spec/security.md` (gaps 3 and 14); `feat
    `XENON_PUBLIC_URL` is HTTPS and `XENON_TRUST_PROXY` is on (otherwise every request behind a
    TLS-terminating proxy looks plain and would loop; the Hub warns instead). With trust-proxy on
    and no `X-Forwarded-Proto` ever seen, the Hub logs a start-up warning and `lab/health` reports
-   it, rather than looping. Health,
+   it, rather than looping **[As built: enforcement waits until a request outside the excluded
+   paths has carried `X-Forwarded-Proto` since the Hub started; until then nothing is redirected or
+   refused, so `lab/health` stays readable. Recovery from a loop: unset `XENON_TRUST_PROXY` or
+   make the proxy set the header, then restart]**. Health,
    `/wd/hub`, the MCP endpoint and Node channels are excluded in this release and documented
    **[As built: `/xenon/health*`, `/wd/hub`, `/xenon/mcp`, `/ws/nodes*`; the redirect target is built
    from the public URL and a one-slash path only; helmet's HSTS is off so the Hub's is the only one]**.
@@ -226,8 +244,9 @@ New ADR (next number after 0043); `docs/spec/security.md` (gaps 3 and 14); `feat
 9. **Test sign-in.** Same redirect URI; `state` records `mode=test` bound to the admin's session;
    it shows the mapped role and the claim names (never token values) and creates no session. Allowed
    before SSO is enabled; enabling requires one successful test **[As built: a test counts only when
-   it maps a role; changing the tenant or the secret clears the test and turns SSO off; enable
-   rechecks the break-glass rule and the https public URL]**.
+   it maps a role; changing the tenant, the client id, the secret or the role map clears the test
+   and turns SSO off (local passwords and the two maxima do not); enable rechecks the break-glass
+   rule and the https public URL]**.
 10. **Config validity.** Tenant must be a specific GUID (`common` and `organizations` are refused;
     multi-tenant registrations are unsupported). Saving fetches OIDC discovery for the tenant.
 11. **Session lifetime.** Absolute, no sliding renewal, no refresh tokens, no `offline_access`; the
@@ -242,7 +261,8 @@ New ADR (next number after 0043); `docs/spec/security.md` (gaps 3 and 14); `feat
     leaver who never signs in again keeps their membership, live session and API keys. Compensating
     controls: user-owned API keys of SSO users get a mandatory expiry (default 90 days, a setting) **[As built:
     applied at creation to a user-owned key whose owner's membership in that organisation has source
-    `sso`, while SSO is enabled there: no expiry asked gives the maximum, a later one is refused
+    `sso`, whether or not SSO is enabled at that moment (default 90 days without a settings row):
+    no expiry asked gives the maximum, a later one is refused
     (400), a later change of the setting does not shorten existing keys; service-account keys
     minted by an SSO admin never expire]**; org admins can remove a member at once **[As built:
     there is no disable-user route; `DELETE /members/:userId` ends their sessions and stops their

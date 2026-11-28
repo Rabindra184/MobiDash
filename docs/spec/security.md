@@ -66,8 +66,14 @@ This document states what protects that today, what does not yet, and the target
    has no TLS of its own, `/wd/hub`, `/xenon/mcp`, `/xenon/health*` and `/ws/nodes*` are excluded
    from the check, and plain-HTTP WebSocket upgrades (`/socket.io`, stream sockets) bypass the
    middleware: the proxy is the real protection. The Hub warns once when a sign-in succeeds over
-   plain HTTP from another machine and, with trust-proxy on and no `X-Forwarded-Proto` ever seen,
-   once in the log and in `lab/health`. Nodes use the Hub's own mutual-TLS listener (ADR-0016),
+   plain HTTP from another machine and, with trust-proxy on and no `X-Forwarded-Proto` seen since
+   it started, once in the log and in `lab/health`; plain HTTP is then not acted on at all until a
+   request carries the header (a redirect would loop through the same proxy). A proxy that passes
+   a client's own `X-Forwarded-Proto` through untouched lets that client switch enforcement on
+   early; the proxy must overwrite it. Cookies are `Secure` whenever the public URL is `https://`,
+   on every installation: a Hub reached over plain HTTP under an https public URL cannot keep a
+   browser signed in. Recovery from a loop: unset `XENON_TRUST_PROXY` (or fix the proxy's header)
+   and restart. Nodes use the Hub's own mutual-TLS listener (ADR-0016),
    which must be reached directly or through a TCP passthrough: a TLS-terminating proxy strips
    client certificates.
 4. ~~No audit log~~ — closed: an append-only, organisation-scoped `audit_events` trail with read
@@ -171,7 +177,8 @@ This document states what protects that today, what does not yet, and the target
       SSO members). To cut them off at once, first unassign their App Role (or disable the person) in Entra,
       then remove the member in the Hub (`DELETE /xenon/api/v1/members/:userId`): while they still
       hold a role, their next sign-in re-creates the membership. Removal is refused for the last
-      org admin or last break-glass admin. SCIM (IAM-008) is the fix.
+      org admin or last break-glass admin. Losing the role takes the person off the
+      organisation's device pools and teams too. SCIM (IAM-008) is the fix.
     - **Service-account keys minted by an SSO admin never expire.** Review service accounts when
       an admin leaves.
     - **Break-glass password sessions keep the 7-day local lifetime**, and password sessions are
@@ -183,15 +190,24 @@ This document states what protects that today, what does not yet, and the target
     - **Adding a break-glass admin who has no local password yet needs local passwords allowed for
       a while** (one who has a password can be flagged with the rule on); flag at least two
       accounts before turning them off.
-    - **Entra may demote or remove the only org admin whose membership SSO created**; break-glass
-      admins remain and SSO never changes their membership.
+    - **Entra may demote or remove the only org admin whose membership SSO created.** With local
+      passwords off, break-glass admins remain and SSO never changes their membership; with local
+      passwords allowed nothing guarantees an admin is left.
     - **`email` and `preferred_username` are unverified claims.** They only name a new user;
       identity is `(tenant, oid)`. An existing account with the same email blocks the first
-      sign-in (`email_taken`) until an admin changes the local email. No link flow, no SCIM.
+      sign-in (`email_taken`) until an admin runs `xenon-hub admin set-email` on the local
+      account; existing local members need that (or removal) before SSO is turned on. Users are
+      global, so on a multi-organisation Hub another organisation's tenant admin can squat an
+      address Hub-wide by signing in first. No link flow, no SCIM.
+    - **A tenant moved between organisations** leaves identity rows naming the old one, which
+      `selectOrganization`'s SSO check and the revocation of password sessions misjudge; and
+      **saving a tenant reserves it** before any test, so on a multi-organisation Hub its real
+      owner can get `tenant_taken`.
     - **Plain-HTTP WebSocket upgrades** (`/socket.io`, stream) are neither redirected nor
       refused; `/xenon/mcp` and `/wd/hub` are outside the HTTPS check (see gap 3).
     - **Live connections end at the next re-check** after revocation (about 2 s), as in gap 13.
-    - The SSO rate limiter is in-process like gap 11.
+    - The SSO rate limiters are in-process like gap 11: one counts probes only (never people
+      signing in), the other bounds starts at 60 a minute per address.
 
 ## Target model (Planned)
 

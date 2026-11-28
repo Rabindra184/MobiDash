@@ -277,10 +277,14 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `apiKeyMaxDays`. With SSO enabled and local passwords off (`sso/localPasswords.ts`, the one
   rule), only a `break_glass` member (`PUT /users/:userId/break-glass`) can use a password; at
   least one usable one must always exist (checked under the organisation's lock); invitations are
-  refused 409 `sso_only`. SSO has its own `LoginRateLimiter` (20 per address, not `/login`'s).
+  refused 409 `sso_only`. SSO has its own `LoginRateLimiter` (20 probes per address, not
+  `/login`'s; people signing in are never counted) and a bound of 60 starts a minute per address;
+  a limited navigation goes to `#/sso-denied`. SSO's membership changes clean pools and teams and
+  are audited as `member.*`; `email_taken` is cleared with `admin set-email`.
   `XENON_PUBLIC_URL` must be `https://` (or a local host) to save, enable or start SSO and is where
-  the redirect URI comes from; with it https and `XENON_TRUST_PROXY` on, `enforceHttps` redirects
-  plain `GET`/`HEAD` (308) and refuses other methods (403), health, `/wd/hub`, `/xenon/mcp` and
+  the redirect URI comes from; with it https and `XENON_TRUST_PROXY` on, and once a request has
+  carried `X-Forwarded-Proto` (`ProxyWatch`, else it would loop), `enforceHttps` redirects plain
+  `GET`/`HEAD` (308) and refuses other methods (403), health, `/wd/hub`, `/xenon/mcp` and
   `/ws/nodes*` excepted; cookies are `Secure` and HSTS is sent. Plain-HTTP WebSocket upgrades bypass
   it. Only Entra, and only against a fake in tests (`test/support/FakeEntra.ts`); a real tenant is
   `docs/sso-manual-acceptance.md`.
@@ -423,6 +427,7 @@ Hub admin CLI (needs `DATABASE_URL`; prints the secret or link once):
 node packages/hub/dist/index.js admin create-key --org <id> --role <org_admin|engineer|viewer> --name <n> [--scopes a,b]
 node packages/hub/dist/index.js admin create-user --email <e> --org <id> --role <role> [--platform-admin] [--name <n>]
 node packages/hub/dist/index.js admin reset-link --email <e>     # needs XENON_PUBLIC_URL
+node packages/hub/dist/index.js admin set-email --email <current> --new-email <new>  # clears an SSO email_taken
 ```
 
 `create-user` prompts for the password, or reads `XENON_ADMIN_PASSWORD` when stdin is not a

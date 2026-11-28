@@ -532,8 +532,9 @@ finish with `docs/sso-manual-acceptance.md`.
    directory only). The Hub refuses `common`, `organizations` and multi-tenant registrations: the
    tenant must be a specific GUID, and one tenant serves one Xenon organisation.
 2. Add a **Web** redirect URI: `https://<host>/xenon/api/v1/auth/sso/callback` (the dashboard shows
-   it as "Redirect URI to register", built from `XENON_PUBLIC_URL`). Not a single-page-application
-   or mobile platform: the Hub is a confidential client.
+   it as "Redirect URI to register", as the Hub builds it from `XENON_PUBLIC_URL`, whichever
+   address you opened the dashboard on). Not a single-page-application or mobile platform: the Hub
+   is a confidential client.
 3. Create one **client secret** and copy its value once (note its expiry date: sign-in stops when it
    expires, and you must paste a new one on the dashboard).
 4. Under App roles, create three roles whose values are exactly `Xenon.Admin`, `Xenon.Engineer` and
@@ -548,15 +549,22 @@ finish with `docs/sso-manual-acceptance.md`.
 
 **In the dashboard** (account menu, Single sign-on; needs `org_admin`)
 
+0. **People who already have a local account.** An Entra sign-in never takes over a local account
+   with the same email: it is refused `email_taken`. Before you turn SSO on, give each such local
+   account another address (`xenon-hub admin set-email --email <current> --new-email <new>`, with
+   `DATABASE_URL` set; it refuses an address in use and an SSO-managed user), or remove the
+   member, so their first Entra sign-in creates their SSO user. Keep your break-glass admins local.
 1. Paste tenant ID, client ID and the client secret; check the three role names; set the session
-   maximum (default 480 minutes) and the API-key maximum (default 90 days). **Save.** The Hub fetches
+   maximum (default 480 minutes, at most 10 080: 7 days) and the API-key maximum (default 90
+   days). **Save.** The Hub fetches
    the tenant's discovery document; saving also stores the secret encrypted (needs
    `XENON_SECRETS_KEY`) and never shows it again.
 2. **Test sign-in.** You go to Entra and come back to a page naming the role the Hub mapped and the
    claim names (never values). It creates no session. Your own account must hold an App Role, or
    the test does not count.
-3. **Enable.** Refused until one test succeeded. Changing the tenant or the secret clears the test
-   and turns SSO off.
+3. **Enable.** Refused until one test succeeded. Changing the tenant, the client ID, the secret or
+   a role name clears the test and turns SSO off: test and enable again (rotating the secret
+   included). Changing local passwords or either maximum does not.
 
 **Break-glass first, then turn local passwords off**
 
@@ -580,16 +588,42 @@ next to SSO. To make Entra the only way in:
 
 - `XENON_PUBLIC_URL=https://<host>` and `XENON_TRUST_PROXY=1` (Section 3.3's compose file sets both).
   The redirect URI comes from `XENON_PUBLIC_URL`, never from request headers.
-- The proxy must send `X-Forwarded-Proto` (and `X-Forwarded-For`). If trust-proxy is on and no
-  request ever carried it, the Hub logs a warning once and `GET /xenon/api/v1/lab/health` shows it;
-  without it every request looks like plain HTTP.
-- With both set, a plain `http://` `GET`/`HEAD` is redirected (308) to the public origin; any other
-  method over plain HTTP gets 403 `https_required` and is never handled. HTTPS responses carry
-  `Strict-Transport-Security`, except on the excluded paths below. Without trust-proxy the Hub warns at start and does
-  not enforce, because it cannot tell proxied traffic from plain.
+- The proxy must set `X-Forwarded-Proto` (and `X-Forwarded-For`) on every request, overwriting
+  whatever the client sent. If trust-proxy is on and no request has carried it since the Hub
+  started, the Hub logs a warning once, `GET /xenon/api/v1/lab/health` shows it (`proxy.warning`),
+  and nothing is redirected or refused yet, since every request looks like plain HTTP and a
+  redirect would come straight back.
+- With both set, and from the first request that carries `X-Forwarded-Proto`, a plain `http://`
+  `GET`/`HEAD` is redirected (308) to the public origin; any other method over plain HTTP gets 403
+  `https_required` and is never handled. HTTPS responses carry `Strict-Transport-Security`, except
+  on the excluded paths below. Without trust-proxy the Hub warns at start and does not enforce,
+  because it cannot tell proxied traffic from plain.
+- Session cookies are `Secure` whenever `XENON_PUBLIC_URL` starts with `https://`, on every
+  installation, SSO or not. A Hub people reach over plain HTTP while its public URL says `https://`
+  cannot keep anyone signed in (the browser drops the cookie: a sign-in loop). Set the public URL to
+  the address people really use.
+- With SSO on and local passwords off, the Hub warns at start if `XENON_PUBLIC_URL` is not
+  `https://`: Entra sign-in is refused then, and only break-glass admins can sign in.
 - Not covered: `/xenon/health*`, `/wd/hub`, `/xenon/mcp` and the Node channels are left alone, and
   plain-HTTP WebSocket upgrades (`/socket.io`, stream sockets) are neither redirected nor refused.
   Close port 80 and 4723 to users at the proxy and firewall; that is the real protection.
+
+**If the dashboard loops or nobody can sign in after enabling HTTPS**
+
+A redirect loop, or a sign-in that returns to the sign-in page, means the Hub and the proxy disagree
+about HTTPS. On the Hub host: either unset `XENON_TRUST_PROXY` (enforcement and HSTS go off; cookies
+stay `Secure`), or fix the proxy so it sets `X-Forwarded-Proto: https` on every request; check that
+`XENON_PUBLIC_URL` is the address people use; then restart the Hub. `GET /xenon/health` stays
+reachable throughout, and `GET /xenon/api/v1/lab/health` (`proxy`) says whether the header has been
+seen since the restart. Browsers remember HSTS for a year: once it was sent, plain HTTP to that host
+stays impossible from them, so fix forward to HTTPS rather than back to HTTP.
+
+**Rate limits on sign-in with Microsoft**
+
+The SSO routes have their own limiter, per client address: it counts only what looks like probing
+(an unknown organisation, a sign-in nobody started), never people signing in, so a whole office
+behind one address is fine. Starts are also bounded at 60 a minute per address. A limited browser
+lands on the "not available right now" page and may try again after the `Retry-After` time.
 
 **Which organisation people sign in to**
 
@@ -607,12 +641,25 @@ link; an unknown slug and an organisation without SSO look the same.
   remove them in the Hub (`DELETE /xenon/api/v1/members/<userId>`): while they hold a role their
   next sign-in re-creates the membership. Removal is refused for the last org admin or last
   break-glass admin.
-- User-owned API keys of SSO members expire within the API-key maximum; service-account keys made by
-  an SSO admin never expire. Review service accounts when an admin leaves.
+- Losing the App Role also takes the person off this organisation's device pools and teams; a role
+  given again later grants neither. Each change SSO makes is audited (`member.join`,
+  `member.role_change`, `member.remove`).
+- User-owned API keys of SSO members expire within the API-key maximum (also while SSO is switched
+  off, for instance between saving a new secret and testing it); service-account keys made by an
+  SSO admin never expire. Review service accounts when an admin leaves.
 - An SSO account is keyed on Entra's `(tenant, oid)`. If a local account already has the person's
-  email, their first sign-in is refused (`email_taken`) until an admin changes the local account's
-  email; there is no link step. Email and `preferred_username` are unverified claims.
-- Entra can demote or remove the only org admin whose membership SSO created; break-glass remains.
+  email, their first sign-in is refused (`email_taken`) until an admin runs
+  `xenon-hub admin set-email` on the local account; there is no link step. Email and
+  `preferred_username` are unverified claims. Users are global: on a Hub with several
+  organisations, another organisation's tenant admin can give an Entra account any address and,
+  by signing in first, hold it Hub-wide.
+- Entra can demote or remove the only org admin whose membership SSO created. With local passwords
+  off, break-glass admins remain; with local passwords allowed nothing guarantees one, so keep a
+  local org admin (or an admin key) as well.
+- Do not move a tenant from one organisation to another: the identity rows keep the old
+  organisation, and the checks that rely on them then misjudge those people. On a Hub with several
+  organisations, saving a tenant ID reserves it before any test, so its real owner gets
+  `tenant_taken` until a platform admin removes the other row.
 - Password sessions are local sessions: the SSO session cap applies at SSO sign-in and when a session
   switches organisation, not at direct password sign-in. A sign-in racing the policy change can keep
   one session. Live connections end within about 2 seconds of revocation, not at once.
