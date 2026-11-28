@@ -133,13 +133,30 @@ const DAY = 24 * 60 * 60 * 1000;
       expect(record.expiresAt).to.equal(null);
     });
 
-    it('an SSO user in an organisation where SSO is disabled is unchanged', async () => {
+    it("an SSO user's key is capped while SSO is turned off (a secret rotation, say)", async () => {
       const o = await org({ enabled: false, apiKeyMaxDays: 30 });
       const u = await user(o, 'sso');
-      expect((await make(o, u)).record.expiresAt).to.equal(null);
+      const before = Date.now();
+      const capped = (await make(o, u)).record.expiresAt!.getTime();
+      expect(capped).to.be.within(before + 30 * DAY, Date.now() + 30 * DAY);
+      let error: unknown;
+      try {
+        await make(o, u, new Date(Date.now() + 31 * DAY));
+      } catch (err) {
+        error = err;
+      }
+      expect(error).to.be.instanceOf(ApiKeyExpiryError);
+      // A local member of the same organisation is not capped.
+      const local = await user(o, 'local');
+      expect((await make(o, local)).record.expiresAt).to.equal(null);
+    });
+
+    it('an SSO member of an organisation without SSO settings gets the 90-day default', async () => {
       const noConfig = await org();
-      const u2 = await user(noConfig, 'sso');
-      expect((await make(noConfig, u2)).record.expiresAt).to.equal(null);
+      const u = await user(noConfig, 'sso');
+      const before = Date.now();
+      const at = (await make(noConfig, u)).record.expiresAt!.getTime();
+      expect(at).to.be.within(before + 90 * DAY, Date.now() + 90 * DAY);
     });
   },
 );
