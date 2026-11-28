@@ -30,7 +30,7 @@ import {
   type CreatedKey,
 } from '../api';
 import { useMe } from '../LoginGate';
-import { roleLabel } from '../shell';
+import { initialsOf, roleLabel } from '../shell';
 
 // ───────── Shared bits ─────────
 /** Form control style (36px), shared with the Organisation screen. */
@@ -496,50 +496,53 @@ export const AccountScreen = () => {
   const ownsKeys = me.actor.type === 'user' || me.actor.type === 'service_account';
   const canKeys = ownsKeys && (can('keys:manage_own') || can('keys:manage'));
 
-  const term: CSSProperties = { color: 'var(--text-muted)' };
-  const desc: CSSProperties = { margin: 0, color: 'var(--text-primary)' };
+  const who = me.email ?? (me.actor.type === 'bootstrap' ? 'Bootstrap administrator' : me.actor.id);
 
   return (
     <Page title="Account" subtitle="Your profile, password and API keys">
-      <Panel title="Profile" subtitle="Who this browser is signed in as" style={sectionStyle}>
-        <dl
-          style={{
-            margin: 0,
-            display: 'grid',
-            gridTemplateColumns: '160px 1fr',
-            gap: '12px 16px',
-            fontSize: 14,
-          }}
-        >
-          <dt style={term}>Signed in as</dt>
-          <dd style={desc}>
-            {me.email ?? (me.actor.type === 'bootstrap' ? 'Bootstrap administrator' : me.actor.id)}
-          </dd>
-          <dt style={term}>Method</dt>
-          <dd style={desc}>
-            {mode === 'cookie' ? 'Password' : mode === 'key' ? 'API key' : 'Open dev mode'}
-          </dd>
-          <dt style={term}>Organisation</dt>
-          <dd style={desc}>{me.organization?.name ?? me.organization?.id}</dd>
-          <dt style={term}>Role</dt>
-          <dd style={desc}>{roleLabel(me.role)}</dd>
-          <dt style={term}>Permissions</dt>
-          <dd
-            style={{
-              ...desc,
-              display: 'flex',
-              gap: '4px 16px',
-              flexWrap: 'wrap',
-              color: 'var(--text-secondary)',
-            }}
+      <Panel title="Profile" subtitle="Who this browser is signed in as" style={sectionStyle} noPad>
+        <div className="flex items-center gap-4 px-5 py-5">
+          <span
+            aria-hidden="true"
+            className="grid h-12 w-12 flex-none place-items-center rounded-full text-[15px] font-semibold"
+            style={{ background: 'var(--text-primary)', color: 'var(--on-primary)' }}
           >
+            {initialsOf(who)}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-base font-semibold text-ink">{who}</div>
+            <div className="text-[13px] text-text-muted">
+              {roleLabel(me.role)} · {me.organization?.name ?? me.organization?.id} · signed in with{' '}
+              {mode === 'cookie'
+                ? 'a password'
+                : mode === 'key'
+                  ? 'an API key'
+                  : 'no credential (open dev mode)'}
+            </div>
+          </div>
+        </div>
+        <details className="border-t border-line">
+          <summary className="flex cursor-pointer list-none items-center justify-between px-5 py-3 text-[13px] font-medium text-text-secondary hover:bg-canvas">
+            Permissions
+            <span className="text-xs font-normal text-text-muted">
+              {me.permissions.length} granted
+            </span>
+          </summary>
+          <div className="flex flex-wrap gap-1.5 px-5 pb-4">
             {me.permissions.map((p) => (
-              <code key={p} style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}>
+              <code
+                key={p}
+                className="mono rounded px-1.5 text-[11.5px] text-text-secondary"
+                style={{
+                  boxShadow: 'inset 0 0 0 1px var(--line)',
+                  background: 'var(--surface-canvas)',
+                }}
+              >
                 {p}
               </code>
             ))}
-          </dd>
-        </dl>
+          </div>
+        </details>
       </Panel>
 
       {mode === 'key' && <ThisBrowserPanel />}
