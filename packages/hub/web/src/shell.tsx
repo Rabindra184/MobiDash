@@ -6,6 +6,7 @@ import type { ComponentType, CSSProperties, ReactNode } from 'react';
 
 import {
   LayoutDashboard,
+  Bell,
   Monitor,
   Moon,
   Sun,
@@ -36,7 +37,9 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
-import { getApiKey, refreshAll, setApiKey } from './api';
+import { fetchLabHealth, getApiKey, refreshAll, setApiKey, useResource } from './api';
+import type { LabAlert } from './api';
+import { relTime } from './format';
 import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
 import type { Density } from './types';
@@ -381,6 +384,8 @@ export interface TopbarProps {
   onOpenApi?: () => void;
   /** Opens the navigation drawer; the button shows below 1024px only. */
   onOpenNav: () => void;
+  /** Opens the Lab page, from the bell; without it there is no bell. */
+  onOpenLab?: () => void;
 }
 
 export const Topbar = ({
@@ -395,6 +400,7 @@ export const Topbar = ({
   queue,
   onOpenApi,
   onOpenNav,
+  onOpenLab,
 }: TopbarProps) => {
   const { connected } = useRealtime();
   const showCounts = active !== undefined && queue !== undefined;
@@ -511,6 +517,7 @@ export const Topbar = ({
               className="hidden md:inline-flex !px-2"
             />
           )}
+          {onOpenLab && <NotificationBell onOpenLab={onOpenLab} />}
         </div>
         {right}
       </div>
@@ -528,6 +535,110 @@ function Count({ label, value }: { label: string; value: number }) {
     </span>
   );
 }
+
+// =============== Notification bell ===============
+const ALERT_TITLE: Record<string, string> = {
+  node_offline: 'Node offline',
+  device_offline: 'Device offline',
+  queue_stalled: 'Queue stalled',
+};
+
+/** The lab's open alerts (docs/adr/0033), polled every 30 s; hidden for anyone who cannot read them. */
+const NotificationBell = ({ onOpenLab }: { onOpenLab: () => void }) => {
+  const { data, error } = useResource<LabAlert>(
+    () => fetchLabHealth().then((h) => h.alerts as LabAlert[]),
+    { pollMs: 30_000 },
+  );
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  if (error) return null;
+  const alerts = data.filter((a) => a.state === 'open');
+  return (
+    <div ref={ref} className="relative">
+      <Btn
+        variant="ghost"
+        size="md"
+        title={alerts.length ? `${alerts.length} open lab alerts` : 'No open lab alerts'}
+        ariaLabel={alerts.length ? `${alerts.length} open lab alerts` : 'Notifications'}
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        icon={<Bell size={16} />}
+        className="relative !px-2 md:!px-3"
+      />
+      {alerts.length > 0 && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute right-1.5 top-1.5 h-2 w-2 rounded-full"
+          style={{ background: 'var(--state-error)', boxShadow: '0 0 0 2px var(--surface-raised)' }}
+        />
+      )}
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Lab alerts"
+          className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-16px)] bg-raised border border-line-menu rounded-card overflow-hidden z-50"
+          style={{ boxShadow: 'var(--shadow-menu)' }}
+        >
+          <div className="flex items-baseline justify-between px-3 py-2.5 border-b border-line">
+            <span className="text-sm font-medium text-ink">Lab alerts</span>
+            <span className="text-xs text-text-muted">{alerts.length} open</span>
+          </div>
+          {alerts.length === 0 ? (
+            <div className="px-3 py-6 text-sm text-text-muted">
+              Every device and Node is reachable.
+            </div>
+          ) : (
+            <ul className="m-0 list-none p-0 max-h-72 overflow-y-auto">
+              {alerts.slice(0, 8).map((a) => (
+                <li key={a.id} className="px-3 py-2.5 border-b border-line last:border-b-0">
+                  <div className="flex items-center gap-2">
+                    <StatusDot color="var(--state-error)" size={6} />
+                    <span className="text-sm font-medium text-ink">
+                      {ALERT_TITLE[a.kind] ?? a.kind}
+                    </span>
+                    <span className="ml-auto text-xs text-text-muted tabnum">
+                      {relTime(Date.parse(a.openedAt))}
+                    </span>
+                  </div>
+                  {a.subjectName && (
+                    <div className="mono pl-3.5 text-xs text-text-secondary truncate">
+                      {a.subjectName}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="px-3 py-2 border-t border-line">
+            <button
+              type="button"
+              className="text-[13px] font-medium text-ink hover:underline"
+              onClick={() => {
+                setOpen(false);
+                onOpenLab();
+              }}
+            >
+              Open Lab
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 
 // =============== Tweaks Panel ===============
 export interface Tweaks {
