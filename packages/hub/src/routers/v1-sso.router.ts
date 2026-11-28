@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@xenon/core';
-import type { LoginRateLimiter } from '../auth/LoginRateLimiter';
+import { LoginRateLimiter } from '../auth/LoginRateLimiter';
 import { requirePermission } from '../auth/middleware';
 import { SESSION_COOKIE } from '../auth/credentials';
 import { cookieIsSecure, cookieOptions, clientIp } from './auth.router';
@@ -75,8 +75,8 @@ export interface SsoPublicDeps {
   config: SsoConfigService;
   login: SsoLoginService;
   publicUrl: string | null;
-  /** The sign-in limiter, the very instance `/login` uses. */
-  limiter: Pick<LoginRateLimiter, 'check' | 'recordFailure' | 'recordSuccess'>;
+  /** The SSO routes' own limiter (not `/login`'s: an SSO probe must not lock out password sign-in). */
+  limiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
 }
 
 const deniedUrl = (reason: DeniedReason) => `/xenon/#/sso-denied?reason=${reason}`;
@@ -85,11 +85,19 @@ const deniedUrl = (reason: DeniedReason) => `/xenon/#/sso-denied?reason=${reason
  * The public sign-in routes: `GET /sso/options`, `/sso/start` and `/sso/callback`. Mount before the
  * authentication guard, next to `/login` (which is why they need no CSRF header either: they are
  * navigations, bound to the starting browser by the binding cookie). `start` and `callback` draw on
- * the sign-in limiter, keyed by client address, and only an attempt that did not sign anyone in
- * counts against it.
+ * a limiter of their own, keyed by client address, so probing SSO never delays password sign-in:
+ * every `start` counts (it writes a state row), a callback only when its state was never started
+ * (or it crashed). A person who cancels or lacks a role is never counted, and a success does not
+ * reset the count.
  */
-export function makeSsoPublicRouter({ config, login, publicUrl, limiter }: SsoPublicDeps): Router {
+export function makeSsoPublicRouter({
+  config,
+  login,
+  publicUrl,
+  limiter: limiterDep,
+}: SsoPublicDeps): Router {
   const router = Router();
+  const limiter = limiterDep ?? new LoginRateLimiter({ emailLimit: 20 });
   const key = (req: Request) => `sso:${clientIp(req)}`;
 
   /** Answers 429 and returns false when this address has failed too often. */
@@ -110,7 +118,7 @@ export function makeSsoPublicRouter({ config, login, publicUrl, limiter }: SsoPu
       // An unknown organisation and one without SSO answer alike.
       res.json({ enabled: !!found && found.config.enabled && isSecurePublicUrl(publicUrl) });
     } catch (err) {
-      log.error(`sso options failed: ${(err as Error).message}`);
+      log.error(`sso options failed: ${(err as Error).name}`);
       res.status(500).json({ error: 'Internal error' });
     }
   });
@@ -118,6 +126,8 @@ export function makeSsoPublicRouter({ config, login, publicUrl, limiter }: SsoPu
   router.get('/sso/start', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!admit(req, res)) return;
+    // Every start writes a state row, so every start counts against the address.
+    failed(req);
     try {
       const started = await login.start({
         orgSlug: str(req.query.org) ?? '',
@@ -127,11 +137,10 @@ export function makeSsoPublicRouter({ config, login, publicUrl, limiter }: SsoPu
       res.redirect(302, started.redirectUrl);
     } catch (err) {
       if (err instanceof SsoDenied) {
-        failed(req);
         res.redirect(302, deniedUrl(err.reason));
         return;
       }
-      log.error(`sso start failed: ${(err as Error).message}`);
+      log.error(`sso start failed: ${(err as Error).name}`);
       res.redirect(302, deniedUrl('unavailable'));
     }
   });
@@ -150,7 +159,6 @@ export function makeSsoPublicRouter({ config, login, publicUrl, limiter }: SsoPu
       });
       clearBindingCookie(req, res);
       if (outcome.kind === 'session') {
-        limiter.recordSuccess(key(req), clientIp(req));
         // The same cookie `POST /login` sets; the page learns its CSRF token from `/me`.
         res.cookie(SESSION_COOKIE, outcome.token, {
           ...cookieOptions(req),
@@ -161,11 +169,13 @@ export function makeSsoPublicRouter({ config, login, publicUrl, limiter }: SsoPu
         const claims = outcome.claimNames.map(encodeURIComponent).join(',');
         res.redirect(302, `/xenon/#/sso-test?role=${outcome.role ?? 'none'}&claims=${claims}`);
       } else {
-        failed(req);
+        // Only probing counts (a state nobody started); a person who cancelled or lacks a role
+        // is not an attacker.
+        if (outcome.reason === 'bad_state') failed(req);
         res.redirect(302, deniedUrl(outcome.reason));
       }
     } catch (err) {
-      log.error(`sso callback failed: ${(err as Error).message}`);
+      log.error(`sso callback failed: ${(err as Error).name}`);
       failed(req);
       clearBindingCookie(req, res);
       res.redirect(302, deniedUrl('unavailable'));
@@ -199,7 +209,7 @@ export function makeSsoAdminRouter(config: SsoConfigService, login: SsoLoginServ
       res.status(err.reason === 'bad_state' ? 403 : 409).json({ error: err.reason });
       return;
     }
-    log.error(`${what} failed: ${(err as Error).message}`);
+    log.error(`${what} failed: ${(err as Error).name}`);
     res.status(500).json({ error: 'internal' });
   };
   const handler =

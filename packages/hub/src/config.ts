@@ -35,6 +35,8 @@ export interface HubConfig {
   tokenLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   /** Tests only: where SSO sends its Entra calls (a fake), instead of login.microsoftonline.com. */
   ssoAuthorityBase?: string;
+  /** Tests only: the SSO routes' own limiter (by default 20 attempts per address, like tokens). */
+  ssoLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   isMultiNode: boolean;
   /**
    * True unless NODE_ENV is 'production'. With no API key, dev mode admits every request until

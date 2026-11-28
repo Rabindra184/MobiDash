@@ -251,7 +251,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       config: ssoConfig,
       login: ssoLogin,
       publicUrl: config.publicUrl ?? null,
-      limiter: loginLimiter,
+      limiter: config.ssoLimiter,
     }),
   );
   // The one-time-link endpoints (invite, reset) are public too: the token is the credential.
