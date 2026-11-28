@@ -31,6 +31,14 @@ export interface IdClaims {
 /** The real authority; `authorityBase` exists so tests can point the calls at a fake. */
 export const ENTRA_AUTHORITY = 'https://login.microsoftonline.com';
 
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The tenant goes into URLs and the issuer, so it must be a GUID: never `common`, `..` or a path. */
+function tenantGuid(tenantId: string): string {
+  if (typeof tenantId !== 'string' || !GUID.test(tenantId)) throw new SsoError('bad_tenant');
+  return tenantId;
+}
+
 export function makePkce(): { verifier: string; challenge: string } {
   const verifier = randomBytes(32).toString('base64url');
   return { verifier, challenge: createHash('sha256').update(verifier).digest('base64url') };
@@ -47,7 +55,7 @@ export function authorizeUrl(a: {
   authorityBase?: string;
 }): string {
   const u = new URL(
-    `${a.authorityBase ?? ENTRA_AUTHORITY}/${encodeURIComponent(a.tenantId)}/oauth2/v2.0/authorize`,
+    `${a.authorityBase ?? ENTRA_AUTHORITY}/${tenantGuid(a.tenantId)}/oauth2/v2.0/authorize`,
   );
   u.searchParams.set('client_id', a.clientId);
   u.searchParams.set('response_type', 'code');
@@ -71,7 +79,7 @@ export async function exchangeCode(a: {
   fetchFn?: typeof fetch;
   authorityBase?: string;
 }): Promise<{ idToken: string }> {
-  const url = `${a.authorityBase ?? ENTRA_AUTHORITY}/${encodeURIComponent(a.tenantId)}/oauth2/v2.0/token`;
+  const url = `${a.authorityBase ?? ENTRA_AUTHORITY}/${tenantGuid(a.tenantId)}/oauth2/v2.0/token`;
   const body = new URLSearchParams({
     grant_type: 'authorization_code',
     client_id: a.clientId,
@@ -104,7 +112,7 @@ export async function exchangeCode(a: {
 /** The tenant's signing keys. Issuer and key URL come from the tenant GUID, not from discovery. */
 export function remoteJwks(tenantId: string, authorityBase = ENTRA_AUTHORITY): JWTVerifyGetKey {
   return createRemoteJWKSet(
-    new URL(`${authorityBase}/${encodeURIComponent(tenantId)}/discovery/v2.0/keys`),
+    new URL(`${authorityBase}/${tenantGuid(tenantId)}/discovery/v2.0/keys`),
   );
 }
 
@@ -116,14 +124,18 @@ export async function verifyIdToken(a: {
   jwks: JWTVerifyGetKey;
   now?: Date;
 }): Promise<IdClaims> {
+  const tenantId = tenantGuid(a.tenantId);
+  const now = a.now ?? new Date();
   let payload;
   try {
     ({ payload } = await jwtVerify(a.idToken, a.jwks, {
-      issuer: `https://login.microsoftonline.com/${a.tenantId}/v2.0`,
+      issuer: `https://login.microsoftonline.com/${tenantId}/v2.0`,
       audience: a.clientId,
       algorithms: ['RS256'],
       clockTolerance: '60s',
-      currentDate: a.now,
+      currentDate: now,
+      // jose does not require these unless asked: a token without an expiry must not verify.
+      requiredClaims: ['exp', 'iat'],
     }));
   } catch (e) {
     if (e instanceof errors.JWTExpired) throw new SsoError('expired');
@@ -136,7 +148,9 @@ export async function verifyIdToken(a: {
     throw new SsoError('bad_signature');
   }
   // A token from another tenant can carry our issuer only if the claim lies; check it anyway.
-  if (payload.tid !== a.tenantId) throw new SsoError('bad_tenant');
+  // jose's clock tolerance covers exp and nbf only; a future-dated iat is refused here.
+  if (payload.iat! > now.getTime() / 1000 + 60) throw new SsoError('bad_signature');
+  if (payload.tid !== tenantId) throw new SsoError('bad_tenant');
   if (payload.nonce !== a.nonce) throw new SsoError('bad_nonce');
   if (typeof payload.oid !== 'string' || !payload.oid) throw new SsoError('missing_oid');
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
@@ -146,6 +160,7 @@ export async function verifyIdToken(a: {
   return {
     oid: payload.oid,
     tid: payload.tid,
+    // Neither claim is verified by Entra: downstream must key identity on (tid, oid), never email.
     email: str(payload.email) ?? str(payload.preferred_username),
     name: str(payload.name),
     roles,

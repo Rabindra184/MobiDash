@@ -12,6 +12,8 @@ export interface IssueOptions {
   /** Seconds since the epoch. */
   expiresAt?: number;
   issuedAt?: number;
+  /** Leave the claim out of the token. */
+  omit?: Array<'exp' | 'iat'>;
   /** Sign with a key the JWKS does not publish. */
   signWithOtherKey?: boolean;
 }
@@ -52,6 +54,10 @@ export class FakeEntra {
     await new Promise((resolve) => s.close(resolve));
   }
 
+  async publicKey(): Promise<KeyLike> {
+    return (await import('jose')).importJWK(this.publicJwk, 'RS256') as Promise<KeyLike>;
+  }
+
   /** The key set a verifier would fetch, without a network round trip. */
   jwks(): JWTVerifyGetKey {
     return createLocalJWKSet({ keys: [this.publicJwk] });
@@ -62,9 +68,9 @@ export class FakeEntra {
     const jwt = new SignJWT({ tid: this.tenantId, ...claims })
       .setProtectedHeader({ alg: 'RS256', kid: this.kid })
       .setIssuer(opts.issuer ?? `https://login.microsoftonline.com/${this.tenantId}/v2.0`)
-      .setAudience(opts.audience ?? FAKE_CLIENT_ID)
-      .setIssuedAt(opts.issuedAt ?? now)
-      .setExpirationTime(opts.expiresAt ?? now + 3600);
+      .setAudience(opts.audience ?? FAKE_CLIENT_ID);
+    if (!opts.omit?.includes('iat')) jwt.setIssuedAt(opts.issuedAt ?? now);
+    if (!opts.omit?.includes('exp')) jwt.setExpirationTime(opts.expiresAt ?? now + 3600);
     return jwt.sign(opts.signWithOtherKey ? this.otherKey : this.privateKey);
   }
 
