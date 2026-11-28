@@ -14,7 +14,9 @@ export function publicUrlIsHttps(publicUrl: string | null | undefined): boolean 
 /**
  * What the Hub has seen of its proxy: whether any request carried `X-Forwarded-Proto`. With trust
  * proxy on and an https public URL, a proxy that never sends it would make every request look
- * plain, so the Hub says so (log once, and `lab/health`).
+ * plain, so the Hub says so (log once, and `lab/health`) and does not act on plain HTTP until one
+ * has: redirecting then would only send the browser back through the same proxy, forever. In
+ * memory, so it starts again at every restart.
  */
 export class ProxyWatch {
   private seenForwardedProto = false;
@@ -25,6 +27,10 @@ export class ProxyWatch {
   observe(req: Request): boolean {
     this.requests += 1;
     if (req.headers['x-forwarded-proto']) this.seenForwardedProto = true;
+    return this.seenForwardedProto;
+  }
+
+  get forwardedProtoSeen(): boolean {
     return this.seenForwardedProto;
   }
 
@@ -41,8 +47,8 @@ export class ProxyWatch {
       expectsForwardedProto: this.expectsForwardedProto,
       forwardedProtoSeen: this.seenForwardedProto,
       warning: this.missingForwardedProto
-        ? 'No request has carried X-Forwarded-Proto although XENON_TRUST_PROXY is on: the proxy ' +
-          'must send it, or every request looks like plain HTTP.'
+        ? 'No request has carried X-Forwarded-Proto although XENON_TRUST_PROXY is on: plain-HTTP ' +
+          'redirects and refusals stay off until one does. The proxy must set it on every request.'
         : null,
     };
   }
@@ -86,31 +92,39 @@ export interface EnforceHttpsOptions {
 
 /**
  * Plain HTTP is acted on only when the public URL is https AND a proxy is trusted (otherwise
- * req.secure cannot tell a proxied request from a plain one). Then GET/HEAD are redirected (308) to
- * the public origin, built from the public URL, never from request headers; every other method is
- * refused with 403 and never handled. HTTPS requests get HSTS.
+ * req.secure cannot tell a proxied request from a plain one) AND some request has carried
+ * `X-Forwarded-Proto` (`ProxyWatch`): a proxy that never sends it makes every request look plain,
+ * and redirecting those would loop. Then GET/HEAD are redirected (308) to the public origin, built
+ * from the public URL, never from request headers; every other method is refused with 403 and
+ * never handled. HTTPS requests get HSTS.
  */
 export function enforceHttps(opts: EnforceHttpsOptions): RequestHandler {
   const https = publicUrlIsHttps(opts.publicUrl);
   const active = https && opts.trustProxy;
   const origin = https ? new URL(opts.publicUrl!.trim()).origin : '';
   const warn = opts.warn ?? (() => {});
+  const watch = opts.watch ?? new ProxyWatch(active);
   let warnedMissing = false;
   if (https && !opts.trustProxy) {
     warn(
       'XENON_PUBLIC_URL is https but XENON_TRUST_PROXY is off: plain-HTTP refusal and HSTS are ' +
-        'inactive (a TLS-terminating proxy would otherwise look like plain HTTP). Set ' +
-        'XENON_TRUST_PROXY=1 behind a proxy that sends X-Forwarded-Proto.',
+        'inactive (a TLS-terminating proxy would otherwise look like plain HTTP). Session ' +
+        'cookies are still Secure because the public URL is https, so a browser reaching the ' +
+        'Hub over plain HTTP cannot stay signed in. Set XENON_TRUST_PROXY=1 behind a proxy that ' +
+        'sends X-Forwarded-Proto.',
     );
   }
   return (req, res, next) => {
     if (!https) return next();
     const excluded = opts.exclude.some((re) => re.test(req.path));
-    if (active && !excluded && opts.watch && !opts.watch.observe(req) && !warnedMissing) {
+    // Excluded paths (probes among them) never tell us anything about the proxy.
+    const proxied = active && !excluded && watch.observe(req);
+    if (active && !excluded && !proxied && !warnedMissing) {
       warnedMissing = true;
       warn(
-        'XENON_TRUST_PROXY is on but no request has carried X-Forwarded-Proto yet: the proxy ' +
-          'must send it, or every request looks like plain HTTP.',
+        'XENON_TRUST_PROXY is on but no request has carried X-Forwarded-Proto yet: plain-HTTP ' +
+          'redirects and refusals stay off until one does (a direct local request is fine). ' +
+          'The proxy must set it on every request.',
       );
     }
     if (excluded) return next();
@@ -118,7 +132,7 @@ export function enforceHttps(opts: EnforceHttpsOptions): RequestHandler {
       res.setHeader('Strict-Transport-Security', hstsHeader());
       return next();
     }
-    if (!active) return next();
+    if (!proxied) return next();
     if (req.method === 'GET' || req.method === 'HEAD') {
       res.redirect(308, origin + safeTarget(req.originalUrl));
       return;

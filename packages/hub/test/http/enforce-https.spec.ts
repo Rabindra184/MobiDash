@@ -16,9 +16,20 @@ import { LabService } from '../../src/lab/LabService';
 const PUBLIC = 'https://hub.example.com';
 const EXCLUDE = HTTPS_EXCLUDE;
 
-function appWith(opts: { publicUrl?: string | null; trustProxy?: boolean; warns?: string[] }) {
+/**
+ * A Hub-like app. By default its proxy has already been seen to send X-Forwarded-Proto (the state
+ * a working deployment is in after its first proxied request); `primed: false` starts fresh.
+ */
+function appWith(opts: {
+  publicUrl?: string | null;
+  trustProxy?: boolean;
+  warns?: string[];
+  primed?: boolean;
+}) {
   const app = express();
   const trustProxy = opts.trustProxy ?? true;
+  const watch = new ProxyWatch(trustProxy);
+  if (opts.primed !== false) watch.observe({ headers: { 'x-forwarded-proto': 'https' } } as any);
   app.set('trust proxy', trustProxy ? 1 : false);
   const publicUrl = opts.publicUrl === undefined ? PUBLIC : opts.publicUrl;
   if (publicUrl?.startsWith('https')) app.set(PUBLIC_HTTPS_SETTING, true);
@@ -28,6 +39,7 @@ function appWith(opts: { publicUrl?: string | null; trustProxy?: boolean; warns?
       publicUrl,
       trustProxy,
       exclude: EXCLUDE,
+      watch,
       warn: (m) => opts.warns?.push(m),
     }),
   );
@@ -35,7 +47,7 @@ function appWith(opts: { publicUrl?: string | null; trustProxy?: boolean; warns?
     handled.push(`${req.method} ${req.path}`);
     res.json({ ok: true, secure: cookieIsSecure(req), cookie: cookieOptions(req) });
   });
-  return { app, handled };
+  return { app, handled, watch };
 }
 
 describe('enforceHttps', () => {
@@ -113,26 +125,25 @@ describe('enforceHttps', () => {
     ).to.equal(true);
   });
 
-  it('trust proxy on and no X-Forwarded-Proto ever seen logs one warning and lab health reports it', async () => {
+  it('trust proxy on and no X-Forwarded-Proto ever seen: nothing is redirected or refused, one warning, lab health reports it', async () => {
     const warns: string[] = [];
-    const watch = new ProxyWatch(true);
-    const app = express();
-    app.set('trust proxy', 1);
-    app.use(
-      enforceHttps({
-        publicUrl: PUBLIC,
-        trustProxy: true,
-        exclude: EXCLUDE,
-        watch,
-        warn: (m) => warns.push(m),
-      }),
-    );
-    app.all('*', (_req, res) => res.end());
-    // The probe is excluded and does not count; plain requests are redirected but observed.
+    const { app, handled, watch } = appWith({ warns, primed: false });
+    // The probe is excluded and does not count.
     await request(app).get('/xenon/health');
     expect(watch.status().warning).to.equal(null);
-    await request(app).get('/xenon/api/v1/me');
-    await request(app).get('/xenon/api/v1/me');
+    // A proxy that never sends the header: redirecting would bring the browser back here forever.
+    const get = await request(app).get('/xenon/api/v1/me');
+    expect(get.status).to.equal(200);
+    expect(get.headers.location).to.equal(undefined);
+    expect((await request(app).post('/xenon/api/v1/auth/login').send({})).status).to.equal(200);
+    const health = await request(app).get('/xenon/api/v1/lab/health');
+    expect(health.status).to.equal(200);
+    expect(handled).to.deep.equal([
+      'GET /xenon/health',
+      'GET /xenon/api/v1/me',
+      'POST /xenon/api/v1/auth/login',
+      'GET /xenon/api/v1/lab/health',
+    ]);
     expect(warns.filter((w) => /no request has carried X-Forwarded-Proto/.test(w))).to.have.length(
       1,
     );
@@ -152,9 +163,21 @@ describe('enforceHttps', () => {
       () => watch.status(),
     );
     expect((await lab.health('org_a')).proxy?.warning).to.match(/X-Forwarded-Proto/);
+  });
 
-    await request(app).get('/xenon/api/v1/me').set('X-Forwarded-Proto', 'https');
+  it('enforcement starts once the proxy has been seen to send X-Forwarded-Proto', async () => {
+    const { app, watch } = appWith({ primed: false });
+    expect((await request(app).get('/xenon/api/v1/me')).status).to.equal(200);
+    const secure = await request(app).get('/xenon/api/v1/me').set('X-Forwarded-Proto', 'https');
+    expect(secure.status).to.equal(200);
+    expect(secure.headers['strict-transport-security']).to.equal(hstsHeader());
     expect(watch.status()).to.deep.include({ forwardedProtoSeen: true, warning: null });
+    // From now on plain HTTP is acted on, with or without the header.
+    const plain = await request(app).get('/xenon/api/v1/me?a=1').set('X-Forwarded-Proto', 'http');
+    expect(plain.status).to.equal(308);
+    expect(plain.headers.location).to.equal(`${PUBLIC}/xenon/api/v1/me?a=1`);
+    expect((await request(app).get('/xenon/api/v1/me')).status).to.equal(308);
+    expect((await request(app).post('/xenon/api/v1/x').send({})).status).to.equal(403);
   });
 
   it('a request target that is not a plain path never leaves the public origin', async () => {
