@@ -55,6 +55,7 @@ import {
   type ScreenDecoder,
   type ScreenMessage,
 } from '../screenStream';
+import { reconnectDelayMs } from '../reconnect';
 import { ShareViewLink } from './ShareViewLink';
 import { DeviceLogPanel } from './DeviceLogPanel';
 import { DeviceAppsDialog } from './DeviceAppsDialog';
@@ -434,6 +435,14 @@ function DeviceViewer({
   const [reading, setReading] = useState(false);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // Automatic reconnection (STR-008): tries in a row without a picture, and the seconds left
+  // before the next one (null when none is waiting).
+  const failures = useRef(0);
+  const [retryIn, setRetryIn] = useState<number | null>(null);
+  const reconnectNow = () => {
+    failures.current = 0;
+    setAttempt((n) => n + 1);
+  };
   const supported = decoderSupported();
   // Control leases a session and sends input: hidden without both permissions (the Hub enforces).
   const { can } = useMe();
@@ -533,6 +542,34 @@ function DeviceViewer({
       screen?.close();
     };
   }, [device.udid, inputSession, supported, attempt]);
+
+  // A picture resets the back-off.
+  useEffect(() => {
+    if (state === 'streaming') failures.current = 0;
+  }, [state]);
+
+  // A stream that ended or failed is opened again after a back-off. The countdown stands still
+  // while the tab is hidden: a forgotten tab does not keep restarting the device's capture.
+  useEffect(() => {
+    if (state !== 'ended' && state !== 'error') {
+      setRetryIn(null);
+      return;
+    }
+    let left = reconnectDelayMs(failures.current);
+    setRetryIn(Math.ceil(left / 1000));
+    const tick = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      left -= 1000;
+      if (left > 0) {
+        setRetryIn(Math.ceil(left / 1000));
+        return;
+      }
+      clearInterval(tick);
+      failures.current += 1;
+      setAttempt((n) => n + 1);
+    }, 1000);
+    return () => clearInterval(tick);
+  }, [state]);
 
   // Keep the lease alive while in control; give it back when leaving the screen.
   useEffect(() => {
@@ -951,7 +988,7 @@ function DeviceViewer({
               {confirmRelease
                 ? 'Release control? Your session ends and anyone can take the device.'
                 : (banner ??
-                  (ended ? 'The stream ended. Reconnect to see the screen again.' : hint))}
+                  (ended ? 'The stream ended. It reconnects on its own, or reconnect now.' : hint))}
             </span>
             {control && !ended && !confirmRelease && <Held since={heldSince} />}
             {confirmRelease && control ? (
@@ -975,14 +1012,18 @@ function DeviceViewer({
                 </Btn>
               </span>
             ) : ended ? (
-              <Btn
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={() => setAttempt((n) => n + 1)}
-              >
-                Reconnect
-              </Btn>
+              <>
+                {retryIn !== null && (
+                  <span className="tabnum whitespace-nowrap text-text-muted">
+                    {/* The ticking number would be read out every second in the live region. */}
+                    <span aria-hidden="true">Reconnecting in {retryIn} s</span>
+                    <span className="sr-only">Reconnecting automatically</span>
+                  </span>
+                )}
+                <Btn type="button" variant="primary" size="sm" onClick={reconnectNow}>
+                  Reconnect now
+                </Btn>
+              </>
             ) : inspecting ? (
               <Btn
                 type="button"

@@ -9,6 +9,7 @@ import type { StateTone } from '../primitives';
 import { deviceCan, fetchFarmDevices, openScreen, useResource } from '../api';
 import type { FarmDevice } from '../api';
 import { decodeScreen, decoderSupported } from '../screenStream';
+import { reconnectDelayMs } from '../reconnect';
 import { connectionState, deviceState } from './RemoteControl';
 import { useMe } from '../LoginGate';
 
@@ -208,8 +209,10 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
   const [failed, setFailed] = useState<string | null>(null);
   const [shown, setShown] = useState(false);
   // A wall runs unattended: a stream the relay ends or a socket a restart drops is opened again,
-  // after 5 s and then up to a minute between tries.
+  // with the same back-off as Remote control (1 s doubling to 30 s).
   const [attempt, setAttempt] = useState(0);
+  // Tries in a row without a picture; a picture resets it.
+  const failures = useRef(0);
   useEffect(() => {
     let closed = false;
     let ws: WebSocket | null = null;
@@ -221,10 +224,16 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
       if (closed || retry) return;
       setFailed(why);
       setShown(false);
-      retry = setTimeout(
-        () => !closed && setAttempt((n) => n + 1),
-        Math.min(60_000, 5_000 * 2 ** Math.min(attempt, 4)),
-      );
+      failures.current += 1;
+      // Waits out the back-off, then any time the tab is hidden, before trying again.
+      const wait = (ms: number) => {
+        retry = setTimeout(() => {
+          if (closed) return;
+          if (document.visibilityState === 'hidden') wait(1_000);
+          else setAttempt((n) => n + 1);
+        }, ms);
+      };
+      wait(reconnectDelayMs(failures.current - 1));
     };
     openScreen(udid, null).then(
       (socket) => {
@@ -232,6 +241,7 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
         ws = socket;
         screen = decodeScreen(socket, el, (msg) => {
           if (msg.type === 'meta') {
+            failures.current = 0;
             setShown(true);
             setFailed(null);
           } else if (msg.type === 'error') fail(msg.message ?? 'Stream error');
@@ -247,7 +257,7 @@ export function LiveScreen({ udid, name }: { udid: string; name: string }) {
       ws?.close();
       screen?.close();
     };
-    // `attempt` reopens the stream; its back-off is read when a try fails.
+    // `attempt` only reopens the stream.
   }, [udid, attempt]);
   return (
     <>

@@ -19,6 +19,12 @@ device ◀──USB── Node input sink    ◀── media channel input ◀�
 - **Backpressure:** a viewer more than 8 MB behind is disconnected (`1013`).
 - **Browser:** WebCodecs `VideoDecoder` with `optimizeForLatency`; the config is prepended to each
   keyframe; the codec string is read from the SPS.
+- **Reconnection (STR-008):** a viewer whose stream ends or whose socket drops opens it again on
+  its own: after 1, 2, 4, 8 and 16 s, then every 30 s (`web/src/reconnect.ts`), with "Reconnect
+  now" to skip the wait. A picture resets the back-off; the countdown stands still while the tab
+  is hidden, so a forgotten tab does not keep restarting a device's capture. Remote control, the
+  wall view and share links all do this; a share link stops once it expires or the Hub refuses it
+  (`4401`).
 
 ## Android (Built)
 
