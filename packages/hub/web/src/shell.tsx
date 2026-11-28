@@ -7,6 +7,8 @@ import type { ComponentType, CSSProperties, ReactNode } from 'react';
 import {
   LayoutDashboard,
   Monitor,
+  Moon,
+  Sun,
   Hammer,
   Smartphone,
   MonitorSmartphone,
@@ -38,6 +40,8 @@ import { getApiKey, refreshAll, setApiKey } from './api';
 import { signOut, selectOrganization, useMe } from './LoginGate';
 import { useRealtime } from './realtime';
 import type { Density } from './types';
+import { getTheme, setTheme } from './theme';
+import type { Theme } from './theme';
 
 // =============== Route registry ===============
 interface IconComponentProps {
@@ -717,6 +721,7 @@ export const AccountMenu = ({ route, onNav }: { route: string; onNav: (key: stri
   const { me, mode, can } = useMe();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [theme, setThemeState] = useState<Theme>(getTheme);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -845,6 +850,40 @@ export const AccountMenu = ({ route, onNav }: { route: string; onNav: (key: stri
                 </button>
               );
             })}
+          </div>
+          <div className="px-3 py-2.5 border-b border-line">
+            <div className="text-xs leading-4 font-medium text-text-muted mb-1.5">Theme</div>
+            <div
+              role="radiogroup"
+              aria-label="Theme"
+              className="flex h-8 items-center rounded-control bg-inset p-0.5"
+            >
+              {(
+                [
+                  ['light', 'Light', Sun],
+                  ['dark', 'Dark', Moon],
+                  ['system', 'System', Monitor],
+                ] as const
+              ).map(([value, label, Ic]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={theme === value}
+                  onClick={() => {
+                    setTheme(value);
+                    setThemeState(value);
+                  }}
+                  className={`flex h-full flex-1 items-center justify-center gap-1.5 rounded text-xs font-medium transition-colors duration-150 ${
+                    theme === value ? 'bg-raised text-ink' : 'text-text-muted hover:text-ink'
+                  }`}
+                  style={theme === value ? { boxShadow: 'inset 0 0 0 1px var(--line)' } : undefined}
+                >
+                  <Ic size={14} aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="py-1">
             <button role="menuitem" className={item} onClick={() => void signOut(mode)}>
