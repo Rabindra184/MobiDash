@@ -113,6 +113,23 @@ async function expectAllRefused(base: string, probes: Probe[]): Promise<void> {
 describe('route inventory: no /xenon/api route without a principal', function () {
   this.timeout(60_000);
 
+  // These Hubs start their v1 wiring, which builds a Prisma client. With the variable missing
+  // (the unit-test job has no database) the client's first call fails to initialise, and that
+  // error surfaces in whichever request or sweep calls first, so a test failed now and then.
+  // A placeholder nothing listens on makes every call fail the same, ordinary way, as the
+  // OpenAPI route spec does.
+  let savedUrl: string | undefined;
+  before(async () => {
+    await disconnectDb();
+    savedUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = 'postgresql://unused:unused@127.0.0.1:1/unused';
+  });
+  after(async () => {
+    await disconnectDb();
+    if (savedUrl === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = savedUrl;
+  });
+
   describe('full Hub', () => {
     let server: http.Server;
     let app: any;
