@@ -390,7 +390,7 @@ export const Topbar = ({
   const { connected } = useRealtime();
   const showCounts = active !== undefined && queue !== undefined;
   return (
-    <header className="h-14 flex-none border-b border-line flex items-center gap-2 md:gap-4 px-2 md:px-6 bg-canvas sticky top-0 z-10">
+    <header className="h-14 flex-none border-b border-line flex items-center gap-2 md:gap-3 px-2 md:px-6 bg-raised sticky top-0 z-10">
       <Btn
         variant="ghost"
         size="md"
@@ -436,11 +436,11 @@ export const Topbar = ({
       </nav>
 
       {/* The palette: a search field from 768px, an icon button below. */}
-      <div className="hidden md:block flex-1 max-w-md min-w-[160px]">
+      <div className="hidden md:block ml-auto w-64 lg:w-72 flex-none">
         <button
           onClick={onOpenPalette}
           aria-label="Open command palette"
-          className="relative w-full h-8 flex items-center pl-9 pr-14 bg-raised border border-line rounded-control text-left text-sm text-text-muted hover:border-line-strong transition-colors"
+          className="relative w-full h-8 flex items-center pl-9 pr-14 bg-canvas border border-line rounded-control text-left text-sm text-text-muted hover:border-line-strong transition-colors duration-150 ease-out"
         >
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-muted" />
           <span className="truncate whitespace-nowrap">Jump to anywhere…</span>
@@ -450,7 +450,7 @@ export const Topbar = ({
         </button>
       </div>
 
-      <div className="flex items-center gap-1 md:gap-3 ml-auto flex-none">
+      <div className="flex items-center gap-1 md:gap-3 ml-auto md:ml-0 flex-none">
         <div className="hidden lg:flex items-center gap-4 mr-2 text-sm">
           {showCounts && (
             <span className="hidden xl:flex items-center gap-4">
@@ -489,22 +489,18 @@ export const Topbar = ({
               ariaLabel="Tweaks"
               icon={<SlidersHorizontal size={16} />}
               className="!px-2 md:!px-3"
-            >
-              <span className="hidden xl:inline">Tweaks</span>
-            </Btn>
+            ></Btn>
           )}
           {onOpenApi && (
             <Btn
-              variant="secondary"
+              variant="ghost"
               size="md"
               icon={<Code size={16} />}
               onClick={onOpenApi}
               title="API keys for scripts and CI"
               ariaLabel="API keys"
-              className="hidden md:inline-flex"
-            >
-              <span className="hidden xl:inline">API</span>
-            </Btn>
+              className="hidden md:inline-flex !px-2"
+            />
           )}
         </div>
         {right}
@@ -707,6 +703,14 @@ export interface AccountMenuProps {
   onNav: (route: 'account' | 'organization') => void;
 }
 
+/** Two letters for the avatar: the name's initials, or the first two of what there is. */
+export const initialsOf = (who: string): string => {
+  const name = who.includes('@') ? who.split('@')[0] : who;
+  const parts = name.split(/[\s._-]+/).filter(Boolean);
+  const letters = parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] ?? '').slice(0, 2);
+  return letters.toUpperCase() || '?';
+};
+
 /** Who is signed in, the organisation switcher, and sign out. */
 export const AccountMenu = ({ onNav }: AccountMenuProps) => {
   const { me, mode, can } = useMe();
@@ -761,8 +765,11 @@ export const AccountMenu = ({ onNav }: AccountMenuProps) => {
         aria-expanded={open}
         className="flex items-center gap-2 pl-1.5 pr-1.5 py-1 rounded-control hover:bg-inset transition-colors text-left"
       >
-        <div className="w-7 h-7 rounded-full bg-inset border border-line flex items-center justify-center text-ink flex-none">
-          <UserRound size={16} />
+        <div
+          aria-hidden="true"
+          className="w-8 h-8 rounded-full bg-ink text-canvas flex items-center justify-center text-xs font-medium flex-none"
+        >
+          {initialsOf(who)}
         </div>
         <div className="hidden md:block max-w-[180px]">
           <div className="text-sm leading-5 text-ink font-medium truncate">{who}</div>
