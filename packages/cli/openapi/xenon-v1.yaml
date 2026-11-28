@@ -6004,7 +6004,7 @@ components:
         detail: { type: [string, 'null'] }
     LabHealth:
       type: object
-      required: [generatedAt, nodes, devices, attention, queue, last24h, alerts]
+      required: [generatedAt, nodes, devices, attention, queue, last24h, alerts, streams]
       properties:
         generatedAt: { type: string, format: date-time }
         nodes:
@@ -6050,6 +6050,89 @@ components:
           type: array
           description: The open alerts
           items: { $ref: '#/components/schemas/LabAlert' }
+        streams:
+          type: object
+          description: |
+            Device screen streams as this Hub saw them (STR-012): held in its memory, so per Hub
+            and reset at restart. `available` is false when the Hub runs no stream relay (no Node
+            protocol v1 path); then `open` is empty and `lastHour` null. A device hidden from the
+            caller (team pools) is left out of `open` and `failingDevices`; totals keep it.
+            Frame rate and last frame are information only: a still screen may send no frames.
+          required: [available, since, open, lastHour]
+          properties:
+            available: { type: boolean }
+            since:
+              type: [string, 'null']
+              format: date-time
+              description: When the answering Hub began counting; with several Hubs, each counts its own
+            open:
+              type: array
+              items:
+                type: object
+                required:
+                  [
+                    deviceId,
+                    name,
+                    udid,
+                    platform,
+                    viewers,
+                    requestedAt,
+                    startupMs,
+                    fps,
+                    kbps,
+                    lastFrameAt,
+                  ]
+                properties:
+                  deviceId: { type: string }
+                  name: { type: string }
+                  udid: { type: string }
+                  platform: { type: [string, 'null'] }
+                  viewers: { type: integer }
+                  requestedAt: { type: string, format: date-time }
+                  startupMs:
+                    type: [integer, 'null']
+                    description: Time to the first picture; null until it arrives
+                  fps: { type: number, description: Over the last 5 whole seconds }
+                  kbps: { type: integer, description: Over the last 5 whole seconds }
+                  lastFrameAt: { type: [string, 'null'], format: date-time }
+            lastHour:
+              type: [object, 'null']
+              required:
+                [
+                  starts,
+                  failedStarts,
+                  failedByCause,
+                  startupMsMedian,
+                  startupMsP95,
+                  dropped,
+                  slowViewers,
+                  failingDevices,
+                ]
+              properties:
+                starts: { type: integer, description: Streams that reached a first picture }
+                failedStarts: { type: integer }
+                failedByCause:
+                  type: object
+                  required: [node_refused, open_timeout]
+                  properties:
+                    node_refused: { type: integer }
+                    open_timeout: { type: integer }
+                startupMsMedian: { type: [integer, 'null'] }
+                startupMsP95: { type: [integer, 'null'] }
+                dropped: { type: integer, description: Streams that stopped while someone watched }
+                slowViewers: { type: integer, description: Viewers cut off for falling behind }
+                failingDevices:
+                  type: array
+                  description: Devices whose streams failed to start, most failures first
+                  items:
+                    type: object
+                    required: [deviceId, name, failures, lastCause, lastAt]
+                    properties:
+                      deviceId: { type: string }
+                      name: { type: string }
+                      failures: { type: integer }
+                      lastCause: { type: string, enum: [node_refused, open_timeout] }
+                      lastAt: { type: string, format: date-time }
     LabShares:
       type: object
       description: Milliseconds in each share

@@ -149,7 +149,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `session_requests`, `Session`). A Node is offline by one rule (`nodeIsUp`: row `ONLINE` and a
   heartbeat within 2 minutes) everywhere. `AlertService` sweeps every 30 s after a 3-minute grace
   from start, opening and resolving `lab_alerts` rows in place and queuing the `lab_alert`
-  webhook in the same transaction. Metrics never label by udid or name.
+  webhook in the same transaction. Metrics never label by udid or name. Stream health (STR-012,
+  `stream/StreamHealth.ts`) is the exception to "from Postgres": the relay's own memory, per Hub
+  and reset at restart, in `lab/health` `streams` and the `xenon_stream*` gauges.
 - **Pools** (ADR-0020): a device in a pool is granted, by session or reservation, only to a user or
   service account listed on it; the rule is a condition in `LeaseService.acquire` and `reserve`, so
   every caller must pass the request's creator (`creator`, `reservedByType`), or no pooled device is

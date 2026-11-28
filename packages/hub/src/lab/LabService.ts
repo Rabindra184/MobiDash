@@ -18,6 +18,9 @@ import {
 /** A device in cleanup this long is shown as needing attention. */
 const CLEANUP_STUCK_MS = 10 * 60_000;
 const METRICS_CACHE_MS = 5_000;
+import { summarise } from '../stream/StreamHealth';
+import type { StreamHealthSnapshot } from '../stream/StreamHealth';
+
 const DAY_MS = 86_400_000;
 
 // Defined beside the gateway, which also disconnects the devices of a Node that stopped heartbeating.
@@ -48,7 +51,49 @@ export class LabService {
   constructor(
     private readonly db: any,
     private readonly runs: Pick<RunHistory, 'summary'>,
+    /**
+     * This Hub's stream health (STR-012), read when asked; null while the relay is off (no v1
+     * Node path). Per Hub and reset at restart, unlike the rest of Lab, which reads Postgres.
+     */
+    private readonly streams: () => StreamHealthSnapshot | null = () => null,
   ) {}
+
+  /** One organisation's share of the stream snapshot: its own devices only. */
+  private streamsOf(
+    devices: { id: string; udid: string; name: string | null; platform: string | null }[],
+  ) {
+    const snapshot = this.streams();
+    if (!snapshot) return { available: false as const, since: null, open: [], lastHour: null };
+    const byId = new Map(devices.map((d) => [d.id, d]));
+    const name = (id: string) => byId.get(id)?.name || byId.get(id)?.udid || id;
+    const lastHour = summarise(snapshot.events, new Set(byId.keys()));
+    return {
+      available: true as const,
+      since: new Date(snapshot.since).toISOString(),
+      open: snapshot.open
+        .filter((o) => byId.has(o.deviceId))
+        .map((o) => ({
+          deviceId: o.deviceId,
+          name: name(o.deviceId),
+          udid: o.udid,
+          platform: byId.get(o.deviceId)?.platform ?? null,
+          viewers: o.viewers,
+          requestedAt: new Date(o.requestedAt).toISOString(),
+          startupMs: o.startupMs,
+          fps: o.fps,
+          kbps: o.kbps,
+          lastFrameAt: o.lastFrameAt === null ? null : new Date(o.lastFrameAt).toISOString(),
+        })),
+      lastHour: {
+        ...lastHour,
+        failingDevices: lastHour.failingDevices.map((f) => ({
+          ...f,
+          name: name(f.deviceId),
+          lastAt: new Date(f.lastAt).toISOString(),
+        })),
+      },
+    };
+  }
 
   private async nodes(orgId: string) {
     const rows = await this.db.node.findMany({
@@ -225,6 +270,7 @@ export class LabService {
         cleanupFailures: events.cleanupFailures,
       },
       alerts: openAlerts,
+      streams: this.streamsOf(devices),
     };
   }
 
@@ -461,6 +507,40 @@ export class LabService {
       'Open lab alerts by kind.',
       Object.entries(alerts).map(([kind, n]) => [{ kind }, n]),
     );
+    // Stream health (STR-012): this Hub's own streams, so a scrape of each Hub gives its share.
+    const snapshot = this.streams();
+    if (snapshot) {
+      const ids = new Set<string>(
+        (
+          await this.db.$queryRawUnsafe(`SELECT id FROM "Device" WHERE organization_id = $1`, orgId)
+        ).map((d: any) => d.id),
+      );
+      const open = snapshot.open.filter((o) => ids.has(o.deviceId));
+      const hour = summarise(snapshot.events, ids);
+      metric('xenon_streams_open', 'Device screen streams open on this Hub.', [[{}, open.length]]);
+      metric('xenon_stream_viewers', 'People watching device screens on this Hub.', [
+        [{}, open.reduce((n, o) => n + o.viewers, 0)],
+      ]);
+      metric(
+        'xenon_stream_starts_last_hour',
+        'Screen streams asked of a Node in the last hour on this Hub, by outcome.',
+        [
+          [{ outcome: 'started' }, hour.starts],
+          [{ outcome: 'node_refused' }, hour.failedByCause.node_refused],
+          [{ outcome: 'open_timeout' }, hour.failedByCause.open_timeout],
+        ],
+      );
+      metric(
+        'xenon_streams_dropped_last_hour',
+        'Screen streams that stopped while someone watched, in the last hour on this Hub.',
+        [[{}, hour.dropped]],
+      );
+      metric(
+        'xenon_stream_slow_viewers_last_hour',
+        'Viewers cut off for falling behind, in the last hour on this Hub.',
+        [[{}, hour.slowViewers]],
+      );
+    }
     const text = `${out.join('\n')}\n`;
     this.metricsCache.set(orgId, { at: Date.now(), text });
     return text;

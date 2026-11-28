@@ -61,6 +61,17 @@ export function makeLabRouter(
               attention: health.attention.filter(
                 (a) => a.subjectType !== 'device' || !hidden.has(a.id),
               ),
+              // A hidden device's stream is not named either; the hour's totals stay.
+              streams: {
+                ...health.streams,
+                open: health.streams.open.filter((o) => !hidden.has(o.deviceId)),
+                lastHour: health.streams.lastHour && {
+                  ...health.streams.lastHour,
+                  failingDevices: health.streams.lastHour.failingDevices.filter(
+                    (f) => !hidden.has(f.deviceId),
+                  ),
+                },
+              },
             }
           : health,
       );
