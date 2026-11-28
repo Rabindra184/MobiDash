@@ -359,7 +359,7 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
           </div>
 
           <div
-            className={`relative flex-1 min-h-0 flex flex-col bg-rail transition-shadow duration-200 ${
+            className={`relative flex-1 min-h-0 flex flex-col bg-inset transition-shadow duration-200 ${
               recorder.state === 'recording' ? 'shadow-[inset_0_0_0_2px_var(--state-error)]' : ''
             }`}
           >
@@ -367,7 +367,7 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
               <div
                 role="group"
                 aria-label="Shape"
-                className="absolute left-1/2 top-3 z-10 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-nowrap items-center gap-0.5 rounded-card border border-rail-line bg-rail-2 p-1 text-rail-ink shadow-lg"
+                className="absolute left-1/2 top-3 z-10 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 flex-nowrap items-center gap-0.5 rounded-card border border-line bg-raised p-1 text-text-secondary shadow-lg"
               >
                 {TOOLS.map(({ key, label, icon: Ic, hint }) => (
                   <button
@@ -379,21 +379,21 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
                     onClick={() => setTool(key)}
                     className={`grid h-8 w-8 place-items-center rounded-control transition-colors duration-150 ease-out ${
                       tool === key
-                        ? 'bg-rail-ink text-rail'
-                        : 'text-rail-muted hover:bg-rail-line hover:text-white'
+                        ? 'bg-ink text-on-primary'
+                        : 'text-text-muted hover:bg-inset hover:text-ink'
                     }`}
                   >
                     <Ic size={16} aria-hidden="true" />
                   </button>
                 ))}
-                <span className="mx-1 h-5 w-px bg-rail-line" />
+                <span className="mx-1 h-5 w-px bg-line" />
                 <button
                   type="button"
                   disabled={inkCount === 0}
                   onClick={undoInk}
                   aria-label="Undo"
                   title="Take back the last drawing (⌘Z or Ctrl+Z)"
-                  className="grid h-8 w-8 place-items-center rounded-control text-rail-muted transition-colors duration-150 ease-out hover:bg-rail-line hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
+                  className="grid h-8 w-8 place-items-center rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
                 >
                   <Undo2 size={16} aria-hidden="true" />
                 </button>
@@ -402,11 +402,11 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
                   disabled={inkCount === 0}
                   onClick={clearInk}
                   title="Remove every drawing"
-                  className="h-8 whitespace-nowrap rounded-control px-2.5 text-xs font-medium text-rail-muted transition-colors duration-150 ease-out hover:bg-rail-line hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
+                  className="h-8 whitespace-nowrap rounded-control px-2.5 text-xs font-medium text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
                 >
                   Clear
                 </button>
-                <span className="hidden whitespace-nowrap px-2 text-xs text-rail-muted xl:inline">
+                <span className="hidden whitespace-nowrap px-2 text-xs text-text-muted xl:inline">
                   Drawings are recorded
                 </span>
               </div>
@@ -420,11 +420,11 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
               {shown.length === 0 && (
                 <div className="absolute inset-0 z-[1] grid place-items-center p-8 text-center pointer-events-none">
                   <div>
-                    <div className="mx-auto grid h-11 w-11 place-items-center rounded-full bg-rail-2 text-rail-muted">
+                    <div className="mx-auto grid h-11 w-11 place-items-center rounded-full bg-raised text-text-muted">
                       <Eye size={20} aria-hidden="true" />
                     </div>
-                    <div className="mt-3 text-sm font-medium text-white">The wall is empty</div>
-                    <div className="mt-1 text-xs text-rail-muted">
+                    <div className="mt-3 text-sm font-medium text-ink">The wall is empty</div>
+                    <div className="mt-1 text-xs text-text-muted">
                       Pick devices from the list to watch them side by side.
                     </div>
                   </div>
@@ -472,8 +472,8 @@ export function LiveGridScreen({ onOpenDevice }: { onOpenDevice?: (udid: string)
             </div>
 
             {hidden > 0 && (
-              <div className="flex flex-none items-center gap-2 border-t border-rail-line px-4 py-2.5 text-xs text-rail-muted">
-                <span className="font-medium text-white">{hidden} hidden</span>
+              <div className="flex flex-none items-center gap-2 border-t border-line px-4 py-2.5 text-xs text-text-muted">
+                <span className="font-medium text-ink">{hidden} hidden</span>
                 <span>
                   — this layout holds {slots}. Pick a larger layout or “Fit all” to see{' '}
                   {hidden === 1 ? 'it' : 'them'}.
@@ -606,16 +606,16 @@ function Slot({
       }}
       className={`min-w-0 min-h-0 rounded-card border flex flex-col overflow-hidden ${
         over
-          ? 'border-white border-dashed'
+          ? 'border-ink border-dashed'
           : children
-            ? 'border-rail-line bg-rail-2'
-            : 'border-rail-line border-dashed'
+            ? 'border-line bg-raised'
+            : 'border-line border-dashed'
       }`}
     >
       {children ?? (
         <div className="flex-1 grid place-items-center p-4 text-center">
           <div>
-            {!quiet && <div className="text-[13px] text-rail-muted">Drop a device here</div>}
+            {!quiet && <div className="text-[13px] text-text-muted">Drop a device here</div>}
           </div>
         </div>
       )}
@@ -639,7 +639,7 @@ function Tile({
   const live = d ? streamable(d) : false;
   const os = d?.platform === 'ios' ? 'iOS' : d?.platform === 'android' ? 'Android' : null;
   const iconBtn =
-    'inline-flex items-center justify-center w-7 h-7 rounded-control text-rail-muted transition-colors duration-150 ease-out hover:bg-rail-line hover:text-white';
+    'inline-flex items-center justify-center w-7 h-7 rounded-control text-text-muted transition-colors duration-150 ease-out hover:bg-inset hover:text-ink';
   return (
     <div
       className="flex-1 min-h-0 flex flex-col"
@@ -652,10 +652,10 @@ function Tile({
         e.dataTransfer.effectAllowed = 'move';
       }}
     >
-      <div className="flex items-center gap-2 px-3 h-12 border-b border-rail-line flex-none cursor-grab">
+      <div className="flex items-center gap-2 px-3 h-12 border-b border-line flex-none cursor-grab">
         <span className="flex-1 min-w-0">
-          <span className="block truncate text-[13px] font-medium text-white">{name}</span>
-          <span className="block truncate text-[11px] leading-4 text-rail-muted">
+          <span className="block truncate text-[13px] font-medium text-ink">{name}</span>
+          <span className="block truncate text-[11px] leading-4 text-text-muted">
             {os}
             {d?.osVersion ? ` ${d.osVersion}` : ''}
             {d?.nodeName ? (
@@ -667,7 +667,7 @@ function Tile({
           </span>
         </span>
         {st && (
-          <span className="inline-flex flex-none items-center gap-1.5 rounded-control bg-white/5 px-1.5 py-0.5 text-[11px] font-medium text-rail-ink">
+          <span className="inline-flex flex-none items-center gap-1.5 rounded-control bg-inset px-1.5 py-0.5 text-[11px] font-medium text-text-secondary">
             <span
               aria-hidden="true"
               className="h-1.5 w-1.5 rounded-full"
@@ -679,18 +679,18 @@ function Tile({
       </div>
       {/* The canvas is pinned to this box, so a tall phone letterboxes instead of overflowing. */}
       <div
-        className="flex-1 min-h-0 relative grid place-items-center bg-rail overflow-hidden [&>canvas]:absolute [&>canvas]:inset-0"
+        className="flex-1 min-h-0 relative grid place-items-center bg-inset overflow-hidden [&>canvas]:absolute [&>canvas]:inset-3 [&>canvas]:!h-[calc(100%-1.5rem)] [&>canvas]:!w-[calc(100%-1.5rem)]"
         data-live-screen=""
       >
         {live ? (
           <LiveScreen udid={d!.udid} name={name} />
         ) : (
-          <span className="text-xs leading-4 text-rail-muted px-4 text-center">
+          <span className="text-xs leading-4 text-text-muted px-4 text-center">
             {st ? `${st.label}: no live screen until its Node can reach it.` : 'Loading…'}
           </span>
         )}
       </div>
-      <div className="flex items-center justify-end gap-1 border-t border-rail-line px-2 py-1.5 flex-none">
+      <div className="flex items-center justify-end gap-1 border-t border-line px-2 py-1.5 flex-none">
         {onOpenDevice && live && (
           <button
             type="button"
