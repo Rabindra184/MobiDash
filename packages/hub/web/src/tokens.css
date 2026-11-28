@@ -167,6 +167,13 @@
   --row-py: 4px; /* 28px single-line rows */
 }
 
+/* A table is its own positioning context, so the visually hidden labels inside its cells (sr-only
+   is absolutely positioned) stay inside the table and its scroll wrapper clips them. Without it
+   a wide table's hidden header sits at its far edge and the whole page scrolls sideways on a phone. */
+table {
+  position: relative;
+}
+
 /* ---------- Reset ---------- */
 *,
 *::before,

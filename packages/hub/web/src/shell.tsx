@@ -445,7 +445,7 @@ export const Topbar = ({
       </nav>
 
       {/* The palette: a search field from 768px, an icon button below. */}
-      <div className="hidden md:block ml-auto w-64 lg:w-72 flex-none">
+      <div className="hidden md:block ml-auto w-40 lg:w-72 flex-none">
         <button
           onClick={onOpenPalette}
           aria-label="Open command palette"
@@ -776,14 +776,14 @@ export const AccountMenu = ({ route, onNav }: { route: string; onNav: (key: stri
         >
           {initialsOf(who)}
         </div>
-        <div className="hidden md:block max-w-[180px]">
+        <div className="hidden lg:block max-w-[180px]">
           <div className="text-sm leading-5 text-ink font-medium truncate">{who}</div>
           <div className="text-xs leading-4 text-text-muted truncate">
             {orgName} · {roleLabel(me.role)}
           </div>
         </div>
-        <ChevronDown size={16} className="hidden md:block text-text-muted" />
-        <span className="sr-only md:hidden">Account</span>
+        <ChevronDown size={16} className="hidden lg:block text-text-muted" />
+        <span className="sr-only lg:hidden">Account</span>
       </button>
       {open && (
         <div
