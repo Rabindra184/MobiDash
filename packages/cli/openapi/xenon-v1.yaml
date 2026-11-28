@@ -26,7 +26,7 @@ info:
     | --- | --- |
     | `viewer` | `devices:read`, `streams:view`, `artifacts:read` |
     | `engineer` | viewer's, and `sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`, `streams:share`, `apps:manage`, `network_tunnels:use` |
-    | `org_admin` | engineer's, and `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage` |
+    | `org_admin` | engineer's, and `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`, `ai:manage` |
     | platform admin (a flag on a user) | org admin's, and `nodes:manage`, `orgs:manage`, `legacy:access` |
 
     **Errors.** No credential, or one that does not resolve, is `401 { "error": "Unauthorized" }`
@@ -87,6 +87,8 @@ tags:
     description: Locators the Hub healed, and selector health
   - name: Lab
     description: Health, utilisation, alerts and Prometheus metrics
+  - name: AI
+    description: The organisation's AI provider, model and key for failure diagnosis and vision
   - name: Webhooks
     description: Signed event deliveries to your own endpoints
   - name: Streams
@@ -3125,6 +3127,107 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LabAlertSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/ai/settings:
+    get:
+      operationId: getAiSettings
+      tags: [AI]
+      summary: The organisation's AI provider
+      description: |
+        Which provider answers failure diagnosis and the vision commands, its model and address,
+        whether an API key is stored (never the key: only its last four characters), what is in
+        effect, and the providers Xenon knows. With nothing saved here the Hub's environment
+        (`XENON_AI_PROVIDER`) applies. `canStoreKey` is false on a Hub with no `XENON_SECRETS_KEY`.
+      x-xenon-permissions: ['ai:manage']
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    put:
+      operationId: updateAiSettings
+      tags: [AI]
+      summary: Choose the provider, model, address and key
+      description: |
+        Fields left out keep their value. `apiKey` stores a key (encrypted, bound to the
+        organisation); `clearApiKey: true` removes it. Changing the provider or the address drops
+        a stored key unless a new `apiKey` comes with the change, so a key is never sent where it
+        was not saved for. 400 `bad_request` with the `field` that is wrong; 409
+        `secrets_unavailable` when the Hub cannot encrypt a key. Audited (`ai_settings.update`),
+        never with the key or the address.
+      x-xenon-permissions: ['ai:manage']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiSettingsUpdate' }
+      responses:
+        '200':
+          description: The settings after the change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+    delete:
+      operationId: resetAiSettings
+      tags: [AI]
+      summary: Forget the organisation's own AI settings
+      description: |
+        Deletes the saved provider and key, so the Hub's environment (or nothing) applies again.
+        Audited (`ai_settings.update`).
+      x-xenon-permissions: ['ai:manage']
+      responses:
+        '200':
+          description: The settings after the reset
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/ai/settings/test:
+    post:
+      operationId: testAiSettings
+      tags: [AI]
+      summary: Ask the provider a trivial question
+      description: |
+        Tries what is in the body, saved or not, so a key can be checked before it is kept; fields
+        left out come from the saved settings. A stored key is used only for the provider and
+        address it was saved for. A failed call is a 200 with `ok: false` and a message that
+        names the fix and never quotes the key. Audited (`ai_settings.test`).
+      x-xenon-permissions: ['ai:manage']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiSettingsUpdate' }
+      responses:
+        '200':
+          description: The outcome
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiTestResult' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -6243,6 +6346,89 @@ components:
         deviceOfflineMinutes: { type: integer, minimum: 0, maximum: 10080 }
         queueWaitMinutes: { type: integer, minimum: 0, maximum: 10080 }
 
+    # ── AI provider
+    AiProviderName:
+      type: string
+      enum: [anthropic, openai, gemini, ollama]
+    AiProviderInfo:
+      type: object
+      required: [id, name, keyRequired, baseUrl, defaultModel, models, note]
+      properties:
+        id: { $ref: '#/components/schemas/AiProviderName' }
+        name: { type: string }
+        keyRequired: { type: boolean }
+        baseUrl:
+          type: object
+          required: [allowed, default]
+          properties:
+            allowed: { type: boolean, description: Whether the provider may be pointed elsewhere }
+            default: { type: string }
+        defaultModel: { type: string }
+        models: { type: array, items: { type: string }, description: Examples; any name works }
+        note: { type: string }
+    AiSettings:
+      type: object
+      required:
+        [provider, diagnosis, sendScreenshots, source, key, canStoreKey, allowPrivate, providers]
+      properties:
+        provider: { oneOf: [{ $ref: '#/components/schemas/AiProviderName' }, { type: 'null' }] }
+        model: { type: [string, 'null'] }
+        baseUrl: { type: [string, 'null'] }
+        diagnosis: { type: boolean, description: Whether a failed session gets a likely cause }
+        sendScreenshots:
+          { type: boolean, description: Whether the vision commands may send screenshots }
+        source:
+          type: [string, 'null']
+          enum: [organisation, environment, null]
+        key:
+          type: object
+          required: [set, hint, from]
+          properties:
+            set: { type: boolean }
+            hint: { type: [string, 'null'], description: The last four characters of a stored key }
+            from: { type: [string, 'null'], enum: [organisation, environment, null] }
+        effective:
+          type: [object, 'null']
+          properties:
+            provider: { $ref: '#/components/schemas/AiProviderName' }
+            model: { type: string }
+            baseUrl: { type: [string, 'null'] }
+        off: { type: [string, 'null'], description: Why nothing is in effect }
+        canStoreKey: { type: boolean }
+        allowPrivate: { type: boolean }
+        providers: { type: array, items: { $ref: '#/components/schemas/AiProviderInfo' } }
+        updatedAt: { type: [string, 'null'], format: date-time }
+    AiSettingsUpdate:
+      type: object
+      properties:
+        provider: { $ref: '#/components/schemas/AiProviderName' }
+        model:
+          {
+            type: [string, 'null'],
+            maxLength: 200,
+            description: No spaces; empty for the provider's default,
+          }
+        baseUrl: { type: [string, 'null'], description: OpenAI-compatible and Ollama only }
+        apiKey:
+          {
+            type: string,
+            minLength: 8,
+            maxLength: 512,
+            description: Stored encrypted; never returned,
+          }
+        clearApiKey: { type: boolean }
+        diagnosis: { type: boolean }
+        sendScreenshots: { type: boolean }
+    AiTestResult:
+      type: object
+      required: [ok, provider, model, latencyMs, message]
+      properties:
+        ok: { type: boolean }
+        provider: { $ref: '#/components/schemas/AiProviderName' }
+        model: { type: string }
+        latencyMs: { type: integer }
+        message: { type: string }
+
     # ── Webhooks
     WebhookEventName:
       type: string
@@ -6856,6 +7042,8 @@ components:
         - selector.mute
         - selector.unmute
         - lab.alert_settings
+        - ai_settings.update
+        - ai_settings.test
         - session.network_capture
         - control.take
         - control.release

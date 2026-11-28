@@ -331,6 +331,7 @@ Every new table carries `organization_id` from the start.
 | `20261127100000_self_healing`            | fingerprints, heals, selector states, events and finds                          |
 | `20261127200000_lab_operations`          | `lab_alert_settings`, `lab_alerts`                                              |
 | `20261127300000_network_capture`         | `nodes.capture_ca_pem`                                                          |
+| `20261128100000_ai_settings`             | `ai_settings`                                                                   |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

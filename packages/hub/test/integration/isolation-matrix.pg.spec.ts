@@ -1528,6 +1528,71 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/ai/settings`,
+        kind: 'self',
+        check: async () => {
+          await db.aiSettings.upsert({
+            where: { organizationId: ORG_A },
+            create: { organizationId: ORG_A, provider: 'ollama', model: 'a-model' },
+            update: { provider: 'ollama', model: 'a-model' },
+          });
+          const of = async (h: Headers) =>
+            (await call('get', `${V1}/ai/settings`, h).expect(200)).body.model;
+          expect(await of(asA)).to.equal('a-model');
+          expect(await of(asB)).to.not.equal('a-model');
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/ai/settings`,
+        kind: 'create',
+        check: async () => {
+          const before = await db.aiSettings.findUnique({ where: { organizationId: ORG_A } });
+          await call('put', `${V1}/ai/settings`, asB, {
+            provider: 'ollama',
+            model: 'b-model',
+          }).expect(200);
+          expect(
+            (await db.aiSettings.findUnique({ where: { organizationId: ORG_B } })).model,
+          ).to.equal('b-model');
+          const after = await db.aiSettings.findUnique({ where: { organizationId: ORG_A } });
+          expect(after?.model ?? null).to.equal(before?.model ?? null);
+        },
+      },
+      {
+        method: 'delete',
+        path: `${V1}/ai/settings`,
+        kind: 'create',
+        check: async () => {
+          await db.aiSettings.upsert({
+            where: { organizationId: ORG_A },
+            create: { organizationId: ORG_A, provider: 'ollama', model: 'a-model' },
+            update: { provider: 'ollama', model: 'a-model' },
+          });
+          await call('delete', `${V1}/ai/settings`, asB).expect(200);
+          // B's reset leaves A's settings alone.
+          expect(await db.aiSettings.findUnique({ where: { organizationId: ORG_A } })).to.not.equal(
+            null,
+          );
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/ai/settings/test`,
+        kind: 'self',
+        check: async () => {
+          // A has a provider saved; B has none, so B's test with nothing named has nothing to try.
+          await db.aiSettings.upsert({
+            where: { organizationId: ORG_A },
+            create: { organizationId: ORG_A, provider: 'ollama', model: 'a-model' },
+            update: { provider: 'ollama', model: 'a-model' },
+          });
+          await db.aiSettings.deleteMany({ where: { organizationId: ORG_B } });
+          await call('post', `${V1}/ai/settings/test`, asB, {}).expect(400);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/metrics`,
         kind: 'collection',
         check: async () => {

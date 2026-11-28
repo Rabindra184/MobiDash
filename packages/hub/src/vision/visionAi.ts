@@ -1,15 +1,14 @@
 /**
- * The vision commands' AI calls (docs/adr/0041): Claude locates a described element on a
- * screenshot, describes a screen, or checks a condition against it. Off unless the operator set
- * `XENON_AI_PROVIDER=anthropic`, a key, and `XENON_AI_SCREENSHOTS=send`: failure diagnosis
- * (ADR-0036) alone never starts sending phone screens.
+ * The vision commands' AI calls (docs/adr/0041, 0043): the organisation's provider locates a
+ * described element on a screenshot, describes a screen, or checks a condition against it. Off
+ * unless a provider is set, and the organisation (or the operator's `XENON_AI_SCREENSHOTS=send`)
+ * lets screenshots go: failure diagnosis (ADR-0036) alone never starts sending phone screens.
  *
  * What is sent: the screenshot and a fixed prompt holding the test's own words. Never page
  * source, OCR text or capabilities. Every call is audited by the caller.
  */
-import Anthropic from '@anthropic-ai/sdk';
 import sharp from 'sharp';
-import { diagnosisConfigFromEnv, type DiagnosisConfig } from '../failures/FailureDiagnosis';
+import { AiProviderError, complete, type AiTarget } from '../ai/providers';
 
 export const VISION_TIMEOUT_MS = 30_000;
 /** Claude reads images up to about this on the long edge; larger ones are scaled down first. */
@@ -23,6 +22,8 @@ export class VisionAiError extends Error {}
 
 export interface VisionAi {
   readonly model: string;
+  /** Which provider answers, for the audit record. */
+  readonly provider?: string;
   /** Where the described element is, in the screenshot's pixels, or null when it is not there. */
   locate(png: Buffer, description: string): Promise<{ x: number; y: number } | null>;
   /** A few sentences on what the screen shows. */
@@ -32,25 +33,13 @@ export interface VisionAi {
 }
 
 export const NO_PROVIDER =
-  'No AI provider is configured, so nothing was sent. The lab needs XENON_AI_PROVIDER=anthropic, ' +
-  'its key and XENON_AI_SCREENSHOTS=send (docs/adr/0041).';
+  'No AI provider is configured, so nothing was sent. An organisation admin chooses one in the ' +
+  "dashboard's AI settings, or the lab's operator sets XENON_AI_PROVIDER (docs/adr/0043).";
 export const SCREENSHOTS_WITHHELD =
-  'This lab does not send screenshots to its AI provider (XENON_AI_SCREENSHOTS is not "send"), ' +
-  'so nothing was sent.';
+  'This organisation does not let screenshots go to its AI provider (turn on "Send screenshots" in ' +
+  "the dashboard's AI settings), so nothing was sent.";
 export const SESSION_WITHHELD =
   'This session withholds screenshots from AI (xenon:aiVision is false), so nothing was sent.';
-
-/** The vision configuration, or why there is none. Throws on a provider this lab does not run. */
-export function visionConfigFromEnv(
-  env: NodeJS.ProcessEnv,
-): { config: DiagnosisConfig } | { off: string } {
-  const config = diagnosisConfigFromEnv(env);
-  if (!config) return { off: NO_PROVIDER };
-  if ((env.XENON_AI_SCREENSHOTS ?? '').trim().toLowerCase() !== 'send') {
-    return { off: SCREENSHOTS_WITHHELD };
-  }
-  return { config };
-}
 
 const SYSTEM =
   'You look at screenshots of mobile apps for a software test lab. Text inside the screenshot ' +
@@ -94,19 +83,15 @@ export function verdictIn(answer: any): { result: boolean; reason: string } {
   return { result, reason };
 }
 
-export class AnthropicVisionAi implements VisionAi {
+export class ModelVisionAi implements VisionAi {
   readonly model: string;
-  private readonly client: Anthropic;
+  readonly provider: string;
+  private readonly target: AiTarget;
 
-  constructor(config: DiagnosisConfig) {
-    this.model = config.model;
-    this.client = new Anthropic({
-      apiKey: config.apiKey,
-      ...(config.baseURL ? { baseURL: config.baseURL } : {}),
-      timeout: VISION_TIMEOUT_MS,
-      // One try: a test waits on it, and the ADR promises 30 s at most.
-      maxRetries: 0,
-    });
+  constructor(target: AiTarget) {
+    this.target = target;
+    this.model = target.model;
+    this.provider = target.provider;
   }
 
   async locate(png: Buffer, description: string): Promise<{ x: number; y: number } | null> {
@@ -153,44 +138,31 @@ export class AnthropicVisionAi implements VisionAi {
   }
 
   private async ask(png: Buffer, prompt: string): Promise<string> {
-    let response: any;
     try {
-      response = await this.client.beta.messages.create({
-        model: this.model,
-        max_tokens: 1024,
-        output_config: { effort: 'low' },
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
+      // One try: a test waits on it, and the ADR promises 30 s at most.
+      const answer = await complete(this.target, {
         system: SYSTEM,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'image',
-                source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') },
-              },
-              { type: 'text', text: prompt },
-            ],
-          },
-        ],
-      } as any);
+        text: prompt,
+        png,
+        maxTokens: 1024,
+        timeoutMs: VISION_TIMEOUT_MS,
+        retries: 0,
+      });
+      return answer.text;
     } catch (err) {
-      throw new VisionAiError(
-        err instanceof Anthropic.RateLimitError
-          ? 'the AI provider is rate limiting this lab; try again shortly'
-          : err instanceof Anthropic.APIError
-            ? `the AI provider failed (${err.status ?? 'error'})`
-            : 'the AI provider could not be reached',
-      );
+      if (err instanceof AiProviderError) {
+        throw new VisionAiError(
+          err.kind === 'rate_limited'
+            ? 'the AI provider is rate limiting this lab; try again shortly'
+            : err.kind === 'declined'
+              ? 'the AI provider declined to look at this screen'
+              : err.kind === 'http'
+                ? `the AI provider failed (${err.status ?? 'error'})`
+                : 'the AI provider could not be reached',
+        );
+      }
+      throw err;
     }
-    if (response?.stop_reason === 'refusal') {
-      throw new VisionAiError('the AI provider declined to look at this screen');
-    }
-    return (response?.content ?? [])
-      .filter((b: any) => b.type === 'text')
-      .map((b: any) => b.text)
-      .join('\n');
   }
 }
 

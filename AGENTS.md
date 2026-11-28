@@ -98,13 +98,20 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   editable field's text. Heals, selector states (`active`, `pending`, `resolved`, `muted`) and
   clean finds per build are in Postgres; routes at `/xenon/api/v1/healing` and the plugin's
   `/xenon/api/healing`, plus two MCP tools. Only the plugin's Fuzzy XML tier is built.
+- **AI provider** (ADR-0043, `packages/hub/src/ai/`): each organisation chooses Anthropic, OpenAI or
+  compatible, Gemini or Ollama on the dashboard's AI settings (`/xenon/api/v1/ai`, `ai:manage`),
+  else the Hub's `XENON_AI_PROVIDER` environment applies. Its key is stored encrypted
+  (`XENON_SECRETS_KEY`, bound to the organisation), never returned or audited, and dropped when the
+  provider or address changes. Calls go through `ai/providers.ts`; address checks are the webhook
+  guard's, and private addresses need `XENON_AI_ALLOW_PRIVATE=1`. Diagnosis and vision ask
+  `AiSettingsService.resolve(orgId)` per call.
 - **OCR and AI vision** (ADR-0041, `packages/hub/src/vision/`): the Hub answers the plugin's
   `xe:smartTap`, `omniClick`, `visualTap`, `uiInventory`, `analyzeScreen`, `assertVisualState`,
   the `-custom:ai-text` / `-custom:ai-icon` locators (virtual `omni_*` elements kept with the
   session) and `verify-locator` itself, through the session's tunnel (`evidence: false`). OCR is
   tesseract.js in the Hub with the vendored data in `packages/hub/vendor/` (SHA-256 checked,
-  never downloaded). Anything that sends a screenshot to Claude needs `XENON_AI_PROVIDER`, a key
-  and `XENON_AI_SCREENSHOTS=send`; `xenon:aiVision: false` withholds a session. Each AI call is
+  never downloaded). Anything that sends a screenshot to a model needs a provider (ADR-0043) and
+  the organisation's "send screenshots" (or `XENON_AI_SCREENSHOTS=send`); `xenon:aiVision: false` withholds a session. Each AI call is
   audited (`session.ai_vision`). The dashboard's live inspector (ADR-0042, Remote control,
   `web/src/screens/Inspector.tsx`) starts its own Appium session through `/wd/hub` with the
   viewer's sign-in and checks locators with `verify-locator`.
@@ -125,7 +132,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Failures and bug reports** (ADR-0036, `packages/hub/src/failures/`): a failed v1 session is
   filed under the plugin's categories (ported unchanged; the Hub's own end reasons matched whole
   first) after its end commits (`SessionHistory.onFailed`), into `Session.failure_category`.
-  `XENON_AI_PROVIDER=anthropic` plus a key adds a likely cause (`ai_analysis`, plain text) from
+  A provider (ADR-0043) adds a likely cause (`ai_analysis`, plain text) from
   redacted reasons and command names only; a key alone turns nothing on. `GET .../failure` and
   `POST .../bug-report?mode=full|slice` (a ZIP, `artifacts:read`; the HAR needs
   `devices:control`, via `hiddenKindsFor`; never capabilities).
@@ -416,9 +423,15 @@ logged; there is no log fallback.
 `XENON_CLEANUP_TIMEOUT_MS` (how long a Node may take to clean a device, default 180000).
 `XENON_WEBHOOK_ALLOW_PRIVATE` (v1 webhooks may reach loopback and private networks; off) and
 `XENON_WEBHOOK_RETENTION_DAYS` (finished webhook deliveries kept, default 7).
-`XENON_AI_PROVIDER=anthropic` with `XENON_ANTHROPIC_API_KEY` (or `ANTHROPIC_API_KEY`) and
-optional `XENON_AI_MODEL` turn on failure diagnosis (ADR-0036; off otherwise); with
-`XENON_AI_SCREENSHOTS=send` as well, the vision commands may send screenshots (ADR-0041).
+`XENON_AI_PROVIDER` (`anthropic`, `openai`, `gemini` or `ollama`) with the provider's key
+(`XENON_ANTHROPIC_API_KEY`, `XENON_OPENAI_API_KEY`, `XENON_GEMINI_API_KEY`, or the usual
+`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`; Ollama needs none), optional
+`XENON_AI_MODEL` and `XENON_AI_BASE_URL` set the Hub's own provider for failure diagnosis
+(ADR-0036; off otherwise); with `XENON_AI_SCREENSHOTS=send` as well, the vision commands may send
+screenshots (ADR-0041). Organisations can choose their own on the dashboard (ADR-0043):
+`XENON_SECRETS_KEY` (32 characters or more, comma-separated to rotate) encrypts the keys they
+store, and `XENON_AI_ALLOW_PRIVATE=1` lets the Hub call a local or private address (an Ollama on
+the LAN).
 `XENON_METRICS_RETENTION_DAYS` (session CPU and memory, default 30; 0 keeps forever).
 `XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
 `xenon:selfHealing` true or false wins) and

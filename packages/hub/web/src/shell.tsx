@@ -32,6 +32,7 @@ import {
   Stethoscope,
   Activity,
   Menu,
+  Sparkles,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
@@ -68,6 +69,7 @@ export const ROUTES: readonly Route[] = [
   { key: 'reservations', label: 'Reservations', icon: CalendarClock, group: 'fleet' },
   { key: 'apps', label: 'Apps', icon: Box, group: 'assets' },
   { key: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'assets' },
+  { key: 'ai', label: 'AI settings', icon: Sparkles, group: 'assets' },
   { key: 'audit', label: 'Audit log', icon: ScrollText, group: 'assets' },
   { key: 'settings', label: 'Settings', icon: SettingsIcon, group: 'assets' },
 ];
@@ -123,6 +125,7 @@ const ROUTE_PERMISSION: Partial<Record<string, string>> = {
   audit: 'audit:read',
   recordings: 'artifacts:read',
   webhooks: 'webhooks:manage',
+  ai: 'ai:manage',
 };
 
 /**

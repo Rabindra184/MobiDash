@@ -1,21 +1,21 @@
 /**
- * A failed session's likely cause from Claude (docs/adr/0036), stored as plain text in
- * `Session.ai_analysis`. Off unless the operator sets `XENON_AI_PROVIDER=anthropic` and a key: a
- * key exported for something else never starts sending lab data out.
+ * A failed session's likely cause from the organisation's AI provider (docs/adr/0036, 0043),
+ * stored as plain text in `Session.ai_analysis`. Off unless an organisation admin chose a
+ * provider in the dashboard or the operator set `XENON_AI_PROVIDER`: a key exported for something
+ * else never starts sending lab data out.
  *
  * What is sent: the platform, the end reason, its category, and the session's last commands as
  * the timeline holds them (name, locator, status, W3C error and message; never a body, typed text,
- * a screenshot, a log or capabilities), after redaction. One provider key serves every
- * organisation on the Hub. Every send is audited.
+ * a screenshot, a log or capabilities), after redaction. Every send is audited.
  */
-import Anthropic from '@anthropic-ai/sdk';
 import { createLogger } from '@xenon/core';
 import type { AuditSink } from '../audit/AuditService';
+import type { AiResolver } from '../ai/AiSettingsService';
+import { AiProviderError, complete } from '../ai/providers';
 import type { Diagnoser } from './FailureAnalysis';
 
 const log = createLogger('FailureDiagnosis');
 
-export const DEFAULT_AI_MODEL = 'claude-opus-5-5';
 const COMMANDS_SENT = 10;
 const MAX_ANALYSIS_CHARS = 2_000;
 const TIMEOUT_MS = 60_000;
@@ -70,59 +70,25 @@ export function redact(text: string): string {
   return out;
 }
 
-export interface DiagnosisConfig {
-  apiKey: string;
-  model: string;
-  /** Tests point it at a local fake. */
-  baseURL?: string;
-}
-
-/**
- * The provider configuration, or null when diagnosis is off. Needs `XENON_AI_PROVIDER=anthropic`
- * and `XENON_ANTHROPIC_API_KEY` (or `ANTHROPIC_API_KEY`); another provider is refused at start.
- */
-export function diagnosisConfigFromEnv(env: NodeJS.ProcessEnv): DiagnosisConfig | null {
-  const provider = (env.XENON_AI_PROVIDER ?? '').trim().toLowerCase();
-  if (!provider || provider === 'none') return null;
-  if (provider !== 'anthropic') {
-    throw new Error(
-      `XENON_AI_PROVIDER=${provider} is not supported for v1 failure diagnosis; use anthropic or leave it unset`,
-    );
-  }
-  const apiKey = env.XENON_ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error(
-      'XENON_AI_PROVIDER=anthropic needs XENON_ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY)',
-    );
-  }
-  return { apiKey, model: env.XENON_AI_MODEL?.trim() || DEFAULT_AI_MODEL };
-}
-
 export class FailureDiagnosis implements Diagnoser {
   private readonly db: any;
-  private readonly client: Anthropic;
-  private readonly model: string;
+  private readonly ai: AiResolver;
   private readonly audit: AuditSink | null;
   private readonly now: () => number;
-  private failuresInRow = 0;
-  private pausedUntil = 0;
+  /** Failures in a row and the pause that follows, per provider and model. */
+  private readonly breakers = new Map<string, { failures: number; pausedUntil: number }>();
 
-  constructor(opts: {
-    db: any;
-    config: DiagnosisConfig;
-    audit?: AuditSink | null;
-    now?: () => number;
-  }) {
+  constructor(opts: { db: any; ai: AiResolver; audit?: AuditSink | null; now?: () => number }) {
     this.db = opts.db;
-    this.model = opts.config.model;
+    this.ai = opts.ai;
     this.audit = opts.audit ?? null;
     this.now = opts.now ?? Date.now;
-    this.client = new Anthropic({
-      apiKey: opts.config.apiKey,
-      ...(opts.config.baseURL ? { baseURL: opts.config.baseURL } : {}),
-      timeout: TIMEOUT_MS,
-      maxRetries: 2,
-    });
+  }
+
+  /** Whether a failed session of the organisation gets a likely cause. */
+  async enabled(organizationId: string): Promise<boolean> {
+    const found = await this.ai.resolve(organizationId);
+    return 'ai' in found && found.ai.diagnosis;
   }
 
   /** What would be sent for a session, redacted; exported for tests and the ADR's examples. */
@@ -157,7 +123,13 @@ export class FailureDiagnosis implements Diagnoser {
   }
 
   async diagnose(sessionId: string, organizationId: string): Promise<void> {
-    if (this.now() < this.pausedUntil) return;
+    const found = await this.ai.resolve(organizationId);
+    if (!('ai' in found) || !found.ai.diagnosis) return;
+    const { target } = found.ai;
+    const breakerKey = `${target.provider}:${target.model}`;
+    const breaker = this.breakers.get(breakerKey) ?? { failures: 0, pausedUntil: 0 };
+    this.breakers.set(breakerKey, breaker);
+    if (this.now() < breaker.pausedUntil) return;
     const prompt = await this.promptFor(sessionId, organizationId);
     if (!prompt) return;
     const event = {
@@ -165,44 +137,41 @@ export class FailureDiagnosis implements Diagnoser {
       action: 'session.ai_diagnosis' as const,
       target: { type: 'session', id: sessionId },
       actor: { type: 'system' as const, id: 'failure-diagnosis' },
-      detail: { provider: 'anthropic', model: this.model, chars: prompt.length },
+      detail: { provider: target.provider, model: target.model, chars: prompt.length },
     };
     let text: string;
     try {
-      const response = await this.client.beta.messages.create({
-        model: this.model,
-        max_tokens: 4096,
-        // A short classification: low effort is enough, and cheaper.
-        output_config: { effort: 'low' },
-        // On a policy decline the API re-runs the request on its fallback model.
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
+      const answer = await complete(target, {
         system: SYSTEM,
-        messages: [{ role: 'user', content: prompt }],
-      } as any);
-      this.failuresInRow = 0;
-      if (response.stop_reason === 'refusal') {
+        text: prompt,
+        maxTokens: 4096,
+        timeoutMs: TIMEOUT_MS,
+        retries: 2,
+      });
+      breaker.failures = 0;
+      text = answer.text.trim();
+    } catch (err) {
+      if (err instanceof AiProviderError && err.kind === 'declined') {
+        breaker.failures = 0;
         await this.audit?.record({ ...event, outcome: 'failure', reason: 'declined' });
         return;
       }
-      text = response.content
-        .filter((b: any) => b.type === 'text')
-        .map((b: any) => b.text)
-        .join('\n')
-        .trim();
-    } catch (err) {
-      this.failuresInRow++;
-      if (this.failuresInRow >= BREAKER_FAILURES) {
-        this.pausedUntil = this.now() + COOL_DOWN_MS;
-        this.failuresInRow = 0;
+      breaker.failures++;
+      if (breaker.failures >= BREAKER_FAILURES) {
+        breaker.pausedUntil = this.now() + COOL_DOWN_MS;
+        breaker.failures = 0;
         log.warn(`Failure diagnosis paused for ${COOL_DOWN_MS / 1000} s after repeated errors`);
       }
       const reason =
-        err instanceof Anthropic.RateLimitError
-          ? 'rate limited'
-          : err instanceof Anthropic.APIError
-            ? `provider error ${err.status ?? ''}`.trim()
-            : 'provider unreachable';
+        err instanceof AiProviderError
+          ? err.kind === 'rate_limited'
+            ? 'rate limited'
+            : err.kind === 'http'
+              ? `provider error ${err.status ?? ''}`.trim()
+              : err.kind === 'config'
+                ? 'provider not configured'
+                : 'provider unreachable'
+          : 'provider unreachable';
       await this.audit?.record({ ...event, outcome: 'failure', reason });
       return;
     }
