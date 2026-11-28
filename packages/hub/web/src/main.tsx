@@ -5,6 +5,10 @@ import { App } from './App';
 import { LoginGate } from './LoginGate';
 import { parseWatchRoute } from './auth';
 import { WatchScreen } from './screens/Watch';
+import { applyTheme, getTheme } from './theme';
+
+// Before the first paint, so a chosen theme never flashes the other one.
+applyTheme(getTheme());
 
 const style = document.createElement('style');
 style.textContent = `.btn-hover:hover:not(:disabled) { background: var(--hover-bg, var(--surface-inset)) !important; }`;
