@@ -124,13 +124,79 @@ export const OrganizationScreen = () => {
       title="Organisation"
       subtitle={`Members, service accounts, teams and API keys of ${me.organization?.name ?? 'this organisation'}`}
     >
-      {members && <MembersPanel selfId={me.actor.id} />}
-      {members && <ServiceAccountsPanel canKeys={allKeys} />}
-      {members && <TeamsPanel />}
-      {allKeys && <AllKeysPanel />}
+      <OrganizationTabs members={members} allKeys={allKeys} selfId={me.actor.id} />
     </Page>
   );
 };
+
+type OrgTab = 'members' | 'service' | 'teams' | 'keys';
+
+/** One list at a time, with its count; each list keeps its own add form and actions. */
+function OrganizationTabs({
+  members,
+  allKeys,
+  selfId,
+}: {
+  members: boolean;
+  allKeys: boolean;
+  selfId: string;
+}) {
+  const people = useResource(fetchMembers, { enabled: members, pollMs: 0 });
+  const accounts = useResource(fetchServiceAccounts, { enabled: members, pollMs: 0 });
+  const teams = useResource(fetchTeams, { enabled: members, pollMs: 0 });
+  const keys = useResource(fetchApiKeys, { enabled: allKeys, pollMs: 0 });
+  const available: [OrgTab, string, number | null][] = [
+    ...(members
+      ? ([
+          ['members', 'Members', people.loading ? null : people.data.length],
+          ['service', 'Service accounts', accounts.loading ? null : accounts.data.length],
+          ['teams', 'Teams', teams.loading ? null : teams.data.length],
+        ] as [OrgTab, string, number | null][])
+      : []),
+    ...(allKeys
+      ? ([['keys', 'API keys', keys.loading ? null : keys.data.length]] as [
+          OrgTab,
+          string,
+          number | null,
+        ][])
+      : []),
+  ];
+  const [tab, setTab] = useState<OrgTab>(available[0]?.[0] ?? 'members');
+  return (
+    <>
+      <div
+        role="tablist"
+        aria-label="Organisation"
+        className="flex gap-1 overflow-x-auto border-b border-line"
+        style={sectionStyle}
+      >
+        {available.map(([key, label, n]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={`flex h-11 flex-none items-center gap-2 whitespace-nowrap px-2.5 text-sm font-medium transition-colors duration-150 ${
+              tab === key ? 'text-ink' : 'text-text-muted hover:text-ink'
+            }`}
+            style={{
+              borderBottom: `2px solid ${tab === key ? 'var(--text-primary)' : 'transparent'}`,
+              marginBottom: -1,
+            }}
+          >
+            {label}
+            <span className="tabnum text-xs text-text-muted">{n ?? '–'}</span>
+          </button>
+        ))}
+      </div>
+      {tab === 'members' && members && <MembersPanel selfId={selfId} />}
+      {tab === 'service' && members && <ServiceAccountsPanel canKeys={allKeys} />}
+      {tab === 'teams' && members && <TeamsPanel />}
+      {tab === 'keys' && allKeys && <AllKeysPanel />}
+    </>
+  );
+}
 
 // ───────── Members ─────────
 function MembersPanel({ selfId }: { selfId: string }) {
