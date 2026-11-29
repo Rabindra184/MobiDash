@@ -154,7 +154,6 @@ const reported = (udid: string) => ({
         expect(await device('a')).to.include({
           lifecycleState: 'MAINTENANCE',
           stateReason: 'cracked screen',
-          userBlocked: true,
         });
         expect(await lease('a')).to.equal(null);
 
@@ -162,7 +161,6 @@ const reported = (udid: string) => ({
         expect(await device('a')).to.include({
           lifecycleState: 'AVAILABLE',
           stateReason: null,
-          userBlocked: false,
         });
         expect((await lease('a'))!.device.udid).to.equal('a');
       });

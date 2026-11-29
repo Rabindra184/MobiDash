@@ -114,7 +114,6 @@ export class DeviceAdminService {
         state: transition(device.state, E.ENTER_MAINTENANCE),
         event: E.ENTER_MAINTENANCE,
         reason,
-        userBlocked: true,
       })),
     );
   }
@@ -128,7 +127,6 @@ export class DeviceAdminService {
       this.change(orgId, target, 'exit maintenance', 'device.maintenance_exit', (device) => ({
         ...recover(device, E.EXIT_MAINTENANCE),
         reason: null,
-        userBlocked: false,
       })),
     );
   }
@@ -220,7 +218,6 @@ export class DeviceAdminService {
       state: DeviceState;
       event: string;
       reason: string | null;
-      userBlocked?: boolean;
       grantFailures?: number;
     },
   ): Promise<DeviceState> {
@@ -249,21 +246,18 @@ export class DeviceAdminService {
         reason: update.reason,
       });
       await tx.$queryRawUnsafe(
-        // userBlocked is mirrored for the legacy device queries that still read it.
         `UPDATE "Device"
             SET lifecycle_state = $2,
                 state_reason = $3,
-                "userBlocked" = COALESCE($4::boolean, "userBlocked"),
-                grant_failures = COALESCE($5::int, grant_failures),
-                cleanup_id = COALESCE($6::text, cleanup_id),
-                cleanup_attempts = CASE WHEN $6::text IS NULL THEN cleanup_attempts ELSE 0 END,
-                cleanup_not_before = CASE WHEN $6::text IS NULL THEN cleanup_not_before ELSE NULL END,
+                grant_failures = COALESCE($4::int, grant_failures),
+                cleanup_id = COALESCE($5::text, cleanup_id),
+                cleanup_attempts = CASE WHEN $5::text IS NULL THEN cleanup_attempts ELSE 0 END,
+                cleanup_not_before = CASE WHEN $5::text IS NULL THEN cleanup_not_before ELSE NULL END,
                 "updatedAt" = ${NOW}
           WHERE id = $1`,
         device.id,
         update.state,
         update.reason,
-        update.userBlocked ?? null,
         update.grantFailures ?? null,
         round,
       );

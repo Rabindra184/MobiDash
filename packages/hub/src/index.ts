@@ -43,24 +43,6 @@ async function main(): Promise<void> {
     log.warn('Session recovery skipped: ' + err.message);
   }
 
-  // Legacy webhooks (the WebhookConfig table) no longer fire since XEN-070: say so once at start.
-  // Raw SQL, and any failure ignored, so a database without the table (dropped later) is fine.
-  try {
-    const { getDbClient } = await import('@xenon/core');
-    const rows = (await (getDbClient() as any).$queryRawUnsafe(
-      'SELECT COUNT(*)::int AS n FROM "WebhookConfig"',
-    )) as Array<{ n: number }>;
-    const n = Number(rows?.[0]?.n ?? 0);
-    if (n > 0) {
-      log.warn(
-        `${n} legacy webhook(s) (WebhookConfig) no longer fire; re-create them under ` +
-          "/xenon/api/v1/webhooks (the dashboard's Webhooks page).",
-      );
-    }
-  } catch {
-    // No table (or no database yet): nothing to warn about.
-  }
-
   server.listen(config.port, () => {
     log.info(`Xenon Hub listening on :${config.port}`);
     log.info(`Dashboard: http://localhost:${config.port}/xenon/`);
