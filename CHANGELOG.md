@@ -7,6 +7,18 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **OAuth sign-in for agents on `/xenon/mcp`** (XEN-185, INT-018, ADR-0045): MCP clients sign in
+  without an API key. A 401 names the protected-resource metadata (RFC 9728); the Hub publishes
+  its authorization-server metadata (RFC 8414), takes dynamic client registration (RFC 7591, https
+  or loopback redirect URIs only), and asks for consent on the dashboard
+  (`#/oauth/consent/<id>`). PKCE S256, single-use codes, `xoa_` access tokens good only on
+  `/xenon/mcp`, rotating `xor_` refresh tokens (reuse revokes the sign-in). An agent gets the
+  person's role, read on every call, within the scopes they allowed (`devices:read`,
+  `reservations:own`, `sessions:create`). Account lists and signs out agent sign-ins; signing one
+  out ends its tokens, its WebDriver URLs and the devices it leased. New routes under
+  `/xenon/api/v1/oauth`, new settings `XENON_MCP_REFRESH_IDLE_DAYS` (30) and
+  `XENON_MCP_REFRESH_MAX_DAYS` (90), and a migration (`oauth_*` tables, `sdk_leases.grant_id`).
+
 - **Performance thresholds** (PERF-011, ADR-0035): `xenon:performanceThresholds` sets limits on
   `appCpu`, `appMemMb`, `deviceCpu` and `deviceMemMb` (`max`, `avg` or `p95` over the session). A
   session over its limits is flagged (`performance` on each session, `overLimit` counts and filter

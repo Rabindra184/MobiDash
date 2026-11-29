@@ -218,7 +218,9 @@ never goes in the URL.
 - One Hub process serves a waiting lease's GET poll. The line itself is in Postgres, so several
   processes can serve the line.
 - Not built:
-  - OAuth sign-in for agents (INT-018 stays partial): no `resource_metadata` challenge is sent;
+  - OAuth sign-in for agents: since built, ADR-0045 (2026-11-29). `/xenon/mcp` also takes an
+    agent's OAuth access token, its 401 names the protected-resource metadata, and a WebDriver
+    token can stand on the agent's grant;
   - the plugin's self-healing and selector tools (XEN-186): since built, ADR-0031;
   - recording on demand: the two recording tools answer `unsupported` (above);
   - the plugin's vision and autowait commands through `xenon_execute_script`.

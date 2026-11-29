@@ -469,9 +469,12 @@ first.
 ## MCP — `/xenon/mcp` (Built, XEN-185)
 
 MCP Streamable HTTP for AI agents (ADR-0030), stateless: `POST` only (`405` otherwise), JSON
-answers. Authentication is an API key (`X-Xenon-API-Key` or `Authorization: Bearer`), never the
-dashboard cookie, a stream token or a WebDriver token: `401` without one. A request whose `Origin`
-is another site's is `403 { error: "forbidden_origin" }`. A caller sees only the tools it may call:
+answers. Authentication is an API key (`X-Xenon-API-Key` or `Authorization: Bearer`) or an agent's
+OAuth access token (`Authorization: Bearer xoa_…`, ADR-0045, below), never the dashboard cookie, a
+stream token or a WebDriver token. `401` without one, with
+`WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/xenon/mcp"`
+(and `error="invalid_token"` when a credential was sent). A request whose `Origin` is another
+site's is `403 { error: "forbidden_origin" }`. A caller sees only the tools it may call:
 
 | Tool                         | Needs              | Answers                                                                     |
 | ---------------------------- | ------------------ | --------------------------------------------------------------------------- |
@@ -485,8 +488,39 @@ is another site's is `403 { error: "forbidden_origin" }`. A caller sees only the
 A refusal is a tool error whose text is `{ error, message }` with the lease routes' codes, plus
 `not_found` and `ambiguous_phone` (two devices share the udid: pass `host`).
 `remoteServerUrl` is `<origin>/wd/hub` with a WebDriver token as its Basic password: valid on
-`/wd/hub` only, as the caller, for a day at most and never past the caller's key, which it stands
-on (revoking the key refuses it). The lease token is not in the answer's capabilities.
+`/wd/hub` only, as the caller, for a day at most and never past the caller's key or OAuth grant,
+which it stands on (revoking either refuses it). The lease token is not in the answer's
+capabilities.
+
+### Agent sign-in (OAuth 2.1, ADR-0045)
+
+Discovery, open, on the Hub's root (origin: `XENON_PUBLIC_URL`'s, else the request's):
+
+- `GET /.well-known/oauth-protected-resource/xenon/mcp` (and `/.well-known/oauth-protected-resource`):
+  `{ resource: "<origin>/xenon/mcp", authorization_servers: [origin], scopes_supported,
+bearer_methods_supported: ["header"], resource_name }`.
+- `GET /.well-known/oauth-authorization-server`: issuer, the four endpoints below,
+  `response_types_supported: ["code"]`, `grant_types_supported: ["authorization_code",
+"refresh_token"]`, `code_challenge_methods_supported: ["S256"]`,
+  `token_endpoint_auth_methods_supported: ["none"]`, `client_id_metadata_document_supported: false`.
+
+`scopes_supported` is `devices:read`, `reservations:own`, `sessions:create`. Errors of the public
+routes are OAuth's `{ error, error_description }`: `400`, `401` (`invalid_client`), `429`
+(`Retry-After`).
+
+| Route                                    | Credential               | Answers                                                                                                                                                                  |
+| ---------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST /xenon/api/v1/oauth/register`      | none (20/h per address)  | `201` a public client `{ client_id, client_name, redirect_uris, token_endpoint_auth_method: "none", … }`; redirect URIs https or loopback http only                      |
+| `GET /xenon/api/v1/oauth/authorize`      | none (100/15 min)        | `302` to `/xenon/#/oauth/consent/<id>`; every error answered directly (never redirected to the agent)                                                                    |
+| `POST /xenon/api/v1/oauth/token` (form)  | none (50/15 min)         | `authorization_code` + `code_verifier`, or `refresh_token` (rotated): `{ access_token: "xoa_…", token_type: "Bearer", expires_in: 3600, scope, refresh_token: "xor_…" }` |
+| `POST /xenon/api/v1/oauth/revoke` (form) | none (50/15 min)         | `200 {}`; a token of the client revokes its grant, anything else does nothing                                                                                            |
+| `GET /xenon/api/v1/oauth/consent/:id`    | dashboard cookie only    | `{ id, client: { id, name }, redirectUri, redirectHost, scopes, expiresAt }`; binds the request to its first viewer; `403 dashboard_sign_in_required` for a key          |
+| `POST /xenon/api/v1/oauth/consent/:id`   | cookie + `X-Xenon-CSRF`  | `{ allow }` once → `{ redirectTo }` (the agent's redirect URI with `code` and `state`, or `error=access_denied`)                                                         |
+| `GET /xenon/api/v1/oauth/grants`         | any (own)                | `{ items: [{ id, clientId, clientName, userId, scopes, createdAt, lastUsedAt, expiresAt }] }`                                                                            |
+| `DELETE /xenon/api/v1/oauth/grants/:id`  | own, or `members:manage` | `204`; its tokens stop at once, WebDriver tokens minted under it too, its agent leases end `grant_revoked`                                                               |
+
+A consent request another person opened, another organisation's, an answered or expired one and
+an unknown id are the same `404`; so is a grant the caller may not revoke.
 
 Self-healing adds `xenon_healing_events` (`{ sessionId }` → `[{ selector, strategy, tier,
 healedSelector, confidence, isSuccess, createdAt }]`, `not_found` for a session the organisation
