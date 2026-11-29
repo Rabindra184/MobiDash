@@ -1,6 +1,12 @@
 import { expect } from 'chai';
 import { STATUS_BUCKETS } from '../../src/session/RunHistory';
-import { buildOfRun, sessionOfRun, type RawRunSession } from '../../web/src/runModel';
+import {
+  buildKey,
+  buildOfRun,
+  runSessionOf,
+  sessionOfRun,
+  type RawRunSession,
+} from '../../web/src/runModel';
 
 const NOW = Date.parse('2026-11-29T12:00:00.000Z');
 
@@ -63,6 +69,8 @@ describe('Overview sessions from GET /v1/sessions (runModel.ts)', () => {
     expect(sessionOfRun(raw({ status: 'running' }), NOW).status).to.equal('running');
     // No verdict keeps its own word rather than reading as a pass or a failure.
     expect(sessionOfRun(raw({ status: 'unmarked' }), NOW).status).to.equal('unmarked');
+    // Compared exactly, as the Hub's SQL does.
+    expect(sessionOfRun(raw({ status: 'Success' }), NOW).status).to.equal('Success');
   });
 
   it('keeps the failure reason and category of a failed session', () => {
@@ -88,9 +96,8 @@ describe('Overview builds from GET /v1/builds (runModel.ts)', () => {
     lastActivityAt: '2026-11-29T10:20:00.000Z',
   };
 
-  it('keys a build by its name, which is all v1 knows it by', () => {
+  it('keeps the name, which is what opens a build', () => {
     const b = buildOfRun(build);
-    expect(b.id).to.equal('shop · main');
     expect(b.name).to.equal('shop · main');
     expect(b.commit).to.equal(null);
     expect(b.author).to.equal(null);
@@ -125,5 +132,32 @@ describe('Overview builds from GET /v1/builds (runModel.ts)', () => {
     expect(buildOfRun({ ...build, total: 0, passed: 0, failed: 0, other: 0 }).pass_rate).to.equal(
       0,
     );
+  });
+
+  it('keys two runs that share a name apart, by when each started', () => {
+    const again = { ...build, startedAt: '2026-11-29T11:00:00.000Z' };
+    expect(buildOfRun(build).id).to.not.equal(buildOfRun(again).id);
+    expect(buildKey(build)).to.equal(buildOfRun(build).id);
+    expect(buildKey(build)).to.equal(buildKey({ ...build }));
+  });
+});
+
+describe('History sessions from GET /v1/sessions (runModel.ts)', () => {
+  it('keeps the stored status and reads the rest of the row', () => {
+    expect(runSessionOf(raw({ status: 'error', tags: ['smoke'] }))).to.deep.equal({
+      id: 'ses_1',
+      name: 'checkout works',
+      status: 'error',
+      startedAt: Date.parse('2026-11-29T11:00:00.000Z'),
+      endedAt: Date.parse('2026-11-29T11:02:30.000Z'),
+      udid: 'R58M',
+      deviceName: 'Galaxy S21',
+      platform: 'android',
+      recording: false,
+      build: 'nightly-42',
+      failureReason: null,
+      version: '14',
+      tags: ['smoke'],
+    });
   });
 });

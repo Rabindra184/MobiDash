@@ -3,7 +3,7 @@
 // state color only as a dot beside a word, still (no entrance or streaming animation).
 
 import type { ComponentType } from 'react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import {
   STATE_COLOR,
@@ -28,71 +28,135 @@ import {
   fmtAge,
 } from '../primitives';
 import type { IconProps, StateTone } from '../primitives';
-import { fetchDevices, fetchNodes, fetchSessions, fetchBuilds, useResource } from '../api';
-import type { RunSummary } from '../api';
+import {
+  fetchBuilds,
+  fetchDevices,
+  fetchHealingSummary,
+  fetchNodes,
+  fetchRunSummary,
+  fetchSessions,
+  useLabHealth,
+  usePolled,
+  useResource,
+} from '../api';
 import type { Alert, ActivityItem, DashboardBuild, DashboardNode, Session } from '../types';
 import { formatDur, relTime } from '../format';
-import { useEventStream, DashboardEvents, type DashboardEnvelope } from '../realtime';
+import { useEventStream, useRealtime, DashboardEvents, type DashboardEnvelope } from '../realtime';
 
 interface OverviewScreenProps {
   onNav?: (routeKey: string) => void;
   /** Opens the sessions of one build; without it, build rows have no open control. */
   onOpenBuild?: (build: DashboardBuild) => void;
-  /** The organisation's session totals (`/v1/sessions/summary`), read by the shell; null until read. */
-  summary?: RunSummary | null;
-  /** Requests waiting for a device (`/v1/lab/health`); null when not known. */
-  queued?: number | null;
 }
+
+/** The period the Overview's session numbers cover, compared with the one before it. */
+const WINDOW_DAYS = 30;
+/** Sessions, builds and totals: read this often, and soon after a session starts or ends. */
+const SLOW_POLL_MS = 30_000;
+const EVENT_DEBOUNCE_MS = 2_000;
+const RECENT_SESSIONS = 20;
+const RECENT_BUILDS = 5;
+
+const windowStart = () => new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString();
+
+/** A KPI's number, or a dash while it is not known. */
+const known = (state: string, value: number | string): number | string =>
+  state === 'ready' ? value : '—';
 
 /** Panel and rail section heading: subhead role, 16/24 600. */
 const HEADING = 'm-0 text-[14px] leading-5 font-semibold tracking-[-0.14px] text-ink';
 /** Sentence-case group label inside a panel: 12/16 500 muted. */
 const GROUP_LABEL = 'text-xs leading-4 font-medium text-text-muted';
 
-export const OverviewScreen = ({
-  onNav,
-  onOpenBuild,
-  summary = null,
-  queued = null,
-}: OverviewScreenProps) => {
+export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
   const { data: devices, loading: devLoad } = useResource(fetchDevices);
-  const { data: nodes, loading: nodeLoad } = useResource(fetchNodes);
-  const { data: sessions, loading: sessLoad } = useResource(fetchSessions);
-  const { data: builds, loading: buildLoad } = useResource(fetchBuilds);
-  const initialLoading = devLoad || nodeLoad || sessLoad || buildLoad || summary === null;
+  const { data: nodes, loading: nodeLoad, error: nodeError } = useResource(fetchNodes);
+  const {
+    data: sessions,
+    loading: sessLoad,
+    refetch: refetchSessions,
+  } = useResource(() => fetchSessions(RECENT_SESSIONS), { pollMs: SLOW_POLL_MS });
+  const {
+    data: builds,
+    loading: buildLoad,
+    refetch: refetchBuilds,
+  } = useResource(() => fetchBuilds(RECENT_BUILDS), { pollMs: SLOW_POLL_MS });
+  const summary = usePolled(() => fetchRunSummary({ since: windowStart() }), SLOW_POLL_MS);
+  const heals = usePolled(() => fetchHealingSummary(WINDOW_DAYS), SLOW_POLL_MS);
+  const { health, error: healthError } = useLabHealth();
+  const queued = health ? health.queue.waiting : null;
 
-  // Totals over all the organisation's sessions, not just the page of recent ones below.
+  // A session starting or ending changes these at once; a burst of events reads them once.
+  const { subscribe } = useRealtime();
+  const refetchSummary = summary.refetch;
+  useEffect(() => {
+    let timer: number | undefined;
+    const unsubscribe = subscribe((env) => {
+      if (
+        env.event !== DashboardEvents.SESSION_STARTED &&
+        env.event !== DashboardEvents.SESSION_STOPPED
+      )
+        return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        refetchSessions();
+        refetchBuilds();
+        refetchSummary();
+      }, EVENT_DEBOUNCE_MS);
+    });
+    return () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [subscribe, refetchSessions, refetchBuilds, refetchSummary]);
+
+  const s = summary.data;
   const counts = {
-    running: summary?.runningNow ?? 0,
+    running: s?.runningNow ?? 0,
     pending: queued ?? 0,
-    success: summary?.current.passed ?? 0,
-    failed: summary?.current.failed ?? 0,
+    success: s?.current.passed ?? 0,
+    failed: s?.current.failed ?? 0,
   };
   const completed = counts.success + counts.failed;
   const passRate = completed > 0 ? +((counts.success / completed) * 100).toFixed(1) : 0;
+  const prevCompleted = s?.previous ? s.previous.passed + s.previous.failed : 0;
+  const prevRate =
+    s?.previous && prevCompleted > 0 ? (s.previous.passed / prevCompleted) * 100 : null;
+  const rateDelta = completed > 0 && prevRate !== null ? +(passRate - prevRate).toFixed(1) : null;
+  const notAvailable = 'Not available';
+  const healed = heals.data?.current;
 
-  const heals = sessions.reduce((n, x) => n + (x.healing_count ?? 0), 0);
-  const healedSessions = sessions.filter((x) => (x.healing_count ?? 0) > 0).length;
   // Pass rate leads: it is the number a lab is judged by.
   const kpis: KpiCardProps[] = [
     {
       label: 'Pass rate',
-      value: completed > 0 ? passRate : '—',
-      unit: completed > 0 ? '%' : '',
+      value: known(summary.state, completed > 0 ? passRate : '—'),
+      unit: summary.state === 'ready' && completed > 0 ? '%' : '',
       color: STATE_COLOR.ok,
       deltaGood: passRate >= 90,
+      loading: summary.state === 'loading',
       sub:
-        completed > 0
-          ? `${counts.success} of ${completed} finished sessions`
-          : 'No finished sessions yet',
+        summary.state !== 'ready'
+          ? notAvailable
+          : completed === 0
+            ? `No finished sessions in ${WINDOW_DAYS} days`
+            : `${counts.success} of ${completed} in ${WINDOW_DAYS} days` +
+              (rateDelta === null
+                ? ''
+                : ` · ${rateDelta >= 0 ? '+' : '−'}${Math.abs(rateDelta)} pts on the ${WINDOW_DAYS} before`),
     },
     {
       label: 'Active sessions',
-      value: counts.running,
+      value: known(summary.state, counts.running),
       unit: '',
       color: STATE_COLOR.busy,
       deltaGood: true,
-      sub: `${summary?.current.total ?? 0} sessions recorded`,
+      loading: summary.state === 'loading',
+      sub:
+        summary.state === 'ready'
+          ? `${s?.current.total ?? 0} sessions in ${WINDOW_DAYS} days` +
+            (s?.previous ? ` (${s.previous.total} the ${WINDOW_DAYS} before)` : '')
+          : notAvailable,
     },
     {
       label: 'Queue depth',
@@ -100,15 +164,23 @@ export const OverviewScreen = ({
       unit: '',
       color: STATE_COLOR.warn,
       deltaGood: counts.pending === 0,
-      sub: queued === null ? 'Not known' : counts.pending > 0 ? 'Awaiting capacity' : 'Queue clear',
+      loading: !health && !healthError,
+      sub:
+        queued === null ? notAvailable : counts.pending > 0 ? 'Awaiting capacity' : 'Queue clear',
     },
     {
       label: 'Self-healed finds',
-      value: heals,
+      value: known(heals.state, healed?.totalHeals ?? 0),
       unit: '',
       color: STATE_COLOR.held,
       deltaGood: true,
-      sub: heals > 0 ? `in ${healedSessions} sessions` : 'None needed',
+      loading: heals.state === 'loading',
+      sub:
+        heals.state !== 'ready'
+          ? notAvailable
+          : (healed?.totalHeals ?? 0) > 0
+            ? `in ${healed?.sessionsTouched ?? 0} sessions, ${WINDOW_DAYS} days`
+            : `None in ${WINDOW_DAYS} days`,
     },
   ];
 
@@ -181,7 +253,8 @@ export const OverviewScreen = ({
         age: 0,
       });
     }
-    if (nodes.length === 0) {
+    // Only from a list the Hub gave: a failed read is not "no nodes".
+    if (!nodeLoad && !nodeError && nodes.length === 0) {
       list.push({
         id: 'no-nodes',
         level: 'warn',
@@ -191,7 +264,7 @@ export const OverviewScreen = ({
       });
     }
     return list;
-  }, [nodes, counts.pending, devices]);
+  }, [nodes, nodeLoad, nodeError, counts.pending, devices]);
 
   const topAlert = alerts.find((x) => x.level === 'error') ?? alerts[0];
   const [tab, setTab] = useState<'all' | 'failed' | 'running'>('all');
@@ -217,7 +290,7 @@ export const OverviewScreen = ({
           {/* Key numbers, one strip: pass rate is wider because it is the one with a target */}
           <div className="grid grid-cols-2 xl:grid-cols-[1.4fr_1fr_1fr_1fr] gap-px bg-line border border-line rounded-card overflow-hidden">
             {kpis.map((k, i) => (
-              <KpiCard key={k.label} {...k} loading={initialLoading} index={i} />
+              <KpiCard key={k.label} {...k} index={i} />
             ))}
           </div>
 
@@ -327,6 +400,8 @@ const RecentSessionsPanel = ({
   return (
     <Panel
       title="Recent sessions"
+      // The tab counts are of these rows, not of all sessions (the numbers above are).
+      subtitle={sessions.length > 0 ? `The newest ${sessions.length}` : undefined}
       noPad
       right={
         <div className="flex items-center gap-2">
@@ -471,7 +546,7 @@ function sessionDurationSubtitle(sessions: Session[]): string {
     durations[Math.min(durations.length - 1, Math.floor(durations.length * pct))];
   const p50 = at(0.5);
   const p95 = at(0.95);
-  return `${sessions.length} sessions · p50 ${formatDur(p50)} · p95 ${formatDur(p95)}`;
+  return `Newest ${sessions.length} sessions · p50 ${formatDur(p50)} · p95 ${formatDur(p95)}`;
 }
 
 // ====== DURATION HISTOGRAM ======

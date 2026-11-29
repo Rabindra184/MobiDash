@@ -33,7 +33,16 @@ import type {
   Reservation,
   Session,
 } from './types';
-import { buildOfRun, sessionOfRun, type RawRunBuild, type RawRunSession } from './runModel';
+import {
+  buildOfRun,
+  runSessionOf,
+  sessionOfRun,
+  type BuildSummary,
+  type RawRunSession,
+  type RunCounts,
+  type RunSession,
+} from './runModel';
+export type { BuildDevice, BuildSummary, RunCounts, RunSession } from './runModel';
 
 const API_BASE = '/xenon/api';
 const API_KEY_STORAGE_KEY = 'xenon.apiKey';
@@ -781,14 +790,19 @@ export const fetchDeviceHistory = (
     `/v1/devices/${encodeURIComponent(deviceId)}/history${qs ? `?${qs}` : ''}`,
   );
 };
-/** The newest sessions (one page of `GET /v1/sessions`), as the Overview shows them. */
-export const fetchSessions = (): Promise<Session[]> =>
-  apiFetch<{ sessions: RawRunSession[] }>('/v1/sessions?limit=200').then((r) =>
-    r.sessions.map((s) => sessionOfRun(s)),
+/** The newest `limit` sessions (`GET /v1/sessions`), narrowed to one status bucket if given. */
+export const fetchSessions = (
+  limit: number,
+  status?: 'passed' | 'failed' | 'running',
+): Promise<Session[]> =>
+  apiFetch<{ sessions: RawRunSession[] }>(
+    `/v1/sessions?limit=${limit}${status ? `&status=${status}` : ''}`,
+  ).then((r) => r.sessions.map((s) => sessionOfRun(s)));
+/** The `limit` most recently active builds (`GET /v1/builds`). */
+export const fetchBuilds = (limit: number): Promise<DashboardBuild[]> =>
+  apiFetch<{ builds: BuildSummary[] }>(`/v1/builds?limit=${limit}`).then((r) =>
+    r.builds.map(buildOfRun),
   );
-/** The most recently active builds (one page of `GET /v1/builds`). */
-export const fetchBuilds = (): Promise<DashboardBuild[]> =>
-  apiFetch<{ builds: RawRunBuild[] }>('/v1/builds?limit=200').then((r) => r.builds.map(buildOfRun));
 /** The organisation's v1 webhooks, for the sidebar count only (the screen reads adminApi). */
 const fetchWebhookList = (): Promise<unknown[]> =>
   apiFetch<{ webhooks?: unknown[] }>('/v1/webhooks').then((r) => r.webhooks ?? []);
@@ -802,40 +816,12 @@ export const fetchApps = (): Promise<AppRecord[]> =>
   apiFetch<{ items: RawAppRecord[] }>('/v1/apps?limit=200').then((r) => r.items.map(adaptApp));
 
 // ───────── Sessions and recordings on v1 (ADR-0018) ─────────
-interface RawV1Session {
-  id: string;
-  name: string | null;
-  status: string;
-  startedAt: string;
-  endedAt: string | null;
-  device: { udid: string; name: string | null; platform: string; version?: string };
-  recording: boolean;
-}
-
 export const fetchV1Sessions = (): Promise<V1Session[]> =>
-  apiFetch<{ sessions: RawV1Session[] }>('/v1/sessions?limit=100').then((r) =>
-    r.sessions.map((s) => ({
-      id: s.id,
-      name: s.name,
-      status: s.status,
-      startedAt: Date.parse(s.startedAt),
-      endedAt: s.endedAt ? Date.parse(s.endedAt) : null,
-      udid: s.device.udid,
-      deviceName: s.device.name,
-      platform: s.device.platform.toLowerCase() === 'ios' ? 'ios' : 'android',
-      recording: s.recording,
-    })),
+  apiFetch<{ sessions: RawRunSession[] }>('/v1/sessions?limit=100').then((r) =>
+    r.sessions.map(runSessionOf),
   );
 
 // ───────── Session history (EXE-012, EXE-019) ─────────
-/** A session as the history pages show it (`GET /v1/sessions`). */
-export interface RunSession extends V1Session {
-  build: string | null;
-  failureReason: string | null;
-  version: string;
-  tags: string[];
-}
-
 export interface RunFilter {
   status?: 'passed' | 'failed' | 'running' | 'other';
   build?: string;
@@ -850,14 +836,6 @@ export interface RunFilter {
   since?: string;
 }
 
-export interface RunCounts {
-  total: number;
-  passed: number;
-  failed: number;
-  running: number;
-  other: number;
-}
-
 export interface RunSummary {
   current: RunCounts & { medianDurationMs: number | null };
   previous: RunCounts | null;
@@ -868,43 +846,12 @@ export interface RunSummary {
   failureCategories: { category: string; count: number }[];
 }
 
-export interface BuildDevice extends RunCounts {
-  udid: string;
-  name: string;
-  platform: string;
-}
-
-export interface BuildSummary extends RunCounts {
-  name: string;
-  status: 'running' | 'failed' | 'passed' | 'other';
-  startedAt: string;
-  lastActivityAt: string;
-  /** Only for one build read by name: the devices it ran on. */
-  devices?: BuildDevice[];
-}
-
 const runQuery = (filter: RunFilter, extra: Record<string, string> = {}): string => {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries({ ...filter, ...extra })) if (v) q.set(k, String(v));
   const s = q.toString();
   return s ? `?${s}` : '';
 };
-
-const toRunSession = (s: RawV1Session & Record<string, any>): RunSession => ({
-  id: s.id,
-  name: s.name,
-  status: s.status,
-  startedAt: Date.parse(s.startedAt),
-  endedAt: s.endedAt ? Date.parse(s.endedAt) : null,
-  udid: s.device.udid,
-  deviceName: s.device.name,
-  platform: s.device.platform.toLowerCase() === 'ios' ? 'ios' : 'android',
-  recording: s.recording,
-  build: s.build ?? null,
-  failureReason: s.failureReason ?? null,
-  version: s.device.version ?? '',
-  tags: Array.isArray(s.tags) ? s.tags : [],
-});
 
 export interface RunPage {
   sessions: RunSession[];
@@ -916,10 +863,10 @@ export const fetchRunPage = (
   cursor?: { before: string; beforeId: string } | null,
   limit = 50,
 ): Promise<RunPage> =>
-  apiFetch<{ sessions: any[]; nextBefore: string | null; nextBeforeId: string | null }>(
+  apiFetch<{ sessions: RawRunSession[]; nextBefore: string | null; nextBeforeId: string | null }>(
     `/v1/sessions${runQuery(filter, { limit: String(limit), ...(cursor ?? {}) })}`,
   ).then((r) => ({
-    sessions: r.sessions.map(toRunSession),
+    sessions: r.sessions.map(runSessionOf),
     next:
       r.nextBefore && r.nextBeforeId ? { before: r.nextBefore, beforeId: r.nextBeforeId } : null,
   }));
@@ -931,9 +878,9 @@ export const fetchRunSummary = (filter: RunFilter): Promise<RunSummary> =>
 export const fetchFailedRuns = (
   filter: RunFilter,
 ): Promise<{ sessions: RunSession[]; truncated: boolean }> =>
-  apiFetch<{ sessions: any[]; truncated: boolean }>(
+  apiFetch<{ sessions: RawRunSession[]; truncated: boolean }>(
     `/v1/sessions/export${runQuery({ ...filter, status: 'failed' }, { format: 'json' })}`,
-  ).then((r) => ({ sessions: r.sessions.map(toRunSession), truncated: r.truncated }));
+  ).then((r) => ({ sessions: r.sessions.map(runSessionOf), truncated: r.truncated }));
 
 export const fetchV1Builds = (filter: { q?: string; since?: string }): Promise<BuildSummary[]> =>
   apiFetch<{ builds: BuildSummary[] }>(
@@ -1142,13 +1089,11 @@ export const artifactDownloadUrl = (id: string): Promise<string> =>
   apiFetch<{ url: string }>(`/v1/artifacts/${encodeURIComponent(id)}/download`).then((r) => r.url);
 
 // ───────── Global sidebar counts ─────────
-// Polls every 5s. Endpoints that 4xx/5xx silently become null so the sidebar
-// stays stable; a single failed fetch never crashes the shell.
+// Polls every 5s while the page is visible. Endpoints that 4xx/5xx silently become null so the
+// sidebar stays stable; a single failed fetch never crashes the shell. Sessions and builds have
+// no count here: their totals are the Overview's and the history pages' to read.
 export interface SidebarCounts {
   [route: string]: number | null;
-  sessions: number | null;
-  /** At most one page (200) of `/v1/builds`, which has no total. */
-  builds: number | null;
   devices: number | null;
   nodes: number | null;
   reservations: number | null;
@@ -1156,18 +1101,7 @@ export interface SidebarCounts {
   webhooks: number | null;
 }
 
-/** What the shell and the Overview show of the organisation's sessions, read once per poll. */
-export interface HubCounts {
-  counts: SidebarCounts;
-  /** All-time totals and running now (`/v1/sessions/summary`); null until read or if refused. */
-  summary: RunSummary | null;
-  /** Requests waiting for a device (`/v1/lab/health` `queue.waiting`); null if not readable. */
-  queued: number | null;
-}
-
 const EMPTY_COUNTS: SidebarCounts = {
-  sessions: null,
-  builds: null,
   devices: null,
   nodes: null,
   reservations: null,
@@ -1183,59 +1117,72 @@ async function countOf<T>(fetcher: () => Promise<T[]>): Promise<number | null> {
   }
 }
 
-const orNull = <T>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
-
-export function useHubCounts(
+export function useSidebarCounts(
   pollMs = POLL_INTERVAL_MS,
   /** False without `webhooks:manage`: the v1 webhook list would only answer 403. */
   webhookCount = true,
-): HubCounts {
-  const [state, setState] = useState<HubCounts>({
-    counts: EMPTY_COUNTS,
-    summary: null,
-    queued: null,
-  });
+): SidebarCounts {
+  const [counts, setCounts] = useState<SidebarCounts>(EMPTY_COUNTS);
 
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      const [summary, health, builds, devices, nodes, reservations, apps, webhooks] =
-        await Promise.all([
-          orNull(fetchRunSummary({})),
-          orNull(fetchLabHealth()),
-          countOf(fetchBuilds),
-          countOf(fetchDevices),
-          countOf(fetchNodes),
-          countOf(fetchReservations),
-          countOf(fetchApps),
-          webhookCount ? countOf(fetchWebhookList) : Promise.resolve(null),
-        ]);
-      if (cancelled) return;
-      // A failed read keeps what was last known rather than blanking the numbers.
-      setState((prev) => ({
-        counts: {
-          sessions: summary ? summary.current.total : prev.counts.sessions,
-          builds,
-          devices,
-          nodes,
-          reservations,
-          apps,
-          webhooks,
-        },
-        summary: summary ?? prev.summary,
-        queued: health ? health.queue.waiting : prev.queued,
-      }));
+      const [devices, nodes, reservations, apps, webhooks] = await Promise.all([
+        countOf(fetchDevices),
+        countOf(fetchNodes),
+        countOf(fetchReservations),
+        countOf(fetchApps),
+        webhookCount ? countOf(fetchWebhookList) : Promise.resolve(null),
+      ]);
+      if (!cancelled) setCounts({ devices, nodes, reservations, apps, webhooks });
     };
-    load();
-    window.addEventListener(REFRESH_EVENT, load);
-    const t = pollMs > 0 ? setInterval(load, pollMs) : null;
+    const stop = pollWhileVisible(load, pollMs);
     return () => {
       cancelled = true;
-      window.removeEventListener(REFRESH_EVENT, load);
-      if (t) clearInterval(t);
+      stop();
     };
   }, [pollMs, webhookCount]);
 
+  return counts;
+}
+
+// ───────── The lab's health, read once for the whole page ─────────
+// The top bar's running and waiting counts and the bell's alerts come from one
+// `/v1/lab/health` read every 30 s, shared by every component that asks.
+export interface LabHealthState {
+  health: LabHealth | null;
+  error: Error | null;
+}
+
+const LAB_POLL_MS = 30_000;
+let labState: LabHealthState = { health: null, error: null };
+const labListeners = new Set<(s: LabHealthState) => void>();
+let labStop: (() => void) | null = null;
+
+async function loadLabHealth(): Promise<void> {
+  try {
+    labState = { health: await fetchLabHealth(), error: null };
+  } catch (err) {
+    // Keeps the last health it had: one failed read does not blank the counts.
+    labState = { ...labState, error: err instanceof Error ? err : new Error(String(err)) };
+  }
+  labListeners.forEach((l) => l(labState));
+}
+
+export function useLabHealth(): LabHealthState {
+  const [state, setState] = useState<LabHealthState>(labState);
+  useEffect(() => {
+    labListeners.add(setState);
+    setState(labState);
+    if (!labStop) labStop = pollWhileVisible(loadLabHealth, LAB_POLL_MS);
+    return () => {
+      labListeners.delete(setState);
+      if (labListeners.size === 0 && labStop) {
+        labStop();
+        labStop = null;
+      }
+    };
+  }, []);
   return state;
 }
 
@@ -1374,6 +1321,26 @@ export const refreshAll = (): void => {
   window.dispatchEvent(new Event(REFRESH_EVENT));
 };
 
+/**
+ * Calls `load` now, every `pollMs` while the page is visible (nothing while the tab is hidden),
+ * once when it becomes visible again, and on Refresh. Returns the function that stops it.
+ */
+export function pollWhileVisible(load: () => unknown, pollMs: number): () => void {
+  const hidden = () => typeof document !== 'undefined' && document.hidden;
+  const onVisible = () => {
+    if (!hidden()) void load();
+  };
+  void load();
+  window.addEventListener(REFRESH_EVENT, load as () => void);
+  document.addEventListener('visibilitychange', onVisible);
+  const t = pollMs > 0 ? setInterval(onVisible, pollMs) : undefined;
+  return () => {
+    window.removeEventListener(REFRESH_EVENT, load as () => void);
+    document.removeEventListener('visibilitychange', onVisible);
+    if (t) clearInterval(t);
+  };
+}
+
 export function useResource<T>(
   fn: () => Promise<T[]>,
   { pollMs = POLL_INTERVAL_MS, enabled = true, initial = [] as T[] }: UseResourceOptions<T> = {},
@@ -1399,13 +1366,7 @@ export function useResource<T>(
 
   useEffect(() => {
     if (!enabled) return;
-    load();
-    window.addEventListener(REFRESH_EVENT, load);
-    const t = pollMs > 0 ? setInterval(load, pollMs) : undefined;
-    return () => {
-      window.removeEventListener(REFRESH_EVENT, load);
-      if (t) clearInterval(t);
-    };
+    return pollWhileVisible(load, pollMs);
   }, [load, pollMs, enabled]);
 
   return { data, loading, error, refetch: load };
@@ -1831,3 +1792,34 @@ export const fetchAlertSettings = () => apiFetch<AlertSettings>('/v1/lab/alert-s
 
 export const saveAlertSettings = (settings: AlertSettings) =>
   apiFetch<AlertSettings>('/v1/lab/alert-settings', jsonBody('PUT', settings));
+
+// ───────── One value polled while visible ─────────
+/** `loading` until the first answer; `unavailable` when the first answers all failed. */
+export type PolledState = 'loading' | 'ready' | 'unavailable';
+
+export interface Polled<T> {
+  data: T | null;
+  state: PolledState;
+  refetch: () => void;
+}
+
+/**
+ * `fn` read now and every `pollMs` while the page is visible. A failed read keeps the last value
+ * it had, so one bad poll does not blank a number; with none yet, the state says unavailable.
+ */
+export function usePolled<T>(fn: () => Promise<T>, pollMs: number): Polled<T> {
+  const [data, setData] = useState<T | null>(null);
+  const [state, setState] = useState<PolledState>('loading');
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const load = useCallback(async () => {
+    try {
+      setData(await fnRef.current());
+      setState('ready');
+    } catch {
+      setState((s) => (s === 'ready' ? s : 'unavailable'));
+    }
+  }, []);
+  useEffect(() => pollWhileVisible(load, pollMs), [load, pollMs]);
+  return { data, state, refetch: load };
+}

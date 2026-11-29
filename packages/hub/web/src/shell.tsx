@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
-import { fetchLabHealth, getApiKey, refreshAll, setApiKey, useResource } from './api';
+import { getApiKey, refreshAll, setApiKey, useLabHealth } from './api';
 import type { LabAlert } from './api';
 import { relTime } from './format';
 import { signOut, selectOrganization, useMe } from './LoginGate';
@@ -349,9 +349,15 @@ const NavDrawer = ({ onClose, children }: { onClose: () => void; children: React
 };
 
 const SidebarFooter = ({ collapsed }: { collapsed: boolean }) => {
-  const { connected } = useRealtime();
-  const tone = connected ? 'ok' : 'error';
-  const word = connected ? 'Hub connected' : 'Hub offline';
+  const { state } = useRealtime();
+  // Refused the stream (no `devices:read`): the Hub is there, live updates are just not for us.
+  const tone = state === 'connected' ? 'ok' : state === 'forbidden' ? 'off' : 'error';
+  const word =
+    state === 'connected'
+      ? 'Hub connected'
+      : state === 'forbidden'
+        ? 'Live updates off'
+        : 'Hub offline';
   if (collapsed) {
     return (
       <div className="py-3 border-t border-nav-line flex justify-center" title={word}>
@@ -405,7 +411,7 @@ export const Topbar = ({
   onOpenNav,
   onOpenLab,
 }: TopbarProps) => {
-  const { connected } = useRealtime();
+  const { state } = useRealtime();
   const showCounts = active !== undefined && queue !== undefined;
   return (
     <header className="h-14 flex-none border-b border-line flex items-center gap-2 md:gap-3 px-2 md:px-6 bg-raised sticky top-0 z-10">
@@ -454,7 +460,7 @@ export const Topbar = ({
       </nav>
 
       {/* The palette: a search field from 768px, an icon button below. */}
-      <div className="hidden md:block ml-auto w-40 lg:w-72 flex-none">
+      <div className="hidden md:block ml-auto w-40 xl:w-56 2xl:w-72 flex-none">
         <button
           onClick={onOpenPalette}
           aria-label="Open command palette"
@@ -476,9 +482,11 @@ export const Topbar = ({
               <Count label="Queue" value={queue} />
             </span>
           )}
-          <Status tone={connected ? 'ok' : 'error'} size="sm">
-            {connected ? 'Live' : 'Offline'}
-          </Status>
+          {state !== 'forbidden' && (
+            <Status tone={state === 'connected' ? 'ok' : 'error'} size="sm">
+              {state === 'connected' ? 'Live' : 'Offline'}
+            </Status>
+          )}
         </div>
         <div className="hidden lg:block w-px h-5 bg-line" />
         <div className="flex items-center gap-1">
@@ -548,10 +556,8 @@ const ALERT_TITLE: Record<string, string> = {
 
 /** The lab's open alerts (docs/adr/0033), polled every 30 s; hidden for anyone who cannot read them. */
 const NotificationBell = ({ onOpenLab }: { onOpenLab: () => void }) => {
-  const { data, error } = useResource<LabAlert>(
-    () => fetchLabHealth().then((h) => h.alerts as LabAlert[]),
-    { pollMs: 30_000 },
-  );
+  const { health, error } = useLabHealth();
+  const data = (health?.alerts ?? []) as LabAlert[];
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -567,7 +573,8 @@ const NotificationBell = ({ onOpenLab }: { onOpenLab: () => void }) => {
       window.removeEventListener('keydown', onKey);
     };
   }, [open]);
-  if (error) return null;
+  // Nothing to show to someone who cannot read the lab's health.
+  if (error && !health) return null;
   const alerts = data.filter((a) => a.state === 'open');
   return (
     <div ref={ref} className="relative">
@@ -890,14 +897,15 @@ export const AccountMenu = ({ route, onNav }: { route: string; onNav: (key: stri
         >
           {initialsOf(who)}
         </div>
-        <div className="hidden lg:block max-w-[180px]">
+        {/* The name from 1536px only: below, the top bar has no room for it beside the counts. */}
+        <div className="hidden 2xl:block min-w-0 max-w-[180px]">
           <div className="text-sm leading-5 text-ink font-medium truncate">{who}</div>
           <div className="text-xs leading-4 text-text-muted truncate">
             {orgName} · {roleLabel(me.role)}
           </div>
         </div>
-        <ChevronDown size={16} className="hidden lg:block text-text-muted" />
-        <span className="sr-only lg:hidden">Account</span>
+        <ChevronDown size={16} className="hidden 2xl:block text-text-muted" />
+        <span className="sr-only 2xl:hidden">Account</span>
       </button>
       {open && (
         <div

@@ -18,7 +18,7 @@ import { LabScreen } from './screens/Lab';
 import { WallScreen } from './screens/Wall';
 import { LiveGridScreen } from './screens/LiveGrid';
 import { useMe } from './LoginGate';
-import { useHubCounts } from './api';
+import { useLabHealth, useSidebarCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import { Toaster } from './toast';
 import type { DashboardBuild, Density } from './types';
@@ -120,9 +120,9 @@ export function App() {
   // The navigation drawer below 1024px.
   const [navOpen, setNavOpen] = useState(false);
   const closeNav = useCallback(() => setNavOpen(false), []);
-  // Sidebar counts, and the running and waiting sessions the top bar and the Overview show.
-  const { counts, summary, queued } = useHubCounts(undefined, can('webhooks:manage'));
-  const activeCount = summary?.runningNow;
+  const counts = useSidebarCounts(undefined, can('webhooks:manage'));
+  // The top bar's running and waiting sessions: the lab health the bell reads too.
+  const { health } = useLabHealth();
 
   // ⌘K / Ctrl-K opens the palette; "/" moves to the page's search field, unless the user is
   // typing or a dialog is open.
@@ -186,14 +186,7 @@ export function App() {
 
   const screen = (
     {
-      overview: (
-        <OverviewScreen
-          onNav={(k) => goTo(k as RouteKey)}
-          onOpenBuild={openBuild}
-          summary={summary}
-          queued={queued}
-        />
-      ),
+      overview: <OverviewScreen onNav={(k) => goTo(k as RouteKey)} onOpenBuild={openBuild} />,
       lab: <LabScreen />,
       sessions: <SessionsPage onOpenBuild={openBuildByName} />,
       builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
@@ -235,8 +228,8 @@ export function App() {
           onOpenTweaks={() => setTweaksOpen((o) => !o)}
           tweaksAvailable
           onOpenPalette={() => setPaletteOpen(true)}
-          active={activeCount ?? undefined}
-          queue={queued ?? undefined}
+          active={health?.last24h.running}
+          queue={health?.queue.waiting}
           onOpenNav={() => setNavOpen(true)}
           onOpenApi={() => goTo('account')}
           onOpenLab={() => goTo('lab')}

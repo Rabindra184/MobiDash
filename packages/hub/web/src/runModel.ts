@@ -2,9 +2,9 @@
 // shows them. No React and no network here, so the rules can be tested on their own
 // (test/dashboard/web-runs.spec.ts).
 
-import type { DashboardBuild, Platform, Session } from './types';
+import type { DashboardBuild, Platform, Session, V1Session } from './types';
 
-/** One session of `GET /v1/sessions` (the Hub's `SessionSummary`). */
+/** One session of `GET /v1/sessions` and its export (the Hub's `SessionSummary`). */
 export interface RawRunSession {
   id: string;
   name: string | null;
@@ -19,17 +19,43 @@ export interface RawRunSession {
   tags?: string[];
 }
 
-/** One build of `GET /v1/builds` (the Hub's `BuildSummary`). */
-export interface RawRunBuild {
-  name: string;
-  status: 'running' | 'failed' | 'passed' | 'other';
+export interface RunCounts {
   total: number;
   passed: number;
   failed: number;
   running: number;
   other: number;
+}
+
+export interface BuildDevice extends RunCounts {
+  udid: string;
+  name: string;
+  platform: string;
+}
+
+/** One build of `GET /v1/builds` or `/v1/builds/by-name` (the Hub's `BuildSummary`). */
+export interface BuildSummary extends RunCounts {
+  name: string;
+  status: 'running' | 'failed' | 'passed' | 'other';
   startedAt: string;
   lastActivityAt: string;
+  /** Only for one build read by name: the devices it ran on. */
+  devices?: BuildDevice[];
+}
+
+/**
+ * A key for one build in a list. The list has no id and the same name can stand for separate
+ * runs (separate `Build` rows), so the name alone is not unique.
+ */
+export const buildKey = (b: { name: string; startedAt: string }): string =>
+  `${b.name}\u0000${b.startedAt}`;
+
+/** A session as the history pages show it. */
+export interface RunSession extends V1Session {
+  build: string | null;
+  failureReason: string | null;
+  version: string;
+  tags: string[];
 }
 
 /**
@@ -39,15 +65,31 @@ export interface RawRunBuild {
 const PASSED = ['success', 'passed', 'ended'];
 const FAILED = ['failed', 'error', 'timeout'];
 
+/** Compared exactly, as the Hub's SQL does: `Success` is no verdict there, so none here. */
 function sessionStatus(raw: string): Session['status'] {
-  const s = String(raw ?? '').toLowerCase();
-  if (PASSED.includes(s)) return 'success';
-  if (FAILED.includes(s)) return 'failed';
-  return s;
+  if (PASSED.includes(raw)) return 'success';
+  if (FAILED.includes(raw)) return 'failed';
+  return raw;
 }
 
 const platformOf = (raw: string | null | undefined): Platform =>
   String(raw ?? '').toLowerCase() === 'ios' ? 'ios' : 'android';
+
+export const runSessionOf = (raw: RawRunSession): RunSession => ({
+  id: raw.id,
+  name: raw.name,
+  status: raw.status,
+  startedAt: Date.parse(raw.startedAt),
+  endedAt: raw.endedAt ? Date.parse(raw.endedAt) : null,
+  udid: raw.device.udid,
+  deviceName: raw.device.name,
+  platform: platformOf(raw.device.platform),
+  recording: raw.recording,
+  build: raw.build ?? null,
+  failureReason: raw.failureReason ?? null,
+  version: raw.device.version ?? '',
+  tags: Array.isArray(raw.tags) ? raw.tags : [],
+});
 
 export function sessionOfRun(raw: RawRunSession, now = Date.now()): Session {
   const started = Date.parse(raw.startedAt);
@@ -77,11 +119,11 @@ export function sessionOfRun(raw: RawRunSession, now = Date.now()): Session {
   };
 }
 
-/** A v1 build is known by its name only: no id, commit or author. */
-export function buildOfRun(raw: RawRunBuild): DashboardBuild {
+/** A v1 build has a name, no id, commit or author; `id` is its list key (`buildKey`). */
+export function buildOfRun(raw: BuildSummary): DashboardBuild {
   const started = Date.parse(raw.startedAt);
   return {
-    id: raw.name,
+    id: buildKey(raw),
     name: raw.name,
     app: raw.name.split(' · ')[0] ?? raw.name,
     branch: raw.name.split(' · ')[1] ?? '',
