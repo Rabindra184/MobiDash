@@ -18,6 +18,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **Live inspector** (ADR-0042): copy and record code in Java, Python or WebdriverIO (the choice is
+  kept in the browser); find on the screen by text (OCR) or by description (the organisation's AI
+  provider), with the matches outlined and a tap for each, and the Hub's reason shown when it
+  refuses; install and open library apps under the inspector's session.
 
 ## 0.2.0 (2026-11-29)
 
