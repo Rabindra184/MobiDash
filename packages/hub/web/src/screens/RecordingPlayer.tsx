@@ -10,6 +10,7 @@ import {
   addRecordingMark,
   artifactDownloadUrl,
   clearRecordingMarks,
+  downloadBurnedRecording,
   downloadProofBundle,
   fetchSessionRecording,
   removeRecordingItem,
@@ -534,6 +535,16 @@ export function Player({ session }: { session: V1Session }) {
             onClick={() => act(() => downloadProofBundle({ sessionId: session.id }))}
           >
             Proof bundle
+          </Btn>
+          <Btn
+            variant="outline"
+            size="sm"
+            icon={<IconDownload size={16} />}
+            disabled={busy}
+            title="This part as a video with its marks and bookmark labels drawn on"
+            onClick={() => act(() => downloadBurnedRecording(session.id, part + 1))}
+          >
+            Download with marks
           </Btn>
         </div>
       )}

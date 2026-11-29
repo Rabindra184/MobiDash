@@ -997,6 +997,35 @@ export async function downloadProofBundle(
   setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
+/** Start or stop recording a running session's device (ADR-0048). */
+export const setSessionRecording = (
+  sessionId: string,
+  what: 'start' | 'stop',
+): Promise<{
+  sessionId: string;
+  state: 'started' | 'already_recording' | 'stopped' | 'not_recording';
+}> =>
+  apiFetch(`/v1/sessions/${encodeURIComponent(sessionId)}/recording/${what}`, { method: 'POST' });
+
+/** Save one part (from 1) of a session's recording with its marks burned in (ADR-0048). */
+export async function downloadBurnedRecording(sessionId: string, part: number): Promise<void> {
+  const res = await hubFetch(
+    `/v1/sessions/${encodeURIComponent(sessionId)}/recording/burned?part=${part}`,
+  );
+  if (!res.ok) throw await failureOf(res);
+  const name =
+    /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ??
+    'recording-marked.mp4';
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
 /** A session's recording files, oldest first: one per part. */
 export const fetchSessionRecordings = (sessionId: string): Promise<RecordingFile[]> =>
   apiFetch<{ items: { id: string; name: string | null; sizeBytes: number | string }[] }>(
