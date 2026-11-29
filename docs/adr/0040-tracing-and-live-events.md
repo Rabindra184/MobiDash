@@ -74,7 +74,13 @@ than a WebSocket, so it goes through the normal authentication.
   - `node.online` and `node.offline` (`node: {id, name}`): a Node's up or down by `nodeIsUp`
     (row `ONLINE` and a heartbeat within 2 minutes, the lab's rule, ADR-0033). A stale heartbeat
     changes no row, so these come from state, not a cursor: each organisation's poll remembers
-    every Node's up or down, from a baseline taken when the poll starts, and sends only flips.
+    every Node's up or down, from a baseline taken when the poll starts, and sends only flips;
+  - `healing.healed`: a `healing_events` row (ADR-0031) with its session, udid, platform,
+    command, both locators and the confidence; never a fingerprint or a typed value. Read from
+    `created_at` inclusive, `HEAL_LAG_MS` (5 s) behind the newest heal read, skipping ids already
+    said: a heal is stamped inside its transaction but visible only at its commit, so another
+    heal committing in between must not move the cursor past it. A heal that commits more than
+    5 s after its stamp, or is stamped before the poll began, is not announced.
 - **Source:** read from Postgres, so a viewer sees what every Hub process did. There is one poll per
   organisation with viewers, every second, and none without.
 - **Who sees what:**
@@ -86,7 +92,7 @@ than a WebSocket, so it goes through the normal authentication.
   lost permission ends the stream. A viewer that cannot keep up (1 MiB queued) is dropped.
 - **Dashboard:** follows the stream and shows its events in the live activity feed, under the
   event names the feed already reads (device online and offline, state changes, sessions started
-  and ended, Nodes connected and disconnected).
+  and ended, Nodes connected and disconnected), and heals (`session_healed`) with their locators.
 
 ## Consequences
 
@@ -96,7 +102,7 @@ than a WebSocket, so it goes through the normal authentication.
   - spans for the Rust Node;
   - spans on lease-only sessions;
   - heal and recording metrics beyond the heal counter;
-  - OTLP logs;
-  - healing events in the live stream.
+  - OTLP logs.
 - The session poll reads from its cursor inclusive and remembers what it already said about each
-  session, so an update written in the cursor's millisecond is neither lost nor repeated.
+  session, so an update written in the cursor's millisecond is neither lost nor repeated. The heal
+  poll does the same for heals, by id, over its 5 s window.

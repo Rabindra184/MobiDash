@@ -17,6 +17,7 @@ export const DashboardEvents = {
   DEVICE_STATUS_CHANGED: 'device_status_changed',
   NODE_CONNECTED: 'node_connected',
   NODE_DISCONNECTED: 'node_disconnected',
+  SESSION_HEALED: 'session_healed',
 } as const;
 
 export type DashboardEvent = (typeof DashboardEvents)[keyof typeof DashboardEvents];
@@ -56,6 +57,16 @@ function toDashboard(e: any): void {
     emit(DashboardEvents.NODE_CONNECTED, { nodeId: e.node?.id, name: e.node?.name });
   } else if (e?.type === 'node.offline') {
     emit(DashboardEvents.NODE_DISCONNECTED, { nodeId: e.node?.id, name: e.node?.name });
+  } else if (e?.type === 'healing.healed') {
+    emit(DashboardEvents.SESSION_HEALED, {
+      id: e.sessionId,
+      deviceUdid: e.udid,
+      strategy: e.strategy,
+      selector: e.selector,
+      healedStrategy: e.healedStrategy,
+      healedSelector: e.healedSelector,
+      confidence: e.confidence,
+    });
   } else if (e?.type === 'session.ended') {
     emit(DashboardEvents.SESSION_STOPPED, {
       id: e.sessionId,

@@ -1,5 +1,5 @@
 // Following `GET /v1/events` (docs/adr/0040), the NDJSON stream of the organisation's device,
-// session and Node events. No React, no browser globals beyond TextDecoder and no `./api`, so the
+// session, Node and heal events. No React, no browser globals beyond TextDecoder and no `./api`, so the
 // connection rules can be tested on their own (test/dashboard/web-live-events.spec.ts).
 
 import { reconnectDelayMs } from './reconnect';
