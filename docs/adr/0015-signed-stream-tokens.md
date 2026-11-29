@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-11-22
 
+Superseded in part by XEN-070 (2026-11-29): the legacy `control` and `video` targets and their media
+routes are removed; `screen` is the only target, and minting another is 400.
+
 ## Context
 
 A browser cannot put a header on what it loads by itself: a WebSocket, an `<img>`, a `<video>`.

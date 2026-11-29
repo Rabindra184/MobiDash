@@ -36,19 +36,19 @@ is first tested against it, then on a real Node.
 
 ## What each area must prove
 
-| Area                     | Must prove                                                                                                                                            | Suite                         |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| Leases                   | one owner per device under 50 concurrent requests; LRU; filters; expired owner cannot act                                                             | `lease-service.pg.spec.ts`    |
-| Gateway                  | enrollment, credential checks, takeover, malformed messages, liveness, reconnect keeps leases                                                         | `node-gateway.pg.spec.ts`     |
-| Queue                    | order, priority, non-blocking, restart survival, deadlines, cancel, waitMs, retries, two Hubs, abandoned claims, expiry                               | `session-queue.pg.spec.ts`    |
-| Reservations             | holding, owner use, release, expiry, concurrent reserves, reconnect, REST contract                                                                    | `reservations.pg.spec.ts`     |
-| Maintenance / quarantine | refused while leased, survives outages, auto-quarantine counts only device faults                                                                     | `device-admin.pg.spec.ts`     |
-| Streams                  | auth, late viewers, read-only, lease-gated input, idle close, failure paths, channel auth                                                             | `stream-relay.pg.spec.ts`     |
-| Automation               | full session, auth, no device, Appium failures, dropped tunnel, idle lease                                                                            | `automation.pg.spec.ts`       |
-| History                  | rows on allocate and end, failed runs, expiry                                                                                                         | `session-history.pg.spec.ts`  |
-| Real server wiring       | enroll → lease over REST → free                                                                                                                       | `hub-v1-wiring.pg.spec.ts`    |
-| Isolation                | org B on org A's resource → 404 like an unknown id on every v1 route, `/wd/hub`, streams, `/dashboard`, webhooks; guard fails on an unlisted v1 route | `isolation-matrix.pg.spec.ts` |
-| Upgrade                  | a populated pre-identity database, migrated and served with only `XENON_API_KEY`                                                                      | `identity-upgrade.pg.spec.ts` |
+| Area                     | Must prove                                                                                                                                                                      | Suite                         |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| Leases                   | one owner per device under 50 concurrent requests; LRU; filters; expired owner cannot act                                                                                       | `lease-service.pg.spec.ts`    |
+| Gateway                  | enrollment, credential checks, takeover, malformed messages, liveness, reconnect keeps leases                                                                                   | `node-gateway.pg.spec.ts`     |
+| Queue                    | order, priority, non-blocking, restart survival, deadlines, cancel, waitMs, retries, two Hubs, abandoned claims, expiry                                                         | `session-queue.pg.spec.ts`    |
+| Reservations             | holding, owner use, release, expiry, concurrent reserves, reconnect, REST contract                                                                                              | `reservations.pg.spec.ts`     |
+| Maintenance / quarantine | refused while leased, survives outages, auto-quarantine counts only device faults                                                                                               | `device-admin.pg.spec.ts`     |
+| Streams                  | auth, late viewers, read-only, lease-gated input, idle close, failure paths, channel auth                                                                                       | `stream-relay.pg.spec.ts`     |
+| Automation               | full session, auth, no device, Appium failures, dropped tunnel, idle lease                                                                                                      | `automation.pg.spec.ts`       |
+| History                  | rows on allocate and end, failed runs, expiry                                                                                                                                   | `session-history.pg.spec.ts`  |
+| Real server wiring       | enroll → lease over REST → free                                                                                                                                                 | `hub-v1-wiring.pg.spec.ts`    |
+| Isolation                | org B on org A's resource → 404 like an unknown id on every v1 route, `/wd/hub`, streams, webhooks (live events: `live-events.pg.spec.ts`); guard fails on an unlisted v1 route | `isolation-matrix.pg.spec.ts` |
+| Upgrade                  | a populated pre-identity database, migrated and served with only `XENON_API_KEY`                                                                                                | `identity-upgrade.pg.spec.ts` |
 
 ## Real-device checklist (before claiming a device feature works)
 

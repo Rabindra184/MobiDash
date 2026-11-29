@@ -48,6 +48,7 @@ is compatible with the Xenon Appium plugin's `xe:` capabilities.
 <td width="50%" valign="top">
 
 **Devices and sessions**
+
 - Android and iOS discovery, health, maintenance and quarantine
 - One owner per device at a time: Postgres leases with fencing tokens
 - A persistent queue, so waiting requests survive a Hub restart
@@ -56,6 +57,7 @@ is compatible with the Xenon Appium plugin's `xe:` capabilities.
 - Automatic cleanup after every lease
 
 **Remote control**
+
 - Live H.264 screen and input in the browser
 - Live devices wall, share links, a live inspector with locator checks
 - Live device logs and clipboard
@@ -65,18 +67,21 @@ is compatible with the Xenon Appium plugin's `xe:` capabilities.
 <td width="50%" valign="top">
 
 **Automation**
+
 - Appium sessions on `/wd/hub`, plus `xenon-node run-test` for native tests
 - Self-healing selectors and a Selector Health page
 - OCR and AI vision commands (bring your own provider)
 - Network profiles, private-network tunnels and HTTPS capture to HAR
 
 **Evidence**
+
 - Per-command timeline, failure screenshots, device logs
 - Session recordings with marks and bookmarks, and proof-bundle ZIPs
 - CPU and memory per session, failure categories and bug reports
 - Traces with OpenTelemetry
 
 **Running a lab**
+
 - Organisations, roles, API keys, service accounts, audit log
 - Lab health, utilisation, alerts, webhooks and Prometheus metrics
 - App library, the `xenon` CLI and an OpenAPI document
@@ -91,12 +96,12 @@ is compatible with the Xenon Appium plugin's `xe:` capabilities.
 
 <br />
 
-| Builds | Audit log |
-| :-: | :-: |
+|                               Builds                                |                               Audit log                               |
+| :-----------------------------------------------------------------: | :-------------------------------------------------------------------: |
 | <img src="docs/screenshots/readme/builds-light.png" alt="Builds" /> | <img src="docs/screenshots/readme/audit-light.png" alt="Audit log" /> |
 
-| Dark theme | Sign in |
-| :-: | :-: |
+|                                        Dark theme                                        |                               Sign in                               |
+| :--------------------------------------------------------------------------------------: | :-----------------------------------------------------------------: |
 | <img src="docs/screenshots/readme/sessions-dark.png" alt="Sessions in the dark theme" /> | <img src="docs/screenshots/readme/login-light.png" alt="Sign in" /> |
 
 The dashboard follows your system theme, or Light and Dark if you choose.
@@ -130,7 +135,7 @@ Requires Node.js 18 or newer, pnpm 9 and PostgreSQL 16 (the only supported datab
 pnpm install
 pnpm build
 DATABASE_URL=postgresql://user:pass@localhost:5432/xenon \
-XENON_API_KEY=... XENON_NODE_TOKEN=... \
+XENON_API_KEY=... \
   node packages/hub/dist/index.js
 ```
 
@@ -232,36 +237,36 @@ the full picture is in [docs/spec/architecture.md](docs/spec/architecture.md).
 
 The Hub is configured by environment variables. The ones you will reach for first:
 
-| Variable | What it does |
-| --- | --- |
-| `DATABASE_URL` | PostgreSQL connection string (required) |
-| `XENON_API_KEY` | Bootstrap credential, platform admin of the default organisation |
-| `NODE_ENV` | `production` turns dev mode off; set it whenever `XENON_API_KEY` is unset |
-| `XENON_NODE_TOKEN` | Legacy shared Node token (enrolls into the default organisation) |
-| `XENON_NODE_TLS_PORT` / `_CERT` / `_KEY` | Mutual-TLS listener for Nodes |
-| `XENON_PUBLIC_URL` | Base of invitation, reset and share links |
-| `XENON_STREAM_TOKEN_SECRET` | Signs share-link and WebDriver tokens (32+ characters) |
-| `XENON_S3_BUCKET` and `XENON_S3_*` | Artifact storage (recordings, logs, apps, HARs) |
-| `XENON_SMTP_URL` / `XENON_SMTP_FROM` | Emails invitation and reset links |
-| `XENON_AI_PROVIDER` and key | Failure diagnosis and vision (also settable per organisation) |
-| `XENON_SECRETS_KEY` | Encrypts organisation-stored secrets such as AI keys |
+| Variable                                 | What it does                                                                                                            |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                           | PostgreSQL connection string (required)                                                                                 |
+| `XENON_API_KEY`                          | Bootstrap credential, platform admin of the default organisation                                                        |
+| `NODE_ENV`                               | `production` turns dev mode off; set it whenever `XENON_API_KEY` is unset                                               |
+| `XENON_NODE_TOKEN`                       | Optional shared Node enrollment token into the default organisation; unset, Nodes use the dashboard's single-use tokens |
+| `XENON_NODE_TLS_PORT` / `_CERT` / `_KEY` | Mutual-TLS listener for Nodes                                                                                           |
+| `XENON_PUBLIC_URL`                       | Base of invitation, reset and share links                                                                               |
+| `XENON_STREAM_TOKEN_SECRET`              | Signs share-link and WebDriver tokens (32+ characters)                                                                  |
+| `XENON_S3_BUCKET` and `XENON_S3_*`       | Artifact storage (recordings, logs, apps, HARs)                                                                         |
+| `XENON_SMTP_URL` / `XENON_SMTP_FROM`     | Emails invitation and reset links                                                                                       |
+| `XENON_AI_PROVIDER` and key              | Failure diagnosis and vision (also settable per organisation)                                                           |
+| `XENON_SECRETS_KEY`                      | Encrypts organisation-stored secrets such as AI keys                                                                    |
 
 Every variable, with its default, is listed in [AGENTS.md](AGENTS.md#commands). Secrets are never
 logged, never put in URLs the Hub builds, and Node credentials are stored hashed.
 
 ## Repository layout
 
-| Path | What it is |
-| --- | --- |
-| `packages/hub` | The Hub and the dashboard (`web/`) |
-| `packages/core` | Prisma schema and migrations, device state machine, protocol types |
-| `packages/cli` | The `xenon` CLI and the OpenAPI document |
-| `packages/node` | Legacy TypeScript Node and the Appium plugin (kept working, not extended) |
-| `crates/xenon-node`, `crates/xenon-proto` | The Rust Node and protocol types |
-| `proto/node-v1` | Protocol v1 JSON Schema and shared fixtures |
-| `native/` | iOS capture helper, input runner, WebDriverAgent build, iOS and Android automation agents |
-| `docker/`, `scripts/` | Images, compose files, Node installer |
-| `docs/` | Specs, ADRs, CLI and installer guides |
+| Path                                      | What it is                                                                                |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `packages/hub`                            | The Hub and the dashboard (`web/`)                                                        |
+| `packages/core`                           | Prisma schema and migrations, device state machine, protocol types                        |
+| `packages/cli`                            | The `xenon` CLI and the OpenAPI document                                                  |
+| `packages/tunnel`                         | `xenon-tunnel`, the private-network tunnel client                                         |
+| `crates/xenon-node`, `crates/xenon-proto` | The Rust Node and protocol types                                                          |
+| `proto/node-v1`                           | Protocol v1 JSON Schema and shared fixtures                                               |
+| `native/`                                 | iOS capture helper, input runner, WebDriverAgent build, iOS and Android automation agents |
+| `docker/`, `scripts/`                     | Images, compose files, Node installer                                                     |
+| `docs/`                                   | Specs, ADRs, CLI and installer guides                                                     |
 
 ## Documentation
 
@@ -270,6 +275,7 @@ logged, never put in URLs the Hub builds, and Node credentials are stored hashed
 - [Architecture decision records](docs/adr): why each major piece is built the way it is
 - [CLI](docs/cli.md) · [Installing a Node](docs/node-install.md) · [Design system](docs/spec/design-system.md)
 - [AGENTS.md](AGENTS.md): working notes for anyone, human or AI, changing this repository
+- [Changelog](CHANGELOG.md): what changed in each release, breaking changes first
 
 ## Development
 
@@ -297,7 +303,7 @@ every feature with its status (built, partial or planned) and is the honest answ
 X yet?". A few limits to know up front:
 
 - PostgreSQL is the only supported database.
-- Sign-in rate limiting and live-socket revocation are in-process, so run **one Hub** per database.
+- Sign-in rate limiting and the closing of live connections on revocation are in-process, so run **one Hub** per database.
 - iOS needs a macOS host, and a free Apple developer team's profiles expire after 7 days.
 - Cloud device providers are out of scope: Xenon is the device cloud.
 

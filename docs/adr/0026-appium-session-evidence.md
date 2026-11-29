@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-11-25
 
+Superseded in part by XEN-070 (2026-11-29): the legacy session view and the routes it read are
+removed; the dashboard's session page reads v1 only.
+
 ## Context
 
 When a test run through `/wd/hub` (ADR-0008) fails, the tester gets the WebDriver error and

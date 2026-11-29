@@ -210,7 +210,8 @@ order so each step ships on its own:
 4. Rework screens one by one, starting with Remote control and Devices (most used), then
    Account and Organization, then the legacy screens as XEN-070 replaces them.
 
-All four steps are done: every dashboard screen, the legacy ones included, uses these tokens.
+All four steps are done: every dashboard screen uses these tokens (the legacy screens were
+removed with XEN-070).
 The old token names and the keyframe animations have been removed from `tokens.css` and
 `tailwind.config.js`; use only the names above.
 

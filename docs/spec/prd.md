@@ -74,23 +74,23 @@ The catalogue's 18 areas, with where each is specified:
 
 ## Dashboard (target information architecture)
 
-| #   | Section                | Contents                                     | Today               |
-| --- | ---------------------- | -------------------------------------------- | ------------------- |
-| 1   | Overview               | activity, availability, execution statistics | legacy overview     |
-| 2   | Device Farm            | devices, filters, groups, health, inventory  | legacy devices list |
-| 3   | Remote Access          | live streaming and manual control            | ✅ Remote control   |
-| 4   | Automation             | tests, suites, workflows                     | —                   |
-| 5   | Executions             | running, queued, completed, failed           | Sessions (history)  |
-| 6   | Test Analytics         | trends, reliability, coverage, utilisation   | —                   |
-| 7   | Debug Center           | logs, network, screenshots, recordings       | —                   |
-| 8   | Multi-device Testing   | device groups, synchronised scenarios        | —                   |
-| 9   | Applications           | APK, AAB, IPA, versions                      | legacy Apps         |
-| 10  | Artifacts              | videos, screenshots, logs, evidence          | —                   |
-| 11  | Nodes & Infrastructure | Node health, registration, configuration     | legacy Nodes        |
-| 12  | Integrations           | CI/CD, APIs, webhooks, SDKs                  | legacy Webhooks     |
-| 13  | Organization           | projects, users, teams, permissions          | —                   |
-| 14  | Security & Audit       | policies, access history, compliance         | —                   |
-| 15  | Administration         | configuration, storage, quotas               | legacy Settings     |
+| #   | Section                | Contents                                     | Today                       |
+| --- | ---------------------- | -------------------------------------------- | --------------------------- |
+| 1   | Overview               | activity, availability, execution statistics | Overview, Lab               |
+| 2   | Device Farm            | devices, filters, groups, health, inventory  | Devices                     |
+| 3   | Remote Access          | live streaming and manual control            | ✅ Remote control           |
+| 4   | Automation             | tests, suites, workflows                     | —                           |
+| 5   | Executions             | running, queued, completed, failed           | Sessions (history)          |
+| 6   | Test Analytics         | trends, reliability, coverage, utilisation   | —                           |
+| 7   | Debug Center           | logs, network, screenshots, recordings       | —                           |
+| 8   | Multi-device Testing   | device groups, synchronised scenarios        | —                           |
+| 9   | Applications           | APK, AAB, IPA, versions                      | Apps (v1 library)           |
+| 10  | Artifacts              | videos, screenshots, logs, evidence          | —                           |
+| 11  | Nodes & Infrastructure | Node health, registration, configuration     | Nodes                       |
+| 12  | Integrations           | CI/CD, APIs, webhooks, SDKs                  | Webhooks (v1)               |
+| 13  | Organization           | projects, users, teams, permissions          | —                           |
+| 14  | Security & Audit       | policies, access history, compliance         | —                           |
+| 15  | Administration         | configuration, storage, quotas               | AI settings, Single sign-on |
 
 ## Non-functional targets
 

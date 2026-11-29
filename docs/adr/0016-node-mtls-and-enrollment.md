@@ -3,6 +3,8 @@
 - Status: Accepted (2026-11-22)
 - Task: XEN-066 (NOD-003, SEC-002)
 - Amends: ADR-0003 (identity: "mTLS is deferred"), ADR-0011 (Nodes join the default organisation)
+- Superseded in part by XEN-070 (2026-11-29): the v1 Node path is always served, listener or not;
+  `XENON_NODE_TOKEN` is only the optional shared enrollment into `org_default`.
 
 ## Context
 

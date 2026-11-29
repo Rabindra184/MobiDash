@@ -134,7 +134,7 @@ engine or WDA screenshots.
 | CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                                            |
 | CTRL-014 | Remote clipboard                 | P2  | 🟡     | Android read through Appium Settings (ADR-0029); iOS: unsupported (only the app in front may read it); no write |
 | CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                                                 |
-| CTRL-016 | Remote lock and unlock           | P2  | ⬜     | legacy path only; not on the v1 path (XEN-070)                                                                  |
+| CTRL-016 | Remote lock and unlock           | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                      |
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 
@@ -194,9 +194,9 @@ engine or WDA screenshots.
 | APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                        |
 | APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices |
 | APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                        |
-| APP-016 | Build metadata and SHA verification | P1  | 🟡     | md5 in legacy library                                                                                                  |
+| APP-016 | Build metadata and SHA verification | P1  | 🟡     | v1 library: SHA-256 of the stored file, version read from the file (XEN-111); the legacy md5 library is gone (XEN-070) |
 | APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                        |
-| APP-018 | List installed apps                 | P2  | ⬜     | legacy path only; not on the v1 path (XEN-070)                                                                         |
+| APP-018 | List installed apps                 | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                             |
 
 ## 8. Device configuration and real-world conditions
 
@@ -308,7 +308,7 @@ and wired headset-jack loopback is untested.
 | DBG-023 | Visual regression testing                 | P1  | ⬜     |
 | DBG-024 | Automated accessibility audit             | P1  | ⬜     |
 | DBG-025 | Network mocking                           | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                       |
-| DBG-026 | Healing events in the live activity panel | P2  | ⬜     | only on the legacy Socket.io feed; the Overview panel does not show heals (XEN-070); ADR-0031                                                             |
+| DBG-026 | Healing events in the live activity panel | P2  | ⬜     | the legacy Socket.io feed that carried them is gone (XEN-070); `/v1/events` has no healing events, so the Overview panel does not show heals; ADR-0031    |
 
 The single execution timeline (allocation → install → steps → network → assertion → evidence →
 cleanup), every event carrying execution, device, session and trace ids, is a core feature.
@@ -409,24 +409,24 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 
 ## 15. Identity and access management
 
-| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                                                                 |
-| ------- | -------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| IAM-001 | Organisations                    | P0  | 🟡     | platform admins create organisations (API); all v1 data scoped; Nodes join `org_default` and move only by database update (XEN-066); no rename/delete                                                 |
-| IAM-002 | Users                            | P0  | ✅     | local email/password accounts, invites and reset links (emailed with SMTP), CLI `create-user`; no disable-user route yet                                                                              |
-| IAM-003 | RBAC                             | P0  | ✅     | viewer / engineer / org admin / platform admin, enforced in the Hub (routes, leases, streams, automation); fixed roles (custom: IAM-015)                                                              |
-| IAM-004 | Project permissions              | P1  | 🟡     | teams built (ADR-0038); projects not built: the plugin's are unused                                                                                                                                   |
-| IAM-005 | Device-group permissions         | P1  | ✅     | teams on pools: a pool that lists a team grants its devices to the team and hides them from others (ADR-0038)                                                                                         |
-| IAM-006 | OIDC                             | P1  | 🟡     | Entra only (ADR-0044): PKCE, App Roles, break-glass, HTTPS enforced; fake-IdP tests, no real tenant yet (docs/sso-manual-acceptance.md); IAM-007, IAM-008 open                                        |
-| IAM-007 | SAML SSO                         | P1  | ⬜     |                                                                                                                                                                                                       |
-| IAM-008 | SCIM provisioning                | P2  | ⬜     |                                                                                                                                                                                                       |
-| IAM-009 | MFA enforcement                  | P1  | ⬜     |                                                                                                                                                                                                       |
-| IAM-010 | API keys and service accounts    | P0  | ✅     | per-organisation keys owned by a user or service account; hashed, shown once, scoped, CLI `create-key`                                                                                                |
-| IAM-011 | Token expiry and revocation      | P0  | ✅     | key expiry and revocation; sessions idle 12 h / absolute 7 days; revocation closes live sockets (not for CLI changes)                                                                                 |
-| IAM-012 | Session management               | P1  | 🟡     | cookie sessions with timeouts and revocation on password/role change; no session list or sign-out-everywhere                                                                                          |
-| IAM-013 | Audit logs                       | P1  | ✅     | `audit_events`, append-only, per organisation: sign-in, keys, members, sessions, devices, reservations, control, legacy use, denials (ADR-0014); dashboard Config → Audit log with filters and export |
-| IAM-014 | IP allowlisting                  | P1  | ⬜     |                                                                                                                                                                                                       |
-| IAM-015 | Fine-grained policies            | P1  | ⬜     |                                                                                                                                                                                                       |
-| IAM-016 | Multiple organisations / tenants | P1  | 🟡     | many organisations per Hub, users in several, organisation switch; shared Node pools ⬜                                                                                                               |
+| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                                                                           |
+| ------- | -------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| IAM-001 | Organisations                    | P0  | 🟡     | platform admins create organisations (API); all v1 data scoped; Nodes join `org_default` and move only by database update (XEN-066); no rename/delete                                                           |
+| IAM-002 | Users                            | P0  | ✅     | local email/password accounts, invites and reset links (emailed with SMTP), CLI `create-user`; no disable-user route yet                                                                                        |
+| IAM-003 | RBAC                             | P0  | ✅     | viewer / engineer / org admin / platform admin, enforced in the Hub (routes, leases, streams, automation); fixed roles (custom: IAM-015)                                                                        |
+| IAM-004 | Project permissions              | P1  | 🟡     | teams built (ADR-0038); projects not built: the plugin's are unused                                                                                                                                             |
+| IAM-005 | Device-group permissions         | P1  | ✅     | teams on pools: a pool that lists a team grants its devices to the team and hides them from others (ADR-0038)                                                                                                   |
+| IAM-006 | OIDC                             | P1  | 🟡     | Entra only (ADR-0044): PKCE, App Roles, break-glass, HTTPS enforced; fake-IdP tests, no real tenant yet (docs/sso-manual-acceptance.md); IAM-007, IAM-008 open                                                  |
+| IAM-007 | SAML SSO                         | P1  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-008 | SCIM provisioning                | P2  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-009 | MFA enforcement                  | P1  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-010 | API keys and service accounts    | P0  | ✅     | per-organisation keys owned by a user or service account; hashed, shown once, scoped, CLI `create-key`                                                                                                          |
+| IAM-011 | Token expiry and revocation      | P0  | ✅     | key expiry and revocation; sessions idle 12 h / absolute 7 days; revocation closes live streams (not for CLI changes)                                                                                           |
+| IAM-012 | Session management               | P1  | 🟡     | cookie sessions with timeouts and revocation on password/role change; no session list or sign-out-everywhere                                                                                                    |
+| IAM-013 | Audit logs                       | P1  | ✅     | `audit_events`, append-only, per organisation: sign-in, keys, members, sessions, devices, reservations, control, restricted-route use, denials (ADR-0014); dashboard Config → Audit log with filters and export |
+| IAM-014 | IP allowlisting                  | P1  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-015 | Fine-grained policies            | P1  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-016 | Multiple organisations / tenants | P1  | 🟡     | many organisations per Hub, users in several, organisation switch; shared Node pools ⬜                                                                                                                         |
 
 ## 16. Security, compliance and data governance
 
@@ -436,7 +436,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | SEC-002 | mTLS Hub ↔ Node                      | P0  | ✅     |                                                                                                                        |
 | SEC-003 | Encrypted artifact storage           | P0  | ✅     | SSE-S3 (or SSE-KMS) signed into every upload and verified before an artifact is available (ADR-0012)                   |
 | SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                               |
-| SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only     |
+| SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, live events and webhooks scoped; isolation matrix; legacy routes removed (XEN-070)        |
 | SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
 | SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
 | SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
@@ -508,8 +508,8 @@ Each epic is broken into ids when it is scheduled.
 The original Appium plugin (`@xenon-device-management/xenon`, 2.39, a sibling checkout named `xenon`;
 read-only reference, see `AGENTS.md`) already ships many ⬜ features below. Port its logic and
 lessons, not its Appium-coupled code: in Xenon each one runs on protocol v1, the Rust Node,
-organisation scoping and the lease model. Retiring the legacy path (XEN-070) should not drop a
-feature users have today without a port planned.
+organisation scoping and the lease model. Retiring the legacy path (XEN-070) dropped only the
+features recorded as ⬜ rows naming XEN-070 above, each with a port to plan.
 
 | Catalogue ids             | In the plugin                                                                 | Plugin module (`src/…`)                          | Limits there                                   |
 | ------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------- |

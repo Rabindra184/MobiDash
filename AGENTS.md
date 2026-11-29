@@ -1,8 +1,8 @@
 # AGENTS.md
 
 Instructions for anyone, human or AI agent, changing this repository. This is the single source of
-working notes; `CLAUDE.md` only imports it. Details of the legacy TypeScript path are in
-`docs/legacy-path.md`.
+working notes; `CLAUDE.md` only imports it. What changed in each release, breaking changes first,
+is in `CHANGELOG.md` (0.2.0 retired the legacy TypeScript path, XEN-070).
 
 ## What this repository is
 
@@ -16,7 +16,6 @@ change.
 | ------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `packages/core`           | Shared TypeScript: Prisma schema and migrations, device state machine, protocol v1 types                 |
 | `packages/hub`            | Hub: REST, WebSocket gateways, leases, queue, stream relay, WebDriver endpoint, dashboard (`web/`)       |
-| `packages/node`           | Legacy TypeScript Node agent and the `xenon-orchestrator` Appium plugin                                  |
 | `packages/cli`            | `xenon` command-line client and the OpenAPI document of `/xenon/api/v1` (`docs/cli.md`)                  |
 | `crates/xenon-node`       | Rust Node agent (the device agent going forward); see its README                                         |
 | `crates/xenon-proto`      | Rust protocol v1 types                                                                                   |
@@ -30,7 +29,7 @@ change.
 | `scripts/`                | Node installer (`install-node.sh`), release packaging and its container test (`docs/node-install.md`)    |
 | `spikes/`                 | Throwaway experiments; never imported by product code                                                    |
 
-pnpm + Turborepo for TypeScript (build order `core` → `hub` + `node`); a Cargo workspace at the root
+pnpm + Turborepo for TypeScript (build order `core` → `hub`; `cli` and `tunnel` stand alone); a Cargo workspace at the root
 for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a sibling checkout named
 `xenon`) is read-only reference material: port from it, never edit it.
 
@@ -46,7 +45,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Nodes** connect outbound to `/ws/nodes` (`packages/hub/src/node-gateway/NodeGateway.ts`), always
   served (the v1 path needs no Node token). A Node enrolls once with a single-use
   organisation token (`xne_…`, `NodeEnrollment.ts`, `POST /xenon/api/v1/node-enrollment-tokens`) and
-  joins that organisation, or with the legacy shared `XENON_NODE_TOKEN` into `org_default`; it gets
+  joins that organisation, or, when the Hub sets one, with the shared `XENON_NODE_TOKEN` into
+  `org_default`; it gets
   its own credential. Admins issue, list and revoke tokens on the dashboard's Nodes page
   (`web/src/screens/NodeEnrollment.tsx`), which shows a token once and never in a command. Media (`/ws/nodes/media/:id`) and WebDriver tunnels (`/ws/nodes/tunnel/:id`)
   and network tunnels (`/ws/nodes/net/:id`, ADR-0025) and live device logs (`/ws/nodes/logs/:id`,
@@ -261,9 +261,10 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `Origin`; keys are exempt. Roles `viewer` < `engineer` < `org_admin` per membership, plus a
   `platform_admin` user flag; the permission table is `auth/principal.ts`, checked by
   `requirePermission` and again in services. Every v1 service takes the organisation as a required
-  argument; another organisation's resource is **404**, a missing permission 403. Legacy routes need
-  `legacy:access` (platform admins and the bootstrap key) via `auth/legacyGuard.ts`, which restricts
-  unknown routes by default. `XENON_API_KEY` is the bootstrap principal (platform admin of
+  argument; another organisation's resource is **404**, a missing permission 403. The legacy routes are gone
+  (XEN-070); any `/xenon/api` path outside `/v1` and the plugin-compatible prefixes needs
+  `legacy:access` (platform admins and the bootstrap key) via `auth/legacyGuard.ts`, so a router
+  added there later is restricted by default. `XENON_API_KEY` is the bootstrap principal (platform admin of
   `org_default`), so old installs keep working. A new `/xenon/api/v1` route must get a row in
   `test/integration/isolation-matrix.pg.spec.ts` (its guard fails otherwise) and stay covered by
   `test/auth/route-inventory.spec.ts`.
@@ -316,7 +317,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   and refuses builds no test device can install (`apps/appSigning.ts`, XEN-112).
   `POST /:appId/install|uninstall|launch|terminate {sessionId}` sends the Node `app.*` commands with
   the session's lease token; the Rust side is `crates/xenon-node/src/apps.rs`. The legacy `App`
-  table and `/xenon/api/apps` stay for the legacy path.
+  table and `/xenon/api/apps` were removed (XEN-070).
 - **Device configuration** (ADR-0024): `POST /xenon/api/v1/sessions/:id/device-config`
   (`DeviceConfigService`) sends the Node `device.configure` (`crates/xenon-node/src/device_config.rs`)
   with the lease token. Each setting is a capability of its own (`device.locale`, `device.time_zone`,
@@ -327,8 +328,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Session history** (XEN-184, `session/RunHistory.ts`): the Sessions and Builds pages read
   `GET /xenon/api/v1/sessions` (filters, `(startTime, id)` cursor), `/sessions/summary`,
   `/sessions/export` and `/xenon/api/v1/builds` (a build by `?name=`, never in the path). Counts
-  are SQL over the whole range; statuses go through `STATUS_BUCKETS`, since the legacy path writes
-  the same `Session` table. Exports never carry capabilities; CSV cells are formula-neutralised.
+  are SQL over the whole range; statuses go through `STATUS_BUCKETS`, since older rows written by the
+  retired legacy path carry other statuses. Exports never carry capabilities; CSV cells are formula-neutralised.
 - **Live device logs and clipboard** (ADR-0029): `GET /xenon/api/v1/sessions/:id/device-log/live`
   (`DeviceLogService`) is a streamed NDJSON response, not a WebSocket, so it goes through the normal
   auth; `GET .../clipboard` (`ClipboardService`). Both need `devices:control`, the session's creator
@@ -343,7 +344,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   update an endpoint row from a producer (it would lock it inside lease transactions).
   `WebhookWorker` sends (claim, commit, then POST), signed; `outbound.ts` checks the address
   actually connected to. The plugin's event and field names are a contract: add, never rename.
-  The legacy `/xenon/api/webhooks` and `EventBus` dispatcher are separate. The dashboard's
+  The legacy `/xenon/api/webhooks` and its `EventBus` dispatcher are gone (XEN-070). The dashboard's
   Webhooks page (`web/src/screens/Webhooks.tsx`) manages v1 only, takes event names from
   `GET /events`, and never sends the redacted address back in a PATCH (`web/src/webhookModel.ts`).
 - **Audit** (ADR-0014, `packages/hub/src/audit/`): services call `audit.record(...)` (or the
@@ -357,9 +358,6 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   The gateway keeps the latest only (`nodes.host_health`, `Device.health`, raw SQL so `updatedAt`
   stays put); `node-gateway/health.ts` works out a Node's `degraded` status and a device's warnings
   when read. Degraded is information only: nothing is granted differently.
-- **Legacy path**, kept working until `docs/spec/tasks.md` retires it, never extended: Socket.io
-  `/nodes`, `NodeRegistry`, in-memory `DeviceAllocator`, `SessionRouter`, the `packages/node` agent.
-  See `docs/legacy-path.md`.
 
 ## How to work
 
@@ -401,7 +399,7 @@ pnpm build                      # turbo build, all packages
 pnpm test                       # turbo test (never cached)
 pnpm lint                       # ESLint 9 flat config (src only; test files are not linted)
 pnpm --filter @xenon/hub test   # one package
-pnpm --filter @xenon/hub exec mocha test/allocation/DeviceAllocator.spec.ts   # one file
+pnpm --filter @xenon/hub exec mocha test/config.spec.ts   # one file
 
 pnpm --filter @xenon/core exec prisma migrate dev
 pnpm --filter @xenon/core exec prisma generate
@@ -444,8 +442,9 @@ exists (then it refuses them for the rest of the process).
 
 Hub environment beyond `DATABASE_URL`: `XENON_API_KEY` (bootstrap credential; without it production
 refuses to start unless an admin key or user exists, and dev mode is open until one exists),
-`NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (legacy shared Node
-enrollment into the default organisation), `XENON_NODE_TLS_PORT` /
+`NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (optional shared Node
+enrollment into the default organisation; unset, Nodes enroll only with an organisation's `xne_`
+token), `XENON_NODE_TLS_PORT` /
 `XENON_NODE_TLS_CERT` / `XENON_NODE_TLS_KEY` / `XENON_NODE_TLS_HOST` (mutual-TLS Node listener,
 ADR-0016), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
 hop: client address for rate limiting, HTTPS for the cookie; with an https public URL also the plain-HTTP redirect and HSTS; default off), `XENON_PUBLIC_URL` (base of invite, reset and share links, and of the Entra
@@ -557,9 +556,11 @@ real device; say so if you could not do one.
   (`via: 'stream_token'`) holds `streams:view` only and the relay never gives it input. Session
   renew/end, `/wd/hub` commands and stream input are
   bound to the session's creator (`auth/sessionOwnership.ts`). Sign-in rate
-  limiting and live-socket revocation are in-process: one Hub only (`docs/spec/security.md` gaps).
-- **Appium plugin handlers** receive `(next, driver, ...payloadFields, sessionId)`: the session id
-  is last. More legacy plugin traps in `docs/legacy-path.md`.
+  limiting and the closing of live connections on revocation are in-process: one Hub only (`docs/spec/security.md` gaps).
+- **WebSocket upgrades** are refused with 404 unless a channel claims them: every upgrade listener
+  calls `claimUpgrade(req)` (`http/upgradeClaim.ts`) synchronously as soon as the path is its own,
+  before anything async. A new channel that forgets it is refused, and a claimed upgrade that
+  answers nothing within 10 s is closed.
 - **iOS App IDs**: the iOS agent and input runner share `dev.xenon.InputAgent` (free teams get ten
   App IDs a week), so they take turns on a device.
 - `@typescript-eslint/no-explicit-any` is off on purpose (`any` at DI boundaries); don't re-enable it

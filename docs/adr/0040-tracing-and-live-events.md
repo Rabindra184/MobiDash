@@ -2,6 +2,10 @@
 
 Status: accepted, 2026-11-27
 
+Superseded in part by XEN-070 (2026-11-29): the Socket.io live activity is gone;
+`/xenon/api/v1/events` is the dashboard's only live feed and also carries `node.online` /
+`node.offline`.
+
 ## Context
 
 The Hub starts an OpenTelemetry SDK when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`telemetry.ts`),

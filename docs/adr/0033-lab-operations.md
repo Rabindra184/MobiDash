@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-11-27
 
+Superseded in part by XEN-070 (2026-11-29): the legacy Overview is gone; every dashboard page reads
+v1 routes.
+
 ## Context
 
 The Hub runs devices and sessions, but the people who run a lab could not see it. In the feature

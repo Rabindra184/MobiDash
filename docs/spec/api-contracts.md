@@ -11,7 +11,7 @@ so where this page and that document disagree, the document is the one that was 
 Every request resolves to a **principal** (organisation, actor, role, scopes) through one
 `PrincipalResolver` (ADR-0011). A request is authenticated by **one** credential. An explicit
 credential wins over the ambient session cookie, in this order, on every surface (REST, `/wd/hub`,
-stream viewers, Socket.io):
+stream viewers, the live event stream):
 
 | Credential       | Where                                                                                                                                                                                                                                                           |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -39,17 +39,18 @@ Rules on every surface:
   `X-Xenon-CSRF: <csrfToken>` (from the sign-in response or `GET /me`); otherwise `403`. A request
   authenticated by a key is exempt, even with a cookie beside it (the key, not the cookie, is then
   its credential).
-- **Origin:** a cookie-authenticated WebSocket or Socket.io upgrade needs the Hub's own origin or one
+- **Origin:** a cookie-authenticated WebSocket upgrade needs the Hub's own origin or one
   in `XENON_ALLOWED_ORIGINS`; otherwise `403`.
 - **Errors:** `401` no or unknown credential; `403` missing permission in your own organisation
   (`{ error, permission }`), or acting on what someone else of your organisation owns beyond your
   rights (a session they created, a member, service account or key holding more than you); `404`
   anything of another organisation, answered exactly as if it did not exist; `503` when credentials
   cannot be checked (database down).
-- **Legacy routes** (`/xenon/api/devices|nodes|session|builds|dashboard|apps|control|webhooks` except
-  device administration and reservations) need `legacy:access`: platform admins and the bootstrap key
-  only. `/xenon/health` and the dashboard bundle under `/xenon/` are open, and so, in single-machine
-  mode, is the legacy Socket.io `/nodes` namespace (`security.md` gap 10).
+- **Legacy routes** (`/xenon/api/devices|nodes|session|builds|dashboard|apps|control|webhooks`) and
+  Socket.io are gone (XEN-070). Any `/xenon/api` path outside `/v1`, `/reservation`, `/sdk` and
+  `/healing` needs `legacy:access` (platform admins and the bootstrap key only), which leaves an
+  unknown path `404` for them and `403` for everyone else. A WebSocket upgrade no channel serves is
+  refused with `404`. `/xenon/health` and the dashboard bundle under `/xenon/` are open.
 
 Permissions per role are in `security.md` (Roles). Each route below names the permission it needs.
 
@@ -136,7 +137,7 @@ Filters (EXE-012, EXE-019), also taken by `/summary` and `/export`: `status` (`p
 id, failure reason, device or build name; never the capabilities; at most 200 characters), `since`
 and `until` (on the start time). `400` for a value that is not one. Statuses are bucketed the same
 way everywhere: `passed` is `success`, `passed` or `ended`; `failed` is `failed`, `error` or
-`timeout` (the legacy path writes these too); `other` is anything else, such as `unmarked`.
+`timeout` (rows written by the retired legacy path carry these); `other` is anything else, such as `unmarked`.
 
 ```json
 {
@@ -770,18 +771,22 @@ service account); a `reservedBy` in the body is accepted for old clients and ign
 | `POST /:udid/reserve` `{ duration: "1h"\|"2h"\|"4h"\|"8h"\|ms, reason? }` | `reservations:own` | `200`; `400` bad input; `404` unknown or another organisation's; `409` reserved by someone else or busy. Same owner again extends it. |
 | `POST /:udid/release`                                                     | `reservations:own` | `200`; `400` not reserved; `403` someone else's without `devices:maintain`; `404` unknown                                             |
 
-## Device administration — `/xenon/api/devices` (Built)
+## Device administration — `/xenon/api/v1/devices/:id` (Built)
 
-Organisation-scoped; changes need `devices:maintain`, reading tags `devices:read`. Another
-organisation's udid answers `404`. The rest of `/xenon/api/devices` is legacy (platform admins).
+By `Device.id` (a udid is unique only per host). Organisation-scoped; changes need
+`devices:maintain`, reading tags `devices:read`. Another organisation's device, or one a team pool
+hides from the caller, answers `404`. Replaced the legacy `/xenon/api/devices/:udid/...` routes
+(XEN-070). Each maintenance route answers `{ id, udid, state }`.
 
-| Request                                         | Result                                                            |
-| ----------------------------------------------- | ----------------------------------------------------------------- |
-| `POST /:udid/block` `{ reason? }`               | → `MAINTENANCE`; `409` while leased/reserved                      |
-| `POST /:udid/unblock`                           | leaves maintenance; `AVAILABLE` only if the Node reports it ready |
-| `POST /:udid/quarantine` `{ reason }`           | → `QUARANTINED`; `400` without reason; `409` while leased         |
-| `POST /:udid/unquarantine`                      | clears quarantine and failure count                               |
-| `GET` / `POST /:udid/tags` `{ tags: string[] }` | read / replace tags                                               |
+| Request                                      | Result                                                            |
+| -------------------------------------------- | ----------------------------------------------------------------- |
+| `POST /:id/block` `{ reason? }`              | → `MAINTENANCE`; `409` while leased/reserved                      |
+| `POST /:id/unblock`                          | leaves maintenance; `AVAILABLE` only if the Node reports it ready |
+| `POST /:id/quarantine` `{ reason }`          | → `QUARANTINED`; `400` without reason; `409` while leased         |
+| `POST /:id/unquarantine`                     | clears quarantine and failure count                               |
+| `GET` / `PUT /:id/tags` `{ tags: string[] }` | read / replace tags; `400` unless `tags` is an array of strings   |
+
+A `reason`, where given, must be a non-empty string (`400`).
 
 ## WebDriver — `/wd/hub` (Built)
 
@@ -907,13 +912,15 @@ answer, a redirect included, fails at once.
 
 ## Planned
 
-| Endpoint                                                | Purpose                              |
-| ------------------------------------------------------- | ------------------------------------ |
-| `POST /api/v1/executions`, `GET /api/v1/executions/:id` | test runs and their evidence         |
-| `POST /api/v1/devices/:id/install`, `/reboot`           | direct device operations             |
-| `GET /api/v1/nodes`, `/nodes/:id/health`                | Node inventory on the v1 path        |
-| OIDC sign-in                                            | enterprise (Entra built, ADR-0044)   |
-| `/ws/events`                                            | live dashboard events on the v1 path |
+| Endpoint                                                | Purpose                            |
+| ------------------------------------------------------- | ---------------------------------- |
+| `POST /api/v1/executions`, `GET /api/v1/executions/:id` | test runs and their evidence       |
+| `POST /api/v1/devices/:id/install`, `/reboot`           | direct device operations           |
+| OIDC sign-in                                            | enterprise (Entra built, ADR-0044) |
+
+Built since this list was written: `GET /xenon/api/v1/nodes` (Node inventory) and
+`GET /xenon/api/v1/events` (live device-state, session and Node events as NDJSON, ADR-0040),
+which replaced the dashboard's Socket.io feed; both are in `packages/cli/openapi/xenon-v1.yaml`.
 
 New endpoints go under `/api/v1` (or `/xenon/api/v1` while the dashboard prefix remains); a
 breaking change needs `/v2`.

@@ -3,6 +3,9 @@
 Status: accepted, 2026-11-29. Design: `docs/superpowers/specs/2026-11-28-entra-sso-and-https-design.md`.
 Catalogue: IAM-006 (OIDC). Related: ADR-0011, ADR-0015, ADR-0043, `docs/spec/security.md` gaps 3 and 14.
 
+Superseded in part by XEN-070 (2026-11-29): Socket.io is gone; the plain-HTTP WebSocket upgrade gap
+now concerns the device screen socket only.
+
 **Not exercised against a real Entra tenant.** The code is tested against a fake identity provider
 (`packages/hub/test/support/FakeEntra.ts`) and real Postgres. The checks that need a real tenant are
 listed in `docs/sso-manual-acceptance.md`; until a person has run them, Entra is "built, not proven".
