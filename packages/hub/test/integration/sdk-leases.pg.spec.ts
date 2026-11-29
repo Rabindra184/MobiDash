@@ -441,7 +441,6 @@ async function refusal(p: Promise<unknown>): Promise<SdkLeaseError> {
         nodeToken: 'enroll',
         apiKey: BOOTSTRAP,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

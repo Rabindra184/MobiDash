@@ -157,7 +157,6 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
         nodeToken: 'enroll-me',
         apiKey: bootstrapKey,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
         artifacts: storage,
       });

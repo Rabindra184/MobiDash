@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import type http from 'http';
 import https from 'https';
 import type { TLSSocket } from 'tls';
-import { createLogger, nodeProtocol } from '@xenon/core';
+import { createLogger } from '@xenon/core';
 import { safeEqual } from '../auth/secrets';
 
 const log = createLogger('NodeTls');
@@ -88,20 +88,6 @@ function peerCertificate(req: http.IncomingMessage): CertificateCheck {
 }
 
 /**
- * True for the paths a Node opens: control, media, WebDriver tunnel, network (ADR-0025) and log
- * (ADR-0029).
- */
-export function isNodeChannelPath(pathname: string): boolean {
-  return (
-    pathname === nodeProtocol.NODE_WS_PATH ||
-    pathname.startsWith(nodeProtocol.NODE_MEDIA_WS_PREFIX) ||
-    pathname.startsWith(nodeProtocol.NODE_TUNNEL_WS_PREFIX) ||
-    pathname.startsWith(nodeProtocol.NODE_NET_WS_PREFIX) ||
-    pathname.startsWith(nodeProtocol.NODE_LOGS_WS_PREFIX)
-  );
-}
-
-/**
  * How a listener treats Node channels: `plain` serves them without certificates (mutual TLS
  * off), `mtls` serves them to a client with a usable certificate, `closed` refuses them (the
  * main listener once the Node listener exists).
@@ -172,10 +158,8 @@ export function createNodeTlsServer(config: NodeTlsConfig): https.Server {
       res.end('Not found');
     },
   );
-  server.on('upgrade', (req: http.IncomingMessage, socket: any) => {
-    const pathname = (req.url ?? '').split('?')[0];
-    if (!isNodeChannelPath(pathname)) refuseUpgrade(socket, 404, 'Not found');
-  });
+  // Upgrades no Node channel claims are refused by `refuseUnclaimedUpgrades`, registered by the
+  // Hub after the channels attach (a listener here would run before they claim).
   server.on('tlsClientError', (err) => log.debug(`Node TLS handshake failed: ${err.message}`));
   return server;
 }

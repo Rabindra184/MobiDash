@@ -5,11 +5,11 @@
  * Skipped unless XENON_TEST_DATABASE_URL is set.
  */
 import { expect } from 'chai';
-import net from 'net';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { createHubServer, type HubServer } from '../../src/server';
 import { FakeNode, HubRefused } from '../support/FakeNode';
+import { UPGRADE_PROBE_PATHS, rawUpgrade } from '../support/rawUpgrade';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -36,7 +36,6 @@ const V1 = '/xenon/api/v1';
         nodeToken: null,
         apiKey: API_KEY,
         allowedOrigins: [],
-        isMultiNode: false,
         devMode: false,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -87,31 +86,18 @@ const V1 = '/xenon/api/v1';
       expect(listed.body.map((n: { name: string }) => n.name)).to.deep.equal(['mac-1']);
     });
 
-    it('serves no Socket.io: its HTTP path is 404 and its upgrades are closed', async () => {
+    it('serves no Socket.io and refuses every upgrade no channel claims', async () => {
       await request(server).get('/socket.io/?EIO=4&transport=polling').expect(404);
       await request(server).get('/socket.io/?EIO=4&transport=polling').set(auth).expect(404);
       // The legacy REST surface is gone too: a platform admin passes the guard to a 404.
       await request(server).get('/xenon/api/nodes').set(auth).expect(404);
-      for (const path of ['/socket.io/?EIO=4&transport=websocket', '/no-such-channel']) {
-        // An upgrade nobody serves must be closed, never left hanging.
-        const closed = await new Promise<string>((resolve) => {
-          const socket = net.connect(port, '127.0.0.1', () => {
-            socket.write(
-              `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\n` +
-                'Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n' +
-                'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
-            );
-          });
-          let answer = '';
-          socket.on('data', (d) => (answer += d.toString()));
-          socket.on('close', () => resolve(answer.split('\r\n')[0] || 'closed'));
-          socket.setTimeout(5_000, () => {
-            resolve('still open');
-            socket.destroy();
-          });
-        });
-        expect(closed, path).to.not.equal('still open');
-        expect(closed, path).to.not.match(/ 101 /);
+      // An upgrade no channel claims is refused at once, never left hanging: raw paths, dot
+      // segments and absolute-form targets a channel's own path check does not take.
+      for (const path of UPGRADE_PROBE_PATHS) {
+        const answer = await rawUpgrade(port, path, { waitMs: 1_000 });
+        // Refused promptly: 404 when no channel claims it; a channel that does (the media
+        // relay reads the parsed path) answers with its own refusal.
+        expect(answer, path).to.match(/^HTTP\/1\.1 4\d\d /);
       }
     });
   },

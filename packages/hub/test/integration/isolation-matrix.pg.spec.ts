@@ -2789,7 +2789,6 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           nodeToken: 'enroll-me',
           apiKey: `bootstrap-${randomUUID()}`, // set, never used: both orgs use real keys
           allowedOrigins: [],
-          isMultiNode: true,
           devMode: false,
           // The v1 webhook delivery row posts to a receiver on this machine.
           webhookAllowPrivate: true,

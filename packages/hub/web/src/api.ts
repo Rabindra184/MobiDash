@@ -130,13 +130,9 @@ export function clearApiKeyAndSignalUnauth(): void {
 export interface ApiError extends Error {
   status?: number;
   kind?: FailureKind;
-  /** The permission the Hub named in a 403, e.g. `legacy:access`. */
+  /** The permission the Hub named in a 403, e.g. `devices:control`. */
   permission?: string;
 }
-
-/** True for the Hub's 403 on instance-wide routes that only a platform administrator may use. */
-export const isLegacyForbidden = (err: unknown): boolean =>
-  (err as ApiError | null)?.kind === 'legacy-forbidden';
 
 export interface ApiFetchOptions extends RequestInit {
   /** Leave a 401 to the caller instead of returning to the sign-in form (sign-in endpoints). */
@@ -172,7 +168,7 @@ export async function failureOf(res: Response, quietUnauthorized = false): Promi
   const body = parseJson(raw);
   const err: ApiError = new Error(errorMessage(res.status, res.statusText, raw));
   err.status = res.status;
-  err.kind = classifyFailure(res.status, body);
+  err.kind = classifyFailure(res.status);
   const permission = (body as { permission?: unknown } | null)?.permission;
   if (typeof permission === 'string') err.permission = permission;
   if (err.kind === 'unauthenticated' && !quietUnauthorized) clearApiKeyAndSignalUnauth();

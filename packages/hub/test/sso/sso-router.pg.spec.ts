@@ -51,7 +51,6 @@ const ROLE_MAP = {
       nodeToken,
       apiKey: 'sso-router-bootstrap',
       allowedOrigins: [],
-      isMultiNode: nodeToken !== null,
       devMode: false,
       publicUrl,
       loginLimiter: limiter,

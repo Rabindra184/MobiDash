@@ -124,7 +124,6 @@ function copyUpToPrevious(): string {
         nodeToken: 'enroll-me',
         apiKey: KEY,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

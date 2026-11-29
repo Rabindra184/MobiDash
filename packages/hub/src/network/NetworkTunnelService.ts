@@ -32,6 +32,7 @@ import {
   parseHostRule,
   parseTarget,
 } from './frames';
+import { claimUpgrade } from '../http/upgradeClaim';
 
 const log = createLogger('NetworkTunnels');
 
@@ -436,6 +437,7 @@ export class NetworkTunnelService {
   ): void {
     const path = (req.url ?? '').split('?')[0];
     if (path.startsWith(nodeProtocol.NODE_NET_WS_PREFIX)) {
+      claimUpgrade(req);
       let channelId: string;
       try {
         channelId = decodeURIComponent(path.slice(nodeProtocol.NODE_NET_WS_PREFIX.length));
@@ -450,6 +452,7 @@ export class NetworkTunnelService {
     if (!clients) return;
     const match = CLIENT_PATH.exec(path);
     if (!match) return;
+    claimUpgrade(req);
     let tunnelId: string;
     try {
       tunnelId = decodeURIComponent(match[1]);

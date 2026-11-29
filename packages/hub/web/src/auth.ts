@@ -69,19 +69,13 @@ export const needsStreamToken = (state: AuthState): boolean =>
 export type FailureKind =
   /** 401: no or expired credential; the only failure that returns to the sign-in form. */
   | 'unauthenticated'
-  /** 403 on an instance-wide route that needs a platform administrator. */
-  | 'legacy-forbidden'
-  /** 403 for any other missing permission (or a CSRF refusal). */
+  /** 403: a missing permission (or a CSRF refusal). */
   | 'forbidden'
   | 'other';
 
-export function classifyFailure(status: number, body: unknown): FailureKind {
+export function classifyFailure(status: number): FailureKind {
   if (status === 401) return 'unauthenticated';
-  if (status === 403) {
-    const permission =
-      body && typeof body === 'object' ? (body as { permission?: unknown }).permission : undefined;
-    return permission === 'legacy:access' ? 'legacy-forbidden' : 'forbidden';
-  }
+  if (status === 403) return 'forbidden';
   return 'other';
 }
 

@@ -10,6 +10,7 @@ import { admitNodeChannel, type NodeChannelMode } from './NodeTls';
 import type { AuditSink } from '../audit/AuditService';
 import { upgradeIp } from '../audit/context';
 import { randomToken, safeEqual, sha256Hex } from '../auth/secrets';
+import { claimUpgrade } from '../http/upgradeClaim';
 
 const log = createLogger('NodeGateway');
 /** Timestamps are stored as UTC `timestamp(3)`, like Prisma writes them. */
@@ -197,6 +198,7 @@ export class NodeGateway extends EventEmitter {
     return (req: http.IncomingMessage, socket: any, head: Buffer) => {
       const pathname = (req.url ?? '').split('?')[0];
       if (pathname !== nodeProtocol.NODE_WS_PATH) return; // leave other channels' upgrades alone
+      claimUpgrade(req);
       const admitted = admitNodeChannel(req, socket, mode);
       if (!admitted) return;
       const ip = upgradeIp(req, mode === 'plain' && this.trustProxy);

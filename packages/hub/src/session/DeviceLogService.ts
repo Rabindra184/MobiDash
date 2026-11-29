@@ -22,6 +22,7 @@ import {
   refuseUpgrade,
   type NodeChannelMode,
 } from '../node-gateway/NodeTls';
+import { claimUpgrade } from '../http/upgradeClaim';
 
 const log = createLogger('DeviceLogService');
 
@@ -153,6 +154,7 @@ export class DeviceLogService {
     const handler = (req: http.IncomingMessage, socket: any, head: Buffer) => {
       const path = (req.url ?? '').split('?')[0];
       if (!path.startsWith(nodeProtocol.NODE_LOGS_WS_PREFIX)) return;
+      claimUpgrade(req);
       let id: string;
       try {
         id = decodeURIComponent(path.slice(nodeProtocol.NODE_LOGS_WS_PREFIX.length));

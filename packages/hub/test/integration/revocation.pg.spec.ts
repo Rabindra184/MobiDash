@@ -96,7 +96,6 @@ interface Conn {
       nodeToken: 'enroll-me',
       apiKey: BOOTSTRAP_KEY,
       allowedOrigins: [],
-      isMultiNode: true,
       devMode: false,
     });
     users = (server as any).userService;

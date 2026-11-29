@@ -143,7 +143,6 @@ class Viewer {
         nodeToken: 'enroll-me',
         apiKey: BOOTSTRAP_KEY,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

@@ -15,6 +15,7 @@ import helmet from 'helmet';
 import { createLogger, getDbClient } from '@xenon/core';
 import type { HubConfig } from './config';
 import { healthRouter } from './routers/health.router';
+import { refuseUnclaimedUpgrades } from './http/upgradeClaim';
 import { ApiKeyService } from './auth/ApiKeyService';
 import { PrincipalResolver } from './auth/PrincipalResolver';
 import { csrfGuard, requireAuth } from './auth/middleware';
@@ -904,32 +905,12 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     log.warn('Reservation routes not mounted: ' + err.message);
   }
 
-  // Last of the upgrade listeners: an upgrade no channel serves is refused, never left open (the
-  // Socket.io engine used to close them). Each channel matches its own path, some on the raw URL
-  // and some on the parsed one, so a path either form names is left to its channel.
-  // Its own try: if a channel module cannot load, no channel exists, so every upgrade is refused.
-  let served: (p: string) => boolean = () => false;
-  try {
-    const { isNodeChannelPath } = await import('./node-gateway/NodeTls');
-    const { VIEWER_PATH } = await import('./stream/StreamRelay');
-    const { CLIENT_PATH } = await import('./network/NetworkTunnelService');
-    served = (p) => isNodeChannelPath(p) || VIEWER_PATH.test(p) || CLIENT_PATH.test(p);
-  } catch (err: any) {
-    log.warn('Upgrade channels not known, every upgrade is refused: ' + err.message);
-  }
-  server.on('upgrade', (req: http.IncomingMessage, socket: any) => {
-    if (socket.destroyed) return;
-    const raw = (req.url ?? '').split('?')[0];
-    let parsed = raw;
-    try {
-      parsed = new URL(req.url ?? '/', 'http://hub').pathname;
-    } catch {
-      // Unparsable: only the raw form can name a channel.
-    }
-    if (served(raw) || served(parsed)) return;
-    socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
-    socket.destroy();
-  });
+  // Last of the upgrade listeners, on every listener: an upgrade no channel claimed is refused at
+  // once, and a claimed one that never answers is dropped (the Socket.io engine used to close
+  // unclaimed upgrades). Registered here, after every channel, whatever loaded.
+  refuseUnclaimedUpgrades(server);
+  const tlsListener = nodeTlsServers.get(server);
+  if (tlsListener) refuseUnclaimedUpgrades(tlsListener as unknown as http.Server);
 
   return Object.assign(server, {
     recoverOrphanedSessions: async (): Promise<number> => {

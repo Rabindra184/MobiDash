@@ -24,13 +24,14 @@ import { actorOf, upgradeIp } from '../audit/context';
 import { StreamHealth } from './StreamHealth';
 import type { EndCause, StartFailure, StreamHealthSnapshot } from './StreamHealth';
 import { recordSlowViewer, recordStreamDropped, recordStreamStart } from '../telemetry/tracing';
+import { claimUpgrade } from '../http/upgradeClaim';
 const log = createLogger('StreamRelay');
 
 /**
  * Browser viewers connect here: /xenon/api/v1/devices/:udid/screen?session=..., authenticated by a
  * header, the session cookie, or a signed view-only stream token `?token=` (ADR-0015).
  */
-export const VIEWER_PATH = /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/;
+const VIEWER_PATH = /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/;
 /** A viewer this far behind is dropped rather than buffered without bound. */
 const MAX_VIEWER_BUFFER_BYTES = 8 * 1024 * 1024;
 /** Frames kept since the last keyframe, so a late viewer can start decoding at once. */
@@ -175,6 +176,7 @@ export class StreamRelay {
       }
     };
     if (url.pathname.startsWith(nodeProtocol.NODE_MEDIA_WS_PREFIX)) {
+      claimUpgrade(req);
       const streamId = decode(url.pathname.slice(nodeProtocol.NODE_MEDIA_WS_PREFIX.length));
       if (streamId === null) return this.refuse(socket, 400, 'Bad request');
       const admitted = admitNodeChannel(req, socket, media);
@@ -185,6 +187,7 @@ export class StreamRelay {
     if (!viewers) return;
     const viewer = VIEWER_PATH.exec(url.pathname);
     if (viewer) {
+      claimUpgrade(req);
       const udid = decode(viewer[1]);
       if (udid === null) return this.refuse(socket, 400, 'Bad request');
       void this.acceptViewer(req, socket, head, udid, url.searchParams);

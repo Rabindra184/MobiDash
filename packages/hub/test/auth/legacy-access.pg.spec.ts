@@ -25,7 +25,6 @@ const config: HubConfig = {
   nodeToken: null,
   apiKey: BOOTSTRAP,
   allowedOrigins: [],
-  isMultiNode: false,
   devMode: false,
 };
 

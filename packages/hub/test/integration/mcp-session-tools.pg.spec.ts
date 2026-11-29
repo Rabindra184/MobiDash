@@ -102,7 +102,6 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         nodeToken: 'enroll',
         apiKey: 'bootstrap-mcp-session-tools',
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

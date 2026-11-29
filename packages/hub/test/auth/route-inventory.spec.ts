@@ -31,7 +31,6 @@ const baseConfig: HubConfig = {
   nodeToken: null,
   apiKey: KEY,
   allowedOrigins: [],
-  isMultiNode: false,
   devMode: false,
 };
 

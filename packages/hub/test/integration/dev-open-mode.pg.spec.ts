@@ -34,7 +34,6 @@ const TTL_MS = 100;
       nodeToken: null,
       apiKey: null,
       allowedOrigins: [],
-      isMultiNode: false,
       devMode: true,
       openCheckTtlMs: TTL_MS,
     });

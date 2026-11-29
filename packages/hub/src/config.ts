@@ -40,7 +40,6 @@ export interface HubConfig {
   ssoLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   /** Tests only: the bound on SSO starts per address (by default 60 a minute). */
   ssoStartWindow?: Pick<SlidingWindowLimiter, 'take'>;
-  isMultiNode: boolean;
   /**
    * True unless NODE_ENV is 'production'. With no API key, dev mode admits every request until
    * the first usable admin key or admin user exists; from then on it is closed for good.
@@ -148,7 +147,6 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     publicUrl: env.XENON_PUBLIC_URL?.trim() || undefined,
     smtpUrl: env.XENON_SMTP_URL?.trim() || undefined,
     smtpFrom: env.XENON_SMTP_FROM?.trim() || undefined,
-    isMultiNode: nodeToken !== null,
     devMode: env.NODE_ENV !== 'production',
     artifacts: parseArtifactStorageConfig(env),
     auditRetentionDays: retentionDays(env.XENON_AUDIT_RETENTION_DAYS),

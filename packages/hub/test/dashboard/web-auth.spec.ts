@@ -75,19 +75,9 @@ describe('dashboard sign-in helpers (web/src/auth)', () => {
 
   describe('classifyFailure', () => {
     it('treats only 401 as signed out', () => {
-      expect(classifyFailure(401, { error: 'Unauthorized' })).to.equal('unauthenticated');
-      expect(classifyFailure(403, { error: 'Forbidden' })).to.equal('forbidden');
-      expect(classifyFailure(500, null)).to.equal('other');
-    });
-
-    it('recognises the 403 of a legacy route that needs a platform administrator', () => {
-      expect(classifyFailure(403, { error: 'Forbidden', permission: 'legacy:access' })).to.equal(
-        'legacy-forbidden',
-      );
-      expect(classifyFailure(403, { error: 'Forbidden', permission: 'devices:control' })).to.equal(
-        'forbidden',
-      );
-      expect(classifyFailure(403, 'not json')).to.equal('forbidden');
+      expect(classifyFailure(401)).to.equal('unauthenticated');
+      expect(classifyFailure(403)).to.equal('forbidden');
+      expect(classifyFailure(500)).to.equal('other');
     });
   });
 

@@ -43,7 +43,6 @@ const config: HubConfig = {
   nodeToken: 'spec-test-token',
   apiKey: 'k',
   allowedOrigins: [],
-  isMultiNode: true,
   devMode: false,
 };
 

@@ -163,7 +163,6 @@ class Viewer {
         nodeToken: 'enroll-me',
         apiKey: BOOTSTRAP_KEY,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
         streamTokenSecrets: [SECRET],
       });
@@ -235,7 +234,19 @@ class Viewer {
         await mintToken(header(key), { target: 'screen', udid: 'pixel-b' }).expect(201);
       });
 
-      it('needs streams:share for a link, legacy:access for a legacy target', async () => {
+      it('cannot mint a token with a token, on the query or as a bearer', async () => {
+        const { key } = await mintKey('engineer');
+        const body = { target: 'screen', udid: 'pixel' };
+        const token = (await mintToken(header(key), body).expect(201)).body.token as string;
+        await request(server).post(`${MINT}?token=${token}`).send(body).expect(401);
+        await request(server)
+          .post(MINT)
+          .set('Authorization', `Bearer ${token}`)
+          .send(body)
+          .expect(401);
+      });
+
+      it('needs streams:share for a link and refuses the retired legacy targets', async () => {
         const viewer = await mintKey('viewer');
         const engineer = await mintKey('engineer');
         const share = { target: 'screen', udid: 'pixel', share: true };

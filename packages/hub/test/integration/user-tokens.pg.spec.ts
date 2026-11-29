@@ -92,7 +92,6 @@ const BASE = '/xenon/api/v1/auth';
         nodeToken: null,
         apiKey: 'user-tokens-bootstrap',
         allowedOrigins: [],
-        isMultiNode: false,
         devMode: false,
         publicUrl: PUBLIC_URL,
         tokenLimiter,

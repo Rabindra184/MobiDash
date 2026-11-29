@@ -64,7 +64,6 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
         nodeToken,
         apiKey: BOOTSTRAP,
         allowedOrigins: [],
-        isMultiNode: nodeToken !== null,
         devMode: false,
         publicUrl: 'http://localhost:4723',
         // Reset links are "emailed" to a port nobody listens on: the link is made, sending fails.

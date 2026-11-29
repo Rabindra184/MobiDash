@@ -318,7 +318,6 @@ const KEY_FORMAT = /^xk_[A-Za-z0-9_-]{8}_[A-Za-z0-9_-]{43}$/;
         nodeToken: 'enroll-me',
         apiKey: 'boot-key',
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
