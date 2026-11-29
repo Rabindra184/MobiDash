@@ -170,8 +170,7 @@ pub async fn probe(adb_path: &str, serial: &str) -> std::result::Result<Root, No
         return Err(NotInstalled::RealDevice);
     }
     // Only an emulator has a console: a phone that merely carries such a serial does not answer.
-    let console = adb(adb_path, serial, &["emu", "avd", "name"]).await;
-    if !console.is_ok_and(|out| out.lines().next().is_some_and(|l| !l.trim().is_empty())) {
+    if !console_answers(adb_path, serial).await {
         return Err(NotInstalled::RealDevice);
     }
     let prop = |name: &'static str| async move {
@@ -207,6 +206,29 @@ pub async fn probe(adb_path: &str, serial: &str) -> std::result::Result<Root, No
         return Ok(Root::Su);
     }
     Err(NotInstalled::NoRoot)
+}
+
+/// Whether the emulator console on the serial's port answers `avd name` with a name. Through the
+/// console itself (as network shaping does): `adb emu` answered nothing on the lab's emulator.
+async fn console_answers(adb_path: &str, serial: &str) -> bool {
+    #[cfg(test)]
+    if let Some(answers) = tests::fake_console(adb_path) {
+        return answers;
+    }
+    let _ = adb_path;
+    let Some(port) = crate::network_profile::emulator_port(serial) else {
+        return false;
+    };
+    use crate::network_profile::Console as _;
+    crate::network_profile::EmulatorConsole
+        .run(port, &["avd name".to_string()])
+        .await
+        .is_ok_and(|answers| {
+            answers
+                .first()
+                .and_then(|lines| lines.first())
+                .is_some_and(|name| !name.trim().is_empty())
+        })
 }
 
 /// Probe a newly attached device for the capability: emulators only, never a real phone.
@@ -568,6 +590,25 @@ IQDVSMKI3tUuLsBnCsH/ovQtRuSrZJqYXNo7lxhLhDFv8w==
         pub path: PathBuf,
     }
 
+    /// The emulator console each fake adb's device has (keyed by the fake's path); a real adb has
+    /// no entry and asks the real console.
+    static FAKE_CONSOLES: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+    fn set_fake_console(adb: &str, answers: bool) {
+        let mut all = FAKE_CONSOLES.lock().unwrap();
+        all.retain(|(a, _)| a != adb);
+        all.push((adb.to_string(), answers));
+    }
+
+    pub(super) fn fake_console(adb: &str) -> Option<bool> {
+        FAKE_CONSOLES
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(a, _)| a == adb)
+            .map(|(_, answers)| *answers)
+    }
+
     /// What the fake's install script does.
     #[derive(Clone, Copy)]
     pub(crate) enum Install {
@@ -587,7 +628,6 @@ IQDVSMKI3tUuLsBnCsH/ovQtRuSrZJqYXNo7lxhLhDFv8w==
 echo "$@" >> "{log}"
 shift 2
 case "$*" in
-  "emu avd name") if [ -f "{flags}/no_console" ]; then exit 1; fi; echo Pixel_5_API; echo OK ;;
   "shell getprop ro.kernel.qemu") echo 1 ;;
   "shell getprop ro.boot.qemu") echo 1 ;;
   "shell getprop ro.build.version.sdk") echo {sdk} ;;
@@ -639,6 +679,7 @@ esac
             );
             let path = dir.path().join("adb");
             crate::test_support::write_script(&path, &script);
+            set_fake_console(&path.to_string_lossy(), true);
             FakeAdb { dir, path }
         }
 
@@ -693,7 +734,7 @@ esac
 
         /// The device does not answer as an emulator console.
         pub fn no_console(&self) {
-            std::fs::write(self.dir.path().join("no_console"), b"").unwrap();
+            set_fake_console(&self.adb(), false);
         }
     }
 

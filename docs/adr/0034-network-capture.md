@@ -274,8 +274,10 @@ reason?}` (`real_device`, `android_14_or_later`, `no_root`, `install_failed`), t
 - **No record.** The restore every Android `automation.start`, session end and Node start runs
   also takes down a `xenon-ca` mount that no record names (a lost state file); only on an
   emulator.
-- **Emulator.** A serial named `emulator-NNNN` must also answer on the emulator console
-  (`adb emu avd name`) before its properties are read or anything runs as root.
+- **Emulator.** A serial named `emulator-NNNN` must also answer `avd name` with a name on the
+  emulator console at `127.0.0.1:NNNN` (authenticated as for network shaping) before its
+  properties are read or anything runs as root. `adb emu avd name` was not used: on the lab's
+  API 33 emulator it exited 0 and printed nothing.
 - **Bounds.** An install has 45 s in all (then 25 s to take down what it left), so
   `automation.start` stays within the Hub's 120 s. The Node-wide records lock is never held
   across an adb call. The certificate is written to a private temporary file for the push; a
