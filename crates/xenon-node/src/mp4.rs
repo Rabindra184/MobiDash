@@ -756,7 +756,7 @@ mod tests {
             let key = i % 40 == 0;
             let len = if key { 200 } else { 20 + (i % 13) as usize };
             let mut unit = vec![if key { 0x65 } else { 0x41 }];
-            unit.extend(std::iter::repeat_n((i % 250) as u8 + 1, len));
+            unit.resize(len + 1, (i % 250) as u8 + 1);
             writer.write(&annexb(&[&unit]), key, pts).unwrap();
             pts += if i % 7 == 3 { 120_000 } else { 33_333 };
         }

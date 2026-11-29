@@ -119,9 +119,11 @@ the same simple file, so a cut is an index rewrite.
   ZIP after the new index, stored, not deflated. The whole object is never fetched, and the cut's
   size is known before the response starts, so the 512 MB budget stays exact.
 - **Never fails a report.** A part that cannot be read or cut is named in the manifest, not
-  included, with a warning to download it whole and seek to `windowOffsetSec`. A part whose
-  Node did not say when it started (`approximate`) is still cut, with a warning that the cut may
-  be off. At most 16 parts are cut per report.
+  included, with a warning naming the artifact and how far into it the window starts; a store
+  error's text goes to the Hub's log, not the report. A part whose Node did not say when it
+  started (`approximate`) is still cut, with a warning that the cut may be off; when its guessed
+  start puts it before the window, it is named uncut rather than dropped. When the recording
+  ended before the window, the manifest says so. At most 16 parts are cut per report.
 
 ## Consequences
 

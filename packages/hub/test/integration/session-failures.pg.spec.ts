@@ -516,12 +516,72 @@ async function collect(write: (out: Writable) => Promise<void>): Promise<Buffer>
         ['part-b', true, true, 'recording/part2.mp4'],
         ['part-c', false, false, null],
       ]);
+      // Seek to the window in that part: it starts 6 s before the end, the window 10 s before.
       expect(slice.manifest.warnings.join(' ')).to.match(
-        /recording\/part3\.mp4 is not cut to the window \(64-bit chunk offsets.*part-c whole/,
+        /recording\/part3\.mp4 is not cut to the window \(64-bit chunk offsets.*part-c whole and seek to 0 s/,
       );
       expect(slice.zip.has('recording/part3.mp4')).to.equal(false);
       expect(slice.zip.has('recording/part2.mp4')).to.equal(true);
       expect(audited.at(-1).detail.recordingCut).to.equal(true);
+    });
+
+    it('still cuts a part whose start is approximate, and says the cut may be off', async () => {
+      const { sid, end } = await minuteLongSession();
+      // An older Node: no first-frame time, so the part is placed at the session's start.
+      const old: FakeFile = {
+        id: 'part-old',
+        kind: 'video',
+        name: 'recording.mp4',
+        bytes: RECORDING,
+        mediaStartedAt: null,
+      };
+      const artifacts = fakeArtifacts(() => sid, [old]);
+      const reports = new BugReportService({
+        db,
+        artifacts: artifacts as any,
+        timeline,
+        audit: { record: async (e: any) => void audited.push(e) },
+        hubVersion: 'test',
+      });
+      // A window inside the 7.3 s the part holds from the session's start.
+      await db.session.update({ where: { id: sid }, data: { endTime: new Date(end - 54_000) } });
+      const inside = await reportOf(reports, sid, { mode: 'slice', windowSec: '5' });
+      const [part] = inside.manifest.artifacts.recording.parts;
+      expect(part).to.deep.include({ artifactId: 'part-old', approximate: true, cut: true });
+      expect(part.file).to.equal('recording/part1.mp4');
+      expect(inside.manifest.warnings.join(' ')).to.contain(
+        'recording/part1.mp4: its start time is not known exactly',
+      );
+
+      // A window past where it would end: named, not dropped, since its start is a guess.
+      await db.session.update({ where: { id: sid }, data: { endTime: new Date(end) } });
+      const past = await reportOf(reports, sid, { mode: 'slice', windowSec: '10' });
+      expect(
+        past.manifest.artifacts.recording.parts.map((p: any) => [p.cut, p.file]),
+      ).to.deep.equal([[false, null]]);
+      expect(past.manifest.warnings.join(' ')).to.contain(
+        'recording/part1.mp4 is not cut to the window (its start time is not known)',
+      );
+    });
+
+    it('says when the recording ended before a slice window', async () => {
+      const { sid, end } = await minuteLongSession();
+      const early: FakeFile = {
+        id: 'part-early',
+        kind: 'video',
+        name: 'recording.mp4',
+        bytes: RECORDING,
+        mediaStartedAt: new Date(end - 40_000).toISOString(),
+      };
+      const reports = new BugReportService({
+        db,
+        artifacts: fakeArtifacts(() => sid, [early]) as any,
+        timeline,
+        hubVersion: 'test',
+      });
+      const slice = await reportOf(reports, sid, { mode: 'slice', windowSec: '10' });
+      expect(slice.manifest.artifacts.recording).to.deep.include({ included: false, parts: [] });
+      expect(slice.manifest.warnings.join(' ')).to.contain('the recording ended before the window');
     });
   },
 );

@@ -12,6 +12,7 @@
  * named with where the window is in it, as before cutting existed, and never fails the report.
  */
 import { Readable, type Writable } from 'stream';
+import { createLogger } from '@xenon/core';
 import { writeZip, ZipSlots, type ZipEntry } from '../artifacts/zipStream';
 import type { AuditSink } from '../audit/AuditService';
 import type { ArtifactService, ArtifactView } from '../artifacts/ArtifactService';
@@ -67,6 +68,8 @@ interface Window {
 
 /** A failure screenshot is uploaded just after the command, so just after a session's end too. */
 const ARTIFACT_GRACE_MS = 30_000;
+
+const log = createLogger('BugReportService');
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 const seconds = (ms: number) => Math.round(ms) / 1000;
@@ -295,16 +298,24 @@ export class BugReportService {
       for (const { p, n } of touched.slice(0, CUT_PARTS_MAX)) {
         const path = `recording/part${n}.mp4`;
         const entry = entryOf(p);
-        // A file that cannot be read or cut never fails the report.
+        // A file that cannot be read or cut never fails the report. A store's error may name
+        // its address, so the report says only that the read failed; the log has the detail.
         const cut = await this.planPartCut(req, p, window).catch(
-          (err: any): { refused: string } => ({ refused: `unreadable: ${err?.message ?? err}` }),
+          (err: any): { refused: string } => {
+            log.warn(`session ${req.sessionId}: recording ${p.artifactId}: ${err?.message ?? err}`);
+            return { refused: 'it could not be read' };
+          },
         );
-        if (cut === null) continue; // it ended before the window
+        // Wholly before the window: not in the slice. Unless its start is a guess (approximate),
+        // when the window may well be in it after all.
+        if (cut === null && !p.approximate) continue;
         listed.push(entry);
-        if ('refused' in cut) {
+        if (cut === null || 'refused' in cut) {
+          const why = cut === null ? 'its start time is not known' : cut.refused;
+          const offset = Math.max(0, window.startedAt.getTime() - Date.parse(p.startedAt));
           warnings.push(
-            `${path} is not cut to the window (${cut.refused}): download artifact ` +
-              `${p.artifactId} whole and seek to windowOffsetSec`,
+            `${path} is not cut to the window (${why}): download artifact ${p.artifactId} ` +
+              `whole and seek to ${Math.round(offset / 100) / 10} s`,
           );
           continue;
         }
@@ -336,6 +347,9 @@ export class BugReportService {
           warnings.push(`${path}: its start time is not known exactly, so the cut may be off`);
         }
       }
+    }
+    if (req.mode === 'slice' && parts.length && !listed.length) {
+      warnings.push('the recording ended before the window: no part of it is in this report');
     }
     let recording: Record<string, unknown> | null = null;
     if (parts.length) {

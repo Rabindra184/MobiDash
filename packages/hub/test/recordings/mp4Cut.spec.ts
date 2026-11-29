@@ -279,19 +279,23 @@ describe('cutting a recording in the Hub', () => {
   });
 
   it('reads only the index and the cut, never the whole object', async () => {
-    // A large recording: the fixture's index in front of 50 MB it never reads.
+    // A large object: the fixture's file in front of 50 MB that is never read (bytes after the
+    // mdat are allowed, and stand for a long recording's media here).
     const reads: Array<[number, number]> = [];
-    const size = FIXTURE.length;
+    const size = FIXTURE.length + 50 * 1024 * 1024;
     const reader = async (offset: number, length: number) => {
       reads.push([offset, length]);
-      return FIXTURE.subarray(offset, offset + length);
+      if (offset + length > size) throw new RangeError('outside the object');
+      // Past the fixture, zeros: a reader that never got there never sees them.
+      return Buffer.concat([FIXTURE.subarray(offset, offset + length)], length);
     };
     const parsed = await readIndex(reader, size);
     expect('index' in parsed).to.equal(true);
-    expect(reads).to.deep.equal([[0, Math.min(size, 64 * 1024)]]);
+    expect(reads).to.deep.equal([[0, 64 * 1024]]);
     const plan = planCut((parsed as any).index, keyframeAt(2), keyframeAt(2) + TS)!;
     expect(plan.mediaOffset).to.be.greaterThan(0);
-    expect(plan.mediaLength).to.be.below(size / 2);
+    expect(plan.mediaOffset + plan.mediaLength).to.be.at.most(FIXTURE.length);
+    expect(plan.size).to.be.below(size / 1000);
 
     // A moov larger than the first read is read once more, exactly, and never past it.
     const bigReads: Array<[number, number]> = [];
