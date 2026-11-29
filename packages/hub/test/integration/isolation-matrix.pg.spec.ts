@@ -974,6 +974,35 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       },
       {
         method: 'get',
+        path: `${V1}/sessions/performance-trends`,
+        kind: 'collection',
+        check: async () => {
+          const sessions = async (h: Headers) =>
+            (await call('get', `${V1}/sessions/performance-trends`, h).expect(200)).body.points
+              .map((p: any) => p.sessions)
+              .reduce((x: number, y: number) => x + y, 0);
+          const [a0, b0] = [await sessions(asA), await sessions(asB)];
+          const id = await sessionOfA();
+          // A's session rolled up (ADR-0035) counts for A only.
+          await db.sessionPerformance.create({
+            data: {
+              sessionId: id,
+              organizationId: ORG_A,
+              samples: 1,
+              deviceCpuN: 1,
+              deviceCpuSum: 12.5,
+              deviceCpuPeak: 12.5,
+              deviceCpuP95: 12.5,
+              summarizedAt: new Date(),
+            },
+          });
+          expect(await sessions(asA)).to.equal(a0 + 1);
+          expect(await sessions(asB)).to.equal(b0);
+          await endSession(id);
+        },
+      },
+      {
+        method: 'get',
         path: `${V1}/sessions/export`,
         kind: 'collection',
         check: async () => {

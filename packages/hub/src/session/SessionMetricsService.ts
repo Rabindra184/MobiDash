@@ -7,6 +7,7 @@
  * The last batch arrives just after the lease ends, so an ended lease is accepted for a short while.
  */
 import { createLogger, type nodeProtocol } from '@xenon/core';
+import type { SessionPerformance } from './SessionPerformance';
 
 const log = createLogger('session-metrics');
 
@@ -48,12 +49,20 @@ export class SessionMetricsService {
   private readonly db: any;
   private readonly retentionDays: number;
   private readonly now: () => number;
+  private readonly performance: SessionPerformance | null;
   private timer: NodeJS.Timeout | null = null;
 
-  constructor(opts: { db: any; retentionDays?: number; now?: () => number }) {
+  constructor(opts: {
+    db: any;
+    retentionDays?: number;
+    now?: () => number;
+    /** Rolls a session up and judges its limits when its last batch is stored. */
+    performance?: SessionPerformance;
+  }) {
     this.db = opts.db;
     this.retentionDays = opts.retentionDays ?? 30;
     this.now = opts.now ?? Date.now;
+    this.performance = opts.performance ?? null;
   }
 
   async ingest(nodeId: string, batch: nodeProtocol.SessionMetricsPayload): Promise<IngestOutcome> {
@@ -110,6 +119,14 @@ export class SessionMetricsService {
         samples,
       },
     });
+    if (batch.final === true && this.performance) {
+      // The sweep rolls it up later if this fails.
+      await this.performance
+        .summarize(organizationId, batch.session_id)
+        .catch((err) =>
+          log.warn(`performance of ${batch.session_id} not rolled up: ${err.message}`),
+        );
+    }
     return 'stored';
   }
 

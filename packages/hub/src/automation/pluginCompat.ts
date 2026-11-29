@@ -255,6 +255,8 @@ export const XENON_SCRIPT_KINDS = [
   'analyzeScreen',
   'omniScan',
   'assertVisualState',
+  // Xenon's own: CPU and memory limits checked while the test runs (docs/adr/0035).
+  'assertPerformance',
 ] as const;
 
 export type XenonScriptKind = (typeof XENON_SCRIPT_KINDS)[number];

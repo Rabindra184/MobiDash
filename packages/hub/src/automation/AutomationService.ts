@@ -103,6 +103,13 @@ import {
   type CaptureScript,
 } from './networkCapture';
 import { JAVA_PACKAGE, metricsFor } from '../session/SessionMetricsService';
+import {
+  describeBreaches,
+  parseThresholds,
+  requestedThresholds,
+  type SessionPerformance,
+  type Thresholds,
+} from '../session/SessionPerformance';
 import { validPackageId } from '../apps/appIdentity';
 
 /**
@@ -264,6 +271,8 @@ export interface AutomationOptions {
   leaseTtlMs?: number;
   /** Keeps `xenon: bookmark` (docs/adr/0037). */
   marks?: Pick<import('../recordings/RecordingMarks').RecordingMarks, 'addBookmark'>;
+  /** `xenon:performanceThresholds` and `xenon: assertPerformance` (docs/adr/0035). */
+  performance?: Pick<SessionPerformance, 'expect' | 'assert'>;
   /** How long a new session may wait for a device. */
   queueTimeoutMs?: number;
   /** Appium start-up plus the Node opening its tunnel. */
@@ -511,6 +520,7 @@ export class AutomationService {
   private readonly leaseTtlMs: number;
   /** Bookmarks of `xenon: bookmark` (docs/adr/0037); without it they are not kept. */
   private readonly marks: AutomationOptions['marks'] | null;
+  private readonly performance: AutomationOptions['performance'] | null;
   private readonly queueTimeoutMs: number;
   private readonly startTimeoutMs: number;
   private readonly requestTimeoutMs: number;
@@ -562,6 +572,7 @@ export class AutomationService {
     this.sessions = options.sessions;
     this.leaseTtlMs = options.leaseTtlMs ?? 10 * 60_000;
     this.marks = options.marks ?? null;
+    this.performance = options.performance ?? null;
     this.queueTimeoutMs = options.queueTimeoutMs ?? 5 * 60_000;
     this.startTimeoutMs = options.startTimeoutMs ?? 120_000;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 10 * 60_000;
@@ -719,6 +730,12 @@ export class AutomationService {
           : [];
       requested['xenon:capabilities'] = [...new Set([...list, CAPTURE_CAPABILITY])];
     }
+    // Performance limits (docs/adr/0035), checked before any device is leased.
+    const thresholds = requestedThresholds(requested);
+    if (typeof thresholds === 'string') return webdriverError(400, 'invalid argument', thresholds);
+    if (thresholds && !this.performance) {
+      return webdriverError(400, 'invalid argument', 'This Hub keeps no performance thresholds');
+    }
     // A tunnel is checked before any device is leased, so a refusal never holds one.
     const network = networkRequestOf(requested);
     if (typeof network === 'string') return webdriverError(400, 'invalid argument', network);
@@ -867,6 +884,26 @@ export class AutomationService {
       this.gateway.supports?.(outcome.device.nodeId, SESSION_METRICS_CAPABILITY) === true
         ? metricsFor(requested)
         : null;
+    if (thresholds) {
+      // Limits with nothing to judge them by would read as a pass: no session instead.
+      const why = !metrics
+        ? "Xenon could not apply xenon:performanceThresholds: the device's Node does not sample CPU and memory"
+        : await this.performance!.expect(orgId, outcome.sessionId, thresholds).then(
+            () => null,
+            (err) => `Xenon could not keep xenon:performanceThresholds: ${(err as Error).message}`,
+          );
+      if (why) {
+        await this.sessions.end(
+          outcome.sessionId,
+          orgId,
+          'performance_thresholds_unsupported',
+          'failed',
+        );
+        const reply = started(webdriverError(500, 'session not created', why));
+        await this.timeline?.flush();
+        return reply;
+      }
+    }
     const appToStop = sessionAppPackage(requested, outcome.device.platform ?? '');
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
@@ -1224,6 +1261,9 @@ export class AutomationService {
     if (script.kind === 'bookmark') {
       return this.bookmarkScript(session, script.args, startedAt, correlation);
     }
+    if (script.kind === 'assertPerformance') {
+      return this.assertPerformance(session, script.args, startedAt, correlation);
+    }
     if (script.kind !== 'step' && script.kind !== 'status') {
       return this.pluginCommand(session, script.kind, script.args, startedAt, correlation);
     }
@@ -1326,6 +1366,52 @@ export class AutomationService {
   }
 
   /**
+   * `xenon: assertPerformance` (docs/adr/0035): the limits given (`{ appCpu: { max: 80 } }`), else
+   * the session's `xenon:performanceThresholds`, against the samples stored so far. Over a limit it
+   * answers an error, so the test fails there; no samples to judge by is answered, not an error
+   * (batches arrive every 10 s, and an iPhone has no memory figures).
+   */
+  private async assertPerformance(
+    session: AutomationSession,
+    args: unknown[],
+    startedAt: Date,
+    correlation: Partial<TimelineEntry>,
+  ): Promise<WebDriverReply> {
+    let given: Thresholds | null = null;
+    if (args[0] !== undefined && args[0] !== null) {
+      const parsed = parseThresholds(args[0], 'xenon: assertPerformance');
+      if (typeof parsed === 'string') return webdriverError(400, 'invalid argument', parsed);
+      given = parsed;
+    }
+    if (!this.performance) {
+      return webdriverError(400, 'invalid argument', 'This Hub keeps no performance figures');
+    }
+    const { sessionId } = session.leaseSession;
+    const result = await this.performance.assert(session.orgId, sessionId, given);
+    if (!result) {
+      return webdriverError(
+        400,
+        'invalid argument',
+        'xenon: assertPerformance takes limits such as { appCpu: { max: 80 } }, or a session with xenon:performanceThresholds',
+      );
+    }
+    const breaches = describeBreaches(result.checks);
+    const headers = this.record(session.timeline, {
+      kind: 'step',
+      name: `performance: ${result.verdict}`,
+      detail: breaches ? breaches.slice(0, 200) : null,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
+      ...correlation,
+    });
+    if (result.verdict === 'breached') {
+      const reply = webdriverError(500, 'unknown error', `Performance over its limit: ${breaches}`);
+      return { ...reply, headers: { ...reply.headers, ...headers } };
+    }
+    return { status: 200, body: JSON.stringify({ value: result }), headers };
+  }
+
+  /**
    * The plugin's session-detail commands (docs/adr/0027). As in the plugin, none of them ever
    * fails a test: each answers `{ recorded: true }`, or `{ recorded: false, message }` saying why
    * nothing was saved.
@@ -1334,7 +1420,12 @@ export class AutomationService {
     session: AutomationSession,
     kind: Exclude<
       XenonScriptKind,
-      'step' | 'status' | 'setNetworkProfile' | 'getNetworkProfile' | CaptureScript
+      | 'step'
+      | 'status'
+      | 'setNetworkProfile'
+      | 'getNetworkProfile'
+      | 'assertPerformance'
+      | CaptureScript
     >,
     args: unknown[],
     startedAt: Date,
