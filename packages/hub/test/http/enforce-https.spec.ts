@@ -148,6 +148,9 @@ describe('enforceHttps', () => {
       1,
     );
     expect(watch.status().warning).to.match(/X-Forwarded-Proto/);
+    // A direct plain-HTTP sign-in in this window does not stay signed in: say so.
+    expect(warns.find((w) => /no request has carried/.test(w))).to.match(/Secure/);
+    expect(watch.status().warning).to.match(/Secure/);
 
     const lab = new LabService(
       {

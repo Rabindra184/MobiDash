@@ -167,6 +167,12 @@ const ROLE_MAP = {
       expect(ttl).to.be.within(590_000, 600_000);
     });
 
+    it('finds the organisation whatever the case of the slug in the link', async () => {
+      const s = await svc.start({ orgSlug: slugA.toUpperCase() });
+      expect(new URL(s.redirectUrl).searchParams.get('state')).to.be.a('string');
+      expect((await db.ssoLoginState.findFirst()).organizationId).to.equal(orgA);
+    });
+
     it('unknown slug, SSO-off organisation and a non-https public URL are the same unavailable', async () => {
       const reason = async (p: Promise<unknown>) => {
         try {
@@ -420,7 +426,7 @@ const ROLE_MAP = {
     });
   });
 
-  it('role removed leaves a local membership in that organisation, and the claim never rewrites it', async () => {
+  it('role removed leaves a local membership and its sessions in that organisation, and the claim never rewrites it', async () => {
     const p = person({ roles: ['Xenon.Viewer'] });
     await signIn(p);
     const user = await db.user.findFirst();
@@ -432,10 +438,11 @@ const ROLE_MAP = {
     const ok = await signIn(p);
     expect(ok.result.kind).to.equal('session');
     expect((await sessions.verify((ok.result as any).token))?.role).to.equal('org_admin');
-    // No mapped role: denied and that organisation's sessions end, but the local membership stays.
+    // No mapped role: denied, but the local membership stays and so do its sessions: nothing of
+    // SSO's was removed.
     const { result } = await signIn({ ...p, roles: [] });
     expect(result).to.deep.equal({ kind: 'denied', reason: 'no_role' });
-    expect(await sessions.verify((ok.result as any).token)).to.equal(null);
+    expect((await sessions.verify((ok.result as any).token))?.orgId).to.equal(orgA);
     const m = await db.membership.findUnique({
       where: { userId_organizationId: { userId: user.id, organizationId: orgA } },
     });
@@ -882,6 +889,7 @@ const ROLE_MAP = {
       expect(r.kind).to.equal('test');
       if (r.kind !== 'test') return;
       expect(r.role).to.equal('engineer');
+      expect(r.email).to.equal('ok');
       expect(r.claimNames).to.include.members(['oid', 'tid', 'email', 'roles', 'nonce', 'iss']);
       const serialised = JSON.stringify(r);
       for (const value of [p.oid, p.email, entra.tenantId, 'Xenon.Engineer', p.name]) {
@@ -893,6 +901,42 @@ const ROLE_MAP = {
       expect(
         (await db.ssoConfig.findUnique({ where: { organizationId: orgA } })).testedAt,
       ).to.not.equal(null);
+    });
+
+    const testedAt = async () =>
+      (await db.ssoConfig.findUnique({ where: { organizationId: orgA } })).testedAt;
+
+    it('a test whose token carries no address does not count as tested, and says why', async () => {
+      await db.ssoConfig.update({ where: { organizationId: orgA }, data: { testedAt: null } });
+      const { sessionId } = await adminSession();
+      // A mapped role, but neither an email nor a user name that looks like one.
+      const r = await testSignIn(sessionId, {
+        ...person(),
+        email: undefined,
+        preferred_username: 'no-at-sign',
+      });
+      expect(r).to.deep.include({ kind: 'test', role: 'engineer', email: 'missing' });
+      expect(await testedAt()).to.equal(null);
+    });
+
+    it('a test whose address a local account already holds does not count as tested', async () => {
+      await db.ssoConfig.update({ where: { organizationId: orgA }, data: { testedAt: null } });
+      const { sessionId } = await adminSession();
+      const p = person();
+      await db.user.create({ data: { email: p.email.toLowerCase(), name: 'Local' } });
+      const r = await testSignIn(sessionId, p);
+      expect(r).to.deep.include({ kind: 'test', role: 'engineer', email: 'taken' });
+      expect(await testedAt()).to.equal(null);
+    });
+
+    it('a person already signing in with this identity passes the test whatever their address', async () => {
+      const p = person();
+      await signIn(p);
+      await db.ssoConfig.update({ where: { organizationId: orgA }, data: { testedAt: null } });
+      const { sessionId } = await adminSession();
+      const r = await testSignIn(sessionId, { ...p, email: undefined });
+      expect(r).to.deep.include({ kind: 'test', role: 'engineer', email: 'ok' });
+      expect(await testedAt()).to.not.equal(null);
     });
 
     it('a test sign-in with no mapped role says so and does not count as tested', async () => {

@@ -356,6 +356,18 @@ const ROLE_MAP = {
       expectLimited(await request(s).get(`${V1}/auth/sso/callback`).query({ state: 'x' }));
     });
 
+    it("the Hub's own non-https public URL is not probing: starts are never limited by it", async () => {
+      const o = await org();
+      await configure(o.id);
+      const limiter = new LoginRateLimiter({ emailLimit: 5, now: () => 1_000_000 });
+      const s = await boot(new LoginRateLimiter({ emailLimit: 1000 }), limiter, 'http://hub.corp');
+      for (let i = 0; i < 12; i++) {
+        const res = await request(s).get(`${V1}/auth/sso/start`).query({ org: o.slug });
+        expect(res.headers.location, `#${i + 1}`).to.equal(LIMITED);
+        expect(res.headers['retry-after'], `#${i + 1}`).to.equal(undefined);
+      }
+    });
+
     it('probing callbacks (a state nobody started) trip the limiter', async () => {
       const s = await limited();
       for (let i = 0; i < 5; i++) {

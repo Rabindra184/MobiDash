@@ -227,6 +227,8 @@ function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () 
     );
   }
   const none = route.role === 'none';
+  const emailProblem = route.email !== 'ok';
+  const passed = !none && !emailProblem;
   const toSettings = () => {
     try {
       localStorage.setItem('xenon.route', 'sso');
@@ -238,11 +240,15 @@ function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () 
   return (
     <div className="space-y-6">
       <Head
-        title={none ? 'The test did not pass' : 'The test sign-in worked'}
+        title={passed ? 'The test sign-in worked' : 'The test did not pass'}
         note={
           none
             ? "Microsoft signed you in, but you don't hold any of the Xenon roles in Entra, so nobody could sign in with these settings. Assign yourself an app role, check the role names in the settings, and test again."
-            : 'Microsoft signed you in and Xenon read your role. Nobody was signed in by this test.'
+            : route.email === 'missing'
+              ? "Microsoft signed you in, but it sent no email address (or a user name that looks like one), so a first sign-in would be turned away. Add the email claim in Entra's token configuration and test again."
+              : route.email === 'taken'
+                ? "Microsoft signed you in, but a local account already uses your address, so a first sign-in would be turned away. Change that local account's address (xenon-hub admin set-email) and test again."
+                : 'Microsoft signed you in and Xenon read your role. Nobody was signed in by this test.'
         }
       />
       <dl
@@ -258,6 +264,17 @@ function SsoResultPage({ route, onContinue }: { route: SsoRoute; onContinue: () 
               style={{ background: none ? 'var(--state-error)' : 'var(--state-ok)' }}
             />
             {none ? 'None' : route.role.replace('_', ' ')}
+          </dd>
+        </div>
+        <div className="flex items-baseline justify-between gap-4 px-3.5 py-3">
+          <dt className="text-text-muted">Address for a new account</dt>
+          <dd className="m-0 flex items-center gap-1.5 font-medium text-ink">
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ background: emailProblem ? 'var(--state-error)' : 'var(--state-ok)' }}
+            />
+            {route.email === 'ok' ? 'Found' : route.email === 'missing' ? 'Missing' : 'Taken'}
           </dd>
         </div>
         <div className="px-3.5 py-3">

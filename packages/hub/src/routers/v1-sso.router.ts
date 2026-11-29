@@ -152,8 +152,9 @@ export function makeSsoPublicRouter({
       setBindingCookie(req, res, started);
       res.redirect(302, started.redirectUrl);
     } catch (err) {
-      // An organisation that does not exist or has no SSO: what a probe asks for.
-      failed(req);
+      // An organisation that does not exist or has no SSO: what a probe asks for. The Hub's own
+      // configuration saying no (a public URL that is not https) is not the visitor's doing.
+      if (!(err instanceof SsoDenied) || err.probe) failed(req);
       if (err instanceof SsoDenied) {
         res.redirect(302, deniedUrl(err.reason));
         return;
@@ -185,7 +186,10 @@ export function makeSsoPublicRouter({
         res.redirect(302, '/xenon/');
       } else if (outcome.kind === 'test') {
         const claims = outcome.claimNames.map(encodeURIComponent).join(',');
-        res.redirect(302, `/xenon/#/sso-test?role=${outcome.role ?? 'none'}&claims=${claims}`);
+        res.redirect(
+          302,
+          `/xenon/#/sso-test?role=${outcome.role ?? 'none'}&email=${outcome.email}&claims=${claims}`,
+        );
       } else {
         // Only probing counts (a state nobody started); a person who cancelled or lacks a role
         // is not an attacker.

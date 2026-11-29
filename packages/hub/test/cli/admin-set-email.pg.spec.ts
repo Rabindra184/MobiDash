@@ -79,6 +79,46 @@ describe('admin set-email arguments', () => {
     }
   });
 
+  it('drops unused reset and invite tokens (emailed to the old address) and keeps used ones', async () => {
+    const u = await local(`tok.${randomUUID().slice(0, 6)}@x.io`);
+    const token = (purpose: string, usedAt: Date | null) =>
+      db.userToken.create({
+        data: {
+          userId: u.id,
+          purpose,
+          tokenHash: randomUUID(),
+          expiresAt: new Date(Date.now() + 3_600_000),
+          usedAt,
+        },
+      });
+    const reset = await token('password_reset', null);
+    const invite = await token('invite', null);
+    const used = await token('password_reset', new Date());
+    await runAdmin(
+      ['set-email', '--email', u.email, '--new-email', `moved.${randomUUID().slice(0, 6)}@x.io`],
+      db,
+      cli(),
+    );
+    expect(await db.userToken.findUnique({ where: { id: reset.id } })).to.equal(null);
+    expect(await db.userToken.findUnique({ where: { id: invite.id } })).to.equal(null);
+    expect(await db.userToken.findUnique({ where: { id: used.id } })).to.not.equal(null);
+  });
+
+  it('a refused change leaves the tokens alone', async () => {
+    const a = await local(`keep.a.${randomUUID().slice(0, 6)}@x.io`);
+    const b = await local(`keep.b.${randomUUID().slice(0, 6)}@x.io`);
+    const t = await db.userToken.create({
+      data: {
+        userId: a.id,
+        purpose: 'password_reset',
+        tokenHash: randomUUID(),
+        expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+    await failure(runAdmin(['set-email', '--email', a.email, '--new-email', b.email], db, cli()));
+    expect(await db.userToken.findUnique({ where: { id: t.id } })).to.not.equal(null);
+  });
+
   it('refuses an address another account holds, and changes nothing', async () => {
     const a = await local(`a.${randomUUID().slice(0, 6)}@x.io`);
     const b = await local(`b.${randomUUID().slice(0, 6)}@x.io`);

@@ -8,6 +8,7 @@ import {
   formOfConfig,
   hasBreakGlassAdmin,
   isSafeSsoRedirect,
+  parseSsoRoute,
   ssoErrorText,
   validateSsoForm,
   type SsoForm,
@@ -181,5 +182,16 @@ describe('dashboard SSO (web/src/ssoModel)', () => {
       undefined,
     ];
     for (const u of bad) expect(isSafeSsoRedirect(u), String(u)).to.equal(false);
+  });
+
+  it('reads the address result of a test sign-in, and treats anything else as fine', () => {
+    const at = (email: string) =>
+      parseSsoRoute(`#/sso-test?role=engineer&email=${email}&claims=oid`);
+    expect(at('missing')).to.deep.include({ kind: 'test', role: 'engineer', email: 'missing' });
+    expect(at('taken')).to.deep.include({ email: 'taken' });
+    expect(at('ok')).to.deep.include({ email: 'ok' });
+    expect(at('<script>')).to.deep.include({ email: 'ok' });
+    // An older Hub sends no `email`.
+    expect(parseSsoRoute('#/sso-test?role=viewer&claims=oid')).to.deep.include({ email: 'ok' });
   });
 });

@@ -246,7 +246,7 @@ export function orgSlugFrom(search: string, hash: string): string {
 
 export type SsoRoute =
   | { kind: 'denied'; reason: DeniedReason }
-  | { kind: 'test'; role: string; claims: string[] };
+  | { kind: 'test'; role: string; claims: string[]; email: 'ok' | 'missing' | 'taken' };
 
 /** `#/sso-denied?reason=…` and `#/sso-test?role=…&claims=…`, the Hub's redirects. Else null. */
 export function parseSsoRoute(hash: string): SsoRoute | null {
@@ -271,7 +271,14 @@ export function parseSsoRoute(hash: string): SsoRoute | null {
     .filter(Boolean)
     .slice(0, 50);
   const role = q.get('role') ?? 'none';
-  return { kind: 'test', role: /^[a-z_]{1,20}$/.test(role) ? role : 'none', claims };
+  const email = q.get('email');
+  return {
+    kind: 'test',
+    role: /^[a-z_]{1,20}$/.test(role) ? role : 'none',
+    claims,
+    // Anything but the two failures is read as fine (an older Hub sends no `email`).
+    email: email === 'missing' || email === 'taken' ? email : 'ok',
+  };
 }
 
 /**

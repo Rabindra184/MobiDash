@@ -48,7 +48,9 @@ export class ProxyWatch {
       forwardedProtoSeen: this.seenForwardedProto,
       warning: this.missingForwardedProto
         ? 'No request has carried X-Forwarded-Proto although XENON_TRUST_PROXY is on: plain-HTTP ' +
-          'redirects and refusals stay off until one does. The proxy must set it on every request.'
+          'redirects and refusals stay off until one does, and a sign-in made over plain HTTP ' +
+          'straight to the Hub will not stay signed in (cookies are Secure). The proxy must set ' +
+          'it on every request.'
         : null,
     };
   }
@@ -124,6 +126,8 @@ export function enforceHttps(opts: EnforceHttpsOptions): RequestHandler {
       warn(
         'XENON_TRUST_PROXY is on but no request has carried X-Forwarded-Proto yet: plain-HTTP ' +
           'redirects and refusals stay off until one does (a direct local request is fine). ' +
+          'Until then, signing in over plain HTTP straight to the Hub does not stay signed in: ' +
+          'session cookies are Secure because the public URL is https. ' +
           'The proxy must set it on every request.',
       );
     }

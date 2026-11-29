@@ -336,6 +336,9 @@ export class UserService {
           throw new Error(`Another account already uses ${email}`);
         }
         await tx.user.update({ where: { id: userId }, data: { email } });
+        // Reset and invite links were emailed to the old address and belong to the user, not the
+        // address: whoever still reads that mailbox must not be able to use them now.
+        await tx.userToken.deleteMany({ where: { userId, usedAt: null } });
       });
     } catch (err) {
       // Taken by a concurrent change after the check.

@@ -325,8 +325,9 @@ export class SsoConfigService {
 
   /** The sign-in page names an organisation by slug; nothing but its SSO row is returned. */
   async findByOrgSlug(slug: string): Promise<{ orgId: string; config: SsoConfigRow } | null> {
-    const org = await this.db.organization.findUnique({
-      where: { slug },
+    // The slug is typed into links: `?org=Acme` finds `acme`. Slugs are unique, so one row at most.
+    const org = await this.db.organization.findFirst({
+      where: { slug: { equals: slug, mode: 'insensitive' } },
       select: { id: true, ssoConfig: true },
     });
     if (!org?.ssoConfig) return null;

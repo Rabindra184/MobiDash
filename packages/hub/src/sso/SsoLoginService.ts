@@ -51,7 +51,11 @@ export type DeniedReason =
 
 /** Thrown by `start`: an unknown slug and an organisation without SSO are the same answer. */
 export class SsoDenied extends Error {
-  constructor(readonly reason: DeniedReason) {
+  /** `probe` false: the Hub's own configuration said no (not an address asking for what is not there). */
+  constructor(
+    readonly reason: DeniedReason,
+    readonly probe = true,
+  ) {
     super(reason);
     this.name = 'SsoDenied';
   }
@@ -65,9 +69,17 @@ export interface SsoStart {
   bindingCookie: { name: typeof SSO_BIND_COOKIE; value: string; maxAgeS: typeof SSO_STATE_TTL_S };
 }
 
+export type TestEmail = 'ok' | 'missing' | 'taken';
+
 export type SsoFinish =
   | { kind: 'session'; token: string; csrfToken: string; expiresAt: Date; orgId: string }
-  | { kind: 'test'; role: SsoRole | null; claimNames: string[] }
+  | {
+      kind: 'test';
+      role: SsoRole | null;
+      claimNames: string[];
+      /** What a first sign-in would find: an address to name the account, free or already theirs. */
+      email: TestEmail;
+    }
   | { kind: 'denied'; reason: DeniedReason };
 
 export interface SsoLoginServiceDeps {
@@ -151,7 +163,7 @@ export class SsoLoginService {
   }
 
   async start(a: { orgSlug: string; loginHint?: string }): Promise<SsoStart> {
-    if (!isSecurePublicUrl(this.deps.publicUrl)) throw new SsoDenied('unavailable');
+    if (!isSecurePublicUrl(this.deps.publicUrl)) throw new SsoDenied('unavailable', false);
     if (!isParam(a.orgSlug, 200)) throw new SsoDenied('unavailable');
     const found = await this.deps.config.findByOrgSlug(a.orgSlug);
     if (!found || !found.config.enabled) throw new SsoDenied('unavailable');
@@ -238,22 +250,45 @@ export class SsoLoginService {
     }
 
     const role = mapRole(claims.roles, config.roleMap);
-    if (row.mode === 'test') return this.finishTest(row, role, payload);
+    if (row.mode === 'test')
+      return this.finishTest(row, config.tenantId, claims.oid, role, payload);
     return this.finishLogin(row, config, claims, payload, role, a);
   }
 
   private async finishTest(
     row: any,
+    tenantId: string,
+    oid: string,
     role: SsoRole | null,
     payload: Record<string, unknown>,
   ): Promise<SsoFinish> {
     if (!(await this.spend(row, async () => undefined)).spent) {
       return { kind: 'denied', reason: 'bad_state' };
     }
-    // A test that maps no role has not shown that anyone could sign in.
-    if (role) await this.deps.config.markTested(row.organizationId);
+    const email = await this.testEmail(tenantId, oid, payload);
+    // A test that maps no role, or whose token a real first sign-in would turn away (no address,
+    // or one a local account holds), has not shown that anyone could sign in.
+    if (role && email === 'ok') await this.deps.config.markTested(row.organizationId);
     // Names only: the values (oid, email, roles) are the person's, not the admin's.
-    return { kind: 'test', role, claimNames: Object.keys(payload).sort() };
+    return { kind: 'test', role, claimNames: Object.keys(payload).sort(), email };
+  }
+
+  /** What `decide` would find for this person's address, without creating anything. */
+  private async testEmail(
+    tenantId: string,
+    oid: string,
+    payload: Record<string, unknown>,
+  ): Promise<TestEmail> {
+    // Someone already signing in with this identity is found by it, whatever their address.
+    const identity = await this.db.userIdentity.findUnique({
+      where: { tenantId_oid: { tenantId, oid } },
+      select: { userId: true },
+    });
+    if (identity) return 'ok';
+    const email = emailOf(payload);
+    if (!email) return 'missing';
+    const holder = await this.db.user.findUnique({ where: { email }, select: { id: true } });
+    return holder ? 'taken' : 'ok';
   }
 
   private async finishLogin(
@@ -336,14 +371,15 @@ export class SsoLoginService {
         if (membership?.breakGlass) return { denied: 'no_role', userId };
         // Removed in Entra: end what they have here, and the membership SSO gave them. Local
         // memberships, and other organisations, are not SSO's to change.
+        const { count } = await tx.membership.deleteMany({
+          where: { userId, organizationId: orgId, source: 'sso', breakGlass: false },
+        });
+        // Nothing of SSO's to end (a local membership, or none): their sessions are not ours.
+        if (count === 0) return { denied: 'no_role', userId };
         await tx.userSession.updateMany({
           where: { userId, organizationId: orgId, revokedAt: null },
           data: { revokedAt: now },
         });
-        const { count } = await tx.membership.deleteMany({
-          where: { userId, organizationId: orgId, source: 'sso', breakGlass: false },
-        });
-        if (count === 0) return { denied: 'no_role', userId };
         // As the members page removes a member: off the pools and teams too.
         await leaveOrganizationGroups(tx, orgId, userId);
         return {
