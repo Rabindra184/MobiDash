@@ -5,15 +5,16 @@ Throwaway experiments for phase 0 of the standalone device farm
 code: no tests, not part of the pnpm workspace, not linted. Results are written up as ADRs in
 `docs/adr/`; the code is rewritten, not promoted.
 
-| Spike | Question                                                                  | Directory           |
-| ----- | ------------------------------------------------------------------------- | ------------------- |
-| S2    | Can an iPhone screen be captured at 30 FPS without WebDriverAgent?        | `ios-capture/`      |
-| S3    | Can manual input reach an iPhone separately from the automation session?  | `ios-input/`        |
-| S1    | Can Rust drive scrcpy video and control sockets directly?                 | `android-scrcpy/`   |
-| S4    | Can speech said on one phone be verified as heard on another in a call?   | `call-audio/`       |
-| S5    | What can a Mac clear and reset on an iPhone after a lease?                | `ios-cleanup/`      |
-| S6    | Which device settings can a Mac set on an iPhone, and put back?           | `device-config/`    |
-| S7    | Can an iPhone launch, stop apps and take stills without WDA or devicectl? | `ios-dev-services/` |
+| Spike | Question                                                                  | Directory              |
+| ----- | ------------------------------------------------------------------------- | ---------------------- |
+| S2    | Can an iPhone screen be captured at 30 FPS without WebDriverAgent?        | `ios-capture/`         |
+| S3    | Can manual input reach an iPhone separately from the automation session?  | `ios-input/`           |
+| S1    | Can Rust drive scrcpy video and control sockets directly?                 | `android-scrcpy/`      |
+| S4    | Can speech said on one phone be verified as heard on another in a call?   | `call-audio/`          |
+| S5    | What can a Mac clear and reset on an iPhone after a lease?                | `ios-cleanup/`         |
+| S6    | Which device settings can a Mac set on an iPhone, and put back?           | `device-config/`       |
+| S7    | Can an iPhone launch, stop apps and take stills without WDA or devicectl? | `ios-dev-services/`    |
+| S8    | Can a VpnService on the phone shape an app's traffic without the lab?     | `android-vpn-shaping/` |
 
 ## Status
 
@@ -65,3 +66,8 @@ open -W -n $APP --stdout out.json --stderr err.log --args measure --seconds 20
   zone and clock writes; GPS can be simulated through CoreDeviceProxy and the instruments location
   service without `devicectl`, for as long as the connection is held. `ios-probe` is the tool.
   Results in `docs/adr/0024-device-configuration-per-session.md`.
+- **S8**: `appops ACTIVATE_VPN allow` gives VPN consent with no dialog (Android 10 and 13), but a
+  pre-consented `prepare()` revokes another app's VPN, so the Node must check first. Writing to the
+  tun only delivers to the phone; a UDP relay over protected sockets shapes delay, loss and rate
+  accurately, while TCP needs a userspace stack. `127.0.0.1` / `adb reverse` bypasses the VPN.
+  Results in `docs/adr/0049-on-phone-vpn-shaping-spike.md`.
