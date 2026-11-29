@@ -148,6 +148,29 @@ const PEM =
     if (server) await new Promise((resolve) => server.close(resolve));
   });
 
+  it("audits whether the Node put its CA in the emulator's trust store (XEN-136)", async () => {
+    await start();
+    node.automationStartExtra = { capture: { ca: 'installed' } };
+    const first = await open({ 'xe:interceptor': true }).expect(200);
+    await quit(first.body.value.sessionId).expect(200);
+    node.automationStartExtra = { capture: { ca: 'not_installed', reason: 'no_root' } };
+    const second = await open({ 'xe:interceptor': true }).expect(200);
+    await quit(second.body.value.sessionId).expect(200);
+    // A malformed answer is never read as installed.
+    node.automationStartExtra = { capture: { ca: 'yes' } };
+    const third = await open({ 'xe:interceptor': true }).expect(200);
+    await quit(third.body.value.sessionId).expect(200);
+    expect(
+      audited
+        .filter((e) => e.action === 'session.network_capture')
+        .map((e) => [e.detail.caInstalled, e.detail.caReason]),
+    ).to.deep.equal([
+      [true, undefined],
+      [false, 'no_root'],
+      [false, undefined],
+    ]);
+  });
+
   it("starts a capture from the plugin's xe:interceptor, audited, and answers its scripts", async () => {
     await start();
     const mock = {
@@ -166,9 +189,11 @@ const PEM =
       exclude_hosts: [],
       mocks: [mock],
     });
-    expect(audited.map((e) => [e.action, e.detail.mocks])).to.deep.equal([
-      ['session.network_capture', 1],
+    // This (older-style) Node said nothing about its CA: not installed, no reason.
+    expect(audited.map((e) => [e.action, e.detail.mocks, e.detail.caInstalled])).to.deep.equal([
+      ['session.network_capture', 1, false],
     ]);
+    expect(audited[0].detail).to.not.have.property('caReason');
 
     const added = await script(id, 'addMock', [
       { match: { url: 'http://x.test/*' }, respondWith: { status: 503 } },

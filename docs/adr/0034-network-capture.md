@@ -186,7 +186,66 @@ connection.
 **The CA bundle.** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
 certificates of the organisation's Nodes. Each Node reports its own in `node.hello`
 (`capture_ca_pem`). A team adds the bundle to its debug build's `network_security_config` to see
-its own HTTPS. Nothing is installed on a phone.
+its own HTTPS. Nothing is installed on a real phone.
+
+### Amendment 2026-11-29: the CA on emulators (XEN-136)
+
+On an Android **emulator** the Node now puts its CA in the system trust store for a capturing
+session, so apps that trust only the system store (Chrome, and any app without a
+`network_security_config`) are decrypted without a debug build.
+
+**Measured** (spike S8, `spikes/emulator-ca/`; arm64 images on an Apple-silicon Mac, headless):
+
+| Image                                  | API | `ro.build.type` | adbd  | `su` | Result                                                                 |
+| -------------------------------------- | --- | --------------- | ----- | ---- | ---------------------------------------------------------------------- |
+| `android-30;google_apis`               | 30  | userdebug       | shell | yes  | installed; `app_process` and Chrome trust it; unmount restores refusal |
+| `android-33;google_apis` (Pixel_5_API) | 33  | userdebug       | shell | yes  | installed; `app_process` and Chrome trust it; unmount restores refusal |
+| `android-34;google_apis_playstore`     | 34  | user            | shell | no   | not installable: no root without `adb root`                            |
+
+- The check was a TLS handshake to a leaf for `localhost` signed by the CA, reached through
+  `adb reverse`: from `app_process` (the shell's mount namespace, Conscrypt's default trust
+  manager) and from Chrome started by an intent (an app zygote forked). Before the install
+  both refuse ("Trust anchor for certification path not found"; Chrome sends alert 46); with it
+  both connect; after the unmount both refuse again. The Node's own code (`emulator_ca.rs`,
+  with a CA made by `CaptureCa`, not OpenSSL) passes the same check on API 30 and 33
+  (`real_emulator_trusts_the_node_ca_until_it_is_taken_down`, `#[ignore]`d without an emulator).
+- The tmpfs propagates into apps already running: Chrome's `/proc/<pid>/root` sees the file
+  appear after the mount and disappear after the unmount (mountinfo `master:`, a slave of the
+  shared `/system` peer group).
+- `su 0` is a setuid binary: adbd's pid was the same before and after (388 → 388 on API 33), so
+  UiAutomator2 and scrcpy keep their connections. A Chrome run logged no ANR (`am_anr`) with
+  the mount or without it (the "not responding" dialogs seen earlier came with two emulators
+  booting at once in software rendering). The store is `u:object_r:system_security_cacerts_file:s0` on both images (not
+  `system_file`), so the label is copied from the directory, not assumed. The install takes about
+  0.2 s for ~140 certificates.
+- Not measured: API 31, 32 and below 30; API 34 and later with root (no such image here; the
+  Conscrypt APEX store would need a bind mount into zygote's and every app's mount namespace);
+  a full Appium session decrypting an app's traffic on an emulator.
+
+**Decided.**
+
+- Only an `emulator-NNNN` serial whose `ro.kernel.qemu` or `ro.boot.qemu` is `1`. A real phone is
+  never probed, so a rooted phone never sees a `su` prompt.
+- Only below API 34: on Android 14 and later the answer is `android_14_or_later`.
+- Root only where it costs nothing: adbd already root (`id -u` is 0), else `su 0`. Never
+  `adb root` (it restarts adbd, which ends UiAutomator2, its forwards and scrcpy; the plugin
+  does this) and never `adb remount` or `-writable-system`.
+- The install mounts a tmpfs over `/system/etc/security/cacerts` holding a copy of the store plus
+  the CA as `<subject_hash_old>.0` (MD5 of the subject DER, first four bytes little-endian, as
+  OpenSSL's `-subject_hash_old` and the plugin's `CertManager`), `root:root`, 0644, the
+  directory's SELinux label. It counts the store before and after the copy and unmounts on any
+  failure, so a partial store is never left. A tmpfs already there is refused.
+- It runs before Appium starts, after the restore every Android start does. The mount is
+  recorded in the tunnel's `<state>.net.json` (`ca_mount`) before it is made and taken down with
+  the phone's proxy: at the session's end, at the next Android `automation.start`, at Node start,
+  and after a start that failed. Each undo is kept until it succeeds, independently of the
+  other. A rebooted emulator has no mount: the record is dropped without root.
+- The capture never depends on it: the start answers `capture {ca: installed | not_installed,
+reason?}` (`real_device`, `android_14_or_later`, `no_root`, `install_failed`), the session
+  runs either way, and the Hub audits `caInstalled` (and `caReason`) on
+  `session.network_capture`.
+- An emulator the attach probe found able is listed with the device capability
+  `network.capture.ca`. Nothing selects on it yet.
 
 ## Consequences
 
@@ -194,7 +253,8 @@ its own HTTPS. Nothing is installed on a phone.
   only to public addresses, and never to its own machine or networks. This amends ADR-0025's
   "the Node never dials a target" and the constitution's least-access note.
 - Not built:
-  - installing the CA on emulators (it needs root and a writable system store);
+  - installing the CA on real phones, on Android 14 and later, and on emulators without root
+    (`google_apis_playstore`); see the amendment;
   - iOS;
   - HTTP/2 to the phone (apps fall back to HTTP/1.1);
   - HTTP/3 and other UDP;

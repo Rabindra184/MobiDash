@@ -313,6 +313,11 @@ impl CaptureCa {
         }))
     }
 
+    /// The CA certificate's DER, as `cert_pem` carries it.
+    pub fn cert_der(&self) -> &[u8] {
+        self.ca_der.as_ref()
+    }
+
     /// A TLS server config for `host`, with a certificate signed by this CA.
     pub fn server_config(&self, host: &str) -> Result<Arc<rustls::ServerConfig>> {
         if let Some(config) = self.leaves.lock().unwrap().get(host) {

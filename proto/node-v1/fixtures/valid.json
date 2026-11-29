@@ -950,5 +950,19 @@
         }
       }
     }
+  },
+  {
+    "protocol_version": 1,
+    "seq": 61,
+    "type": "command.result",
+    "payload": {
+      "command_id": "cmd-automation-capture",
+      "status": "ok",
+      "result": {
+        "tunnel_id": "tun-7c1e",
+        "appium_port": 4799,
+        "capture": { "ca": "not_installed", "reason": "no_root" }
+      }
+    }
   }
 ]

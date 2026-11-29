@@ -908,8 +908,10 @@ export class AutomationService {
     const appToStop = sessionAppPackage(requested, outcome.device.platform ?? '');
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
+    // Whether the Node put its capture CA in the device's trust store (XEN-136).
+    let captureAnswer: nodeProtocol.CaptureStartAnswer | undefined;
     try {
-      await this.gateway.sendCommand(outcome.device.nodeId, {
+      const startResult = await this.gateway.sendCommand(outcome.device.nodeId, {
         commandType: 'automation.start',
         deviceUdid: outcome.device.udid,
         fencingToken: BigInt(outcome.fencingToken),
@@ -939,6 +941,7 @@ export class AutomationService {
             : {}),
         },
       });
+      captureAnswer = nodeProtocol.parseAutomationStartResult(startResult)?.capture;
       await withTimeout(
         appiumTunnel.connected,
         this.startTimeoutMs,
@@ -1036,7 +1039,9 @@ export class AutomationService {
         );
       }
     }
-    if (capture) this.auditCapture(principal, outcome.sessionId, capture as CaptureParams);
+    if (capture) {
+      this.auditCapture(principal, outcome.sessionId, capture as CaptureParams, captureAnswer);
+    }
     if (profile && profile !== 'Normal') {
       const session = this.active.get(appiumId)!;
       try {
@@ -1692,8 +1697,17 @@ export class AutomationService {
     return { status: 200, body: JSON.stringify({ value: session.network }), headers };
   }
 
-  /** A capture start, in the audit trail of the session's creator (docs/adr/0034). */
-  private auditCapture(principal: Principal, sessionId: string, capture: CaptureParams): void {
+  /**
+   * A capture start, in the audit trail of the session's creator (docs/adr/0034), with whether
+   * the Node put its CA in the device's trust store (an older Node says nothing: not installed).
+   */
+  private auditCapture(
+    principal: Principal,
+    sessionId: string,
+    capture: CaptureParams,
+    answer: nodeProtocol.CaptureStartAnswer | undefined,
+  ): void {
+    const caInstalled = answer?.ca === 'installed';
     void this.audit
       ?.record({
         orgId: principal.orgId,
@@ -1704,6 +1718,8 @@ export class AutomationService {
           includeHosts: capture.include_hosts.length,
           excludeHosts: capture.exclude_hosts.length,
           captureBodies: capture.capture_bodies,
+          caInstalled,
+          ...(!caInstalled && answer?.reason ? { caReason: answer.reason } : {}),
         },
       })
       .catch(() => undefined);

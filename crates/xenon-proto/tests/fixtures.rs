@@ -26,6 +26,24 @@ fn accepts_every_valid_fixture_and_round_trips_it() {
 }
 
 #[test]
+fn reads_the_capture_ca_answer_of_automation_start() {
+    use xenon_proto::{AutomationStartResult, CaptureCaStatus};
+    let fixture = fixtures("valid.json")
+        .into_iter()
+        .find(|m| m["payload"]["command_id"] == "cmd-automation-capture")
+        .unwrap();
+    let result: AutomationStartResult =
+        serde_json::from_value(fixture["payload"]["result"].clone()).unwrap();
+    let capture = result.capture.clone().unwrap();
+    assert_eq!(capture.ca, CaptureCaStatus::NotInstalled);
+    assert_eq!(capture.reason.as_deref(), Some("no_root"));
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        fixture["payload"]["result"]
+    );
+}
+
+#[test]
 fn rejects_every_invalid_fixture() {
     for fixture in fixtures("invalid.json") {
         let why = fixture["why"].as_str().unwrap();

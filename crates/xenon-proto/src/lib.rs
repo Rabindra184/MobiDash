@@ -283,6 +283,32 @@ pub struct CommandError {
     pub message: String,
 }
 
+/// The `result` of a successful `automation.start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutomationStartResult {
+    pub tunnel_id: String,
+    pub appium_port: u16,
+    /// Only when the start carried `capture` (docs/adr/0034); absent from older Nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureStartAnswer>,
+}
+
+/// Whether the Node put its capture CA in the device's system trust store (XEN-136).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureStartAnswer {
+    pub ca: CaptureCaStatus,
+    /// Why not: real_device, android_14_or_later, no_root or install_failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureCaStatus {
+    Installed,
+    NotInstalled,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandResult {
     pub command_id: String,

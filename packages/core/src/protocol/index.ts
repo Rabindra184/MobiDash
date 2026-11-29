@@ -9,6 +9,7 @@ import { NODE_PROTOCOL_V1_SCHEMA } from './v1.generated';
 import type {
   AppReinstallRequest,
   ArtifactUploadComplete,
+  AutomationStartResult,
   ArtifactUploadRequest,
   Command,
   CommandAck,
@@ -171,4 +172,13 @@ export function parseHubMessage(raw: string | unknown): HubToNodeMessage {
     throw new ProtocolError('invalid_message', `${message.type} cannot be sent by the Hub`);
   }
   return message as HubToNodeMessage;
+}
+
+/**
+ * The result of a successful automation.start, checked against its schema definition; null when
+ * it is not one (CommandResult.result is a free object on the wire).
+ */
+export function parseAutomationStartResult(result: unknown): AutomationStartResult | null {
+  const validate = ajv.getSchema('node-v1#/definitions/AutomationStartResult');
+  return validate && validate(result) ? (result as AutomationStartResult) : null;
 }

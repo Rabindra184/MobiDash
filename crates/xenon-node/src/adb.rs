@@ -117,6 +117,8 @@ async fn to_inventory(
                 Some(facts) => {
                     info!(serial, model = ?facts.model, os = facts.os_version, "device attached");
                     known.insert(serial.clone(), facts);
+                    // Before the device is first reported, so its capabilities are complete.
+                    crate::emulator_ca::probe_on_attach(adb_path, serial).await;
                 }
                 None => warn!(serial, "device attached but could not be described yet"),
             }
@@ -211,7 +213,13 @@ pub async fn discover(
                             buf.extend_from_slice(&chunk[..n]);
                             for snapshot in parse_frames(&mut buf) {
                                 let seen: Vec<&String> = snapshot.iter().map(|(s, _)| s).collect();
-                                known.retain(|serial, _| seen.contains(&serial));
+                                known.retain(|serial, _| {
+                                    let keep = seen.contains(&serial);
+                                    if !keep {
+                                        crate::emulator_ca::forget(serial);
+                                    }
+                                    keep
+                                });
                                 // A device that left is probed again when it comes back.
                                 probes
                                     .lock()

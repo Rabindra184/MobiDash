@@ -14,6 +14,7 @@ code: no tests, not part of the pnpm workspace, not linted. Results are written 
 | S5    | What can a Mac clear and reset on an iPhone after a lease?                | `ios-cleanup/`      |
 | S6    | Which device settings can a Mac set on an iPhone, and put back?           | `device-config/`    |
 | S7    | Can an iPhone launch, stop apps and take stills without WDA or devicectl? | `ios-dev-services/` |
+| S8    | Can an emulator trust the capture CA without `adb root` or a remount?     | `emulator-ca/`      |
 
 ## Status
 
@@ -65,3 +66,8 @@ open -W -n $APP --stdout out.json --stderr err.log --args measure --seconds 20
   zone and clock writes; GPS can be simulated through CoreDeviceProxy and the instruments location
   service without `devicectl`, for as long as the connection is held. `ios-probe` is the tool.
   Results in `docs/adr/0024-device-configuration-per-session.md`.
+- **S8**: a tmpfs copy of `/system/etc/security/cacerts` with the CA added, mounted through `su 0`,
+  is trusted by `app_process` and Chrome on API 30 and 33 `google_apis` emulators, reaches running
+  apps, and an unmount undoes it; adbd is not restarted. The API 34 Play Store image has no root.
+  `make.sh` builds the CA and probe, `install.sh` mounts, `probe.sh <serial>` checks. Results in
+  the amendment of `docs/adr/0034-network-capture.md`.

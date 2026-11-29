@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   ProtocolError,
+  parseAutomationStartResult,
   parseHubMessage,
   parseNodeMessage,
   parseProtocolMessage,
@@ -55,6 +56,23 @@ describe('Node protocol v1', () => {
     expect(parseNodeMessage(heartbeat).type).to.equal('node.heartbeat');
     expect(() => parseNodeMessage(command)).to.throw(ProtocolError, /cannot be sent by a Node/);
     expect(() => parseHubMessage(heartbeat)).to.throw(ProtocolError, /cannot be sent by the Hub/);
+  });
+
+  it("reads automation.start's capture CA answer strictly", () => {
+    const fixture = valid.find((m) => m.payload?.command_id === 'cmd-automation-capture');
+    expect(parseAutomationStartResult(fixture.payload.result)?.capture).to.deep.equal({
+      ca: 'not_installed',
+      reason: 'no_root',
+    });
+    // An older Node answers without capture.
+    expect(parseAutomationStartResult({ tunnel_id: 't', appium_port: 4799 })?.capture).to.equal(
+      undefined,
+    );
+    expect(
+      parseAutomationStartResult({ tunnel_id: 't', appium_port: 4799, capture: { ca: 'yes' } }),
+    ).to.equal(null);
+    expect(parseAutomationStartResult({ appium_port: 4799 })).to.equal(null);
+    expect(parseAutomationStartResult(undefined)).to.equal(null);
   });
 
   it('generated types are in sync with the schema', () => {
