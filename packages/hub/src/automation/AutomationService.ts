@@ -1725,6 +1725,15 @@ export class AutomationService {
           );
       if (why) return webdriverError(400, 'invalid argument', why);
     }
+    if (session.airplane && session.network.profile === 'Offline' && asked !== 'Offline') {
+      // Under airplane mode the Node leaves the radios alone, so Offline's would stay off once
+      // airplane mode ends while the session was told it is back online (docs/adr/0032).
+      return webdriverError(
+        400,
+        'invalid argument',
+        'xenon: setNetworkProfile cannot leave Offline in airplane mode: turn airplane mode off first',
+      );
+    }
     try {
       session.network = await this.applyNetwork(session, asked);
     } catch (err) {

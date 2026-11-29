@@ -164,7 +164,8 @@ Airplane mode is Xenon's own; the plugin has none.
   airplane mode brings Wi-Fi back by itself (`wifi_on` 3 to 1), and `svc wifi enable` inside
   airplane mode turns Wi-Fi on under it (`wifi_on` 2). A radio that leaving airplane mode already
   put back gets no `svc`. While airplane mode is on, `device.network` profiles leave the radios
-  alone for the same reason.
+  alone for the same reason; so the Hub refuses to leave `Offline` while airplane mode is on
+  (Offline's radios, off by `svc`, would stay off after it), until airplane mode is turned off.
 - **Measured** on an API 33 emulator (`emulator-5580`): the setting changes at once, `wifi_on` goes
   1 to 3 within a second and back to 1 at once on disable, `mobile_data` is untouched. The
   ignored test `airplane_mode_on_a_real_device` (`XENON_TEST_ANDROID_SERIAL`) runs the switch, a

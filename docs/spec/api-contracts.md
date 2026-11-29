@@ -841,7 +841,8 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   It is `400` on iOS, with `xenon:networkTunnel` and with `xenon:networkCapture`; a device that
   refuses it is `500 session not created`. `xenon: setAirplaneMode` (`{ enabled }` or a bare
   boolean, also as `xe:`) switches it mid-session and answers `{ enabled }`; turning it on is `400`
-  while capturing or tunnelling. Each change is a timeline note (`airplane mode`, `on`/`off`).
+  while capturing or tunnelling. Leaving `Offline` while airplane mode is on is `400` (turn airplane
+  mode off first). Each change is a timeline note (`airplane mode`, `on`/`off`).
   Cleanup turns it back to its state at the grant, before Wi-Fi and data.
 - Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
   HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
