@@ -6,6 +6,9 @@
 //! never a spike. The app is the session's `appPackage`, else the foreground app, read every
 //! 10 s; a package name only ever reaches the shell after a strict check.
 //!
+//! iOS: the instruments `sysmontap` service, the device's CPU and, when the session names its app
+//! (`metrics.app_bundle_id`), that app's CPU and memory (its pid from process control).
+//!
 //! Samples go to the Hub in batches (`session.metrics`) every 10 s and once more when the
 //! session ends; only for a session whose `automation.start` asked, so an older Hub never gets a
 //! message it does not know. Sampling takes no device lock and never fails the session.
@@ -36,6 +39,8 @@ const MAX_FAILURES: u32 = 5;
 #[derive(Debug, Clone, Default)]
 pub struct MetricsRequest {
     pub app_package: Option<String>,
+    /// The iOS app whose CPU and memory are sampled (`appium:bundleId`).
+    pub app_bundle_id: Option<String>,
 }
 
 /// A Java package name, as Android allows: nothing else reaches the device's shell.
@@ -62,7 +67,17 @@ pub fn parse_request(params: &Map<String, Value>) -> Result<Option<MetricsReques
         Some(Value::String(p)) if valid_package(p) => Some(p.clone()),
         Some(_) => bail!("metrics.app_package must be an Android package name"),
     };
-    Ok(Some(MetricsRequest { app_package }))
+    let app_bundle_id = match metrics.get("app_bundle_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(b)) if crate::apps::valid_package_id(xenon_proto::Platform::Ios, b) => {
+            Some(b.clone())
+        }
+        Some(_) => bail!("metrics.app_bundle_id must be an iOS bundle id"),
+    };
+    Ok(Some(MetricsRequest {
+        app_package,
+        app_bundle_id,
+    }))
 }
 
 /// The one shell script a sample runs; `package` has passed [`valid_package`].
@@ -380,13 +395,293 @@ pub fn ios_cpu(row: &plist::Dictionary, hardware_cores: Option<f64>) -> Option<f
     Some(round1((load / cores).clamp(0.0, 100.0)))
 }
 
+/// The app's CPU % (a share of the whole device, as on Android) and memory in MB from a
+/// sysmontap `Processes` row read with `APP_PROC_ATTRS`: `cpuUsage` is summed over the cores like
+/// the device's load, `physFootprint` is bytes (what Xcode's memory gauge shows). None when the
+/// pid is not in the row; a figure the phone left null (a process's first sample) is None.
+pub fn ios_app_figures(
+    processes: &plist::Dictionary,
+    pid: i64,
+    cores: Option<f64>,
+) -> Option<(Option<f64>, Option<f64>)> {
+    let entry = processes.get(&pid.to_string())?.as_array()?;
+    let number = |v: Option<&plist::Value>| {
+        v.and_then(|v| {
+            v.as_real()
+                .or_else(|| v.as_signed_integer().map(|i| i as f64))
+                .or_else(|| v.as_unsigned_integer().map(|i| i as f64))
+        })
+        .filter(|n| n.is_finite() && *n >= 0.0)
+    };
+    let cpu = number(entry.get(1))
+        .zip(cores.filter(|c| *c >= 1.0))
+        .map(|(load, cores)| round1((load / cores).clamp(0.0, 100.0)));
+    let mem = number(entry.get(2)).map(|bytes| round1(bytes / 1_048_576.0));
+    Some((cpu, mem))
+}
+
+/// What sysmontap is asked for per process when an app is followed, in this order.
+const APP_PROC_ATTRS: [&str; 3] = ["pid", "cpuUsage", "physFootprint"];
+const PROCESS_CONTROL: &str = "com.apple.instruments.server.services.processcontrol";
+/// How often the app's pid is asked again while it runs (it may restart); every sample until then.
+const PID_REFRESH: Duration = Duration::from_secs(10);
+
+/// A channel's number, from its debug form (idevice keeps it private). A channel handle borrows
+/// its connection, so two channels on one connection are addressed by number.
+fn channel_code(debug: &str) -> Option<i32> {
+    let tail = debug.rsplit("channel: ").next()?;
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+/// The pid of a running app from process control's answer; None when it is not running (0).
+fn pid_from(reply: Option<plist::Value>) -> Option<i64> {
+    reply?.as_signed_integer().filter(|pid| *pid > 0)
+}
+
+/// The app an iOS sampler follows.
+struct AppTrack {
+    bundle: String,
+    /// Its pid while it runs, from process control.
+    pid: Option<i64>,
+    /// Its last memory figure, with the pid it was read for.
+    last_mem: Option<(i64, f64)>,
+    /// A pid process control confirmed after it went missing from a row: still running, so
+    /// suspended. Until confirmed a missing pid may be a process that died.
+    idle_pid: Option<i64>,
+    /// Ask process control again before the next row: the pid went missing.
+    recheck: bool,
+}
+
+impl AppTrack {
+    fn new(bundle: String) -> Self {
+        AppTrack {
+            bundle,
+            pid: None,
+            last_mem: None,
+            idle_pid: None,
+            recheck: false,
+        }
+    }
+}
+
+/// A row's interval in Mach time, when it carries one.
+fn row_interval(row: &plist::Dictionary) -> Option<(u64, u64)> {
+    let at = |k: &str| row.get(k).and_then(|v| v.as_unsigned_integer());
+    Some((at("StartMachAbsTime")?, at("EndMachAbsTime")?))
+}
+
+/// Whether a processes row belongs with a load row. On iOS 27 each load row's end falls inside
+/// its processes row's interval, which ends a few tens of milliseconds later. Without stamps on
+/// both, they are taken in the order they came.
+fn same_interval(load: Option<(u64, u64)>, processes: Option<(u64, u64)>) -> bool {
+    match (load, processes) {
+        (Some((_, end)), Some((p_start, p_end))) => p_start <= end && end <= p_end,
+        _ => true,
+    }
+}
+
+/// A load sample waiting for its processes row.
+struct PendingLoad {
+    sample: MetricSample,
+    cores: Option<f64>,
+    interval: Option<(u64, u64)>,
+}
+
+/// The rows of a sysmontap connection made into samples. On iOS 27 the device's load and the
+/// processes come in separate rows, so when an app is followed a load row and its processes row
+/// are paired by their intervals, whichever comes first. Kept across reconnections, so a sample
+/// still waiting is sent rather than lost.
+struct IosRows {
+    hardware_cores: Option<f64>,
+    since_flush: usize,
+    logged: bool,
+    /// The first load row of a connection is not a load over an interval (on iOS 27 it read 100%,
+    /// or 0 over one core): skipped, as the first Android sample has no CPU.
+    started: bool,
+    /// The app the session names; followed on each connection that can.
+    bundle: Option<String>,
+    app: Option<AppTrack>,
+    load: Option<PendingLoad>,
+    processes: Option<(plist::Dictionary, Option<(u64, u64)>)>,
+}
+
+impl IosRows {
+    fn new(bundle: Option<String>) -> Self {
+        IosRows {
+            hardware_cores: None,
+            since_flush: 0,
+            logged: false,
+            started: false,
+            app: bundle.clone().map(AppTrack::new),
+            bundle,
+            load: None,
+            processes: None,
+        }
+    }
+
+    /// A new connection: what was waiting is sent without app figures, and its first load row is
+    /// skipped again. `following` is false when this connection could not follow the app.
+    fn reconnect(&mut self, hardware_cores: Option<f64>, following: bool, outbox: &mut Outbox) {
+        self.finish(outbox);
+        self.hardware_cores = hardware_cores;
+        self.started = false;
+        // A pid is asked again on every connection; the last footprint is kept for its pid.
+        let last_mem = self.app.as_ref().and_then(|a| a.last_mem);
+        self.app = following
+            .then(|| self.bundle.clone())
+            .flatten()
+            .map(|bundle| AppTrack {
+                last_mem,
+                ..AppTrack::new(bundle)
+            });
+    }
+
+    /// Sends a load sample still waiting for its processes row, without app figures.
+    fn finish(&mut self, outbox: &mut Outbox) {
+        if let Some(load) = self.load.take() {
+            self.push(load.sample, outbox);
+        }
+        self.processes = None;
+    }
+
+    fn push(&mut self, sample: MetricSample, outbox: &mut Outbox) {
+        outbox.push(sample);
+        self.since_flush += 1;
+        if self.since_flush >= SAMPLES_PER_BATCH {
+            self.since_flush = 0;
+            outbox.flush(false);
+        }
+    }
+
+    /// A load sample with the followed app's figures from its processes row.
+    fn with_app(&mut self, load: PendingLoad, processes: &plist::Dictionary) -> MetricSample {
+        let mut sample = load.sample;
+        let Some(app) = self.app.as_mut() else {
+            return sample;
+        };
+        let Some(pid) = app.pid else {
+            return sample;
+        };
+        match ios_app_figures(processes, pid, load.cores) {
+            Some((cpu, mem)) => {
+                sample.app_cpu_pct = cpu;
+                sample.app_mem_mb = mem;
+                if let Some(mem) = mem {
+                    app.last_mem = Some((pid, mem));
+                }
+                app.idle_pid = None;
+                sample.app_id = Some(app.bundle.clone());
+            }
+            // A row lists only the processes that ran in its interval. Once process control has
+            // said the pid still runs (suspended in the background), it used no CPU and its
+            // footprint is the last read for this same pid. Until then it may have died: no
+            // figure, and process control is asked again.
+            None if app.idle_pid == Some(pid) => {
+                sample.app_cpu_pct = Some(0.0);
+                sample.app_mem_mb = app.last_mem.filter(|(p, _)| *p == pid).map(|(_, m)| m);
+                sample.app_id = Some(app.bundle.clone());
+            }
+            None => app.recheck = true,
+        }
+        sample
+    }
+
+    /// Process control's answer for the followed app.
+    fn on_pid(&mut self, pid: Option<i64>) {
+        if let Some(app) = self.app.as_mut() {
+            if app.recheck && pid.is_some() && pid == app.pid {
+                app.idle_pid = pid;
+            }
+            app.recheck = false;
+            app.pid = pid;
+        }
+    }
+
+    fn on_message(&mut self, data: Option<plist::Value>, udid: &str, outbox: &mut Outbox) {
+        let rows = match data {
+            Some(plist::Value::Array(rows)) => rows,
+            Some(plist::Value::Dictionary(row)) => vec![plist::Value::Dictionary(row)],
+            _ => return,
+        };
+        for row in rows {
+            let Some(row) = row.into_dictionary() else {
+                continue;
+            };
+            if row.contains_key("SystemCPUUsage") {
+                if let Some(waiting) = self.load.take() {
+                    self.push(waiting.sample, outbox); // no processes row came for it
+                }
+                if !self.logged {
+                    self.logged = true;
+                    // Names only, to tell which fields this iOS version sends.
+                    let keys: Vec<&str> = row.keys().map(String::as_str).collect();
+                    info!(
+                        device = udid,
+                        ?keys,
+                        hardware_cores = ?self.hardware_cores,
+                        "sysmontap row fields"
+                    );
+                }
+                if !self.started {
+                    self.started = true;
+                    continue;
+                }
+                let Some(cpu) = ios_cpu(&row, self.hardware_cores) else {
+                    continue;
+                };
+                let load = PendingLoad {
+                    sample: MetricSample {
+                        at: now_ms(),
+                        device_cpu_pct: Some(cpu),
+                        ..Default::default()
+                    },
+                    cores: ios_cores(&row, self.hardware_cores),
+                    interval: row_interval(&row),
+                };
+                if self.app.is_none() {
+                    self.push(load.sample, outbox);
+                    continue;
+                }
+                // Its processes row may have come first.
+                match self.processes.take() {
+                    Some((processes, interval)) if same_interval(load.interval, interval) => {
+                        let sample = self.with_app(load, &processes);
+                        self.push(sample, outbox);
+                    }
+                    _ => self.load = Some(load),
+                }
+            } else if let Some(processes) = row.get("Processes").and_then(|p| p.as_dictionary()) {
+                if self.app.is_none() {
+                    continue;
+                }
+                let interval = row_interval(&row);
+                match self.load.take() {
+                    Some(load) if same_interval(load.interval, interval) => {
+                        let sample = self.with_app(load, processes);
+                        self.push(sample, outbox);
+                    }
+                    other => {
+                        // A later interval than the waiting load: that one gets no app figures,
+                        // and this row waits for its own load row.
+                        if let Some(load) = other {
+                            self.push(load.sample, outbox);
+                        }
+                        self.processes = Some((processes.clone(), interval));
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl Sampler {
-    /// Sample an iPhone's device CPU through the instruments `sysmontap` service until stopped.
-    /// Memory and app figures are not read on iOS (the plugin reads none either).
+    /// Sample an iPhone through the instruments `sysmontap` service until stopped: the device's
+    /// CPU, and with `app_bundle_id` that app's CPU and memory. Device memory is not read on iOS.
     pub fn ios(
         udid: String,
         session_id: String,
-        _request: MetricsRequest,
+        request: MetricsRequest,
         uploads: Arc<Uploads>,
     ) -> Self {
         let (stop, stopped) = watch::channel(false);
@@ -405,7 +700,13 @@ impl Sampler {
                         return;
                     }
                 };
-                runtime.block_on(ios_loop(thread_udid, session_id, uploads, stopped));
+                runtime.block_on(ios_loop(
+                    thread_udid,
+                    session_id,
+                    request.app_bundle_id,
+                    uploads,
+                    stopped,
+                ));
                 let _ = finished.send(());
             });
         if let Err(e) = spawned {
@@ -421,6 +722,7 @@ impl Sampler {
 async fn ios_loop(
     udid: String,
     session_id: String,
+    bundle: Option<String>,
     uploads: Arc<Uploads>,
     mut stopped: watch::Receiver<bool>,
 ) {
@@ -431,11 +733,12 @@ async fn ios_loop(
         pending: VecDeque::new(),
     };
     let mut failures = 0u32;
+    let mut rows = IosRows::new(bundle.clone());
     info!(device = udid, session = session_id, "sampling CPU");
     while failures < MAX_FAILURES && !*stopped.borrow() {
         let outcome = tokio::select! {
             _ = stopped.changed() => break,
-            r = ios_tap(&udid, &mut outbox) => r,
+            r = ios_tap(&udid, bundle.as_deref(), &mut rows, &mut outbox) => r,
         };
         if let Err(e) = outcome {
             failures += 1;
@@ -452,6 +755,7 @@ async fn ios_loop(
             "CPU sampling stopped: the phone did not answer"
         );
     }
+    rows.finish(&mut outbox);
     outbox.flush(true);
 }
 
@@ -459,7 +763,12 @@ async fn ios_loop(
 /// here rather than through idevice's `next_sample`, which keeps one row of each message and drops
 /// the rest (on the test phone the CPU row was usually among those dropped) and the row-level core
 /// count with them.
-async fn ios_tap(udid: &str, outbox: &mut Outbox) -> Result<()> {
+async fn ios_tap(
+    udid: &str,
+    bundle: Option<&str>,
+    rows: &mut IosRows,
+    outbox: &mut Outbox,
+) -> Result<()> {
     use idevice::core_device_proxy::CoreDeviceProxy;
     use idevice::dvt::device_info::DeviceInfoClient;
     use idevice::dvt::message::AuxValue;
@@ -512,19 +821,53 @@ async fn ios_tap(udid: &str, outbox: &mut Outbox) -> Result<()> {
         }
     };
 
+    // The followed app's pid comes from process control on this same connection; a second
+    // connection over the tunnel fails. Without it the app is not followed, the device still is.
+    let control = match bundle {
+        None => None,
+        Some(bundle) => match server.make_channel(PROCESS_CONTROL).await {
+            Ok(channel) => channel_code(&format!("{channel:?}"))
+                .filter(|code| *code > 0)
+                .map(|code| (bundle, code)),
+            Err(e) => {
+                warn!(device = udid, error = %e, "app figures off: no process control");
+                None
+            }
+        },
+    };
+
     let mut tap = server
         .make_channel("com.apple.instruments.server.services.sysmontap")
         .await
         .map_err(|e| anyhow!("sysmontap: {e}"))?;
+    let tap_code = channel_code(&format!("{tap:?}")).filter(|code| *code > 0);
+    let control = control.filter(|(_, code)| tap_code.is_some_and(|t| t != *code));
+    if bundle.is_some() && control.is_none() {
+        warn!(
+            device = udid,
+            "app figures off: channels could not be addressed"
+        );
+    }
     let interval = SAMPLE_INTERVAL.as_millis() as i64;
+    let proc_attrs: &[&str] = if control.is_some() {
+        &APP_PROC_ATTRS
+    } else {
+        &["pid"]
+    };
     let mut config = plist::Dictionary::new();
     config.insert("ur".into(), Value::Integer(interval.into()));
     config.insert("bm".into(), Value::Integer(0.into()));
     config.insert(
         "procAttrs".into(),
-        Value::Array(vec![Value::String("pid".into())]),
+        Value::Array(
+            proc_attrs
+                .iter()
+                .map(|a| Value::String((*a).into()))
+                .collect(),
+        ),
     );
-    // As idevice's own client sends it: the phone closes the connection on an empty list.
+    // As idevice's own client sends it: the phone closes the connection on an empty list. Never
+    // `vmPageSize`: on iOS 27 asking for it stops the tap.
     config.insert(
         "sysAttrs".into(),
         Value::Array(vec![Value::String("vmFreeCount".into())]),
@@ -546,50 +889,68 @@ async fn ios_tap(udid: &str, outbox: &mut Outbox) -> Result<()> {
         .await
         .map_err(|e| anyhow!("sysmontap start: {e}"))?;
 
-    let mut since_flush = 0usize;
-    let mut logged = false;
-    loop {
-        let message = timeout(Duration::from_secs(10), tap.read_message())
-            .await
-            .map_err(|_| anyhow!("sysmontap sent nothing for 10 s"))?
-            .map_err(|e| anyhow!("sysmontap: {e}"))?;
-        let rows = match message.data {
-            Some(Value::Array(rows)) => rows,
-            Some(Value::Dictionary(row)) => vec![Value::Dictionary(row)],
-            _ => continue,
-        };
-        for row in rows {
-            let Some(row) = row.into_dictionary() else {
-                continue;
-            };
-            if !row.contains_key("SystemCPUUsage") {
-                continue;
-            }
-            if !logged {
-                logged = true;
-                // Names only, to tell which fields this iOS version sends.
-                let keys: Vec<&str> = row.keys().map(String::as_str).collect();
-                info!(
-                    device = udid,
-                    ?keys,
-                    ?hardware_cores,
-                    "sysmontap row fields"
-                );
-            }
-            let Some(cpu) = ios_cpu(&row, hardware_cores) else {
-                continue;
-            };
-            outbox.push(MetricSample {
-                at: now_ms(),
-                device_cpu_pct: Some(cpu),
-                ..Default::default()
-            });
-            since_flush += 1;
-            if since_flush >= SAMPLES_PER_BATCH {
-                since_flush = 0;
-                outbox.flush(false);
+    rows.reconnect(hardware_cores, control.is_some(), outbox);
+    let silent = |_| anyhow!("sysmontap sent nothing for 10 s");
+    match (control, tap_code) {
+        (Some((bundle, control_code)), Some(tap_code)) => {
+            // `tap` is not used again: the connection is read by channel number from here.
+            let mut asked: Option<std::time::Instant> = None;
+            // Process control failing turns app figures off for this connection, never the
+            // device's CPU.
+            let mut control_ok = true;
+            loop {
+                let (known, recheck) = rows
+                    .app
+                    .as_ref()
+                    .map_or((false, false), |a| (a.pid.is_some(), a.recheck));
+                let due = control_ok
+                    && (recheck
+                        || asked.is_none_or(|at| {
+                            at.elapsed() >= if known { PID_REFRESH } else { SAMPLE_INTERVAL }
+                        }));
+                if due {
+                    asked = Some(std::time::Instant::now());
+                    let answer = async {
+                        server
+                            .call_method(
+                                control_code,
+                                Some(Value::String(
+                                    "processIdentifierForBundleIdentifier:".into(),
+                                )),
+                                Some(vec![AuxValue::archived_value(Value::String(bundle.into()))]),
+                                true,
+                            )
+                            .await
+                            .map_err(|e| anyhow!("{e}"))?;
+                        timeout(Duration::from_secs(10), server.read_message(control_code))
+                            .await
+                            .map_err(|_| anyhow!("no answer in 10 s"))?
+                            .map_err(|e| anyhow!("{e}"))
+                    }
+                    .await;
+                    match answer {
+                        Ok(reply) => rows.on_pid(pid_from(reply.data)),
+                        Err(e) => {
+                            warn!(device = udid, error = %e, "app figures off: process control");
+                            control_ok = false;
+                            rows.on_pid(None);
+                        }
+                    }
+                }
+                let message = timeout(Duration::from_secs(10), server.read_message(tap_code))
+                    .await
+                    .map_err(silent)?
+                    .map_err(|e| anyhow!("sysmontap: {e}"))?;
+                rows.on_message(message.data, udid, outbox);
             }
         }
+        _ => loop {
+            let message = timeout(Duration::from_secs(10), tap.read_message())
+                .await
+                .map_err(silent)?
+                .map_err(|e| anyhow!("sysmontap: {e}"))?;
+            rows.on_message(message.data, udid, outbox);
+        },
     }
 }
 
@@ -611,6 +972,204 @@ mod tests {
         assert!(android_script(Some("com.example.app")).contains("pidof com.example.app"));
         let params = serde_json::json!({"metrics": {"app_package": "x; rm -rf /"}});
         assert!(parse_request(params.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn takes_an_ios_bundle_id_only_when_it_is_one() {
+        let ok = serde_json::json!({"metrics": {"app_bundle_id": "com.example.App-1"}});
+        let request = parse_request(ok.as_object().unwrap()).unwrap().unwrap();
+        assert_eq!(request.app_bundle_id.as_deref(), Some("com.example.App-1"));
+        let bad = serde_json::json!({"metrics": {"app_bundle_id": "com.x; reboot"}});
+        assert!(parse_request(bad.as_object().unwrap()).is_err());
+        let none = serde_json::json!({"metrics": {}});
+        let request = parse_request(none.as_object().unwrap()).unwrap().unwrap();
+        assert!(request.app_bundle_id.is_none());
+    }
+
+    #[test]
+    fn reads_an_ios_apps_cpu_over_the_cores_and_its_footprint() {
+        use plist::Value;
+        let mut processes = plist::Dictionary::new();
+        // As iOS 27 sends it for pid, cpuUsage, physFootprint.
+        processes.insert(
+            "6093".into(),
+            Value::Array(vec![
+                Value::Integer(6093.into()),
+                Value::Real(30.0),
+                Value::Integer(14_042_592.into()),
+            ]),
+        );
+        // A process's first sample: its CPU is an archived null.
+        let mut null = plist::Dictionary::new();
+        null.insert("$class".into(), Value::Uid(plist::Uid::new(793)));
+        processes.insert(
+            "7".into(),
+            Value::Array(vec![
+                Value::Integer(7.into()),
+                Value::Dictionary(null),
+                Value::Integer(1_048_576.into()),
+            ]),
+        );
+        assert_eq!(
+            ios_app_figures(&processes, 6093, Some(6.0)),
+            Some((Some(5.0), Some(13.4)))
+        );
+        assert_eq!(
+            ios_app_figures(&processes, 6093, None),
+            Some((None, Some(13.4))),
+            "no core count, no CPU"
+        );
+        assert_eq!(
+            ios_app_figures(&processes, 7, Some(6.0)),
+            Some((None, Some(1.0)))
+        );
+        assert_eq!(ios_app_figures(&processes, 42, Some(6.0)), None);
+    }
+
+    #[test]
+    fn finds_a_channels_number_and_an_apps_pid() {
+        assert_eq!(
+            channel_code("Channel { client: RemoteServerClient { label: \"x\" }, channel: 3 }"),
+            Some(3)
+        );
+        assert_eq!(channel_code("something else"), None);
+        assert_eq!(
+            pid_from(Some(plist::Value::Integer(6093.into()))),
+            Some(6093)
+        );
+        assert_eq!(
+            pid_from(Some(plist::Value::Integer(0.into()))),
+            None,
+            "not running"
+        );
+        assert_eq!(pid_from(None), None);
+    }
+
+    /// A load row and a processes row as iOS 27 sends them, with their Mach intervals.
+    fn load_row(total: f64, start: u64, end: u64) -> plist::Value {
+        use plist::Value;
+        let mut usage = plist::Dictionary::new();
+        usage.insert("CPU_TotalLoad".into(), Value::Real(total));
+        let mut row = plist::Dictionary::new();
+        row.insert("SystemCPUUsage".into(), Value::Dictionary(usage));
+        row.insert("EnabledCPUs".into(), Value::Integer(6.into()));
+        row.insert("StartMachAbsTime".into(), Value::Integer(start.into()));
+        row.insert("EndMachAbsTime".into(), Value::Integer(end.into()));
+        Value::Dictionary(row)
+    }
+
+    fn procs_row(app: Option<f64>, start: u64, end: u64) -> plist::Value {
+        use plist::Value;
+        let mut processes = plist::Dictionary::new();
+        if let Some(cpu) = app {
+            processes.insert(
+                "50".into(),
+                Value::Array(vec![
+                    Value::Integer(50.into()),
+                    Value::Real(cpu),
+                    Value::Integer(209_715_200.into()),
+                ]),
+            );
+        }
+        let mut row = plist::Dictionary::new();
+        row.insert("Processes".into(), Value::Dictionary(processes));
+        row.insert("StartMachAbsTime".into(), Value::Integer(start.into()));
+        row.insert("EndMachAbsTime".into(), Value::Integer(end.into()));
+        Value::Dictionary(row)
+    }
+
+    fn following(pid: i64) -> IosRows {
+        let mut rows = IosRows::new(Some("com.example.App".into()));
+        rows.logged = true;
+        rows.started = true;
+        rows.on_pid(Some(pid));
+        rows
+    }
+
+    /// Pins `channel_code` to idevice's own `Channel` debug form: an upgrade that changes it fails
+    /// here rather than turning iOS app figures off on every phone.
+    #[tokio::test]
+    async fn reads_the_channel_number_from_idevices_own_debug_form() {
+        let (ours, _theirs) = tokio::io::duplex(64);
+        let mut client = idevice::dvt::remote_server::RemoteServerClient::new(ours);
+        let root = client.root_channel();
+        assert_eq!(channel_code(&format!("{root:?}")), Some(0));
+    }
+
+    #[tokio::test]
+    async fn pairs_an_ios_load_row_with_the_processes_row_of_its_interval() {
+        let mut out = outbox(Arc::new(Uploads::new().unwrap()));
+        let mut rows = IosRows::new(Some("com.example.App".into()));
+        rows.logged = true;
+        rows.on_pid(Some(50));
+        // The connection's first load row is skipped, with the processes row after it.
+        rows.on_message(Some(load_row(600.0, 0, 10)), "iphone", &mut out);
+        rows.on_message(Some(procs_row(Some(1.0), 0, 12)), "iphone", &mut out);
+        assert!(out.pending.is_empty(), "first load row skipped");
+
+        // In the order iOS 27 sends them: the load row, then its processes row.
+        rows.on_message(Some(load_row(60.0, 10, 20)), "iphone", &mut out);
+        assert!(out.pending.is_empty(), "waits for its processes row");
+        rows.on_message(Some(procs_row(Some(12.0), 12, 21)), "iphone", &mut out);
+        // The other order pairs too.
+        rows.on_message(Some(procs_row(Some(6.0), 21, 31)), "iphone", &mut out);
+        rows.on_message(Some(load_row(30.0, 20, 30)), "iphone", &mut out);
+        let s: Vec<_> = out.pending.iter().cloned().collect();
+        assert_eq!(s.len(), 2);
+        assert_eq!(
+            (s[0].device_cpu_pct, s[0].app_cpu_pct, s[0].app_mem_mb),
+            (Some(10.0), Some(2.0), Some(200.0))
+        );
+        assert_eq!(s[0].app_id.as_deref(), Some("com.example.App"));
+        assert_eq!(
+            (s[1].device_cpu_pct, s[1].app_cpu_pct),
+            (Some(5.0), Some(1.0))
+        );
+
+        // A processes row of a later interval: the waiting load is sent without app figures.
+        rows.on_message(Some(load_row(6.0, 30, 40)), "iphone", &mut out);
+        rows.on_message(Some(procs_row(Some(6.0), 41, 51)), "iphone", &mut out);
+        assert_eq!(out.pending.len(), 3);
+        assert_eq!(out.pending[2].app_cpu_pct, None);
+
+        // A load still waiting when the session ends is sent, not lost.
+        out.pending.clear();
+        let mut rows = following(50);
+        rows.on_message(Some(load_row(12.0, 50, 60)), "iphone", &mut out);
+        rows.finish(&mut out);
+        assert_eq!(out.pending.len(), 1);
+        assert_eq!(out.pending[0].device_cpu_pct, Some(2.0));
+    }
+
+    #[tokio::test]
+    async fn calls_a_missing_ios_app_idle_only_once_process_control_says_it_runs() {
+        let mut out = outbox(Arc::new(Uploads::new().unwrap()));
+        let mut rows = following(50);
+        rows.on_message(Some(load_row(6.0, 0, 10)), "iphone", &mut out);
+        rows.on_message(Some(procs_row(Some(12.0), 0, 11)), "iphone", &mut out);
+        // Missing: it may have died, so no figure, and process control is asked again.
+        rows.on_message(Some(load_row(6.0, 10, 20)), "iphone", &mut out);
+        rows.on_message(Some(procs_row(None, 11, 21)), "iphone", &mut out);
+        assert_eq!(out.pending[1].app_cpu_pct, None);
+        assert!(out.pending[1].app_id.is_none());
+        assert!(rows.app.as_ref().unwrap().recheck);
+        // Still running with the same pid: suspended, so 0 % and its last footprint.
+        rows.on_pid(Some(50));
+        rows.on_message(Some(load_row(6.0, 20, 30)), "iphone", &mut out);
+        rows.on_message(Some(procs_row(None, 21, 31)), "iphone", &mut out);
+        assert_eq!(out.pending[2].app_cpu_pct, Some(0.0));
+        assert_eq!(out.pending[2].app_mem_mb, Some(200.0));
+        // It restarted: a new pid never inherits the old one's footprint, nor its idleness.
+        rows.on_pid(Some(51));
+        rows.on_message(Some(load_row(6.0, 30, 40)), "iphone", &mut out);
+        rows.on_message(Some(procs_row(None, 31, 41)), "iphone", &mut out);
+        assert_eq!(out.pending[3].app_cpu_pct, None);
+        assert_eq!(out.pending[3].app_mem_mb, None);
+        // Not running: device figures only.
+        rows.on_pid(None);
+        rows.on_message(Some(load_row(6.0, 40, 50)), "iphone", &mut out);
+        rows.on_message(Some(procs_row(Some(12.0), 41, 51)), "iphone", &mut out);
+        assert!(out.pending[4].app_id.is_none());
     }
 
     #[test]

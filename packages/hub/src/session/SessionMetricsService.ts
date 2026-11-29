@@ -7,6 +7,8 @@
  * The last batch arrives just after the lease ends, so an ended lease is accepted for a short while.
  */
 import { createLogger, type nodeProtocol } from '@xenon/core';
+import type { SessionPerformance } from './SessionPerformance';
+import { validPackageId } from '../apps/appIdentity';
 
 const log = createLogger('session-metrics');
 
@@ -48,12 +50,20 @@ export class SessionMetricsService {
   private readonly db: any;
   private readonly retentionDays: number;
   private readonly now: () => number;
+  private readonly performance: SessionPerformance | null;
   private timer: NodeJS.Timeout | null = null;
 
-  constructor(opts: { db: any; retentionDays?: number; now?: () => number }) {
+  constructor(opts: {
+    db: any;
+    retentionDays?: number;
+    now?: () => number;
+    /** Rolls a session up and judges its limits when its last batch is stored. */
+    performance?: SessionPerformance;
+  }) {
     this.db = opts.db;
     this.retentionDays = opts.retentionDays ?? 30;
     this.now = opts.now ?? Date.now;
+    this.performance = opts.performance ?? null;
   }
 
   async ingest(nodeId: string, batch: nodeProtocol.SessionMetricsPayload): Promise<IngestOutcome> {
@@ -110,6 +120,14 @@ export class SessionMetricsService {
         samples,
       },
     });
+    if (batch.final === true && this.performance) {
+      // The sweep rolls it up later if this fails.
+      await this.performance
+        .summarize(organizationId, batch.session_id)
+        .catch((err) =>
+          log.warn(`performance of ${batch.session_id} not rolled up: ${err.message}`),
+        );
+    }
     return 'stored';
   }
 
@@ -193,11 +211,21 @@ export class SessionMetricsService {
 
 /**
  * What `automation.start` carries in `metrics` (docs/adr/0035): on unless the client sends
- * `xenon:metrics: false` (the plugin samples always); the app is `appium:appPackage` when it is a
- * Java package name, else the Node follows the foreground app.
+ * `xenon:metrics: false` (the plugin samples always). On Android the app is `appium:appPackage`
+ * when it is a Java package name, else the Node follows the foreground app; on iOS it is
+ * `appium:bundleId` when it is a bundle id, else the iPhone's device CPU only.
  */
-export function metricsFor(requested: Record<string, unknown>): { app_package?: string } | null {
+export function metricsFor(
+  requested: Record<string, unknown>,
+  platform = '',
+): { app_package?: string; app_bundle_id?: string } | null {
   if (requested['xenon:metrics'] === false) return null;
+  if (platform.toLowerCase() === 'ios') {
+    const bundle = requested['appium:bundleId'];
+    return typeof bundle === 'string' && validPackageId('ios', bundle)
+      ? { app_bundle_id: bundle }
+      : {};
+  }
   const pkg = requested['appium:appPackage'];
   return typeof pkg === 'string' && JAVA_PACKAGE.test(pkg) && pkg.length <= 255
     ? { app_package: pkg }

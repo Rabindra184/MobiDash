@@ -52,6 +52,11 @@ export interface SessionSummary {
   recording: boolean;
   /** Tags the test gave its session (`xenon: addTag`). */
   tags: string[];
+  /**
+   * Its verdict against `xenon:performanceThresholds` (docs/adr/0035): `pending`, `passed`,
+   * `breached`, `no_data`, or `none` without limits; null before its figures are rolled up.
+   */
+  performance?: string | null;
 }
 
 export class SessionHistory {

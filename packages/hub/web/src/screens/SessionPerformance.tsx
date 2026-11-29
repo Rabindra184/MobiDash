@@ -2,9 +2,9 @@
 // latest value, the peak and the average beside a line of the whole run.
 
 import { useEffect, useState } from 'react';
-import { FieldError, Skeleton, Sparkline } from '../primitives';
+import { FieldError, Skeleton, Sparkline, Status, type StateTone } from '../primitives';
 import { fetchSessionMetrics } from '../api';
-import type { MetricPoint, SessionMetrics } from '../types';
+import type { MetricPoint, PerformanceVerdict, SessionMetrics } from '../types';
 import { sectionHead } from './SessionEvidence';
 
 const POLL_MS = 3_000;
@@ -87,6 +87,85 @@ function Row({
   );
 }
 
+const VERDICT: Record<PerformanceVerdict['verdict'], { tone: StateTone; word: string } | null> = {
+  none: null,
+  pending: { tone: 'off', word: 'Judged when the session ends' },
+  passed: { tone: 'ok', word: 'Within limits' },
+  breached: { tone: 'warn', word: 'Over limit' },
+  no_data: { tone: 'off', word: 'Not enough figures to judge' },
+};
+const METRIC_WORDS: Record<string, [string, '%' | 'MB']> = {
+  appCpu: ['App CPU', '%'],
+  appMemMb: ['App memory', 'MB'],
+  deviceCpu: ['Device CPU', '%'],
+  deviceMemMb: ['Device memory', 'MB'],
+};
+const STAT_WORDS = { max: 'peak', avg: 'average', p95: '95th percentile' } as const;
+
+/** The session's `xenon:performanceThresholds` and how it did against each (docs/adr/0035). */
+function Limits({ performance }: { performance: PerformanceVerdict }) {
+  const verdict = VERDICT[performance.verdict];
+  if (!verdict) return null;
+  const limits = performance.checks.length
+    ? performance.checks
+    : Object.entries(performance.thresholds ?? {}).flatMap(([metric, stats]) =>
+        Object.entries(stats ?? {}).map(([stat, limit]) => ({
+          metric,
+          stat,
+          limit: limit as number,
+          value: null as number | null,
+          breached: false,
+        })),
+      );
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
+        <span style={{ fontSize: 13, fontWeight: 500 }}>Limits</span>
+        <Status tone={verdict.tone} size="sm">
+          {verdict.word}
+        </Status>
+      </div>
+      <table className="ds-table">
+        <thead>
+          <tr>
+            <th scope="col">Figure</th>
+            <th scope="col" className="num">
+              Limit
+            </th>
+            <th scope="col" className="num">
+              This session
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {limits.map((c) => {
+            const [name, unit] = METRIC_WORDS[c.metric] ?? [c.metric, '%'];
+            return (
+              <tr key={`${c.metric}-${c.stat}`}>
+                <td>
+                  {name}, {STAT_WORDS[c.stat as keyof typeof STAT_WORDS] ?? c.stat}
+                </td>
+                <td className="num tabnum">{fmt(c.limit, unit)}</td>
+                <td className="num tabnum">
+                  {c.value === null ? (
+                    '—'
+                  ) : c.breached ? (
+                    <Status tone="warn" size="sm">
+                      {fmt(c.value, unit)} over
+                    </Status>
+                  ) : (
+                    fmt(c.value, unit)
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function SessionPerformance({
   sessionId,
   running,
@@ -110,6 +189,7 @@ export function SessionPerformance({
             ? {
                 ...next,
                 appId: next.appId ?? last.appId,
+                performance: next.performance ?? last.performance ?? null,
                 samples: [...last.samples, ...next.samples],
               }
             : next;
@@ -165,10 +245,13 @@ export function SessionPerformance({
           <p style={{ margin: '8px 0 0', color: 'var(--text-muted)', fontSize: 12 }}>
             {samples.length} samples every {Math.round((data!.intervalMs ?? 2000) / 1000)} s. CPU is
             a share of the whole device; app figures need the app's process to be running.
-            {data!.platform === 'ios' ? ' iPhones report device CPU only.' : ''}
+            {data!.platform === 'ios' && !data!.series.appCpu
+              ? ' iPhones report app figures only when the session names its app (appium:bundleId).'
+              : ''}
           </p>
         </div>
       )}
+      {data?.performance && <Limits performance={data.performance} />}
     </section>
   );
 }

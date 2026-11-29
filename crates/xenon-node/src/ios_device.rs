@@ -84,7 +84,7 @@ pub trait IosDevice: Send + Sync {
 /// The attached device, through usbmuxd.
 pub struct Usb;
 
-pub(crate) async fn provider(udid: &str) -> Result<UsbmuxdProvider> {
+pub async fn provider(udid: &str) -> Result<UsbmuxdProvider> {
     let mut mux = UsbmuxdConnection::default()
         .await
         .context("connecting to usbmuxd")?;

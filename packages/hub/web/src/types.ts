@@ -318,6 +318,50 @@ export interface SessionMetrics {
   series: { deviceCpu: boolean; deviceMem: boolean; appCpu: boolean; appMem: boolean };
   recording: 'sampling' | 'stopped' | 'off';
   samples: MetricPoint[];
+  /** Its limits and how it did (docs/adr/0035); null without limits before it is rolled up. */
+  performance?: PerformanceVerdict | null;
+}
+
+export type PerfMetric = 'appCpu' | 'appMemMb' | 'deviceCpu' | 'deviceMemMb';
+export type PerfStat = 'max' | 'avg' | 'p95';
+
+export interface PerformanceCheck {
+  metric: PerfMetric;
+  stat: PerfStat;
+  limit: number;
+  value: number | null;
+  breached: boolean;
+}
+
+/** `none` (no limits), `pending` until rolled up, then `passed`, `breached` or `no_data`. */
+export type PerformanceVerdictWord = 'none' | 'pending' | 'passed' | 'breached' | 'no_data';
+
+export interface PerformanceVerdict {
+  verdict: PerformanceVerdictWord;
+  thresholds: Partial<Record<PerfMetric, Partial<Record<PerfStat, number>>>> | null;
+  checks: PerformanceCheck[];
+  evaluatedAt: string | null;
+}
+
+export interface PerformanceTrendSeries {
+  avg: number | null;
+  p95: number | null;
+  peak: number | null;
+}
+
+/** `GET /v1/sessions/performance-trends` (PERF-012). */
+export interface PerformanceTrends {
+  by: 'day' | 'build';
+  appId: string | null;
+  platform: string | null;
+  points: {
+    key: string;
+    startedAt: string;
+    sessions: number;
+    overLimit: number;
+    series: Record<PerfMetric, PerformanceTrendSeries>;
+  }[];
+  apps: { appId: string; platform: string | null; sessions: number }[];
 }
 
 /** `GET /v1/sessions/:id/failure` (docs/adr/0036). */

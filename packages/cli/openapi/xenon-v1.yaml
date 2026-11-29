@@ -1175,6 +1175,10 @@ paths:
           in: query
           schema: { type: string, enum: ['true', 'false'] }
           description: Only sessions that were recorded (`true`) or were not (`false`)
+        - name: overLimit
+          in: query
+          schema: { type: string, enum: ['true'] }
+          description: Only sessions over their `xenon:performanceThresholds` (ADR-0035)
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -1288,6 +1292,10 @@ paths:
           in: query
           schema: { type: string, enum: ['true', 'false'] }
           description: Only sessions that were recorded (`true`) or were not (`false`)
+        - name: overLimit
+          in: query
+          schema: { type: string, enum: ['true'] }
+          description: Only sessions over their `xenon:performanceThresholds` (ADR-0035)
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -1311,6 +1319,83 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '503': { $ref: '#/components/responses/Unavailable' }
 
+  /xenon/api/v1/sessions/performance-trends:
+    get:
+      operationId: getPerformanceTrends
+      tags: [Session history]
+      summary: CPU and memory across sessions, per day or per build
+      description: |
+        PERF-012 (ADR-0035). Each session's samples are rolled up into one row when its last
+        batch arrives; this reads those rows, with the same filters as `GET /sessions` plus
+        `app` and `platform`. A trend means something for one app on one kind of phone, so
+        `apps` lists what the filter has figures for. By day (UTC) it covers `since` to `until`,
+        30 days unless given and 92 at most; by build, the 30 most recent builds, oldest first.
+        Sessions on devices hidden from the caller (team pools, ADR-0038) are left out, except
+        the caller's own. Any member. `400` for a filter that is not one; `503 { error: "not
+        configured" }` without session history.
+      x-xenon-permissions: []
+      parameters:
+        - name: by
+          in: query
+          schema: { type: string, enum: [day, build], default: day }
+        - name: app
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One app (package or bundle id), exactly
+        - name: platform
+          in: query
+          schema: { type: string, enum: [android, ios] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [passed, failed, running, other] }
+          description: A status bucket
+        - name: build
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: A build name, exactly
+        - name: tag
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One tag, exactly
+        - name: device
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One device, by udid exactly
+        - name: category
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: One failure category, exactly
+        - name: recorded
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+          description: Only sessions that were recorded (`true`) or were not (`false`)
+        - name: overLimit
+          in: query
+          schema: { type: string, enum: ['true'] }
+          description: Only sessions over their `xenon:performanceThresholds` (ADR-0035)
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 200 }
+          description: >-
+            Text in the session id, name, failure reason, failure category, device name or udid, or build name (case-insensitive); never the capabilities
+        - name: since
+          in: query
+          schema: { type: string, format: date-time }
+          description: Sessions that started at or after this time
+        - name: until
+          in: query
+          schema: { type: string, format: date-time }
+          description: Sessions that started before this time; must be after `since`
+      responses:
+        '200':
+          description: The trend
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PerformanceTrends' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
   /xenon/api/v1/sessions/export:
     get:
       operationId: exportSessions
@@ -1324,7 +1409,7 @@ paths:
 
         CSV (the default) has the columns `id, build, name, status, result, failure_reason,
         device_platform, device_version, device_name, device_udid, started_at, ended_at,
-        duration_ms, tags, failure_category`; `result` is the status bucket, `tags` are
+        duration_ms, tags, failure_category, performance`; `result` is the status bucket, `tags` are
         space-separated. A cell a spreadsheet would run as a formula (starting `=`, `+`, `-`, `@`,
         tab or CR) gets a leading `'`. JSON is `{ sessions, truncated }` with the listing's fields.
 
@@ -1359,6 +1444,10 @@ paths:
           in: query
           schema: { type: string, enum: ['true', 'false'] }
           description: Only sessions that were recorded (`true`) or were not (`false`)
+        - name: overLimit
+          in: query
+          schema: { type: string, enum: ['true'] }
+          description: Only sessions over their `xenon:performanceThresholds` (ADR-0035)
         - name: q
           in: query
           schema: { type: string, maxLength: 200 }
@@ -5444,6 +5533,11 @@ components:
         tags:
           type: array
           items: { type: string }
+        performance:
+          type: [string, 'null']
+          enum: [none, pending, passed, breached, no_data, null]
+          description: >-
+            Its verdict against `xenon:performanceThresholds` (ADR-0035); `none` without limits, null before its CPU and memory are rolled up
 
     RunList:
       type: object
@@ -5474,13 +5568,16 @@ components:
 
     RunCounts:
       type: object
-      required: [total, passed, failed, running, other]
+      required: [total, passed, failed, running, other, overLimit]
       properties:
         total: { type: integer }
         passed: { type: integer }
         failed: { type: integer }
         running: { type: integer }
         other: { type: integer, description: Sessions with no verdict }
+        overLimit:
+          type: integer
+          description: Sessions over their performance limits, whatever their result (ADR-0035)
 
     RunSummary:
       type: object
@@ -5617,6 +5714,105 @@ components:
         samples:
           type: array
           items: { $ref: '#/components/schemas/SessionMetricPoint' }
+        performance:
+          description: >-
+            Its limits and how it did against them; null when it asked for none and is not yet rolled up
+          oneOf:
+            - { $ref: '#/components/schemas/PerformanceVerdict' }
+            - { type: 'null' }
+
+    PerformanceThresholds:
+      type: object
+      description: >-
+        `xenon:performanceThresholds` as the Hub read it: per figure, limits on its highest sample, mean or 95th percentile over the session
+      additionalProperties: false
+      properties:
+        appCpu: { $ref: '#/components/schemas/PerformanceLimits' }
+        appMemMb: { $ref: '#/components/schemas/PerformanceLimits' }
+        deviceCpu: { $ref: '#/components/schemas/PerformanceLimits' }
+        deviceMemMb: { $ref: '#/components/schemas/PerformanceLimits' }
+
+    PerformanceLimits:
+      type: object
+      additionalProperties: false
+      properties:
+        max: { type: number, exclusiveMinimum: 0 }
+        avg: { type: number, exclusiveMinimum: 0 }
+        p95: { type: number, exclusiveMinimum: 0 }
+
+    PerformanceCheck:
+      type: object
+      required: [metric, stat, limit, value, breached]
+      properties:
+        metric: { type: string, enum: [appCpu, appMemMb, deviceCpu, deviceMemMb] }
+        stat: { type: string, enum: [max, avg, p95] }
+        limit: { type: number }
+        value: { type: [number, 'null'], description: Null when there were no samples of it }
+        breached: { type: boolean, description: True when the value is above the limit }
+
+    PerformanceVerdict:
+      type: object
+      required: [verdict, thresholds, checks, evaluatedAt]
+      properties:
+        verdict:
+          type: string
+          enum: [none, pending, passed, breached, no_data]
+          description: >-
+            `pending` until the session's samples are rolled up; `no_data` when a limit had no samples and none was breached
+        thresholds:
+          oneOf:
+            - { $ref: '#/components/schemas/PerformanceThresholds' }
+            - { type: 'null' }
+        checks:
+          type: array
+          items: { $ref: '#/components/schemas/PerformanceCheck' }
+        evaluatedAt: { type: [string, 'null'], format: date-time }
+
+    PerformanceTrendSeries:
+      type: object
+      required: [avg, p95, peak]
+      properties:
+        avg: { type: [number, 'null'], description: Sample-weighted mean over every session }
+        p95: { type: [number, 'null'], description: The mean of the sessions' own 95th percentiles }
+        peak: { type: [number, 'null'], description: The highest sample of any session }
+
+    PerformanceTrends:
+      type: object
+      required: [by, appId, platform, points, apps]
+      properties:
+        by: { type: string, enum: [day, build] }
+        appId: { type: [string, 'null'] }
+        platform: { type: [string, 'null'] }
+        points:
+          type: array
+          description: Oldest first
+          items:
+            type: object
+            required: [key, startedAt, sessions, overLimit, series]
+            properties:
+              key:
+                { type: string, description: '`YYYY-MM-DD` (UTC) by day, the build name by build' }
+              startedAt: { type: string, format: date-time }
+              sessions: { type: integer }
+              overLimit: { type: integer }
+              series:
+                type: object
+                required: [appCpu, appMemMb, deviceCpu, deviceMemMb]
+                properties:
+                  appCpu: { $ref: '#/components/schemas/PerformanceTrendSeries' }
+                  appMemMb: { $ref: '#/components/schemas/PerformanceTrendSeries' }
+                  deviceCpu: { $ref: '#/components/schemas/PerformanceTrendSeries' }
+                  deviceMemMb: { $ref: '#/components/schemas/PerformanceTrendSeries' }
+        apps:
+          type: array
+          description: The apps and platforms the same filter has figures for, most sessions first (20 at most)
+          items:
+            type: object
+            required: [appId, platform, sessions]
+            properties:
+              appId: { type: string }
+              platform: { type: [string, 'null'] }
+              sessions: { type: integer }
 
     RecordingTime:
       description: A time, as an ISO 8601 string or epoch milliseconds

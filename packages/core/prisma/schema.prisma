@@ -337,6 +337,7 @@ model Organization {
   labAlertSettings     LabAlertSettings?
   labAlerts            LabAlert[]
   sessionMetricBatches SessionMetricBatch[]
+  sessionPerformance   SessionPerformance[]
   recordingMarks       RecordingMark[]
   recordingBookmarks   RecordingBookmark[]
   teams                Team[]
@@ -1085,6 +1086,52 @@ model SessionMetricBatch {
   @@index([organizationId, sessionId, firstAt])
   @@index([receivedAt])
   @@map("session_metric_batches")
+}
+
+/// One session's CPU and memory, rolled up from its `session_metric_batches` when its last batch
+/// arrives, and its verdict against `xenon:performanceThresholds` (docs/adr/0035). Kept as long as
+/// the organisation: trends read these, never the raw batches (which go after 30 days).
+model SessionPerformance {
+  sessionId      String    @id @map("session_id")
+  organizationId String    @map("organization_id")
+  /// `Device.id` the session ran on; null for a row made at the start, before any batch.
+  deviceId       String?   @map("device_id")
+  /// `android` or `ios`, from the session.
+  platform       String?
+  /// The app the app figures are for: the last one sampled.
+  appId          String?   @map("app_id")
+  /// `xenon:performanceThresholds` as the Hub read it: `{ appCpu: { max: 80 }, ... }`.
+  thresholds     Json?
+  /// `none` (no thresholds), `pending`, `passed`, `breached` or `no_data`.
+  verdict        String    @default("none")
+  /// `[{ metric, stat, limit, value, breached }]`, one per limit.
+  checks         Json?
+  samples        Int       @default(0)
+  deviceCpuN     Int       @default(0) @map("device_cpu_n")
+  deviceCpuSum   Float?    @map("device_cpu_sum")
+  deviceCpuPeak  Float?    @map("device_cpu_peak")
+  deviceCpuP95   Float?    @map("device_cpu_p95")
+  deviceMemN     Int       @default(0) @map("device_mem_n")
+  deviceMemSum   Float?    @map("device_mem_sum")
+  deviceMemPeak  Float?    @map("device_mem_peak")
+  deviceMemP95   Float?    @map("device_mem_p95")
+  appCpuN        Int       @default(0) @map("app_cpu_n")
+  appCpuSum      Float?    @map("app_cpu_sum")
+  appCpuPeak     Float?    @map("app_cpu_peak")
+  appCpuP95      Float?    @map("app_cpu_p95")
+  appMemN        Int       @default(0) @map("app_mem_n")
+  appMemSum      Float?    @map("app_mem_sum")
+  appMemPeak     Float?    @map("app_mem_peak")
+  appMemP95      Float?    @map("app_mem_p95")
+  /// When the batches were last rolled up; null until then.
+  summarizedAt   DateTime? @map("summarized_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, verdict])
+  @@index([verdict, createdAt])
+  @@map("session_performance")
 }
 
 /// A mark drawn on a session's recording (docs/adr/0037): a shape over the picture from `at` until

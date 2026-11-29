@@ -17,6 +17,8 @@ export interface RawRunSession {
   device: { udid: string; name: string | null; platform: string; version?: string | null };
   recording: boolean;
   tags?: string[];
+  /** Its verdict against its performance limits (docs/adr/0035); null before it is rolled up. */
+  performance?: import('./types').PerformanceVerdictWord | null;
 }
 
 export interface RunCounts {
@@ -25,6 +27,8 @@ export interface RunCounts {
   failed: number;
   running: number;
   other: number;
+  /** Sessions over their performance limits (docs/adr/0035); absent from an older Hub. */
+  overLimit?: number;
 }
 
 export interface BuildDevice extends RunCounts {
@@ -56,6 +60,8 @@ export interface RunSession extends V1Session {
   failureReason: string | null;
   version: string;
   tags: string[];
+  /** Its verdict against its performance limits (docs/adr/0035); null before it is rolled up. */
+  performance: import('./types').PerformanceVerdictWord | null;
 }
 
 /**
@@ -89,6 +95,7 @@ export const runSessionOf = (raw: RawRunSession): RunSession => ({
   failureReason: raw.failureReason ?? null,
   version: raw.device.version ?? '',
   tags: Array.isArray(raw.tags) ? raw.tags : [],
+  performance: raw.performance ?? null,
 });
 
 export function sessionOfRun(raw: RawRunSession, now = Date.now()): Session {

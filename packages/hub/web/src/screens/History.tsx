@@ -29,6 +29,7 @@ import { Page, sectionStyle } from './Account';
 import { FilterPill } from './Sessions';
 import { SessionEvidence } from './SessionEvidence';
 import { Player } from './RecordingPlayer';
+import { PerformanceTrend } from './PerformanceTrend';
 import {
   downloadRuns,
   fetchFailedRuns,
@@ -107,10 +108,13 @@ function ResultsPanel({
   summary,
   periodWords,
   onReason,
+  onOverLimit,
 }: {
   summary: RunSummary | null;
   periodWords: string | null;
   onReason: (category: string) => void;
+  /** Shows only the sessions over their performance limits. */
+  onOverLimit?: () => void;
 }) {
   if (!summary) {
     return (
@@ -189,6 +193,38 @@ function ResultsPanel({
               'Median length',
               current.medianDurationMs === null ? '—' : formatDur(current.medianDurationMs),
               'of ended sessions',
+            )}
+            {(current.overLimit ?? 0) > 0 && (
+              <div>
+                <dt style={{ fontSize: 12, color: 'var(--text-muted)' }}>Over limit</dt>
+                <dd style={{ margin: '2px 0 0' }}>
+                  <button
+                    type="button"
+                    onClick={onOverLimit}
+                    title="Show the sessions over their CPU or memory limits"
+                    className="tabnum"
+                    style={{
+                      background: 'none',
+                      border: 0,
+                      padding: 0,
+                      cursor: 'pointer',
+                      fontSize: 18,
+                      lineHeight: '24px',
+                      fontWeight: 600,
+                      color: 'var(--text-primary)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <StatusDot color={STATE_COLOR.warn} size={8} />
+                    {current.overLimit!.toLocaleString()}
+                  </button>
+                </dd>
+                <dd style={{ margin: 0, fontSize: 11, color: 'var(--text-muted)' }}>
+                  CPU or memory limits
+                </dd>
+              </div>
             )}
           </dl>
         </div>
@@ -460,6 +496,13 @@ function SessionTable({
                         <span title={s.status}>No verdict</span>
                       </Status>
                     )}
+                    {s.performance === 'breached' && (
+                      <div style={{ marginTop: 2 }}>
+                        <Status tone="warn" size="sm">
+                          <span title="Over its xenon:performanceThresholds">Over limit</span>
+                        </Status>
+                      </div>
+                    )}
                   </td>
                   {!hideBuild && (
                     <td>
@@ -630,10 +673,13 @@ function ActiveFilter({
   label,
   value,
   onClear,
+  plain,
 }: {
   label: string;
   value: string;
   onClear: () => void;
+  /** Words, not an identifier: not in mono. */
+  plain?: boolean;
 }) {
   return (
     <span
@@ -650,7 +696,7 @@ function ActiveFilter({
       }}
     >
       <span style={{ color: 'var(--text-muted)' }}>{label}</span>
-      <span className="mono" style={{ color: 'var(--text-primary)' }}>
+      <span className={plain ? undefined : 'mono'} style={{ color: 'var(--text-primary)' }}>
         {value}
       </span>
       <Btn
@@ -681,6 +727,7 @@ export function SessionsPage({
   const [tag, setTag] = useState<string | null>(null);
   const [category, setCategory] = useState<string | null>(null);
   const [recorded, setRecorded] = useState('');
+  const [overLimit, setOverLimit] = useState(false);
   const [build, setBuild] = useState<string | null>(initialFilter?.build ?? null);
   const [message, setMessage] = useState<string | null>(null);
   // `since` is taken when the period changes, not on every render.
@@ -696,6 +743,7 @@ export function SessionsPage({
     ...(tag ? { tag } : {}),
     ...(category ? { category } : {}),
     ...(recorded ? { recorded: true } : {}),
+    ...(overLimit ? { overLimit: true } : {}),
     ...(build ? { build } : {}),
     ...(since ? { since } : {}),
   };
@@ -723,7 +771,7 @@ export function SessionsPage({
       <ResultsPanel
         summary={all}
         periodWords={
-          period === 'all' || q || tag || category || recorded || build
+          period === 'all' || q || tag || category || recorded || overLimit || build
             ? null
             : PERIOD_WORDS[period]
         }
@@ -731,7 +779,9 @@ export function SessionsPage({
           setStatus('failed');
           setCategory(c);
         }}
+        onOverLimit={() => setOverLimit(true)}
       />
+      <PerformanceTrend filter={unfiltered} by="day" />
       <Panel noPad style={sectionStyle}>
         <div
           role="tablist"
@@ -786,6 +836,14 @@ export function SessionsPage({
           />
           {build && <ActiveFilter label="Build" value={build} onClear={() => setBuild(null)} />}
           {tag && <ActiveFilter label="Tag" value={tag} onClear={() => setTag(null)} />}
+          {overLimit && (
+            <ActiveFilter
+              label="Performance"
+              value="Over limit"
+              plain
+              onClear={() => setOverLimit(false)}
+            />
+          )}
           {category && (
             <ActiveFilter
               label="Failure"
@@ -1496,6 +1554,15 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
                   </dd>
                 </div>
               ))}
+              {(build.overLimit ?? 0) > 0 && (
+                <div>
+                  <dt className="flex items-center gap-1.5 text-xs text-text-muted">
+                    <StatusDot color="var(--state-warn)" size={8} />
+                    Over limit
+                  </dt>
+                  <dd className="tabnum m-0 mt-0.5 text-xl font-semibold">{build.overLimit}</dd>
+                </div>
+              )}
               <div className="border-l border-line pl-8">
                 <dt className="text-xs text-text-muted">Pass rate</dt>
                 <dd className="tabnum m-0 mt-0.5 text-xl font-semibold">
@@ -1659,6 +1726,8 @@ function BuildView({ name, onBack }: { name: string; onBack: () => void }) {
           )}
         </aside>
       </div>
+      {/* This build beside the builds before it (PERF-012). */}
+      <PerformanceTrend filter={{}} by="build" highlight={name} />
     </Page>
   );
 }

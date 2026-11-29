@@ -480,9 +480,15 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       }
       // CPU and memory of Appium sessions (ADR-0035), kept from the Nodes' batches.
       const { SessionMetricsService } = await import('./session/SessionMetricsService');
+      // Thresholds and trends (PERF-011/012): one rolled-up row per session.
+      const { SessionPerformance } = await import('./session/SessionPerformance');
+      const sessionPerformance = new SessionPerformance({ db });
+      sessionPerformance.start();
+      closers.push(() => sessionPerformance.stop());
       const sessionMetrics = new SessionMetricsService({
         db,
         retentionDays: config.metricsRetentionDays,
+        performance: sessionPerformance,
       });
       sessionMetrics.start();
       closers.push(() => sessionMetrics.stop());
@@ -696,6 +702,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         vision,
         audit,
         marks: recordingMarks,
+        performance: sessionPerformance,
       });
       automation.attach(server, nodeServer);
       app.use('/wd/hub', makeWebDriverRouter(automation, resolver, userSessions));
@@ -825,6 +832,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           clipboard,
           runs,
           metrics: sessionMetrics,
+          performance: sessionPerformance,
           failures,
           bugReports,
           marks: recordingMarks,

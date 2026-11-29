@@ -39,6 +39,8 @@ export interface RunFilter {
   category?: string;
   /** Only sessions that were recorded (true) or were not (false): `video_recording_enabled`. */
   recorded?: boolean;
+  /** Only sessions over their `xenon:performanceThresholds` (docs/adr/0035). */
+  overLimit?: boolean;
   /** Text in the name, id, failure reason, device or build name. Never the capabilities. */
   q?: string;
   /** Sessions that started at or after `since` and before `until`. */
@@ -87,6 +89,10 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
     throw new RunFilterError('recorded must be true or false');
   }
   const recorded = recordedText === undefined ? undefined : recordedText === 'true';
+  const overLimitText = text('overLimit');
+  if (overLimitText !== undefined && overLimitText !== 'true') {
+    throw new RunFilterError('overLimit must be true');
+  }
   const filter: RunFilter = {
     ...(status ? { status: status as StatusBucket } : {}),
     ...(text('build') ? { build: text('build') } : {}),
@@ -94,6 +100,7 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
     ...(text('device') ? { device: text('device') } : {}),
     ...(text('category') ? { category: text('category') } : {}),
     ...(recorded !== undefined ? { recorded } : {}),
+    ...(overLimitText === 'true' ? { overLimit: true } : {}),
     ...(text('q') ? { q: text('q') } : {}),
     ...(time('since') ? { since: time('since') } : {}),
     ...(time('until') ? { until: time('until') } : {}),
@@ -108,7 +115,7 @@ export function runFilterFromQuery(query: Record<string, unknown>): RunFilter {
 const likeLiteral = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /** SQL conditions on `s` (Session) and `b` (Build, left-joined), with their parameters. */
-class Where {
+export class Where {
   readonly params: unknown[] = [];
   private readonly parts: string[] = [];
 
@@ -137,6 +144,7 @@ class Where {
     if (f.device !== undefined) this.add('s.device_udid = ?', f.device);
     if (f.category !== undefined) this.add('s.failure_category = ?', f.category);
     if (f.recorded !== undefined) this.add('s.video_recording_enabled = ?', f.recorded);
+    if (f.overLimit) this.add(OVER_LIMIT);
     if (f.q !== undefined) {
       const pattern = `%${likeLiteral(f.q)}%`;
       this.add(
@@ -169,7 +177,13 @@ class Where {
   }
 }
 
+/** The session went over its performance limits (docs/adr/0035). */
+const OVER_LIMIT = `EXISTS (SELECT 1 FROM session_performance sp
+                    WHERE sp.session_id = s.id AND sp.organization_id = s.organization_id
+                      AND sp.verdict = 'breached')`;
+
 const COUNTS = `
+  count(*) FILTER (WHERE ${OVER_LIMIT})::int AS over_limit,
   count(*)::int AS total,
   count(*) FILTER (WHERE s.status = ANY('{${STATUS_BUCKETS.passed.join(',')}}'))::int AS passed,
   count(*) FILTER (WHERE s.status = ANY('{${STATUS_BUCKETS.failed.join(',')}}'))::int AS failed,
@@ -182,6 +196,8 @@ export interface RunCounts {
   running: number;
   /** Sessions with no verdict (the legacy path's `unmarked`, say). */
   other: number;
+  /** Sessions over their performance limits, whatever their result (docs/adr/0035). */
+  overLimit: number;
 }
 
 export interface RunSummary {
@@ -219,14 +235,17 @@ const counts = (row: any): RunCounts => ({
   failed: row.failed,
   running: row.running,
   other: row.total - row.passed - row.failed - row.running,
+  overLimit: row.over_limit ?? 0,
 });
 
 const SELECT_SESSION = `
   SELECT s.id, s.name, s.status, b.name AS build, s."startTime", s."endTime", s.failure_reason,
          s.failure_category, s.device_udid, s.device_name, s.device_platform, s.device_version,
-         s.video_recording_enabled, s.tags
+         s.video_recording_enabled, s.tags, sp.verdict AS performance
     FROM "Session" s
-    LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id`;
+    LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+    LEFT JOIN session_performance sp
+      ON sp.session_id = s.id AND sp.organization_id = s.organization_id`;
 
 /** A `Session` row as the API shows it: no capabilities, no device info blob. */
 function summaryOf(row: any): SessionSummary {
@@ -247,6 +266,7 @@ function summaryOf(row: any): SessionSummary {
     },
     recording: row.video_recording_enabled,
     tags: parseTags(row.tags),
+    performance: row.performance ?? null,
   };
 }
 
@@ -509,6 +529,8 @@ const CSV_COLUMNS = [
   'tags',
   // Added last (docs/adr/0036): a reader that goes by position keeps working.
   'failure_category',
+  // Its verdict against its performance limits (docs/adr/0035).
+  'performance',
 ] as const;
 
 /**
@@ -541,6 +563,7 @@ export function sessionsCsv(sessions: SessionSummary[]): string {
       ended_at: s.endedAt,
       duration_ms: duration,
       tags: s.tags.join(' '),
+      performance: s.performance ?? null,
     };
     return CSV_COLUMNS.map((c) => csvCell(cells[c])).join(',');
   });

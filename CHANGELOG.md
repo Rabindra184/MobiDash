@@ -3,6 +3,22 @@
 All published packages (`@xenon/core`, `@xenon/hub`, `@xenon/cli`, `@xenon/tunnel`) share one
 version, set from the release tag (`.github/workflows/release.yml`).
 
+## Unreleased
+
+### Added
+
+- **Performance thresholds** (PERF-011, ADR-0035): `xenon:performanceThresholds` sets limits on
+  `appCpu`, `appMemMb`, `deviceCpu` and `deviceMemMb` (`max`, `avg` or `p95` over the session). A
+  session over its limits is flagged (`performance` on each session, `overLimit` counts and filter
+  in session history and builds); its result is never changed. `xenon: assertPerformance` fails a
+  test while it runs. App limits need `appium:appPackage` or `appium:bundleId`.
+- **Performance trends** (PERF-012): `GET /xenon/api/v1/sessions/performance-trends`, per day or
+  per build, for one app and platform, drawn on the Sessions page and each build's page.
+- **iOS app CPU and memory**: a session that names `appium:bundleId` records that app's CPU and
+  footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
+  Node ignores it.
+- The sessions CSV export has a new last column, `performance`.
+
 ## 0.2.0 (2026-11-29)
 
 The legacy TypeScript path is retired (XEN-070). The Hub, the dashboard and the APIs now use the

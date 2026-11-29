@@ -827,6 +827,8 @@ export interface RunFilter {
   category?: string;
   /** Only recorded sessions. */
   recorded?: boolean;
+  /** Only sessions over their performance limits. */
+  overLimit?: boolean;
   q?: string;
   since?: string;
 }
@@ -1025,6 +1027,19 @@ export async function fetchSessionTimeline(
   }
   return out;
 }
+
+/** CPU and memory across sessions, per day or per build (PERF-012, docs/adr/0035). */
+export const fetchPerformanceTrends = (
+  filter: RunFilter,
+  opts: { by: 'day' | 'build'; app?: string; platform?: string },
+): Promise<import('./types').PerformanceTrends> =>
+  apiFetch(
+    `/v1/sessions/performance-trends${runQuery(filter, {
+      by: opts.by,
+      ...(opts.app ? { app: opts.app } : {}),
+      ...(opts.platform ? { platform: opts.platform } : {}),
+    })}`,
+  );
 
 /** A session's CPU and memory samples (docs/adr/0035), newer than `after` (epoch ms) if given. */
 export const fetchSessionMetrics = (

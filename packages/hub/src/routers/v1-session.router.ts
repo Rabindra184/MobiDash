@@ -18,6 +18,7 @@ import {
 } from '../session/DeviceLogService';
 import { ClipboardError, type ClipboardService } from '../session/ClipboardService';
 import type { SessionMetricsService } from '../session/SessionMetricsService';
+import { MAX_TREND_DAYS, type SessionPerformance } from '../session/SessionPerformance';
 import type { FailureAnalysis } from '../failures/FailureAnalysis';
 import {
   BugReportError,
@@ -92,6 +93,8 @@ export function makeV1SessionRouter(
     clipboard?: ClipboardService;
     runs?: RunHistory;
     metrics?: SessionMetricsService;
+    /** Thresholds and trends (docs/adr/0035). */
+    performance?: Pick<SessionPerformance, 'verdictOf' | 'trends'>;
     failures?: FailureAnalysis;
     bugReports?: BugReportService;
     marks?: RecordingMarks;
@@ -184,6 +187,56 @@ export function makeV1SessionRouter(
     try {
       const filter = runFilterFromQuery(req.query as Record<string, unknown>);
       res.json(await runs.summary(req.principal!.orgId, { ...filter, scope: await scopeOf(req) }));
+    } catch (err: any) {
+      if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  // CPU and memory across sessions, per day or per build (PERF-012, docs/adr/0035): the same
+  // filters as a listing, plus one app and platform, over the rolled-up sessions only.
+  router.get('/performance-trends', async (req, res) => {
+    const runs = live?.runs;
+    const performance = live?.performance;
+    if (!runs || !performance) return res.status(503).json({ error: 'not configured' });
+    const one = (name: string): string | undefined | null => {
+      const v = req.query[name];
+      if (v === undefined) return undefined;
+      if (typeof v !== 'string' || v.length > 200) return null;
+      return v.trim() === '' ? undefined : v.trim();
+    };
+    const by = one('by') ?? 'day';
+    const appId = one('app');
+    const platform = one('platform');
+    if (by !== 'day' && by !== 'build') {
+      return res.status(400).json({ error: 'by must be day or build' });
+    }
+    if (appId === null || platform === null) {
+      return res.status(400).json({ error: 'app and platform must each be given once' });
+    }
+    if (platform !== undefined && platform !== 'android' && platform !== 'ios') {
+      return res.status(400).json({ error: 'platform must be android or ios' });
+    }
+    try {
+      const filter = runFilterFromQuery(req.query as Record<string, unknown>);
+      if (by === 'day') {
+        // Per day needs a range, as the summary's chart does: 30 days unless asked.
+        const until = filter.until ?? new Date();
+        const since = filter.since ?? new Date(until.getTime() - 30 * 86_400_000);
+        if (until.getTime() - since.getTime() > MAX_TREND_DAYS * 86_400_000) {
+          return res
+            .status(400)
+            .json({ error: `a trend by day covers at most ${MAX_TREND_DAYS} days` });
+        }
+        filter.since = since;
+      }
+      res.json(
+        await performance.trends(
+          req.principal!.orgId,
+          { ...filter, scope: await scopeOf(req) },
+          { by, appId, platform },
+        ),
+      );
     } catch (err: any) {
       if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
       res.status(500).json({ error: 'internal error' });
@@ -294,7 +347,10 @@ export function makeV1SessionRouter(
     try {
       const view = await metrics.read(req.principal!.orgId, req.params.sessionId, after);
       if (!view) return res.status(404).json({ error: 'unknown session' });
-      res.json(view);
+      // Its limits and how it did against them; null when it asked for none and is not rolled up.
+      const performance =
+        (await live?.performance?.verdictOf(req.principal!.orgId, req.params.sessionId)) ?? null;
+      res.json({ ...view, performance });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
