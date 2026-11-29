@@ -35,11 +35,11 @@ interface DeviceRow {
   cleanupId: string | null;
 }
 
-/**
- * The device an operator change names: one `Device.id` (the v1 routes; a udid is unique only per
- * host) or, for tests and scripts on a single-host lab, a udid (the organisation's newest row).
- */
-export type DeviceTarget = string | { deviceId: string; udid: string };
+/** The device an operator change names: one `Device.id` (a udid is unique only per host). */
+export interface DeviceTarget {
+  deviceId: string;
+  udid: string;
+}
 
 export class DeviceNotFoundError extends Error {
   constructor(udid: string) {
@@ -94,7 +94,7 @@ export class DeviceAdminService {
   ): Promise<DeviceState> {
     return audited(
       this.audit,
-      { orgId, action, target: { type: 'device', id: udidOf(target) }, detail: { note: reason } },
+      { orgId, action, target: { type: 'device', id: target.udid }, detail: { note: reason } },
       run,
       (state) => ({ detail: { note: reason, state } }),
     );
@@ -222,11 +222,8 @@ export class DeviceAdminService {
     },
   ): Promise<DeviceState> {
     return this.db.$transaction(async (tx) => {
-      const udid = udidOf(target);
-      const device =
-        typeof target === 'string'
-          ? await this.lockInOrg(tx, orgId, target)
-          : await this.lockIdInOrg(tx, orgId, target.deviceId);
+      const udid = target.udid;
+      const device = await this.lockIdInOrg(tx, orgId, target.deviceId);
       if (!device) throw new DeviceNotFoundError(udid);
       let update;
       try {
@@ -283,25 +280,7 @@ export class DeviceAdminService {
     );
     return rows[0] ?? null;
   }
-
-  /** A udid is unique per host only: the organisation is part of the lookup, not a later check. */
-  private async lockInOrg(tx: AdminTx, orgId: string, udid: string): Promise<DeviceRow | null> {
-    const rows = await tx.$queryRawUnsafe<DeviceRow[]>(
-      `SELECT ${COLUMNS}
-         FROM "Device"
-        WHERE udid = $1 AND organization_id = $2
-        ORDER BY "updatedAt" DESC
-        LIMIT 1
-          FOR UPDATE`,
-      udid,
-      orgId,
-    );
-    return rows[0] ?? null;
-  }
 }
-
-const udidOf = (target: DeviceTarget): string =>
-  typeof target === 'string' ? target : target.udid;
 
 /**
  * A device coming back into service is AVAILABLE, or CLEANUP while an earlier session's data is

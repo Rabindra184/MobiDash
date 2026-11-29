@@ -86,7 +86,9 @@ Before you upgrade:
 
 - A Hub restart no longer fails live v1 sessions. Only sessions with no live lease are failed,
   with the reason `hub_restart` and their own failure category. A session whose lease runs out
-  with no client polling it is now closed by the dispatch pass.
+  with no client polling it is now closed by the dispatch pass. An Appium (`/wd/hub`) session
+  cannot survive a restart (its tunnel lived in the old process), but its lease can: it shows
+  as running until that lease lapses (up to 10 minutes), then closes as `lease expired`.
 - An open live event stream no longer keeps a sign-in session from reaching its idle limit.
 - The dashboard backs off when the Hub keeps dropping its live stream, shows "Live updates off"
   when it is refused (403/404), and polls less: nothing while the tab is hidden, and the Overview

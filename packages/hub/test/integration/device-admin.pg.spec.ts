@@ -3,6 +3,7 @@
  * unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
+import { targetOf } from '../support/deviceTarget';
 import express from 'express';
 import request from 'supertest';
 import { listenLocal } from '../support/listenLocal';
@@ -127,37 +128,45 @@ const reported = (udid: string) => ({
             .lifecycleState;
 
         for (const attempt of [
-          admin.enterMaintenance(ORG_B, 'b'),
-          admin.exitMaintenance(ORG_B, 'b'),
-          admin.quarantine(ORG_B, 'b', 'not mine'),
-          admin.unquarantine(ORG_B, 'b'),
+          admin.enterMaintenance(ORG_B, await targetOf(db, ORG_B, 'b')),
+          admin.exitMaintenance(ORG_B, await targetOf(db, ORG_B, 'b')),
+          admin.quarantine(ORG_B, await targetOf(db, ORG_B, 'b'), 'not mine'),
+          admin.unquarantine(ORG_B, await targetOf(db, ORG_B, 'b')),
         ]) {
           expect(await error(attempt)).to.be.instanceOf(DeviceNotFoundError);
         }
         expect(await stateOf('b')).to.equal(DeviceState.AVAILABLE);
 
         // The same udid changes only the caller's own device.
-        expect(await admin.enterMaintenance(ORG_B, 'a')).to.equal(DeviceState.MAINTENANCE);
+        expect(await admin.enterMaintenance(ORG_B, await targetOf(db, ORG_B, 'a'))).to.equal(
+          DeviceState.MAINTENANCE,
+        );
         expect(await at('mac-b')).to.equal(DeviceState.MAINTENANCE);
         expect(await at('mac-1')).to.equal(DeviceState.AVAILABLE);
-        expect(await admin.enterMaintenance(ORG, 'a')).to.equal(DeviceState.MAINTENANCE);
-        expect(await admin.exitMaintenance(ORG_B, 'a')).to.equal(DeviceState.AVAILABLE);
+        expect(await admin.enterMaintenance(ORG, await targetOf(db, ORG, 'a'))).to.equal(
+          DeviceState.MAINTENANCE,
+        );
+        expect(await admin.exitMaintenance(ORG_B, await targetOf(db, ORG_B, 'a'))).to.equal(
+          DeviceState.AVAILABLE,
+        );
         expect(await at('mac-1')).to.equal(DeviceState.MAINTENANCE);
       });
     });
 
     describe('maintenance', () => {
       it('a blocked device is never leased, and unblocking returns it to service', async () => {
-        expect(await admin.enterMaintenance(ORG, 'a', 'cracked screen')).to.equal(
-          DeviceState.MAINTENANCE,
-        );
+        expect(
+          await admin.enterMaintenance(ORG, await targetOf(db, ORG, 'a'), 'cracked screen'),
+        ).to.equal(DeviceState.MAINTENANCE);
         expect(await device('a')).to.include({
           lifecycleState: 'MAINTENANCE',
           stateReason: 'cracked screen',
         });
         expect(await lease('a')).to.equal(null);
 
-        expect(await admin.exitMaintenance(ORG, 'a')).to.equal(DeviceState.AVAILABLE);
+        expect(await admin.exitMaintenance(ORG, await targetOf(db, ORG, 'a'))).to.equal(
+          DeviceState.AVAILABLE,
+        );
         expect(await device('a')).to.include({
           lifecycleState: 'AVAILABLE',
           stateReason: null,
@@ -167,7 +176,7 @@ const reported = (udid: string) => ({
 
       it('is refused while the device is leased or reserved, and for an unknown device', async () => {
         await lease('a');
-        const leased = await error(admin.enterMaintenance(ORG, 'a'));
+        const leased = await error(admin.enterMaintenance(ORG, await targetOf(db, ORG, 'a')));
         expect(leased).to.be.instanceOf(DeviceStateConflictError);
         expect(leased.message).to.equal('Device a is leased; cannot enter maintenance');
 
@@ -177,19 +186,19 @@ const reported = (udid: string) => ({
           reservedBy: 'alice',
           ttlMs: 60_000,
         });
-        expect(await error(admin.enterMaintenance(ORG, 'b'))).to.be.instanceOf(
-          DeviceStateConflictError,
-        );
-        expect(await error(admin.enterMaintenance(ORG, 'zzz'))).to.be.instanceOf(
-          DeviceNotFoundError,
-        );
-        expect(await error(admin.exitMaintenance(ORG, 'a'))).to.be.instanceOf(
-          DeviceStateConflictError,
-        );
+        expect(
+          await error(admin.enterMaintenance(ORG, await targetOf(db, ORG, 'b'))),
+        ).to.be.instanceOf(DeviceStateConflictError);
+        expect(
+          await error(admin.enterMaintenance(ORG, await targetOf(db, ORG, 'zzz'))),
+        ).to.be.instanceOf(DeviceNotFoundError);
+        expect(
+          await error(admin.exitMaintenance(ORG, await targetOf(db, ORG, 'a'))),
+        ).to.be.instanceOf(DeviceStateConflictError);
       });
 
       it('survives inventory snapshots and a Node outage', async () => {
-        await admin.enterMaintenance(ORG, 'a');
+        await admin.enterMaintenance(ORG, await targetOf(db, ORG, 'a'));
         await registry.reconcile(NODE, [reported('a'), reported('b')]);
         expect(await stateOf('a')).to.equal(DeviceState.MAINTENANCE);
         await registry.markNodeDisconnected(NODE.id);
@@ -199,9 +208,11 @@ const reported = (udid: string) => ({
       });
 
       it('a device unblocked while unplugged waits until its Node reports it', async () => {
-        await admin.enterMaintenance(ORG, 'a');
+        await admin.enterMaintenance(ORG, await targetOf(db, ORG, 'a'));
         await registry.reconcile(NODE, [reported('b')]);
-        expect(await admin.exitMaintenance(ORG, 'a')).to.equal(DeviceState.AVAILABLE);
+        expect(await admin.exitMaintenance(ORG, await targetOf(db, ORG, 'a'))).to.equal(
+          DeviceState.AVAILABLE,
+        );
         expect((await device('a')).connectionState).to.equal('DISCONNECTED');
         expect(await lease('a')).to.equal(null);
         await registry.reconcile(NODE, [reported('a'), reported('b')]);
@@ -211,13 +222,15 @@ const reported = (udid: string) => ({
       it('an unplugged device can be put in maintenance', async () => {
         await registry.reconcile(NODE, [reported('b')]);
         expect((await device('a')).connectionState).to.equal('DISCONNECTED');
-        expect(await admin.enterMaintenance(ORG, 'a')).to.equal(DeviceState.MAINTENANCE);
+        expect(await admin.enterMaintenance(ORG, await targetOf(db, ORG, 'a'))).to.equal(
+          DeviceState.MAINTENANCE,
+        );
       });
     });
 
     describe('quarantine', () => {
       it('an operator can quarantine a device and release it', async () => {
-        await admin.quarantine(ORG, 'a', 'keeps rebooting');
+        await admin.quarantine(ORG, await targetOf(db, ORG, 'a'), 'keeps rebooting');
         expect(await device('a')).to.include({
           lifecycleState: 'QUARANTINED',
           stateReason: 'keeps rebooting',
@@ -226,12 +239,14 @@ const reported = (udid: string) => ({
         await registry.reconcile(NODE, [reported('a'), reported('b')]);
         expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
 
-        expect(await admin.unquarantine(ORG, 'a')).to.equal(DeviceState.AVAILABLE);
+        expect(await admin.unquarantine(ORG, await targetOf(db, ORG, 'a'))).to.equal(
+          DeviceState.AVAILABLE,
+        );
         expect(await device('a')).to.include({ stateReason: null, grantFailures: 0 });
       });
 
       it('quarantines a device after three grants in a row fail on the device', async () => {
-        await admin.enterMaintenance(ORG, 'b'); // leave only the faulty device in the pool
+        await admin.enterMaintenance(ORG, await targetOf(db, ORG, 'b')); // leave only the faulty device in the pool
         const sessions = sessionsWhereNode(() => 'failed');
         const waiting = await sessions.create(ME, ANDROID);
         expect((await device('a')).grantFailures).to.equal(1);

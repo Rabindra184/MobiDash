@@ -169,7 +169,10 @@ export class SessionHistory {
   /**
    * At startup: fail every `running` row whose session no longer holds a live ownership lease,
    * with reason `hub_restart`. A v1 session whose lease is still live survives a Hub restart
-   * (its Node keeps the device) and is left running; legacy rows, which never had a lease, and
+   * (its Node keeps the device) and is left running. That includes a `/wd/hub` session, whose
+   * tunnel died with the old process: nothing records which sessions came through `/wd/hub`, so
+   * it shows as running until its lease lapses (up to the lease TTL, 10 min) and the dispatch
+   * pass closes it as `lease expired`. Legacy rows, which never had a lease, and
    * sessions whose lease ran out while the Hub was down are closed like any failed end: their
    * allocated request EXPIRED, their webhooks queued in the same transaction, then analysed
    * (`onFailed`) and audited as the Hub's. Returns how many were failed.

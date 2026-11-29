@@ -33,7 +33,7 @@ function fakes() {
   let leased = false;
   const change = (name: string) => async (org: string, target: DeviceTarget, reason?: string) => {
     calls.push([name, org, target, reason]);
-    const row = typeof target === 'string' ? undefined : rows[target.deviceId];
+    const row = rows[target.deviceId];
     if (!row || row.organizationId !== org) throw new DeviceNotFoundError('?');
     if (leased) throw new DeviceStateConflictError(row.udid, 'LEASED' as any, name);
     return 'MAINTENANCE';
