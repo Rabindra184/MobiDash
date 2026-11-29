@@ -543,11 +543,11 @@ mod tests {
         async fn calls_within(dir: &Path, limit: Duration) -> String {
             let deadline = Instant::now() + limit;
             loop {
-                if let Ok(text) = std::fs::read_to_string(dir.join("calls")) {
+                // The fake adb may have created the file and not yet written its line: only a
+                // whole line is an answer, else keep polling until the deadline.
+                let text = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+                if text.ends_with('\n') || Instant::now() > deadline {
                     return text;
-                }
-                if Instant::now() > deadline {
-                    return String::new();
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
