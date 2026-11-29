@@ -33,6 +33,7 @@ pub mod reinstall;
 pub mod renewal;
 pub mod scrcpy;
 pub mod screenshot;
+pub mod sim_install;
 pub mod simulator;
 pub mod state;
 pub mod stream;

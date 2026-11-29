@@ -98,6 +98,7 @@ const NODE_CODE_STATUS: Record<string, number> = {
   install_failed: 422,
   checksum_mismatch: 502,
   wrong_target: 409,
+  invalid_app: 422,
 };
 
 export interface AppLibraryOptions {
