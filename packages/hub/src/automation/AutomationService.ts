@@ -441,6 +441,11 @@ const USE_REFUSALS: Record<UseRefusal, [number, string, (id: string) => string]>
 };
 
 /** WebDriver error body, as clients expect it. */
+/** The device connection's own failure (`forward`): no answer from Appium at all. */
+function unreachable(reply: WebDriverReply): boolean {
+  return reply.status === 502 || reply.status === 504;
+}
+
 /** A `/elements` answer that found nothing: 200 with an empty list. */
 function isEmptyList(reply: WebDriverReply): boolean {
   if (reply.status !== 200) return false;
@@ -1255,8 +1260,9 @@ export class AutomationService {
       detail,
       status: reply.status,
       error: failure?.error,
-      // What was typed could come back in the message; the error code is enough there.
-      message: typing ? null : failure?.message,
+      // What was typed could come back in the message; the error code is enough there. The
+      // Hub's own refusal holds no typed text, and the failure categories read it.
+      message: typing && !notEnabled ? null : failure?.message,
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),
       tunnelRequestId: requestId,
@@ -1709,7 +1715,8 @@ export class AutomationService {
     while (Date.now() < deadline && this.active.get(session.appiumId) === session) {
       const answer = await own('POST', path, body);
       if (!missed(answer.reply)) {
-        if (answer.reply.status < 400) return answer;
+        // Found, or the device did not answer (asking again would wait as long once more).
+        if (answer.reply.status < 400 || unreachable(answer.reply)) return answer;
         // Not a miss: the client's own request gets the real answer, with its evidence. A find
         // changes nothing on the device, so asking once more is safe.
         break;
@@ -1723,8 +1730,9 @@ export class AutomationService {
 
   /**
    * Before a click, value or clear under autowait: wait for the element to be enabled. Null when
-   * it is (or when the device cannot say, so the action goes on and Appium answers it); the
-   * error the client gets when it never was within the timeout. The polls are the Hub's own.
+   * it is (or when Appium cannot say, so the action goes on and Appium answers it); the error the
+   * client gets when it never was within the timeout, or when the device stopped answering. The
+   * polls are the Hub's own.
    */
   private async waitUntilEnabled(
     session: AutomationSession,
@@ -1739,6 +1747,8 @@ export class AutomationService {
     for (;;) {
       if (this.active.get(session.appiumId) !== session) return null;
       const { reply } = await own('GET', path);
+      // The device did not answer: the action would wait as long again.
+      if (unreachable(reply)) return reply;
       // A stale or unknown element: Appium's own answer to the action says so better than a wait.
       if (reply.status >= 400) return null;
       let enabled: unknown;

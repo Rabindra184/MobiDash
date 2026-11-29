@@ -91,3 +91,9 @@ screenshot, and the timeline and the network profile's latency count each client
 No run against a real device or a real Appium: the change is in what the Hub reads and records.
 The Postgres suite drives it through `FakeNode`; the screenshot of `captureEvidence` is a stubbed
 Node answer there. The `Note` row of the dashboard's timeline was not looked at in a browser.
+
+Autowait (2026-11-29) was driven only through `FakeNode`, not a real Appium: how long a real
+find takes to miss, and the `GET …/enabled` answers of UiAutomator2 and XCUITest, were not
+measured. An action refused because its element stayed disabled never reaches the Node, so it
+has no failure screenshot. The once-per-command network latency holds by construction (one delay
+before the wait) and has no test of its own.

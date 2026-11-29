@@ -291,15 +291,28 @@ const fast = (extra: Record<string, unknown> = {}) => ({
     expect(await commandRows('click')).to.have.length(1);
   });
 
-  it('never clicks an element that stayed disabled, and says it timed out', async () => {
+  it('never clicks or types into an element that stayed disabled, and says it timed out', async () => {
     const id = await newSession(fast({ timeoutMs: 200 }));
     enabledAt = 1_000;
+    const message = 'Autowait timed out after 200 ms waiting for element el-late to be enabled';
     const refused = await click(id, 'el-late').expect(400);
-    expect(refused.body.value.message).to.equal(
-      'Autowait timed out after 200 ms waiting for element el-late to be enabled',
-    );
-    expect(sent(/\/click$/)).to.have.length(0);
+    expect(refused.body.value).to.include({ error: 'element not interactable', message });
+    await wd()
+      .post(`/wd/hub/session/${id}/element/el-late/value`)
+      .set('Authorization', BASIC)
+      .send({ text: 'secret words' })
+      .expect(400);
+    expect(sent(/\/(click|value)$/)).to.have.length(0);
     await quit(id);
+    // On the timeline with the Hub's own message, which the failure categories read; never
+    // with what was typed.
+    for (const name of ['click', 'send keys']) {
+      const rows = await commandRows(name);
+      expect(rows, name).to.have.length(1);
+      expect(rows[0]).to.include({ status: 400, error: 'element not interactable', message });
+    }
+    const all = JSON.stringify(await db.sessionCommand.findMany());
+    expect(all).to.not.contain('secret words');
   });
 
   it('skips the enabled check for an excluded command, and for an element the device cannot read', async () => {
