@@ -1211,9 +1211,10 @@ export function useHubCounts(
           webhookCount ? countOf(fetchWebhookList) : Promise.resolve(null),
         ]);
       if (cancelled) return;
-      setState({
+      // A failed read keeps what was last known rather than blanking the numbers.
+      setState((prev) => ({
         counts: {
-          sessions: summary ? summary.current.total : null,
+          sessions: summary ? summary.current.total : prev.counts.sessions,
           builds,
           devices,
           nodes,
@@ -1221,9 +1222,9 @@ export function useHubCounts(
           apps,
           webhooks,
         },
-        summary,
-        queued: health ? health.queue.waiting : null,
-      });
+        summary: summary ?? prev.summary,
+        queued: health ? health.queue.waiting : prev.queued,
+      }));
     };
     load();
     window.addEventListener(REFRESH_EVENT, load);

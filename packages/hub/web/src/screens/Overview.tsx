@@ -96,11 +96,11 @@ export const OverviewScreen = ({
     },
     {
       label: 'Queue depth',
-      value: counts.pending,
+      value: queued ?? '—',
       unit: '',
       color: STATE_COLOR.warn,
       deltaGood: counts.pending === 0,
-      sub: counts.pending > 0 ? 'Awaiting capacity' : 'Queue clear',
+      sub: queued === null ? 'Not known' : counts.pending > 0 ? 'Awaiting capacity' : 'Queue clear',
     },
     {
       label: 'Self-healed finds',
@@ -600,12 +600,14 @@ export const BuildRow = ({ build, last, onOpen }: BuildRowProps) => {
       } ${onOpen ? 'cursor-pointer' : ''}`}
       style={{ gridTemplateColumns: '120px 1fr 90px 140px 90px auto' }}
     >
-      <StatusBadge
-        status={
-          build.status === 'running' ? 'running' : build.status === 'passed' ? 'passed' : 'failed'
-        }
-        size="sm"
-      />
+      {build.status === 'running' || build.status === 'passed' || build.status === 'failed' ? (
+        <StatusBadge status={build.status} size="sm" />
+      ) : (
+        // Sessions with no verdict, as the Builds page says it.
+        <StatusBadge status="other" size="sm">
+          No verdict
+        </StatusBadge>
+      )}
       <div className="min-w-0">
         <div className="text-sm leading-5 text-ink truncate">{build.name}</div>
         <div className="text-xs leading-4 text-text-muted truncate">
@@ -1078,7 +1080,7 @@ const RecentBuildsPanel = ({
         compact
         icon={IconBolt}
         title="No builds yet"
-        note="Sessions that set the xenon:build capability are grouped into builds here."
+        note="A session joins a build when it sets the xenon:build capability."
       />
     ) : (
       builds
