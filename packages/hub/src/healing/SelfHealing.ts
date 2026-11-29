@@ -47,6 +47,7 @@ import type { AiResolver, ResolvedAi } from '../ai/AiSettingsService';
 import type { AiTarget } from '../ai/providers';
 import type { OcrReader } from '../vision/ocr';
 import { findText } from '../vision/ocrTextMatch';
+import { redact } from '../failures/FailureDiagnosis';
 import { ModelVisionAi, type VisionAi } from '../vision/visionAi';
 import {
   FIND_CONFIDENCE,
@@ -111,7 +112,8 @@ export interface HealingSession {
   context: string;
   /** The session's build, looked up once: clean finds count only inside one. */
   buildId?: Promise<string | null>;
-  cooldown: Map<string, { until: number; sourceHash: string | null }>;
+  /** A failed heal's page source and screenshot, so an unchanged one is not read again. */
+  cooldown: Map<string, { until: number; sourceHash: string | null; screenHash?: string | null }>;
   fingerprints: Map<
     string,
     { at: number; fp: Awaited<ReturnType<SelectorHealthService['fingerprint']>> }
@@ -174,6 +176,17 @@ const elementReply = (id: string) => ({
 });
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/** Whether OCR read the words asked for, ignoring case, spacing and punctuation at the ends. */
+export function sameWords(read: string, wanted: string): boolean {
+  const norm = (t: string) =>
+    t
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  return norm(read) === norm(wanted) && norm(wanted) !== '';
+}
 
 /** Rejects once `ms` have passed; the work behind it is left to finish on its own. */
 function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
@@ -341,17 +354,29 @@ export class SelfHealing {
       }
       const visual = visualWanted && !!ai?.sendScreenshots;
       const llm = llmWanted && !!ai?.sendPageSource;
-      if (!fuzzy && !byOcr && !visual && !llm) return null;
+      if (!fuzzy && !byOcr && !visual && !llm) {
+        // The organisation was asked and allows nothing: not again on every poll of a wait.
+        if (visualWanted || llmWanted) {
+          s.cooldown.set(cooldownKey, { until: Date.now() + HEAL_COOLDOWN_MS, sourceHash: null });
+        }
+        return null;
+      }
 
       const source = valueOf(await request('GET', `/session/${s.appiumId}/source`));
       const sourceHash =
         typeof source === 'string' ? createHash('sha256').update(source).digest('hex') : null;
+      let screenHash: string | null = null;
       const fail = () => {
-        s.cooldown.set(cooldownKey, { until: Date.now() + HEAL_COOLDOWN_MS, sourceHash });
+        s.cooldown.set(cooldownKey, {
+          until: Date.now() + HEAL_COOLDOWN_MS,
+          sourceHash,
+          screenHash,
+        });
         return null;
       };
       // An unchanged page is not read again by the tiers that only read the page; the screen
-      // (a canvas, a game) can change under the same page source, so OCR and Visual AI look.
+      // (a canvas, a game) can change under the same page source, so OCR and Visual AI look at
+      // a new screenshot, but not at one that has not changed either.
       const samePage = !!cooling && sourceHash !== null && cooling.sourceHash === sourceHash;
       const nodes = typeof source === 'string' ? parseSource(source) : null;
       const left = () => deadline - Date.now();
@@ -368,17 +393,26 @@ export class SelfHealing {
 
       // One screenshot for every tier that needs it, taken only when one runs.
       let shot: Promise<Buffer | null> | null = null;
-      const screenshot = () => (shot ??= this.screenshot(s, request));
+      const screenshot = () =>
+        (shot ??= this.screenshot(s, request).then((png) => {
+          screenHash = png ? createHash('sha256').update(png).digest('hex') : null;
+          return png;
+        }));
+      // For OCR and Visual AI: nothing when the screen is the one that healed nothing last time.
+      const newScreen = async () => {
+        const png = await screenshot();
+        return png && !(cooling?.screenHash && cooling.screenHash === screenHash) ? png : null;
+      };
 
       if (byOcr && go()) {
         const healed = await this.tier('OCR', s, () =>
-          this.byOcr(s, request, hints.text!, nodes, screenshot, left),
+          this.byOcr(s, request, hints.text!, nodes, newScreen, left),
         );
         if (healed) return done(healed);
       }
       if (visual && go()) {
         const healed = await this.tier('Visual AI', s, () =>
-          this.byVisualAi(s, request, ai!, hints.description!, nodes, screenshot, left),
+          this.byVisualAi(s, request, ai!, hints.description!, nodes, newScreen, left),
         );
         if (healed) return done(healed);
       }
@@ -452,8 +486,11 @@ export class SelfHealing {
     const png = await screenshot();
     if (!png) return null;
     const { words } = await within(this.tierDeps.ocr!.read(png), left(), 'OCR');
-    // The first in reading order, as a `-custom:ai-text` find answers.
-    const [match] = findText(words, text).filter((m) => m.confidence > FIND_CONFIDENCE);
+    // The first in reading order, as a `-custom:ai-text` find answers, but only the words
+    // themselves: "OK" is not healed to "Booking", nor "No" to "Notifications".
+    const [match] = findText(words, text).filter(
+      (m) => m.confidence > FIND_CONFIDENCE && sameWords(m.text, text),
+    );
     if (!match) return null;
     const scale = await screenScale(s.platform, s.appiumId, request, png);
     return this.realOrVirtual(s, request, nodes, toDriverRect(boxRect(match), scale), {
@@ -479,7 +516,7 @@ export class SelfHealing {
     if (!png) return null;
     const vision = this.tierDeps.visionAi?.(ai.target) ?? new ModelVisionAi(ai.target);
     await this.auditAi(s, 'heal', ai, { screenshot: true, pageSource: false });
-    const point = await vision.locate(png, description, Math.min(AI_CALL_MS, left()));
+    const point = await vision.locate(png, redact(description), Math.min(AI_CALL_MS, left()));
     if (!point) return null;
     const scale = await screenScale(s.platform, s.appiumId, request, png);
     return this.realOrVirtual(s, request, nodes, toDriverRect(iconRect(point), scale), {
@@ -504,13 +541,15 @@ export class SelfHealing {
     screenshot: () => Promise<Buffer | null>,
     left: () => number,
   ): Promise<Found | null> {
-    const redacted = redactedSource(source, s.platform);
-    if (!redacted) return null;
+    const rebuilt = redactedSource(source, s.platform);
+    if (!rebuilt) return null;
+    // Labels can still hold an address, a card or a token: masked as failure diagnosis masks.
+    const redacted = redact(rebuilt);
     const png = ai.sendScreenshots ? await screenshot() : null;
     await this.auditAi(s, 'heal_llm', ai, { screenshot: !!png, pageSource: true });
     const answer = await (this.tierDeps.llm ?? askForXpath)(ai.target, {
       strategy: key.strategy,
-      selector: key.selector,
+      selector: redact(key.selector),
       platform: s.platform,
       source: redacted,
       ...(png ? { png } : {}),

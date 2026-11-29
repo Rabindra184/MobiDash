@@ -418,7 +418,8 @@ export class SelectorHealthService {
       `WITH heals AS (
          SELECT h.app_id, h.strategy, h.selector, count(*)::int AS heal_count,
            mode() WITHIN GROUP (ORDER BY h.tier) AS top_tier,
-           mode() WITHIN GROUP (ORDER BY h.healed_selector) AS suggested,
+           mode() WITHIN GROUP (ORDER BY h.healed_selector)
+             FILTER (WHERE h.healed_strategy = 'xpath') AS suggested,
            max(h.created_at) AS last_healed_at
          FROM healing_events h
          WHERE h.organization_id = $1 AND h.created_at > now() - interval '365 days' ${filter}
@@ -637,6 +638,8 @@ export class SelectorHealthService {
         `SELECT healed_selector, healed_strategy, count(*)::int AS n, avg(confidence) AS confidence,
            array_agg(DISTINCT tier) AS methods
          FROM healing_events h WHERE ${where} AND h.created_at > now() - make_interval(days => $5::int)
+           -- A place on the screen (OCR, Visual AI) is no locator to paste into a test.
+           AND h.healed_strategy = 'xpath'
          GROUP BY 1, 2 ORDER BY n DESC LIMIT 10`,
         ...args,
         days,

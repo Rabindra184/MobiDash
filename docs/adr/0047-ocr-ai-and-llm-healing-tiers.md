@@ -45,15 +45,21 @@ After Fuzzy XML (tier 2) fails, the Hub tries OCR (3), then Visual AI (4), then 
 - **Cooldown.** ADR-0031's 3 s cooldown after a failed heal applies to every tier.
   - After the cooldown, an unchanged page source still skips Fuzzy XML and the LLM, which read
     only the page.
-  - OCR and Visual AI look again, since a canvas changes under the same source.
+  - OCR and Visual AI look again at a new screenshot, since a canvas changes under the same
+    source. A screenshot identical to the one that healed nothing is not read or sent again.
   - An explicit wait for an absent element therefore costs one page source and one screenshot
-    (and one OCR read, or one AI call when allowed) every 3 s.
+    every 3 s, and an OCR read or AI call only when the screen changed.
+  - When the organisation allows nothing a session's AI tiers need, that answer is also kept for
+    the cooldown, so a wait does not ask for the settings on every poll.
 
 ### What tiers 3 and 4 look for
 
 - **With a fingerprint:** its visible words. That is `text`, else `content-desc`, on Android, and
   `label`, else `name`, on iOS. A fingerprint never holds an editable field's text (ADR-0031).
   Visual AI may also describe the element by its learnt id.
+- **OCR matches the words themselves.** A match must be the hint's words, ignoring case,
+  spacing and punctuation at the ends: "OK" is not healed to "Booking". Of several, the first in
+  reading order is taken, as a `-custom:ai-text` find answers.
 - **Without a fingerprint:** only the text the locator names outright:
   - an `accessibility id`;
   - an XPath comparison with, or `contains()` on, `@text`, `@content-desc`, `@label` or `@name`;
@@ -87,7 +93,9 @@ session's vision state (ADR-0041):
 
 - 1,000 per session, gone when the session ends;
 - click, rect, location, size, displayed, enabled, text (OCR only) and send keys are answered by
-  the Hub through the existing handler, and never reach Appium.
+  the Hub through the existing handler; no command on the element's own path reaches Appium;
+- an id put inside a body (a W3C actions origin, a `mobile:` script's `elementId`) is forwarded
+  like any body, and Appium refuses it as an element it does not know.
 
 **Why the `omni_` prefix.** The plugin used `healed_ocr_` and `healed_visual_`, and no client parses
 them. Keeping every Hub-minted id under `omni_` keeps one routing rule (`isVirtualElementId`) and
@@ -125,7 +133,10 @@ It runs only when all of these hold:
 
 It never holds `value`, nor the `text` or `hint` of a field people type into or a password field.
 Unknown attributes stay home, and so do text nodes. Values are capped at 200 characters, and the
-whole at 60,000 characters, cut at an element's end.
+whole at 60,000 characters, cut at an element's end. The result, and the broken locator, then go
+through failure diagnosis's masking (ADR-0036): email addresses, phone and card numbers, JWTs,
+bearer credentials and secret-named pairs are replaced. Visual AI's description is masked the
+same way.
 
 **The screenshot** goes with it only when the organisation also sends screenshots.
 
@@ -167,6 +178,7 @@ ADR-0031 it turned healing off.
 - `healedStrategy`: `xpath`, or `xenon:visual` for a virtual element. Its `healedSelector` is then
   `ocr:text="…"` or `visual:description="…"`, the plugin's forms.
 - The timeline's `heal` entry, and the span attribute `xenon.healing.tier`.
+- Selector Health suggests only XPath heals as a rewrite: a place on the screen is no locator.
 - `aiHeals` in the summary trend counts Visual AI and LLM heals, as the plugin does.
 
 ## Consequences

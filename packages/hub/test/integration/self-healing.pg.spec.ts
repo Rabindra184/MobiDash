@@ -488,6 +488,15 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
       `SELECT payload FROM webhook_deliveries WHERE event = 'healing_event'`,
     );
     expect(delivery.payload).to.include({ tier: 'OCR', healedStrategy: 'xenon:visual' });
+    // A place on the screen is never offered as a locator to paste into the test.
+    const [hot] = await health.selectorHealth('org_default', {});
+    expect(hot).to.include({
+      selector: '//*[@text="Play"]',
+      topTier: 'OCR',
+      suggestedRewrite: null,
+    });
+    const key = { appId: 'com.app', strategy: 'xpath', selector: '//*[@text="Play"]' };
+    expect((await health.detail('org_default', key, {}))!.suggestions).to.deep.equal([]);
     // Nothing went to an AI provider, so nothing was audited as one.
     expect(aiAudits).to.have.length(0);
     await quit(id).expect(200);

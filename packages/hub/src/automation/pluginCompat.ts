@@ -136,7 +136,14 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   // 4 Visual AI, 5 LLM. Read as the plugin's coerceHealingTiersCap: a list of tier numbers is
   // exactly those, `[]` turns healing and learning off, and anything else that cannot be read is
   // the local tiers [1,2,3], so a list meant to keep the screen from the AI provider never sends it.
-  const tiers = coerceHealingTiers(options.healingTiers);
+  // An options namespace that is not an object cannot say which tiers it meant: local only, as
+  // the plugin's healingTiersFromCaps.
+  const unreadableOptions = OPTION_KEYS.some(
+    (key) => caps[key] !== undefined && caps[key] !== null && !isObject(caps[key]),
+  );
+  const tiers = unreadableOptions
+    ? coerceHealingTiers('unreadable')
+    : coerceHealingTiers(options.healingTiers);
   if (tiers) {
     add('xenon:selfHealing', tiers.length > 0);
     add('xenon:healingTiers', tiers);

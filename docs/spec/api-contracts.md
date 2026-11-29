@@ -507,7 +507,8 @@ Self-healing on `/wd/hub` (ADR-0031, ADR-0047): a root `find element` that answe
 
 A virtual element answers click, rect, location, size, displayed, enabled, text (OCR only) and
 send keys, as the `-custom:ai-*` locators' do (ADR-0041); anything else is `unsupported
-operation`. The timeline gets a `heal` entry naming the tier. On by default
+operation`. Such an id inside a body (an actions origin, a `mobile:` script) is forwarded, and
+Appium refuses it. The timeline gets a `heal` entry naming the tier. On by default
 (`XENON_SELF_HEALING=0` makes it off by default); a session's `xenon:selfHealing` `true` or
 `false` wins over the default. `xenon:healingTiers` (the plugin's `xe:options.healingTiers`,
 translated) is a list of tier numbers 1 to 5: exactly those run, `[]` turns healing and learning

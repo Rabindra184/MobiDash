@@ -201,6 +201,12 @@ describe('Self-healing: requests and capabilities', () => {
       expect(tiers(unreadable)['xenon:healingTiers']).to.deep.equal([1, 2, 3]);
       expect(tiers(unreadable)['xenon:selfHealing']).to.equal(true);
     }
+    // Options that are not an object cannot be read either.
+    expect(
+      translatePluginCapabilities({ 'xe:options': 'healingTiers=[5]' }).capabilities[
+        'xenon:healingTiers'
+      ],
+    ).to.deep.equal([1, 2, 3]);
     // A client's own Xenon spelling is kept, and read the same way.
     const own = translatePluginCapabilities({
       'xenon:healingTiers': [2],

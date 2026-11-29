@@ -1,6 +1,11 @@
 import { expect } from 'chai';
 import sharp from 'sharp';
-import { SelfHealing, type HealingSession, type HubRequest } from '../../src/healing/SelfHealing';
+import {
+  SelfHealing,
+  sameWords,
+  type HealingSession,
+  type HubRequest,
+} from '../../src/healing/SelfHealing';
 import {
   coerceHealingTiers,
   hintsFor,
@@ -533,22 +538,74 @@ describe('Healing tiers after Fuzzy XML (ADR-0047)', () => {
       expect(Date.now() - started).to.be.lessThan(2_500);
     });
 
-    it('looks at the screen again after the cooldown even when the page source has not changed', async () => {
+    it('looks again after the cooldown at a new screen under the same page source, not the same screen', async () => {
       const ocr = new FakeOcr([]);
       const engine = new SelfHealing(store(), null, true, { ocr });
-      const appium = fakeAppium({ source: CANVAS_PAGE, screenshot: await png(100, 100) });
+      const screen = { source: CANVAS_PAGE, screenshot: await png(100, 100) };
+      const appium = fakeAppium(screen);
       const s = healingSession(engine);
       const key = { appId: '', strategy: 'accessibility id', selector: 'Play' };
+      const cooled = () => (s.cooldown.get(`${key.strategy}\u0000${key.selector}`)!.until = 0);
       expect(await engine.heal(s, appium.request, key)).to.equal(null);
       // Within the cooldown: nothing at all.
       expect(await engine.heal(s, appium.request, key)).to.equal(null);
       expect(ocr.reads).to.equal(1);
-      // Past it, the canvas may show something new under the same page source.
-      s.cooldown.get(`${key.strategy}\u0000${key.selector}`)!.until = 0;
+      // Past it, the same screen is not read again ...
+      cooled();
+      expect(await engine.heal(s, appium.request, key)).to.equal(null);
+      expect(ocr.reads).to.equal(1);
+      // ... but the canvas may show something new under the same page source.
+      cooled();
+      screen.screenshot = await png(100, 101);
       ocr.words = [word('Play', 10, 10, 40, 20)];
       const healed = await engine.heal(s, appium.request, key);
       expect(healed).to.include({ tier: 'OCR' });
       expect(ocr.reads).to.equal(2);
+    });
+
+    it('heals by OCR only to the words themselves, never to a word that merely holds them', async () => {
+      expect(sameWords('Sign in', 'sign  in')).to.equal(true);
+      expect(sameWords('password?', 'Password')).to.equal(true);
+      expect(sameWords('Booking', 'OK')).to.equal(false);
+      const ocr = new FakeOcr([
+        word('Booking', 10, 10, 90, 30),
+        word('Notifications', 10, 50, 90, 70),
+      ]);
+      const engine = new SelfHealing(store(), null, true, { ocr });
+      const appium = fakeAppium({ source: CANVAS_PAGE, screenshot: await png(100, 100) });
+      for (const selector of ['OK', 'No']) {
+        const s = healingSession(engine);
+        expect(
+          await engine.heal(s, appium.request, {
+            appId: '',
+            strategy: 'accessibility id',
+            selector,
+          }),
+        ).to.equal(null);
+      }
+      expect(ocr.reads).to.equal(2);
+    });
+
+    it('masks addresses, cards and tokens in what the LLM is sent', async () => {
+      const questions: LlmQuestion[] = [];
+      const engine = new SelfHealing(store(), null, true, {
+        resolver: resolverOf(resolved({ sendPageSource: true, sendScreenshots: false })),
+        llm: async (_t, q) => {
+          questions.push(q);
+          return null;
+        },
+      });
+      const page = `<hierarchy><android.widget.TextView text="Signed in as bob@example.com, card 4111 1111 1111 1111" resource-id="com.app:id/who" bounds="[0,0][100,100]"/></hierarchy>`;
+      const appium = fakeAppium({ source: page, screenshot: null });
+      await engine.heal(healingSession(engine, { tiers: [5] }), appium.request, {
+        appId: '',
+        strategy: 'xpath',
+        selector: '//*[@text="token=abcdef123456"]',
+      });
+      expect(questions).to.have.length(1);
+      expect(questions[0].source).to.contain('[email]').and.contain('[card]');
+      expect(questions[0].source).to.not.contain('bob@example.com');
+      expect(questions[0].selector).to.not.contain('abcdef123456');
     });
   });
 });
