@@ -3,8 +3,9 @@ import ReactDOM from 'react-dom/client';
 import './tokens.css';
 import { App } from './App';
 import { LoginGate } from './LoginGate';
-import { parseWatchRoute } from './auth';
+import { parseConsentRoute, parseWatchRoute, pendingConsent, rememberConsent } from './auth';
 import { WatchScreen } from './screens/Watch';
+import { OAuthConsentScreen } from './screens/OAuthConsent';
 import { applyTheme, getTheme } from './theme';
 
 // Before the first paint, so a chosen theme never flashes the other one.
@@ -20,12 +21,32 @@ const watchToken = parseWatchRoute(window.location.hash);
 // page again.
 window.addEventListener('hashchange', () => {
   if (parseWatchRoute(window.location.hash) !== watchToken) window.location.reload();
+  if (parseConsentRoute(window.location.hash) !== consentId) window.location.reload();
 });
+
+// An agent's sign-in (`#/oauth/consent/<id>`, ADR-0045) is answered on a page of its own, signed
+// in. A Microsoft sign-in comes back to `/xenon/` without the hash, so the id is kept for this tab
+// until the page has opened it.
+const consentId = parseConsentRoute(window.location.hash) ?? pendingConsent(window.location.hash);
+if (consentId) {
+  rememberConsent(consentId);
+  if (!parseConsentRoute(window.location.hash)) {
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}#/oauth/consent/${consentId}`,
+    );
+  }
+}
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     {watchToken ? (
       <WatchScreen token={watchToken} />
+    ) : consentId ? (
+      <LoginGate>
+        <OAuthConsentScreen id={consentId} />
+      </LoginGate>
     ) : (
       <LoginGate>
         <App />

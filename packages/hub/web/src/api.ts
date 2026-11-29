@@ -405,6 +405,45 @@ export const removeTeamMember = (id: string, member: TeamMemberRef): Promise<Tea
 export const revokeApiKey = (id: string): Promise<void> =>
   apiFetch<void>(`/v1/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
+// ───────── Agent sign-in (OAuth on /xenon/mcp, ADR-0045) ─────────
+/** One of the caller's agent sign-ins; never a token. */
+export interface OAuthGrant {
+  id: string;
+  clientId: string;
+  clientName: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+}
+
+/** What an agent's sign-in asks for, as the consent page shows it. */
+export interface OAuthConsent {
+  id: string;
+  client: { id: string; name: string };
+  redirectUri: string;
+  redirectHost: string;
+  scopes: string[];
+  expiresAt: string;
+}
+
+export const fetchOAuthGrants = (): Promise<OAuthGrant[]> =>
+  apiFetch<{ items: OAuthGrant[] }>('/v1/oauth/grants').then((r) => r.items ?? []);
+
+export const revokeOAuthGrant = (id: string): Promise<void> =>
+  apiFetch<void>(`/v1/oauth/grants/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+export const fetchOAuthConsent = (id: string): Promise<OAuthConsent> =>
+  apiFetch<OAuthConsent>(`/v1/oauth/consent/${encodeURIComponent(id)}`);
+
+/** The answer is where the browser goes back to the agent. */
+export const answerOAuthConsent = (id: string, allow: boolean): Promise<{ redirectTo: string }> =>
+  apiFetch<{ redirectTo: string }>(`/v1/oauth/consent/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ allow }),
+  });
+
 export interface Member {
   id: string;
   email: string;

@@ -20,9 +20,12 @@ import {
   changePassword,
   createApiKey,
   fetchApiKeys,
+  fetchOAuthGrants,
   fetchTeams,
   getApiKey,
   revokeApiKey,
+  revokeOAuthGrant,
+  type OAuthGrant,
   setApiKey,
   useResource,
   type ApiError,
@@ -548,9 +551,105 @@ export const AccountScreen = () => {
       {mode === 'key' && <ThisBrowserPanel />}
       {isUser && <ChangePasswordPanel />}
       {canKeys && <OwnKeysPanel />}
+      {isUser && <AgentSignInsPanel />}
     </Page>
   );
 };
+
+/**
+ * The AI agents this person let act as them through OAuth on /xenon/mcp (ADR-0045), in this
+ * organisation, and signing one out: its tokens stop at once and the phones it leased are freed.
+ */
+function AgentSignInsPanel() {
+  const { data, error, refetch, loading } = useResource(fetchOAuthGrants, { pollMs: 0 });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  const signOutAgent = async (g: OAuthGrant) => {
+    if (
+      !window.confirm(
+        `Sign out "${g.clientName}"? It stops working at once, and the devices it leased are freed.`,
+      )
+    ) {
+      return;
+    }
+    setBusy(g.id);
+    setFailure(null);
+    try {
+      await revokeOAuthGrant(g.id);
+      refetch();
+    } catch (err) {
+      setFailure(errText(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <Panel
+      title="Agent sign-ins"
+      subtitle={
+        loading
+          ? 'Loading…'
+          : 'AI agents you let use this lab as you, through MCP; never more than your role'
+      }
+      style={sectionStyle}
+      noPad
+    >
+      {failure && (
+        <div style={{ padding: '12px 12px 0' }}>
+          <FieldError>{failure}</FieldError>
+        </div>
+      )}
+      {error ? (
+        <LoadError error={error} />
+      ) : data.length === 0 ? (
+        <div style={{ padding: 16, fontSize: 13, color: 'var(--text-muted)' }}>
+          No agent is signed in as you here.
+        </div>
+      ) : (
+        <table className="ds-table">
+          <thead>
+            <tr>
+              <th scope="col">Agent</th>
+              <th scope="col">Can</th>
+              <th scope="col">Signed in</th>
+              <th scope="col">Last refreshed</th>
+              <th scope="col">Ends</th>
+              <th scope="col" style={{ width: 112 }}>
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.map((g) => (
+              <tr key={g.id}>
+                <td className="primary">{g.clientName}</td>
+                <td className="mono" style={{ fontSize: 13 }}>
+                  {g.scopes.join(', ')}
+                </td>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(g.createdAt)}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(g.lastUsedAt)}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(g.expiresAt)}</td>
+                <td className="actions">
+                  <Btn
+                    type="button"
+                    variant="danger"
+                    size="sm"
+                    disabled={busy === g.id}
+                    onClick={() => void signOutAgent(g)}
+                  >
+                    {busy === g.id ? 'Signing out…' : 'Sign out'}
+                  </Btn>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Panel>
+  );
+}
 
 /** The key this browser holds, for key sign-in only: a cookie session keeps no secret here. */
 function ThisBrowserPanel() {
