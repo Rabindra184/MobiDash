@@ -525,12 +525,12 @@ fixedBy, resolvedAt, mutedAt, mutedBy, muteReason, brokeAgain }`. Each heal queu
 mocks }`), or the plugin's `xe:interceptor` in its object or flat form, captures an Android
 session's HTTP(S) on its Node:
 
-- **Refused (400):** on iOS, with the `Offline` network profile, and for a malformed option or
+- **Refused (400):** on iOS, with the `Offline` network profile or `xenon:airplaneMode`, and for a malformed option or
   mock. A Node that cannot capture makes it `500 session not created`.
 - **Mid-session:** `xenon: addMock` (a rule `{ id?, match: { url, method? }, respondWith |
 rewriteRequest | rewriteResponse }`), `removeMock { id }`, `clearMocks`, `getMocks`,
   `getRequests` and `exportHar`, also as `xe:`. A session that does not capture answers `400`.
-  `setNetworkProfile Offline` is `400` while capturing.
+  `setNetworkProfile Offline` and `setAirplaneMode true` are `400` while capturing.
 - **At the end:** the HAR is a `network_capture` artifact of the session. Listing, reading and
   downloading one needs `devices:control`; otherwise it is answered as if it did not exist.
 - **The CA bundle:** `GET /xenon/api/v1/network-capture/ca` (`devices:read`) answers the PEM
@@ -835,6 +835,14 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   bare name) changes it mid-session and `xenon: getNetworkProfile` reads it; both answer
   `{ profile, appTraffic: shaped|radios|none, commandDelayMs, notApplied? }`. Cleanup puts the
   network back at the end of the lease.
+- Airplane mode (ADR-0032, Xenon's own): `xenon:airplaneMode: true` starts the session in airplane
+  mode on an Android 11 or later device over USB (only such a device is chosen, capability
+  `network.airplane`); `false` or absent asks for nothing, anything else is `400 invalid argument`.
+  It is `400` on iOS, with `xenon:networkTunnel` and with `xenon:networkCapture`; a device that
+  refuses it is `500 session not created`. `xenon: setAirplaneMode` (`{ enabled }` or a bare
+  boolean, also as `xe:`) switches it mid-session and answers `{ enabled }`; turning it on is `400`
+  while capturing or tunnelling. Each change is a timeline note (`airplane mode`, `on`/`off`).
+  Cleanup turns it back to its state at the grant, before Wi-Fi and data.
 - Private-network tunnel (ADR-0025): `xenon:networkTunnel: "<id>"` routes the Android phone's
   HTTP(S) through the caller's tunnel as a system proxy; `xenon:networkPorts: [3000]` forwards the
   phone's `localhost:3000` to the tester's (each must be an allowed `localhost:<port>`);

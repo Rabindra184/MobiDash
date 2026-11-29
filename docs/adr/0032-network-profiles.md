@@ -1,6 +1,6 @@
 # ADR-0032: Network profiles (XEN-133, first layer)
 
-Status: accepted, 2026-11-27
+Status: accepted, 2026-11-27; amended 2026-11-29 (airplane mode)
 
 ## Context
 
@@ -135,4 +135,38 @@ and leaves the delay as it was.
   - shaping a real phone's app traffic. A later slice may do it on the phone, through a VPN in
     the Android agent, so traffic never crosses the lab;
   - the plugin's relay. This is deliberate, for the reasons above;
-  - Wi-Fi configuration, airplane mode and custom figures (CFG-009), which the plugin lacks too.
+  - Wi-Fi configuration and custom figures (CFG-009), which the plugin lacks too. Airplane mode
+    is built: see the amendment below.
+
+## Amendment (2026-11-29): airplane mode (CFG-008)
+
+Airplane mode is Xenon's own; the plugin has none.
+
+- **Asking.** `xenon:airplaneMode: true` at the start, and `xenon: setAirplaneMode` (`{ enabled }`
+  or a bare boolean) mid-session, answered `{ enabled }`. `false` at the start asks for nothing.
+  A session asking for it is matched only to a device with `network.airplane`. Refused, before
+  any lease, on iOS (nothing a Mac reaches over lockdown switches it), with `xenon:networkTunnel`
+  and with `xenon:networkCapture` (both need the phone online); mid-session, turning it on is
+  refused while the session tunnels or captures. Each change is a timeline note. Network
+  profile changes are not audited, so neither is this.
+- **On the device.** `device.network` with `airplane` (and no `profile`) runs
+  `cmd connectivity airplane-mode enable|disable` and answers what
+  `settings get global airplane_mode_on` reads back. The command exists from Android 11
+  (API 30); the Node reads `ro.build.version.sdk` before each change and refuses older devices.
+  It is refused on wireless adb (turning the radios off cuts the Node's own link) and with
+  `no_record` when airplane state was not recorded at the grant. A failed switch on is switched
+  off again. The Hub believes only the read-back: a Node that knows profiles only answers
+  `invalid_params`, and an answer without `airplane` is a failure.
+- **Capability.** `network.airplane` for Android over USB whose release, read at attach, is 11 or
+  later (release 11 is API 30; a preview's letter does not count).
+- **Putting it back.** Cleanup records `radio/airplane` (`on`/`off`, API 30 and later only;
+  elsewhere unknown and never compared) beside Wi-Fi and data, and restores it first: leaving
+  airplane mode brings Wi-Fi back by itself (`wifi_on` 3 to 1), and `svc wifi enable` inside
+  airplane mode turns Wi-Fi on under it (`wifi_on` 2). A radio that leaving airplane mode already
+  put back gets no `svc`. While airplane mode is on, `device.network` profiles leave the radios
+  alone for the same reason.
+- **Measured** on an API 33 emulator (`emulator-5580`): the setting changes at once, `wifi_on` goes
+  1 to 3 within a second and back to 1 at once on disable, `mobile_data` is untouched. The
+  ignored test `airplane_mode_on_a_real_device` (`XENON_TEST_ANDROID_SERIAL`) runs the switch, a
+  profile under it and cleanup's restore against a device. Not measured: a real phone, and
+  Android 11 or 12; a phone's vendor may refuse the shell command, which the read-back would show.

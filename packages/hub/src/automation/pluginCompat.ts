@@ -240,6 +240,8 @@ export const XENON_SCRIPT_KINDS = [
   'captureEvidence',
   'setNetworkProfile',
   'getNetworkProfile',
+  // Xenon's own: airplane mode on an Android device (docs/adr/0032).
+  'setAirplaneMode',
   'addMock',
   'removeMock',
   'clearMocks',

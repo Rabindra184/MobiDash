@@ -209,7 +209,7 @@ engine or WDA screenshots.
 | CFG-005 | Network switching                     | P1  | 🟡     | the plugin's profiles at session start and mid-session (`xenon: setNetworkProfile`, ADR-0032)    |
 | CFG-006 | Network throttling                    | P1  | 🟡     | emulators, through their console (ADR-0032); real phones' app traffic ⬜ (on-device VPN planned) |
 | CFG-007 | Latency and packet loss               | P1  | 🟡     | per-command delay on every platform, emulator latency (ADR-0032); packet loss ⬜                 |
-| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi and data off on Android over USB, restored by cleanup (ADR-0032); airplane mode, iOS ⬜    |
+| CFG-008 | Offline / airplane mode               | P1  | 🟡     | Wi-Fi/data off, airplane mode (Android 11+), over USB, put back by cleanup (ADR-0032); iOS ⬜    |
 | CFG-009 | Wi-Fi configuration                   | P1  | ⬜     |
 | CFG-010 | Cellular / SIM                        | P2  | ⬜     |
 | CFG-011 | Camera image injection                | P1  | ⬜     |

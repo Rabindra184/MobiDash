@@ -6,6 +6,12 @@ import {
   translatePluginCapabilities,
   xenonScript,
 } from '../../src/automation/pluginCompat';
+import {
+  airplaneArgument,
+  airplaneRefusal,
+  requestedAirplane,
+} from '../../src/automation/networkProfiles';
+import { captureRefusal } from '../../src/automation/networkCapture';
 
 const translate = (caps: Record<string, unknown>) => translatePluginCapabilities(caps);
 
@@ -289,6 +295,29 @@ describe('Execute commands written for the Xenon plugin', () => {
     }
     expect(xenonScript('{"script":"xenon: flyAway"}')).to.equal(null);
     expect(xenonScript('{"script":"xenon: debug; evil()"}')).to.equal(null);
+  });
+
+  it("answers Xenon's own setAirplaneMode itself, with { enabled } or a bare boolean", () => {
+    expect(
+      xenonScript(JSON.stringify({ script: 'xenon: setAirplaneMode', args: [{ enabled: true }] })),
+    ).to.deep.equal({ kind: 'setAirplaneMode', args: [{ enabled: true }] });
+    expect(xenonScript(JSON.stringify({ script: 'xe:setAirplaneMode' }))?.kind).to.equal(
+      'setAirplaneMode',
+    );
+    expect(airplaneArgument([{ enabled: false }])).to.equal(false);
+    expect(airplaneArgument([true])).to.equal(true);
+    expect(airplaneArgument([{ enabled: 'true' }])).to.equal(null);
+    expect(airplaneArgument([])).to.equal(null);
+    expect(requestedAirplane({ 'xenon:airplaneMode': 'true' })).to.equal(true);
+    expect(requestedAirplane({})).to.equal(false);
+    expect(requestedAirplane({ 'xenon:airplaneMode': 1 })).to.have.property('refusal');
+    expect(airplaneRefusal('iOS', undefined)).to.contain('iPhone');
+    expect(airplaneRefusal('Android', 't1')).to.contain('xenon:networkTunnel');
+    expect(airplaneRefusal('Android', undefined)).to.equal(null);
+    expect(captureRefusal({ platformName: 'Android', 'xenon:airplaneMode': true })).to.contain(
+      'xenon:airplaneMode',
+    );
+    expect(captureRefusal({ platformName: 'Android', 'xenon:airplaneMode': false })).to.equal(null);
   });
 
   it('reads a verdict as an object or as two arguments, in any case', () => {

@@ -102,6 +102,13 @@ export class FakeNode {
               app_traffic: 'none',
               not_applied: { reason: 'real-device', message: 'commands are delayed only' },
             };
+  /**
+   * What device.network with `airplane` (and no profile) answers (docs/adr/0032), or an error code
+   * to refuse with (`invalid_params` is how a Node that knows profiles only answers).
+   */
+  airplaneAnswer: (airplane: boolean, udid: string) => Record<string, unknown> | string = (
+    airplane,
+  ) => ({ airplane });
   readonly newestToken = new Map<string, bigint>();
   /** Streams opened by stream.open, by stream id. */
   readonly streams = new Map<string, FakeStream>();
@@ -360,7 +367,11 @@ export class FakeNode {
     }
     if (command.command_type === 'device.network') {
       this.send('command.ack', { command_id: command.command_id, accepted: true });
-      const answer = this.networkAnswer(String(command.params?.profile), command.device_udid);
+      const airplane = command.params?.airplane;
+      const answer =
+        command.params?.profile === undefined && typeof airplane === 'boolean'
+          ? this.airplaneAnswer(airplane, command.device_udid)
+          : this.networkAnswer(String(command.params?.profile), command.device_udid);
       const result: nodeProtocol.CommandResultPayload =
         typeof answer === 'string'
           ? {
