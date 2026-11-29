@@ -621,10 +621,9 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   let sessionHistoryForRecovery: import('./session/SessionHistory').SessionHistory | null = null;
 
   // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
-  // Runs beside the Socket.io /nodes namespace until the Rust Node replaces the TypeScript one.
-  // The mutual-TLS Node listener turns the path on by itself: organisation enrollment tokens
-  // need no XENON_NODE_TOKEN.
-  if (config.isMultiNode || config.nodeTls) {
+  // Always on: the dashboard and every client read v1 only. Nodes enroll with an organisation's
+  // single-use token; XENON_NODE_TOKEN only adds the shared one into the default organisation.
+  {
     try {
       const { getDbClient } = await import('@xenon/core');
       const { LeaseService } = await import('./lease/LeaseService');

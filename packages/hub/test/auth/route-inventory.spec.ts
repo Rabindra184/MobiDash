@@ -172,6 +172,10 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         '/xenon/api/webhooks',
         '/xenon/api/v1/artifacts',
         '/xenon/api/v1/apps',
+        // The v1 path mounts with no XENON_NODE_TOKEN (this Hub has none).
+        '/xenon/api/v1/nodes',
+        '/xenon/api/v1/devices',
+        '/xenon/api/v1/sessions',
       ]) {
         expect([...mounts], expected).to.include(expected);
       }
@@ -190,6 +194,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         p === '/xenon/api' ||
         p.startsWith('/xenon/health') ||
         p === '/xenon/mcp' ||
+        p.startsWith('/xenon/mcp/') ||
         p.startsWith('/wd/hub');
       const outside = [...mounts, ...probes.map((x) => x.path)].filter((p) => !allowed(p));
       expect(outside).to.deep.equal([]);

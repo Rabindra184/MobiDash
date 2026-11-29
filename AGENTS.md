@@ -43,8 +43,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 
 ## How the current system fits together
 
-- **Nodes** connect outbound to `/ws/nodes` (`packages/hub/src/node-gateway/NodeGateway.ts`), started
-  when `XENON_NODE_TOKEN` or the Node TLS listener is set. A Node enrolls once with a single-use
+- **Nodes** connect outbound to `/ws/nodes` (`packages/hub/src/node-gateway/NodeGateway.ts`), always
+  served (the v1 path needs no Node token). A Node enrolls once with a single-use
   organisation token (`xne_…`, `NodeEnrollment.ts`, `POST /xenon/api/v1/node-enrollment-tokens`) and
   joins that organisation, or with the legacy shared `XENON_NODE_TOKEN` into `org_default`; it gets
   its own credential. Admins issue, list and revoke tokens on the dashboard's Nodes page
@@ -445,9 +445,9 @@ exists (then it refuses them for the rest of the process).
 Hub environment beyond `DATABASE_URL`: `XENON_API_KEY` (bootstrap credential; without it production
 refuses to start unless an admin key or user exists, and dev mode is open until one exists),
 `NODE_ENV` (`production` turns dev mode off; set it whenever `XENON_API_KEY` is unset), `XENON_NODE_TOKEN` (legacy shared Node
-enrollment into the default organisation, turns on the v1 path), `XENON_NODE_TLS_PORT` /
+enrollment into the default organisation), `XENON_NODE_TLS_PORT` /
 `XENON_NODE_TLS_CERT` / `XENON_NODE_TLS_KEY` / `XENON_NODE_TLS_HOST` (mutual-TLS Node listener,
-ADR-0016; also turns on the v1 path), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
+ADR-0016), `XENON_ALLOWED_ORIGINS`, `XENON_TRUST_PROXY` (believe `X-Forwarded-*` from one proxy
 hop: client address for rate limiting, HTTPS for the cookie; with an https public URL also the plain-HTTP redirect and HSTS; default off), `XENON_PUBLIC_URL` (base of invite, reset and share links, and of the Entra
 redirect URI; an `https://` value makes cookies `Secure` and, with `XENON_TRUST_PROXY`, turns on the
 plain-HTTP redirect/refusal and HSTS, ADR-0044), `XENON_STREAM_TOKEN_SECRET` (signs stream tokens, comma-separated
@@ -499,8 +499,8 @@ with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every
 
 Running things locally:
 
-- Hub: `node packages/hub/dist/index.js` (needs `DATABASE_URL`; set `XENON_NODE_TOKEN` to accept
-  Nodes).
+- Hub: `node packages/hub/dist/index.js` (needs `DATABASE_URL`; Nodes enroll with a token from the Nodes
+  page, or the shared `XENON_NODE_TOKEN`).
 - Rust Node: `XENON_HUB_URL=http://localhost:4723 XENON_ENROLLMENT_TOKEN=... ./target/release/xenon-node`
   (environment documented in `crates/xenon-node/src/main.rs` and its README). As a service:
   `scripts/install-node.sh --binary target/release/xenon-node --hub-url ...`. The release asset
