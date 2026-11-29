@@ -18,6 +18,21 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **Selector Health hotspots, CI gate and digest** (AUT-034, ADR-0031):
+  `GET /xenon/api/v1/healing/hotspots` and `/hotspots/violations` (`devices:read`) rank the
+  selectors that keep healing, per build for a CI job; `POST /xenon/api/v1/healing/digest/send`
+  (`webhooks:manage`, audited) sends the selectors to fix to the webhooks that subscribe to the
+  plugin's `selector_health_digest`, which a webhook may now subscribe to (it was refused 400
+  `unsupported_event`). The Selector Health page has a "Send digest now" button for admins. The
+  plugin's path `/xenon/api/healing` also answers its older `GET /selector`, `/state/muted` and
+  `/state/:strategy/:value`.
+
+### Fixed
+
+- `xenon_lab_info` (MCP) reported `selfHealing: false` on every Hub; it now reports the Hub's
+  default (`XENON_SELF_HEALING`). `xenon_execute_script`'s description and the MCP instructions
+  name the OCR and AI vision commands and `assertPerformance`, which it has run since they were
+  built.
 
 ## 0.2.0 (2026-11-29)
 

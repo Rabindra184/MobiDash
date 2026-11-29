@@ -671,10 +671,12 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
           engine: new SelfHealing(selectorHealth, db, config.selfHealing !== false),
           store: selectorHealth,
         };
-        const healingRouter = makeHealingRouter(selectorHealth, visibility);
-        app.use('/xenon/api/v1/healing', healingRouter);
-        // The plugin's own path, for its clients and Xenon Studio.
-        app.use('/xenon/api/healing', healingRouter);
+        app.use('/xenon/api/v1/healing', makeHealingRouter(selectorHealth, visibility));
+        // The plugin's own path, for its clients and Xenon Studio, with its older reads too.
+        app.use(
+          '/xenon/api/healing',
+          makeHealingRouter(selectorHealth, visibility, { pluginAliases: true }),
+        );
       } catch (err: any) {
         log.warn('Self-healing not started: ' + err.message);
       }
@@ -725,6 +727,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
               db,
               sdkLeases,
               healing: selectorHealth,
+              // What a session gets unless it chooses: off when healing did not load.
+              selfHealingDefault: !!healing && config.selfHealing !== false,
               automation,
               tokens: streamTokens,
               bootstrapKeySet: !!config.apiKey,

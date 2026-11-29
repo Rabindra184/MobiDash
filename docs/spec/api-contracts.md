@@ -519,6 +519,28 @@ A selector is `(appId, strategy, selector)`; `appId` is `''` when the session na
 fixedBy, resolvedAt, mutedAt, mutedBy, muteReason, brokeAgain }`. Each heal queues the
 `healing_event` webhook (ADR-0028).
 
+Hotspots, the CI gate and the digest, at both paths. Heals on devices hidden from the caller
+(team pools, ADR-0038) are in no number:
+
+| Route                                                                                   | Answers                                                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /hotspots?windowDays&limit&tier&platform&status` (`devices:read`)                  | `{ windowDays, totalScanned, filters: { tier, platform, status }, hotspots }`; window 30 days, limit 20 (1..100); `status` `active` (default), `pending`, `resolved`, `muted` or `all`                                    |
+| `GET /hotspots/violations?windowDays&minHealCount&tier&platform&build` (`devices:read`) | `{ windowDays, minHealCount, filters: { tier, platform, buildId }, violationCount, totalHeals, distinctSelectors, violations }`; 7 days, 5 heals, `active` only, at most 100; always 200; `build` is a build's name or id |
+| `POST /digest/send { windowDays, limit, minHealCount }` (`webhooks:manage`)             | `{ sent, windowDays, hotspotsIncluded }`: the organisation's `active` hotspots (7 days, 5, 2 heals) queued as one `selector_health_digest` event, one delivery per subscribed webhook; audited `selector.digest_sent`     |
+
+A hotspot is `{ appId, originalStrategy, originalSelector, healCount, sessionCount, topTier,
+suggestedRewrite, suggestedStrategy, suggestedRewriteShare, averageConfidence, firstHealedAt,
+lastHealedAt, state }`.
+
+The plugin's older reads, at `/xenon/api/healing` only (`devices:read`), in its shapes:
+`GET /selector?value&windowDays` → `{ originalSelector, windowDays, healCount, sessionCount,
+byTier, byPlatform, byBuild, alternates, timeline }` (`400 { error: true }` without `value`);
+`GET /state/muted?limit&offset` → `{ muted: [{ original_strategy, original_selector, muted_at,
+muted_by_api_key, last_healed_at, regression_count, appId, muted_by, mute_reason }], total,
+limit, offset }`; `GET /state/:strategy/:value?appId` → `{ state }` in the plugin's field names
+plus `appId`, `fixed_by`, `muted_by` and `mute_reason`, or `{ state: null }`. `*_by_api_key` is
+always null: the Hub records who acted, not with which key.
+
 ## Network capture (Built, ADR-0034)
 
 `xenon:networkCapture` (`true` or `{ captureBodies, bufferSize, includeHosts, excludeHosts,
@@ -894,8 +916,8 @@ backlog: { waiting, full } }`; `url` is only `scheme://host/…`.
 | `POST /:id/deliveries/:deliveryId/redeliver`                     | the delivery, `pending` with a full set of attempts; `409 already_queued` while it is still queued                                                                           |
 
 `events` are `device_new`, `device_offline`, `device_quarantined`, `session_started`,
-`session_stopped`, `session_failed`, `healing_event`, `lab_alert` (ADR-0033) (ADR-0031; `selector_health_digest` is
-`400 unsupported_event`); `format` is `json` (default) or `slack`; `template` is up to 8 KB with
+`session_stopped`, `session_failed`, `healing_event`, `lab_alert` (ADR-0033) and
+`selector_health_digest` (both healing events ADR-0031); `format` is `json` (default) or `slack`; `template` is up to 8 KB with
 `{{name}}` placeholders and wins over the format. `url` must be http(s); an address literal that
 is private or local is `400 invalid_url` unless the Hub sets `XENON_WEBHOOK_ALLOW_PRIVATE`.
 

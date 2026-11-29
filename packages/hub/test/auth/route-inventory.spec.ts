@@ -194,8 +194,9 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const mounts = new Set<string>();
       walk(app._router.stack, '', probes, mounts);
       // /xenon is the dashboard redirect, /xenon/health is open by design, /wd/hub and /xenon/mcp
-      // authenticate themselves (WebDriver- and MCP-shaped 401s; mcp-endpoint.spec.ts). Anything
-      // else must sit under the /xenon/api guard.
+      // authenticate themselves (WebDriver- and MCP-shaped 401s; the MCP endpoint's are tested in
+      // test/integration/sdk-leases.pg.spec.ts). Anything else must sit under the /xenon/api
+      // guard.
       const allowed = (p: string) =>
         p === '/xenon' ||
         p.startsWith('/xenon/api/') ||
@@ -322,6 +323,15 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'get', path: '/xenon/api/healing/events' },
         { method: 'get', path: '/xenon/api/healing/selector-health' },
         { method: 'post', path: '/xenon/api/healing/selector/state' },
+        { method: 'get', path: '/xenon/api/v1/healing/hotspots' },
+        { method: 'get', path: '/xenon/api/v1/healing/hotspots/violations' },
+        { method: 'post', path: '/xenon/api/v1/healing/digest/send' },
+        { method: 'get', path: '/xenon/api/healing/hotspots' },
+        { method: 'get', path: '/xenon/api/healing/hotspots/violations' },
+        { method: 'post', path: '/xenon/api/healing/digest/send' },
+        { method: 'get', path: '/xenon/api/healing/selector?value=x' },
+        { method: 'get', path: '/xenon/api/healing/state/muted' },
+        { method: 'get', path: '/xenon/api/healing/state/xpath/%2F%2Fbutton' },
         { method: 'get', path: '/xenon/api/v1/artifacts' },
         { method: 'get', path: '/xenon/api/v1/artifacts/some-id/download' },
         { method: 'get', path: '/xenon/api/v1/artifacts/some-id/har' },

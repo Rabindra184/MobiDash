@@ -2932,6 +2932,112 @@ paths:
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
 
+  /xenon/api/v1/healing/hotspots:
+    get:
+      operationId: listHealingHotspots
+      tags: [Self-healing]
+      summary: The selectors that keep healing, most healed first
+      description: |
+        The plugin's hotspots, also at `/xenon/api/healing/hotspots`. Heals on devices hidden from
+        the caller (team pools, ADR-0038) are left out of every number. `status` filters by the
+        selector's state before the limit: `active` (default; no state or `active`), `pending`,
+        `resolved`, `muted` or `all`; any other value is `active`.
+      x-xenon-permissions: ['devices:read']
+      parameters:
+        - name: windowDays
+          in: query
+          description: The window in days (default 30; clamped to 1..365).
+          schema: { type: integer, minimum: 1, maximum: 365 }
+        - name: limit
+          in: query
+          description: At most this many (default 20; clamped to 1..100).
+          schema: { type: integer, minimum: 1, maximum: 100 }
+        - name: tier
+          in: query
+          description: Only heals of this tier (`Fuzzy XML`).
+          schema: { type: string }
+        - name: platform
+          in: query
+          description: Only heals on this platform (compared in lowercase).
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, pending, resolved, muted, all] }
+      responses:
+        '200':
+          description: The hotspots
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealingHotspotList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /xenon/api/v1/healing/hotspots/violations:
+    get:
+      operationId: listHealingViolations
+      tags: [Self-healing]
+      summary: The CI gate, selectors healed at least minHealCount times
+      description: |
+        Always 200: the pipeline decides what a violation means. `active` selectors only, at most
+        100, most healed first. `build` is a build's name (or id): only heals in its sessions.
+        Heals on devices hidden from the caller are left out of every number.
+      x-xenon-permissions: ['devices:read']
+      parameters:
+        - name: windowDays
+          in: query
+          description: The window in days (default 7; clamped to 1..365).
+          schema: { type: integer, minimum: 1, maximum: 365 }
+        - name: minHealCount
+          in: query
+          description: Heals a selector needs to be a violation (default 5; clamped to 1..1000).
+          schema: { type: integer, minimum: 1, maximum: 1000 }
+        - name: tier
+          in: query
+          schema: { type: string }
+        - name: platform
+          in: query
+          schema: { type: string }
+        - name: build
+          in: query
+          description: A build's name or id.
+          schema: { type: string }
+      responses:
+        '200':
+          description: The violations
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealingViolations' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /xenon/api/v1/healing/digest/send:
+    post:
+      operationId: sendHealingDigest
+      tags: [Self-healing]
+      summary: Send the Selector Health digest to the webhooks that subscribe to it
+      description: |
+        The organisation's `active` hotspots, every team's, queued as one
+        `selector_health_digest` event: one delivery per active webhook that subscribes to it.
+        Audited as `selector.digest_sent`. The fields may also be sent as query parameters.
+      x-xenon-permissions: ['webhooks:manage']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HealingDigestRequest' }
+      responses:
+        '200':
+          description: How many deliveries were queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealingDigestResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
   # ── Pools (v1-device-set.router.ts with kind 'pool', ADR-0020)
   /xenon/api/v1/pools:
     get:
@@ -3653,9 +3759,8 @@ paths:
         Answers the webhook and its signing secret, which is shown only here and on rotation.
         `url` must be http(s); an address literal that is private or local is 400 `invalid_url`
         unless the Hub sets `XENON_WEBHOOK_ALLOW_PRIVATE`. 400 codes: `invalid_url`,
-        `invalid_name`, `invalid_events`, `unsupported_event` (`selector_health_digest`),
-        `unknown_event`, `invalid_format`, `invalid_template`, `invalid_active`. 409
-        `too_many_webhooks` past 50 per organisation. Audited without its URL or secret.
+        `invalid_name`, `invalid_events`, `unknown_event`, `invalid_format`, `invalid_template`,
+        `invalid_active`. 409 `too_many_webhooks` past 50 per organisation. Audited without its URL or secret.
       x-xenon-permissions: ['webhooks:manage']
       requestBody:
         required: true
@@ -6841,6 +6946,108 @@ components:
         error: { type: string, enum: [invalid_transition] }
         message: { type: string }
         currentStatus: { type: string, enum: [active, pending, resolved, muted] }
+    HealingHotspot:
+      type: object
+      description: The plugin's hotspot row, with `appId` added.
+      required:
+        - appId
+        - originalStrategy
+        - originalSelector
+        - healCount
+        - sessionCount
+        - topTier
+        - suggestedRewrite
+        - suggestedStrategy
+        - suggestedRewriteShare
+        - averageConfidence
+        - firstHealedAt
+        - lastHealedAt
+        - state
+      properties:
+        appId: { type: string }
+        originalStrategy: { type: string }
+        originalSelector: { type: string }
+        healCount: { type: integer }
+        sessionCount: { type: integer }
+        topTier: { type: [string, 'null'] }
+        suggestedRewrite:
+          type: [string, 'null']
+          description: The most frequent healed selector
+        suggestedStrategy: { type: [string, 'null'] }
+        suggestedRewriteShare:
+          type: [number, 'null']
+          description: The share of heals that went to `suggestedRewrite`, 0..1
+        averageConfidence: { type: [number, 'null'] }
+        firstHealedAt: { type: string, format: date-time }
+        lastHealedAt: { type: string, format: date-time }
+        state: { $ref: '#/components/schemas/HealingSelectorStateOrNull' }
+    HealingHotspotList:
+      type: object
+      required: [windowDays, totalScanned, filters, hotspots]
+      properties:
+        windowDays: { type: integer }
+        totalScanned: { type: integer, description: Heals in the window under the filters }
+        filters:
+          type: object
+          required: [tier, platform, status]
+          properties:
+            tier: { type: [string, 'null'] }
+            platform: { type: [string, 'null'] }
+            status: { type: string, enum: [active, pending, resolved, muted, all] }
+        hotspots:
+          type: array
+          items: { $ref: '#/components/schemas/HealingHotspot' }
+    HealingViolations:
+      type: object
+      required:
+        - windowDays
+        - minHealCount
+        - filters
+        - violationCount
+        - totalHeals
+        - distinctSelectors
+        - violations
+      properties:
+        windowDays: { type: integer }
+        minHealCount: { type: integer }
+        filters:
+          type: object
+          required: [tier, platform, buildId]
+          properties:
+            tier: { type: [string, 'null'] }
+            platform: { type: [string, 'null'] }
+            buildId: { type: [string, 'null'], description: The `build` asked for }
+        violationCount: { type: integer }
+        totalHeals: { type: integer }
+        distinctSelectors: { type: integer }
+        violations:
+          type: array
+          items: { $ref: '#/components/schemas/HealingHotspot' }
+    HealingDigestRequest:
+      type: object
+      properties:
+        windowDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+          description: Default 7; clamped to 1..365.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 20
+          description: At most this many selectors (default 5; clamped to 1..20).
+        minHealCount:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          description: Heals a selector needs to be listed (default 2; clamped to 1..1000).
+    HealingDigestResult:
+      type: object
+      required: [sent, windowDays, hotspotsIncluded]
+      properties:
+        sent: { type: integer, description: Deliveries queued, one per subscribed webhook }
+        windowDays: { type: integer }
+        hotspotsIncluded: { type: integer }
 
     # ── Pools and groups
     DeviceSetMember:
@@ -7389,6 +7596,7 @@ components:
         - session_failed
         - healing_event
         - lab_alert
+        - selector_health_digest
     WebhookEventInfo:
       type: object
       required: [name, when, fields]
@@ -8003,6 +8211,7 @@ components:
         - selector.cancel_verification
         - selector.mute
         - selector.unmute
+        - selector.digest_sent
         - lab.alert_settings
         - ai_settings.update
         - ai_settings.test

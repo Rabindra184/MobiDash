@@ -5,6 +5,7 @@ import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
 import { can } from '../auth/principal';
 import {
+  hotspotStatus,
   SELECTOR_ACTIONS,
   SelectorStateError,
   type SelectorAction,
@@ -27,13 +28,24 @@ const MAX_SELECTOR = 2_000;
  *   GET  /selectors/detail?strategy&selector&appId&days   404 not_found when unknown
  *   GET  /fingerprint?strategy&selector&appId&platform    attribute names only, never values
  *   POST /selector/state { original_strategy, original_selector, appId?, action, reason? }
+ *   GET  /hotspots?windowDays&limit&tier&platform&status        the plugin's hotspots
+ *   GET  /hotspots/violations?windowDays&minHealCount&tier&platform&build   the CI gate
+ *   POST /digest/send { windowDays, limit, minHealCount }      `webhooks:manage`
+ *
+ * At the plugin's own path only (`pluginAliases`), its older reads, in its shapes:
+ *
+ *   GET  /selector?value&windowDays          one selector by its text
+ *   GET  /state/muted?limit&offset           muted selectors
+ *   GET  /state/:strategy/:value?appId       one selector's state, `{ state: null }` if none
  *
  * Reading needs `devices:read`, deciding `sessions:create`. Everything is the caller's
- * organisation's: another one's selector is not found.
+ * organisation's: another one's selector is not found. Heals on devices hidden from the caller
+ * (team pools, ADR-0038) are left out of every read, inside the query when it counts them.
  */
 export function makeHealingRouter(
   health: SelectorHealthService,
   visibility?: TeamVisibility,
+  options: { pluginAliases?: boolean } = {},
 ): Router {
   const router = Router();
   // Heals on devices hidden from the caller (team pools, ADR-0038) are left out, unless they
@@ -45,7 +57,14 @@ export function makeHealingRouter(
     const hidden = (await visibility?.hiddenUdids(req.principal!)) ?? new Set<string>();
     return hidden.size ? rows.filter((r) => !r.deviceUdid || !hidden.has(r.deviceUdid)) : rows;
   };
+  const hiddenOf = async (req: Request): Promise<Set<string>> =>
+    (await visibility?.hiddenUdids(req.principal!)) ?? new Set<string>();
   const read = requirePermission('devices:read');
+  /** The plugin's `parseInt` reading, clamped; anything unreadable is the fallback. */
+  const intIn = (value: unknown, min: number, max: number, fallback: number) => {
+    const n = parseInt(String(value ?? ''), 10);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
 
   const fail = (res: Response, err: unknown, what: string) => {
     if (err instanceof SelectorStateError) {
@@ -150,6 +169,123 @@ export function makeHealingRouter(
       fail(res, err, 'fingerprint');
     }
   });
+
+  router.get('/hotspots', read, async (req, res) => {
+    try {
+      const windowDays = intIn(req.query.windowDays, 1, 365, 30);
+      const tier = str(req.query.tier) ?? null;
+      const platform = str(req.query.platform) ?? null;
+      const status = hotspotStatus(req.query.status);
+      const agg = await health.hotspots(
+        req.principal!.orgId,
+        { windowDays, limit: intIn(req.query.limit, 1, 100, 20), tier, platform, status },
+        await hiddenOf(req),
+      );
+      res.json({
+        windowDays,
+        totalScanned: agg.totalHeals,
+        filters: { tier, platform, status },
+        hotspots: agg.hotspots,
+      });
+    } catch (err) {
+      fail(res, err, 'hotspots');
+    }
+  });
+
+  // The CI gate: always 200, the pipeline decides what a violation means.
+  router.get('/hotspots/violations', read, async (req, res) => {
+    try {
+      const windowDays = intIn(req.query.windowDays, 1, 365, 7);
+      const minHealCount = intIn(req.query.minHealCount, 1, 1000, 5);
+      const tier = str(req.query.tier) ?? null;
+      const platform = str(req.query.platform) ?? null;
+      const buildId = str(req.query.build) ?? null;
+      const agg = await health.hotspots(
+        req.principal!.orgId,
+        { windowDays, limit: 100, tier, platform, build: buildId, minHealCount },
+        await hiddenOf(req),
+      );
+      res.json({
+        windowDays,
+        minHealCount,
+        filters: { tier, platform, buildId },
+        violationCount: agg.hotspots.length,
+        totalHeals: agg.totalHeals,
+        distinctSelectors: agg.distinctSelectors,
+        violations: agg.hotspots,
+      });
+    } catch (err) {
+      fail(res, err, 'violations');
+    }
+  });
+
+  router.post('/digest/send', requirePermission('webhooks:manage'), async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const pick = (name: string) => body[name] ?? req.query[name];
+    try {
+      res.json(
+        await health.sendDigest(req.principal!, {
+          windowDays: intIn(pick('windowDays'), 1, 365, 7),
+          limit: intIn(pick('limit'), 1, 20, 5),
+          minHealCount: intIn(pick('minHealCount'), 1, 1000, 2),
+        }),
+      );
+    } catch (err) {
+      fail(res, err, 'digest');
+    }
+  });
+
+  if (options.pluginAliases) {
+    router.get('/selector', read, async (req, res) => {
+      const value = typeof req.query.value === 'string' ? req.query.value : '';
+      if (!value || value.length > MAX_SELECTOR) {
+        return res.status(400).json({ error: true, message: 'value query param is required' });
+      }
+      try {
+        res.json(
+          await health.pluginSelector(
+            req.principal!.orgId,
+            value,
+            intIn(req.query.windowDays, 1, 365, 30),
+            await hiddenOf(req),
+          ),
+        );
+      } catch (err) {
+        fail(res, err, 'selector');
+      }
+    });
+
+    router.get('/state/muted', read, async (req, res) => {
+      try {
+        res.json(
+          await health.pluginMuted(
+            req.principal!.orgId,
+            {
+              limit: intIn(req.query.limit, 1, 200, 50),
+              offset: intIn(req.query.offset, 0, 1_000_000, 0),
+            },
+            await hiddenOf(req),
+          ),
+        );
+      } catch (err) {
+        fail(res, err, 'muted selectors');
+      }
+    });
+
+    // Express has decoded the parameters once: a selector's `/` arrives as `%2F`.
+    router.get('/state/:strategy/:value', read, async (req, res) => {
+      const { strategy, value } = req.params;
+      const appId = typeof req.query.appId === 'string' ? req.query.appId : undefined;
+      if (value.length > MAX_SELECTOR || strategy.length > 100 || (appId?.length ?? 0) > 200) {
+        return res.status(400).json({ error: true, message: 'selector too long' });
+      }
+      try {
+        res.json(await health.pluginState(req.principal!.orgId, strategy, value, appId));
+      } catch (err) {
+        fail(res, err, 'selector state');
+      }
+    });
+  }
 
   router.post('/selector/state', requirePermission('sessions:create'), async (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;

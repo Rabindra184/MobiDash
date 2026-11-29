@@ -94,6 +94,60 @@ describe('v1 webhook bodies', () => {
     expect(passed.text).to.equal('Session passed: Checkout flow');
     expect(passed.attachments[0].color).to.not.equal(failed.attachments[0].color);
   });
+
+  it("sends the plugin's digest fields, and a template reaches into its hotspots", () => {
+    expect(WEBHOOK_EVENTS.selector_health_digest.fields).to.deep.equal([
+      'windowDays',
+      'totalHeals',
+      'distinctSelectors',
+      'hotspots',
+    ]);
+    const sample = WEBHOOK_EVENTS.selector_health_digest.sample() as any;
+    expect(sample.hotspots[0]).to.include.keys(
+      'originalStrategy',
+      'originalSelector',
+      'healCount',
+      'sessionCount',
+      'topTier',
+      'suggestedRewrite',
+      'suggestedStrategy',
+      'suggestedRewriteShare',
+      'averageConfidence',
+      'firstHealedAt',
+      'lastHealedAt',
+      'state',
+    );
+    expect(
+      renderTemplate('Fix {{hotspots.0.originalSelector}} ({{hotspots.0.healCount}})', sample),
+    ).to.deep.equal({ text: 'Fix com.example:id/login (7)' });
+  });
+
+  it('writes the digest to Slack as a list of selectors to fix, not a dump of fields', () => {
+    const sample = WEBHOOK_EVENTS.selector_health_digest.sample();
+    const message: any = slackMessage('selector_health_digest', sample);
+    expect(message.text).to.equal(
+      'Selector Health digest, last 7 days: 12 heals across 3 selectors',
+    );
+    const [attachment] = message.attachments;
+    expect(attachment.text).to.contain('To fix');
+    expect(attachment.text).to.contain('7 heals*: `com.example:id/login`');
+    expect(attachment.text).to.contain('Rewrite: `//android.widget.Button');
+    expect(attachment).to.not.have.property('fields');
+    const clean: any = slackMessage('selector_health_digest', { ...sample, hotspots: [] });
+    expect(clean.attachments[0].text).to.contain('Nothing to fix');
+    expect(clean.attachments[0].color).to.not.equal(attachment.color);
+    // A digest body with a format of json is the plugin's { event, payload }.
+    const body: any = bodyOf({
+      format: 'json',
+      template: null,
+      event: 'selector_health_digest',
+      eventId: 'e1',
+      occurredAt: new Date(0),
+      payload: sample,
+    });
+    expect(body).to.include({ event: 'selector_health_digest', id: 'e1' });
+    expect(body.payload.hotspots).to.have.length(1);
+  });
 });
 
 describe('v1 webhook addresses', () => {
