@@ -44,6 +44,9 @@ pub const AIRPLANE_MIN_SDK: u32 = 30;
 const CONSOLE_TIMEOUT: Duration = Duration::from_secs(5);
 const RADIO_SETTLE: Duration = Duration::from_secs(10);
 const SHELL_TIMEOUT: Duration = Duration::from_secs(20);
+/// The whole of an airplane switch, rollback included, so the Node answers well inside the
+/// Hub's 60 s wait for `device.network`.
+const AIRPLANE_BUDGET: Duration = Duration::from_secs(40);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
@@ -366,7 +369,24 @@ impl NetworkProfiles {
             {
                 return CommandResult::error(id, "lease_not_current", "the lease has ended");
             }
-            return match self.airplane(udid, on).await {
+            let switched = match timeout(AIRPLANE_BUDGET, self.airplane(udid, on)).await {
+                Ok(done) => done,
+                Err(_) => {
+                    if on {
+                        // Cut short: never leave it on unasked; off is the state it had.
+                        let _ = timeout(
+                            CONSOLE_TIMEOUT,
+                            self.shell(udid, "cmd connectivity airplane-mode disable"),
+                        )
+                        .await;
+                    }
+                    Err(refuse(
+                        "timed_out",
+                        "switching airplane mode took too long and was abandoned",
+                    ))
+                }
+            };
+            return match switched {
                 Ok(on) => {
                     let mut result = Map::new();
                     result.insert("airplane".into(), json!(on));
@@ -426,6 +446,31 @@ impl NetworkProfiles {
                 .filter(|v| v == "on" || v == "off")
         };
         let (wifi_then, data_then) = (at_grant(RADIO_WIFI), at_grant(RADIO_DATA));
+        let airplane_then = at_grant(RADIO_AIRPLANE);
+        let switched_on = self
+            .switched_airplane_on(udid, &airplane_then)
+            .await
+            .map_err(io)?;
+        if switched_on {
+            // The session turned airplane mode on. The radios follow it, and `svc` under it
+            // would turn Wi-Fi on beneath it: no profile may change them until it is off.
+            if profile == Profile::Offline {
+                return Err(refuse(
+                    "airplane_on",
+                    "the device is in airplane mode the session turned on: turn it off first",
+                ));
+            }
+            if self
+                .radios_after_airplane(udid, &wifi_then, &data_then)
+                .await
+                .map_err(io)?
+            {
+                return Err(refuse(
+                    "airplane_on",
+                    "the radios differ from the grant under airplane mode the session turned on: turn it off first",
+                ));
+            }
+        }
         if profile == Profile::Offline {
             if is_wireless(udid) {
                 return Err(refuse(
@@ -458,9 +503,11 @@ impl NetworkProfiles {
             info!(device = udid, "network profile Offline: radios off");
             return Ok(Applied::new(profile, "radios"));
         }
-        self.restore_radios(udid, &wifi_then, &data_then)
-            .await
-            .map_err(io)?;
+        if !switched_on {
+            self.restore_radios(udid, &wifi_then, &data_then)
+                .await
+                .map_err(io)?;
+        }
         let Some(port) = port else {
             return Ok(match profile {
                 Profile::Normal => Applied::new(profile, "none"),
@@ -549,7 +596,11 @@ impl NetworkProfiles {
         let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
         loop {
             let now = self.airplane_now(udid).await.map_err(io)?;
-            if now.as_deref() == Some(want) {
+            // On counts only once Wi-Fi is off too: a phone set to keep Wi-Fi in airplane mode
+            // (Android 13 remembers it) would stay online. Mobile data has no setting that
+            // airplane mode moves, so the cellular radio is not read back.
+            let wifi_off = !on || self.radios(udid).await.map_err(io)?.0.as_deref() != Some("on");
+            if now.as_deref() == Some(want) && wifi_off {
                 info!(device = udid, airplane = on, "airplane mode switched");
                 return Ok(on);
             }
@@ -560,26 +611,57 @@ impl NetworkProfiles {
                         .shell(udid, "cmd connectivity airplane-mode disable")
                         .await;
                 }
-                return Err(refuse(
-                    "airplane_not_changed",
-                    format!("airplane mode did not turn {want}"),
-                ));
+                let why = if now.as_deref() == Some(want) {
+                    "airplane mode turned on but Wi-Fi stayed on under it".to_string()
+                } else {
+                    format!("airplane mode did not turn {want}")
+                };
+                return Err(refuse("airplane_not_changed", why));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
 
-    /// Each radio back to its state at the grant, if it is not already. Not in airplane mode:
-    /// the radios follow it there, and `svc wifi enable` would turn Wi-Fi on under it.
+    /// Whether airplane mode is on now although it was off at the grant: the session turned it
+    /// on. Airplane mode that was on at the grant is the device's own state, and the radios are
+    /// put back under it as usual.
+    async fn switched_airplane_on(&self, udid: &str, then: &Option<String>) -> Result<bool> {
+        if then.as_deref() != Some("off") {
+            return Ok(false);
+        }
+        Ok(self.airplane_now(udid).await?.as_deref() == Some("on"))
+    }
+
+    /// Under airplane mode the session turned on: would any radio differ from the grant once it
+    /// is off? Wi-Fi `wifi_on` 3 (off for airplane mode) and 2 (on under it) come back on; 0,
+    /// turned off by `svc`, stays off. Mobile data's setting is not moved by airplane mode.
+    async fn radios_after_airplane(
+        &self,
+        udid: &str,
+        wifi: &Option<String>,
+        data: &Option<String>,
+    ) -> Result<bool> {
+        let raw = self.shell(udid, "settings get global wifi_on").await?;
+        let wifi_after = match raw.trim() {
+            "0" => Some("off"),
+            "1" | "2" | "3" => Some("on"),
+            _ => None,
+        };
+        let (_, data_now) = self.radios(udid).await?;
+        let differs = |then: &Option<String>, after: Option<&str>| {
+            then.as_deref().is_some_and(|t| after != Some(t))
+        };
+        Ok(differs(wifi, wifi_after) || differs(data, data_now.as_deref()))
+    }
+
+    /// Each radio back to its state at the grant, if it is not already. Never called under
+    /// airplane mode the session turned on (`switched_airplane_on`).
     async fn restore_radios(
         &self,
         udid: &str,
         wifi: &Option<String>,
         data: &Option<String>,
     ) -> Result<()> {
-        if self.airplane_now(udid).await?.as_deref() == Some("on") {
-            return Ok(());
-        }
         let (wifi_now, data_now) = self.radios(udid).await?;
         let mut script = Vec::new();
         for (radio, then, now) in [("wifi", wifi, &wifi_now), ("data", data, &data_now)] {
@@ -728,8 +810,10 @@ cmd() {{
   echo "cmd airplane-mode $3" >> "{store}/svc.log"
   w=$(settings get global wifi_on)
   case "$3" in
-    enable) settings put global airplane_mode_on 1; [ "$w" = 1 ] && settings put global wifi_on 3 ;;
-    disable) settings put global airplane_mode_on 0; [ "$w" = 3 ] && settings put global wifi_on 1 ;;
+    enable) settings put global airplane_mode_on 1
+      [ "$w" = 1 ] && [ ! -f "{store}/keepwifi" ] && settings put global wifi_on 3 ;;
+    disable) settings put global airplane_mode_on 0
+      case "$w" in 2|3) settings put global wifi_on 1 ;; esac ;;
   esac
   return 0
 }}
@@ -741,7 +825,7 @@ svc() {{
       else settings put global wifi_on 1; fi ;;
     "wifi disable") settings put global wifi_on 0 ;;
     "data enable") settings put global mobile_data 1 ;;
-    "data disable") settings put global mobile_data 0 ;;
+    "data disable") [ -f "{store}/datastuck" ] || settings put global mobile_data 0 ;;
   esac
 }}
 shift 3
@@ -1072,6 +1156,167 @@ eval "$*"
         assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("1"));
     }
 
+    /// The rig's device set to `files` (`name` under `settings/`, value) and recorded again, as
+    /// if granted that way.
+    #[cfg(unix)]
+    async fn regrant(rig: &Rig, udid: &str, files: &[(&str, &str)]) {
+        for (name, value) in files {
+            std::fs::write(rig.dir.path().join("settings").join(name), value).unwrap();
+        }
+        rig.cleaner
+            .remember_settings(Some(Platform::Android), udid)
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn airplane_mode_already_on_at_the_grant_does_not_stop_profiles_putting_radios_back() {
+        // Granted in airplane mode with Wi-Fi on under it (2): that is the device's own state.
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        regrant(
+            &rig,
+            "SER",
+            &[("global.airplane_mode_on", "1"), ("global.wifi_on", "2")],
+        )
+        .await;
+        let off = rig
+            .profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(off.status, xenon_proto::CommandStatus::Ok, "{off:?}");
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("0"));
+        let back = rig
+            .profiles
+            .run(&command("SER", "Normal", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(back.status, xenon_proto::CommandStatus::Ok, "{back:?}");
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("2"));
+        assert_eq!(radio(&rig, "global.mobile_data").as_deref(), Some("1"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn offline_that_fails_is_rolled_back_under_airplane_mode_from_the_grant() {
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        regrant(
+            &rig,
+            "SER",
+            &[
+                ("global.airplane_mode_on", "1"),
+                ("global.wifi_on", "2"),
+                ("datastuck", "1"),
+            ],
+        )
+        .await;
+        let off = rig
+            .profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(off.error.unwrap().code, "radios_not_off");
+        // Wi-Fi went off and was put back: never left half offline.
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("2"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn under_airplane_mode_the_session_turned_on_radios_are_not_touched_by_profiles() {
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        rig.profiles
+            .run(&airplane("SER", true, 7), Some(Platform::Android))
+            .await;
+        let off = rig
+            .profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(off.error.unwrap().code, "airplane_on");
+
+        // Offline first, then airplane mode: leaving Offline under it would leave Wi-Fi off.
+        let rig = rig_offline_then_airplane().await;
+        let normal = rig
+            .profiles
+            .run(&command("SER", "Normal", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(normal.error.unwrap().code, "airplane_on");
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("0"));
+        rig.profiles
+            .run(&airplane("SER", false, 7), Some(Platform::Android))
+            .await;
+        let normal = rig
+            .profiles
+            .run(&command("SER", "Normal", 7), Some(Platform::Android))
+            .await;
+        assert_eq!(normal.status, xenon_proto::CommandStatus::Ok, "{normal:?}");
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("1"));
+    }
+
+    #[cfg(unix)]
+    async fn rig_offline_then_airplane() -> Rig {
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        rig.profiles
+            .run(&command("SER", "Offline", 7), Some(Platform::Android))
+            .await;
+        let on = rig
+            .profiles
+            .run(&airplane("SER", true, 7), Some(Platform::Android))
+            .await;
+        assert_eq!(on.status, xenon_proto::CommandStatus::Ok, "{on:?}");
+        rig
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn airplane_mode_that_keeps_wifi_on_is_refused_and_switched_back() {
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        std::fs::write(rig.dir.path().join("settings/keepwifi"), "1").unwrap();
+        let on = rig
+            .profiles
+            .run(&airplane("SER", true, 7), Some(Platform::Android))
+            .await;
+        let error = on.error.unwrap();
+        assert_eq!(error.code, "airplane_not_changed");
+        assert!(error.message.contains("Wi-Fi stayed on"), "{error:?}");
+        assert_eq!(radio(&rig, "global.airplane_mode_on").as_deref(), Some("0"));
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("1"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_compares_the_radios_again_after_putting_airplane_mode_back() {
+        // Granted in airplane mode, Wi-Fi on under it (2). The session turns it off (Wi-Fi 1,
+        // still "on", so it matches the record). Cleanup turns airplane mode on, which takes
+        // Wi-Fi to 3: it must then be turned on again under airplane mode.
+        let rig = rig("SER", Some("1"), Some("1")).await;
+        regrant(
+            &rig,
+            "SER",
+            &[("global.airplane_mode_on", "1"), ("global.wifi_on", "2")],
+        )
+        .await;
+        let off = rig
+            .profiles
+            .run(&airplane("SER", false, 7), Some(Platform::Android))
+            .await;
+        assert_eq!(off.status, xenon_proto::CommandStatus::Ok, "{off:?}");
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("1"));
+        let steps = rig
+            .cleaner
+            .restore_configuration(Platform::Android, "SER")
+            .await
+            .unwrap();
+        let restored = steps.iter().find(|s| s.step == "restore_settings").unwrap();
+        assert_eq!(restored.status, "done", "{restored:?}");
+        assert_eq!(radio(&rig, "global.airplane_mode_on").as_deref(), Some("1"));
+        assert_eq!(radio(&rig, "global.wifi_on").as_deref(), Some("2"));
+        assert_eq!(
+            log(&rig),
+            vec![
+                "cmd airplane-mode disable",
+                "cmd airplane-mode enable",
+                "svc wifi enable"
+            ]
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn cleanup_leaves_airplane_mode_before_the_radios_even_after_a_restart() {
@@ -1108,8 +1353,8 @@ eval "$*"
             log(&rig),
             vec![
                 "cmd airplane-mode disable",
-                "svc data enable",
-                "svc wifi enable"
+                "svc wifi enable",
+                "svc data enable"
             ]
         );
         assert_eq!(radio(&rig, "global.airplane_mode_on").as_deref(), Some("0"));
@@ -1196,9 +1441,16 @@ eval "$*"
             Vec::new(),
             Cleaner::baseline_path(&state),
         ));
-        cleaner
-            .remember_settings(Some(Platform::Android), &udid)
-            .await;
+        // A busy emulator can take longer than the grant's 10 s to answer some 25 `settings`
+        // reads (seen just after boot); that is the grant's limit, not what this test checks.
+        for _ in 0..3 {
+            cleaner
+                .remember_settings(Some(Platform::Android), &udid)
+                .await;
+            if cleaner.recorded_settings(&udid).is_some() {
+                break;
+            }
+        }
         let recorded = cleaner.recorded_settings(&udid).expect("settings recorded");
         assert_eq!(
             recorded[RADIO_AIRPLANE].as_deref(),

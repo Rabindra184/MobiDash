@@ -154,18 +154,28 @@ Airplane mode is Xenon's own; the plugin has none.
   `settings get global airplane_mode_on` reads back. The command exists from Android 11
   (API 30); the Node reads `ro.build.version.sdk` before each change and refuses older devices.
   It is refused on wireless adb (turning the radios off cuts the Node's own link) and with
-  `no_record` when airplane state was not recorded at the grant. A failed switch on is switched
-  off again. The Hub believes only the read-back: a Node that knows profiles only answers
+  `no_record` when airplane state was not recorded at the grant. On counts only once the
+  setting reads on and Wi-Fi reads off (a phone set to keep Wi-Fi in airplane mode stays
+  online); otherwise it is switched off again and refused `airplane_not_changed`. Mobile data has
+  no setting airplane mode moves, so the cellular radio is not read back. The whole switch,
+  rollback included, is bounded at 40 s on the Node (`timed_out`, switched off again), inside the
+  Hub's 60 s wait. The Hub believes only the read-back: a Node that knows profiles only answers
   `invalid_params`, and an answer without `airplane` is a failure.
 - **Capability.** `network.airplane` for Android over USB whose release, read at attach, is 11 or
   later (release 11 is API 30; a preview's letter does not count).
 - **Putting it back.** Cleanup records `radio/airplane` (`on`/`off`, API 30 and later only;
   elsewhere unknown and never compared) beside Wi-Fi and data, and restores it first: leaving
   airplane mode brings Wi-Fi back by itself (`wifi_on` 3 to 1), and `svc wifi enable` inside
-  airplane mode turns Wi-Fi on under it (`wifi_on` 2). A radio that leaving airplane mode already
-  put back gets no `svc`. While airplane mode is on, `device.network` profiles leave the radios
-  alone for the same reason; so the Hub refuses to leave `Offline` while airplane mode is on
-  (Offline's radios, off by `svc`, would stay off after it), until airplane mode is turned off.
+  airplane mode turns Wi-Fi on under it (`wifi_on` 2). Wi-Fi and data are compared again only
+  after airplane mode is back, so a radio that it moved, even one that matched before, is put
+  back too, and one it already put back gets no `svc`.
+- **Profiles under airplane mode.** Airplane mode on at the grant is the device's own state:
+  profiles put the radios back under it as usual. Airplane mode the session turned on (off at
+  the grant, on now) is different: the radios follow it, so profiles leave them alone, and the
+  Node refuses with `airplane_on` both `Offline` and any profile whose radios would differ from
+  the grant once airplane mode is off (Wi-Fi turned off by `Offline`'s `svc` stays off). The
+  Hub refuses entering or leaving `Offline` while its session's airplane mode is on, with the
+  same advice: turn airplane mode off first.
 - **Measured** on an API 33 emulator (`emulator-5580`): the setting changes at once, `wifi_on` goes
   1 to 3 within a second and back to 1 at once on disable, `mobile_data` is untouched. The
   ignored test `airplane_mode_on_a_real_device` (`XENON_TEST_ANDROID_SERIAL`) runs the switch, a

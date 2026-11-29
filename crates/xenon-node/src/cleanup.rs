@@ -110,6 +110,18 @@ pub fn parse_pm_packages(output: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Whether `pm list packages <SETTINGS_APP>` lists the app itself (the filter is a substring
+/// match); an `Exception` or `Failure` in the output is the package manager failing, not absence.
+fn settings_app_listed(output: &str) -> Result<bool, Failure> {
+    if output.contains("Exception") || output.contains("Failure") {
+        return Err(failed(format!(
+            "pm list packages failed: {}",
+            output.lines().next().unwrap_or_default()
+        )));
+    }
+    Ok(parse_pm_packages(output).contains(SETTINGS_APP))
+}
+
 /// `adb forward --list` output (`<serial> <local> <remote>` per line): the forwards of one device.
 pub fn parse_forwards(output: &str, serial: &str) -> Vec<(String, String)> {
     output
@@ -267,6 +279,9 @@ pub const RADIO_WIFI: &str = "radio/wifi";
 pub const RADIO_DATA: &str = "radio/data";
 /// How long a radio may take to report the state `svc` put it in.
 const RADIO_SETTLE: Duration = Duration::from_secs(10);
+/// How long Wi-Fi takes to follow airplane mode once its setting has changed (within 1 s on an
+/// API 33 emulator), before the radios are compared again.
+const AIRPLANE_RADIO_SETTLE: Duration = Duration::from_secs(2);
 pub const TIME_ZONE: &str = "prop/persist.sys.timezone";
 pub const LOCALE: &str = "prop/persist.sys.locale";
 pub const DENSITY: &str = "wm/density";
@@ -880,31 +895,50 @@ impl Cleaner {
         let shell = |script: String| async move {
             tool(adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await
         };
-        // Airplane mode first: leaving it brings Wi-Fi back by itself (docs/adr/0032).
-        let mut ordered: Vec<&String> = changed.iter().collect();
-        ordered.sort_by_key(|n| n.as_str() != RADIO_AIRPLANE);
-        for name in ordered {
-            match name.as_str() {
-                RADIO_AIRPLANE => {
-                    let want = value(RADIO_AIRPLANE);
-                    let verb = match want.as_str() {
-                        "on" => "enable",
-                        "off" => "disable",
-                        other => {
-                            return Err(failed(format!(
-                                "recorded {RADIO_AIRPLANE} is unusable: {other:?}"
-                            )))
-                        }
-                    };
-                    shell(format!("cmd connectivity airplane-mode {verb}")).await?;
-                    let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
-                    while self.android_state(udid, RADIO_AIRPLANE).await?.as_deref()
-                        != Some(want.as_str())
-                        && tokio::time::Instant::now() < deadline
-                    {
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                    }
+        // Airplane mode first (docs/adr/0032): switching it moves Wi-Fi by itself (wifi_on 1 and
+        // 3), so the radios are compared again only after it, including one that matched before.
+        let airplane = changed.iter().any(|n| n == RADIO_AIRPLANE);
+        if airplane {
+            let want = value(RADIO_AIRPLANE);
+            let verb = match want.as_str() {
+                "on" => "enable",
+                "off" => "disable",
+                other => {
+                    return Err(failed(format!(
+                        "recorded {RADIO_AIRPLANE} is unusable: {other:?}"
+                    )))
                 }
+            };
+            shell(format!("cmd connectivity airplane-mode {verb}")).await?;
+            let deadline = tokio::time::Instant::now() + RADIO_SETTLE;
+            while self.android_state(udid, RADIO_AIRPLANE).await?.as_deref() != Some(want.as_str())
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            // Wi-Fi follows airplane mode a moment after the setting does (measured within 1 s).
+            tokio::time::sleep(AIRPLANE_RADIO_SETTLE).await;
+        }
+        for name in [RADIO_WIFI, RADIO_DATA] {
+            if !airplane && !changed.iter().any(|n| n == name) {
+                continue;
+            }
+            let then = value(name);
+            let verb = match then.as_str() {
+                "on" => "enable",
+                "off" => "disable",
+                // Unknown at the grant: never compared, never touched.
+                "" if !changed.iter().any(|n| n == name) => continue,
+                other => return Err(failed(format!("recorded {name} is unusable: {other:?}"))),
+            };
+            if self.android_state(udid, name).await?.as_deref() == Some(then.as_str()) {
+                continue;
+            }
+            let radio = if name == RADIO_WIFI { "wifi" } else { "data" };
+            shell(format!("svc {radio} {verb}")).await?;
+        }
+        for name in changed {
+            match name.as_str() {
                 TIME_ZONE => {
                     let zone = value(TIME_ZONE);
                     if !device_config::valid_time_zone(&zone) {
@@ -939,23 +973,6 @@ impl Cleaner {
                     device_config::android_set_density(adb, udid, dpi)
                         .await
                         .map_err(fail)?;
-                }
-                RADIO_WIFI | RADIO_DATA => {
-                    // Leaving airplane mode may already have put it back.
-                    if changed.iter().any(|n| n == RADIO_AIRPLANE)
-                        && self.android_state(udid, name).await? == Some(value(name))
-                    {
-                        continue;
-                    }
-                    let radio = if name == RADIO_WIFI { "wifi" } else { "data" };
-                    let verb = match value(name).as_str() {
-                        "on" => "enable",
-                        "off" => "disable",
-                        other => {
-                            return Err(failed(format!("recorded {name} is unusable: {other:?}")))
-                        }
-                    };
-                    shell(format!("svc {radio} {verb}")).await?;
                 }
                 NIGHT => {
                     let night = value(NIGHT);
@@ -1035,10 +1052,10 @@ impl Cleaner {
                 let shell = |script: String| async move {
                     tool(&self.adb, &["-s", udid, "shell", &script], STEP_TIMEOUT).await
                 };
-                // `pm path` exits 1 for a package that is not there (measured on an API 33
-                // emulator), which is an answer here, not a failed cleanup.
-                let installed = shell(format!("pm path {SETTINGS_APP}; true")).await?;
-                if !installed.contains("package:") {
+                // Not `pm path`: it exits 1 for a package that is not there (measured on an API 33
+                // emulator). `pm list packages` exits 0 and its output says.
+                let listed = shell(format!("pm list packages {SETTINGS_APP}")).await?;
+                if !settings_app_listed(&listed)? {
                     return Ok(skipped("stop_location", "Appium Settings is not installed"));
                 }
                 device_config::android_stop_location(&self.adb, udid)
@@ -2092,6 +2109,19 @@ esac
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[test]
+    fn reads_whether_appium_settings_is_listed() {
+        assert!(settings_app_listed("package:io.appium.settings\n").unwrap());
+        // The filter is a substring match: another package that contains the name is not it.
+        assert!(!settings_app_listed("package:io.appium.settings.extra\n").unwrap());
+        assert!(!settings_app_listed("").unwrap());
+        assert!(settings_app_listed(
+            "Exception occurred while executing 'list':\njava.lang.SecurityException"
+        )
+        .is_err());
+        assert!(settings_app_listed("Failure [not installed for 0]").is_err());
     }
 
     #[test]
