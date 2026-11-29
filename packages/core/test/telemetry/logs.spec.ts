@@ -23,6 +23,7 @@ const DEAD_ENDPOINT = 'http://127.0.0.1:1';
 describe('OTLP log export', () => {
   const saved = {
     logs: process.env.OTEL_LOGS_EXPORTER,
+    disabled: process.env.OTEL_SDK_DISABLED,
     endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
   };
   let exporter: KeepingExporter;
@@ -31,6 +32,7 @@ describe('OTLP log export', () => {
     exporter = new KeepingExporter();
     delete process.env.OTEL_LOGS_EXPORTER;
     delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    delete process.env.OTEL_SDK_DISABLED;
   });
 
   afterEach(async () => {
@@ -38,6 +40,7 @@ describe('OTLP log export', () => {
     for (const [key, value] of [
       ['OTEL_LOGS_EXPORTER', saved.logs],
       ['OTEL_EXPORTER_OTLP_ENDPOINT', saved.endpoint],
+      ['OTEL_SDK_DISABLED', saved.disabled],
     ] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -136,6 +139,45 @@ describe('OTLP log export', () => {
     expect(logExportActive()).to.equal(false);
     createLogger('Hub').info('hello');
     expect(await exported()).to.have.length(0);
+  });
+
+  it('exports nothing when OTEL_SDK_DISABLED=true', async () => {
+    process.env.OTEL_LOGS_EXPORTER = 'otlp';
+    process.env.OTEL_SDK_DISABLED = 'true';
+    start(DEAD_ENDPOINT);
+    expect(logExportActive()).to.equal(false);
+    createLogger('Hub').info('hello');
+    expect(await exported()).to.have.length(0);
+  });
+
+  it('shuts down even when the collector never answers', async () => {
+    process.env.OTEL_LOGS_EXPORTER = 'otlp';
+    const hanging = new KeepingExporter();
+    hanging.export = () => undefined; // never calls back: the export times out
+    initTelemetry({
+      serviceName: 'test',
+      serviceVersion: '0.0.0',
+      otlpEndpoint: DEAD_ENDPOINT,
+      logExporter: hanging,
+    });
+    createLogger('Hub').info('Shutting down Hub...');
+    await shutdownTelemetry();
+    expect(logExportActive()).to.equal(false);
+  }).timeout(10_000);
+
+  it('shuts down when an export fails', async () => {
+    process.env.OTEL_LOGS_EXPORTER = 'otlp';
+    const failing = new KeepingExporter();
+    failing.export = (_records, done) => done({ code: 1, error: new Error('collector down') });
+    initTelemetry({
+      serviceName: 'test',
+      serviceVersion: '0.0.0',
+      otlpEndpoint: DEAD_ENDPOINT,
+      logExporter: failing,
+    });
+    createLogger('Hub').info('Shutting down Hub...');
+    await shutdownTelemetry();
+    expect(logExportActive()).to.equal(false);
   });
 
   it('starts nothing from the environment alone, as on the admin path', () => {

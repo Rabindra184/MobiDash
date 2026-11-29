@@ -28,10 +28,14 @@ export interface TelemetryOptions {
 
 /**
  * Logs leave the machine only when asked for twice: an OTLP endpoint, and `OTEL_LOGS_EXPORTER=otlp`.
- * An endpoint alone exports traces and metrics, as before.
+ * An endpoint alone exports traces and metrics, as before. `OTEL_SDK_DISABLED=true` stops the
+ * SDK's traces and metrics, so it stops our own log provider too.
  */
 export function logExportEnabled(endpoint: string | undefined, env = process.env): boolean {
-  return !!endpoint && (env.OTEL_LOGS_EXPORTER ?? '').trim().toLowerCase() === 'otlp';
+  const flag = (name: string) => (env[name] ?? '').trim().toLowerCase();
+  return (
+    !!endpoint && flag('OTEL_LOGS_EXPORTER') === 'otlp' && flag('OTEL_SDK_DISABLED') !== 'true'
+  );
 }
 
 // Constitution 13: the queue is bounded; when the collector is slow or gone, records past it are
@@ -40,7 +44,8 @@ const LOG_BATCH = {
   maxQueueSize: 2048,
   maxExportBatchSize: 512,
   scheduledDelayMillis: 5_000,
-  exportTimeoutMillis: 10_000,
+  // Short: the Hub's shutdown waits on the last export before it exits.
+  exportTimeoutMillis: 3_000,
 } as const;
 
 const SEVERITY: Record<LogLevel, SeverityNumber> = {
@@ -113,7 +118,13 @@ export async function shutdownTelemetry(): Promise<void> {
   if (loggerProvider) {
     const provider = loggerProvider;
     loggerProvider = null;
-    await provider.shutdown();
+    // A collector that is down or slow must not stop the SDK's own shutdown, nor the Hub's exit
+    // that waits on this.
+    try {
+      await provider.shutdown();
+    } catch {
+      // The records still queued are lost, as the bounded queue would drop them anyway.
+    }
   }
   if (sdk) {
     await sdk.shutdown();

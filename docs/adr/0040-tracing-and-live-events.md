@@ -76,9 +76,17 @@ still exports traces and metrics only. Log lines leave the machine, so this is o
 - **Who can write:** the Hub's own `LoggerProvider`, not the global one, fed only by the logger's
   sink; a library emitting through the OpenTelemetry logs API reaches nothing.
 - **Bounded:** a batch processor with 2048 queued records at most (512 per export, every 5 s,
-  10 s timeout); past that, records are dropped. A failing export never breaks a log line.
+  3 s timeout); past that, records are dropped. A failing export never breaks a log line, and
+  a collector that is down or silent never holds up the Hub's shutdown beyond that timeout.
+- **Off switch:** `OTEL_SDK_DISABLED=true` stops log export as it stops the SDK's traces and
+  metrics.
 - **Where it starts:** `initTelemetry` only, called by the Hub's `main`; the `admin` CLI never
   calls it, so it exports nothing whatever the environment says.
+
+A line carries a trace and span id only when it is logged while a span is the active context.
+The Hub's session and command spans are started with explicit parents and never made active
+(`telemetry/tracing.ts`), so today's Hub lines mostly carry none; making those spans active is
+left for later.
 
 Checked with an in-memory exporter (`packages/core/test/telemetry/logs.spec.ts`), not against a
 real collector.
