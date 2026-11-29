@@ -158,6 +158,11 @@ describe('History sessions from GET /v1/sessions (runModel.ts)', () => {
       failureReason: null,
       version: '14',
       tags: ['smoke'],
+      performance: null,
     });
+  });
+
+  it('keeps the performance verdict of the row (docs/adr/0035)', () => {
+    expect(runSessionOf(raw({ performance: 'breached' })).performance).to.equal('breached');
   });
 });
