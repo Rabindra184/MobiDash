@@ -63,6 +63,9 @@ pub struct Agent {
     apps: Arc<Apps>,
     configure: Arc<DeviceConfig>,
     locks: Arc<DeviceLocks>,
+    /// Held per simulator while its grant boots it and records its baseline and settings,
+    /// which an Appium session start and a cleanup wait for (docs/adr/0039).
+    settling: Arc<DeviceLocks>,
     features: Features,
     /// The newest health sample (docs/adr/0023), sent on the heartbeat after it is taken.
     health: watch::Receiver<Option<Arc<NodeHealth>>>,
@@ -183,15 +186,18 @@ impl Agent {
             book.clone(),
             locks.clone(),
         )?);
-        let configure = Arc::new(DeviceConfig::new(
-            config.adb.clone(),
-            config.android_settings_apk.clone(),
-            features,
-            book.clone(),
-            locks.clone(),
-            Box::new(Usb),
-            locations,
-        ));
+        let configure = Arc::new(
+            DeviceConfig::new(
+                config.adb.clone(),
+                config.android_settings_apk.clone(),
+                features,
+                book.clone(),
+                locks.clone(),
+                Box::new(Usb),
+                locations,
+            )
+            .with_settings_store(cleaner.settings_store()),
+        );
         let live_logs = Arc::new(
             LiveLogs::new(&config.adb, &config.hub_url, config.tls.clone()).with_clears(log_clears),
         );
@@ -222,6 +228,7 @@ impl Agent {
             apps,
             configure,
             locks,
+            settling: Arc::default(),
             features,
             health,
             network,
@@ -534,6 +541,7 @@ impl Agent {
                 let apps = self.apps.clone();
                 let configure = self.configure.clone();
                 let locks = self.locks.clone();
+                let settling = self.settling.clone();
                 let recorder = self.recorder.clone();
                 let screenshots = self.screenshots.clone();
                 let features = self.features;
@@ -571,17 +579,29 @@ impl Agent {
                     let result = match command.command_type {
                         CommandType::StreamOpen => streams.open(&command).await,
                         CommandType::StreamClose => streams.close(&command),
-                        CommandType::AutomationStart => automation.start(&command).await,
+                        CommandType::AutomationStart => {
+                            let start = automation.clone().start(&command);
+                            start_after_grant(
+                                automation.starting(),
+                                &settling,
+                                &command.device_udid,
+                                start,
+                            )
+                            .await
+                        }
                         CommandType::AutomationStop => automation.stop(&command).await,
                         CommandType::AppInstall
                         | CommandType::AppUninstall
                         | CommandType::AppLaunch
                         | CommandType::AppTerminate => apps.run(&command, platform).await,
                         CommandType::DeviceConfigure => {
-                            let udid = &command.device_udid;
-                            let busy =
-                                automation.runs_on(udid) || streams.ios_runner(udid).is_some();
-                            configure.run(&command, platform, busy).await
+                            let udid = command.device_udid.clone();
+                            // Asked once configure holds the device's lock (docs/adr/0039).
+                            let busy = move || {
+                                automation.runs_or_starts_on(&udid)
+                                    || streams.ios_runner(&udid).is_some()
+                            };
+                            configure.run(&command, platform, &busy).await
                         }
                         // No device lock: a screenshot changes nothing on the device.
                         CommandType::DeviceScreenshot => {
@@ -637,6 +657,8 @@ impl Agent {
                             // listed and removed (see apps.rs).
                             // The recording ends first: it must not show the device being wiped.
                             recorder.stop(&command.device_udid, None, "cleanup").await;
+                            // Not while a simulator's grant is still listing its apps.
+                            wait_settled(&settling, &command.device_udid).await;
                             let _device = locks.lock(&command.device_udid).await;
                             let stopped = automation.stop_device(&command.device_udid).await;
                             let runners = streams.cleanup_runners(&command.device_udid);
@@ -669,6 +691,14 @@ impl Agent {
                             // listed, so no app command of this lease can install first and have
                             // its app counted as the farm's.
                             let device = locks.lock(&command.device_udid).await;
+                            // A simulator's grant work is waited for by session starts and
+                            // cleanup instead of holding the device through a cold boot.
+                            let simulator = crate::simulator::is_simulator(&command.device_udid);
+                            let settled = if simulator {
+                                Some(settling.lock(&command.device_udid).await)
+                            } else {
+                                None
+                            };
                             // A recording of an earlier lease must not run into this one.
                             recorder
                                 .stop(&command.device_udid, None, "a newer lease")
@@ -685,6 +715,10 @@ impl Agent {
                                 // device log waits for this clear before it starts reading.
                                 let clearing = live_logs.begin_clear(&udid);
                                 tokio::spawn(async move {
+                                    // A simulator is not held: nothing but an Appium session,
+                                    // which waits for `settled`, installs on it, and a
+                                    // configure records what it changes itself.
+                                    let device = (!simulator).then_some(device);
                                     // First: a live view opened meanwhile starts from now.
                                     live_logs
                                         .clear_for_grant(platform, &udid, token, clearing)
@@ -692,6 +726,7 @@ impl Agent {
                                     cleaner.remember_baseline(platform, &udid).await;
                                     cleaner.remember_settings(platform, &udid).await;
                                     drop(device);
+                                    drop(settled);
                                 });
                             }
                             result
@@ -717,6 +752,40 @@ impl Agent {
 
 /// Carry out an accepted command. A grant checks the device is actually usable; a failure here
 /// is the device's fault and counts toward quarantine on the Hub.
+/// How long a session start or cleanup waits for a simulator's grant work: its first baseline
+/// (130 s at most: a boot and the wait for its app list) and the settings read (20 s), with a
+/// little to spare (`cleanup.rs`).
+const SETTLE_WAIT: Duration = Duration::from_secs(160);
+
+/// Wait until a simulator's grant has booted it and recorded its baseline and settings; at
+/// once for any other device.
+async fn wait_settled(settling: &DeviceLocks, udid: &str) {
+    if !crate::simulator::is_simulator(udid) {
+        return;
+    }
+    if timeout(SETTLE_WAIT, settling.lock(udid)).await.is_err() {
+        warn!(
+            device = udid,
+            "the simulator's grant is still recording its settings; going ahead"
+        );
+    }
+}
+
+/// `automation.start`: counted as starting from the moment it arrives, so a `device.configure`
+/// that would restart the device's apps is refused meanwhile, and on a simulator run only once
+/// its grant has recorded the settings, so a session's own `appium:language` is never recorded
+/// as the value to put back (docs/adr/0039).
+async fn start_after_grant<T>(
+    starting: &crate::automation::Starting,
+    settling: &DeviceLocks,
+    udid: &str,
+    start: impl std::future::Future<Output = T>,
+) -> T {
+    let _starting = starting.mark(udid);
+    wait_settled(settling, udid).await;
+    start.await
+}
+
 async fn execute(adb_path: &str, platform: Option<Platform>, command: &Command) -> CommandResult {
     let id = &command.command_id;
     match command.command_type {
@@ -813,6 +882,39 @@ fn jitter(base: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_simulator_session_starts_only_after_its_grant_and_counts_as_starting_meanwhile() {
+        let udid = "SIM-SETTLE-1";
+        crate::simulator::mark_for_test(udid);
+        let starting = crate::automation::Starting::default();
+        let settling: Arc<DeviceLocks> = Arc::default();
+        let grant = settling.lock(udid).await;
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task = tokio::spawn({
+            let (starting, settling, ran) = (starting.clone(), settling.clone(), ran.clone());
+            async move {
+                let start = async { ran.store(true, std::sync::atomic::Ordering::SeqCst) };
+                start_after_grant(&starting, &settling, udid, start).await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Waiting for the grant's record: not started, but a configure would see it as busy.
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(starting.on(udid));
+        drop(grant);
+        task.await.unwrap();
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!starting.on(udid));
+        // A real phone never waits.
+        let _held = settling.lock("PHONE-1").await;
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            start_after_grant(&starting, &settling, "PHONE-1", async {}),
+        )
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn never_keeps_clipboard_text_for_a_re_sent_command() {

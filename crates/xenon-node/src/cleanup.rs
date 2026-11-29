@@ -40,8 +40,14 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const UNINSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Recording a baseline at a grant is best effort; it never holds anything up for long.
 const BASELINE_TIMEOUT: Duration = Duration::from_secs(10);
-/// A simulator's settings are read after booting it: a cold boot and three simctl reads.
-const SIMULATOR_SETTINGS_TIMEOUT: Duration = Duration::from_secs(300);
+/// A grant boots a shut-down simulator to record its settings: a cold boot measured 9–34 s
+/// (docs/adr/0039).
+pub const SIMULATOR_GRANT_BOOT_TIMEOUT: Duration = Duration::from_secs(60);
+/// A simulator's first baseline: that boot, then up to 60 s until its user apps are listed
+/// (`simulator::user_apps_booting`), then the listing.
+const SIMULATOR_BASELINE_TIMEOUT: Duration = Duration::from_secs(130);
+/// Reading a booted simulator's appearance and locale: a handful of simctl calls.
+const SIMULATOR_SETTINGS_TIMEOUT: Duration = Duration::from_secs(20);
 /// An input runner cleanup starts itself is usually ready in 5–10 s; past this the phone is
 /// locked or the runner's profile has expired.
 const RUNNER_START_TIMEOUT: Duration = Duration::from_secs(75);
@@ -616,6 +622,74 @@ async fn tool(program: &str, args: &[&str], limit: Duration) -> Result<String, F
     }
 }
 
+/// The settings each device had at its current grant, until its cleanup puts them back, kept in
+/// a file beside the Node state so a restart does not lose them. Shared with `device.configure`,
+/// which records a simulator's value itself before changing it when the grant could not
+/// (docs/adr/0039). Every change is written while the lock is held, so two writers never race
+/// on the file.
+pub struct SettingsStore {
+    path: Option<PathBuf>,
+    map: Mutex<BTreeMap<String, Settings>>,
+}
+
+impl SettingsStore {
+    /// Read from `path` if it exists.
+    pub fn open(path: PathBuf) -> SettingsStore {
+        let map = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        SettingsStore {
+            path: Some(path),
+            map: Mutex::new(map),
+        }
+    }
+
+    /// Not written anywhere (tools and tests that have no Node state).
+    pub fn in_memory() -> SettingsStore {
+        SettingsStore {
+            path: None,
+            map: Mutex::default(),
+        }
+    }
+
+    pub fn get(&self, udid: &str) -> Option<Settings> {
+        self.map.lock().unwrap().get(udid).cloned()
+    }
+
+    /// Replace a device's record (`None`: drop it).
+    pub fn replace(&self, udid: &str, record: Option<Settings>) {
+        self.update(udid, |current| *current = record.unwrap_or_default());
+    }
+
+    /// Change a device's record in place; an empty record is dropped. Written before returning.
+    pub fn update(&self, udid: &str, change: impl FnOnce(&mut Settings)) {
+        let mut all = self.map.lock().unwrap();
+        let mut record = all.remove(udid).unwrap_or_default();
+        change(&mut record);
+        if !record.is_empty() {
+            all.insert(udid.to_string(), record);
+        }
+        if let Err(e) = self.write(&all) {
+            warn!(error = %e, "could not persist the settings to restore");
+        }
+    }
+
+    /// Called with the lock held. The temporary file is this process's own.
+    fn write(&self, all: &BTreeMap<String, Settings>) -> Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = serde_json::to_vec_pretty(all)?;
+        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))
+    }
+}
+
 pub struct Cleaner {
     adb: String,
     ideviceinstaller: String,
@@ -624,8 +698,7 @@ pub struct Cleaner {
     baselines: Mutex<BTreeMap<String, BTreeSet<String>>>,
     baseline_timeout: Duration,
     /// Settings at each device's current grant, until its cleanup puts them back.
-    settings_path: PathBuf,
-    settings: Mutex<BTreeMap<String, Settings>>,
+    settings: Arc<SettingsStore>,
     /// The iPhone's own services; the attached device, except in tests.
     ios: Box<dyn IosDevice>,
     ios_settle: Duration,
@@ -646,17 +719,15 @@ impl Cleaner {
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default()
         }
-        let settings_path = path.with_extension("settings.json");
         let pending_path = path.with_extension("reinstall.json");
         Cleaner {
             adb,
             ideviceinstaller,
             keep,
             baselines: Mutex::new(read(&path)),
+            settings: Arc::new(SettingsStore::open(path.with_extension("settings.json"))),
             path,
             baseline_timeout: BASELINE_TIMEOUT,
-            settings: Mutex::new(read(&settings_path)),
-            settings_path,
             ios: Box::new(Usb),
             ios_settle: IOS_SETTLE,
             locations: Arc::new(IosLocations::default()),
@@ -712,27 +783,23 @@ impl Cleaner {
     }
 
     fn save(&self) -> Result<()> {
-        let text = serde_json::to_vec_pretty(&*self.baselines.lock().unwrap())?;
+        // Held until the rename, so two saves never interleave on the file.
+        let all = self.baselines.lock().unwrap();
+        let text = serde_json::to_vec_pretty(&*all)?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = self.path.with_extension("json.tmp");
+        let tmp = self
+            .path
+            .with_extension(format!("json.{}.tmp", std::process::id()));
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, &self.path)
             .with_context(|| format!("writing {}", self.path.display()))
     }
 
-    fn save_settings(&self) {
-        let write = || -> Result<()> {
-            let text = serde_json::to_vec_pretty(&*self.settings.lock().unwrap())?;
-            let tmp = self.settings_path.with_extension("json.tmp");
-            std::fs::write(&tmp, text)?;
-            std::fs::rename(&tmp, &self.settings_path)
-                .with_context(|| format!("writing {}", self.settings_path.display()))
-        };
-        if let Err(e) = write() {
-            warn!(error = %e, "could not persist the settings to restore");
-        }
+    /// The settings records, shared with `device.configure` (docs/adr/0039).
+    pub fn settings_store(&self) -> Arc<SettingsStore> {
+        self.settings.clone()
     }
 
     async fn read_settings(&self, platform: Platform, udid: &str) -> Result<Settings, Failure> {
@@ -759,29 +826,17 @@ impl Cleaner {
     /// Called on a grant: the settings now are what this lease's cleanup puts back.
     pub async fn remember_settings(&self, platform: Option<Platform>, udid: &str) {
         let Some(platform) = platform else { return };
-        let read = if crate::simulator::is_simulator(udid) {
-            // Through simctl, not lockdown (docs/adr/0039). The simulator is booted to be read,
-            // which may take a cold boot's time; Appium would boot it for the session anyway.
-            timeout(
-                self.baseline_timeout.max(SIMULATOR_SETTINGS_TIMEOUT),
-                crate::simulator::settings(udid),
-            )
+        if crate::simulator::is_simulator(udid) {
+            return self.remember_simulator_settings(udid).await;
+        }
+        let read = timeout(self.baseline_timeout, self.read_settings(platform, udid))
             .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("booting the simulator timed out")))
-            .map_err(|e| failed(format!("reading the simulator's settings: {e:#}")))
-        } else {
-            timeout(self.baseline_timeout, self.read_settings(platform, udid))
-                .await
-                .unwrap_or_else(|_| Err(failed("reading settings timed out")))
-        };
-        let mut all = self.settings.lock().unwrap();
+            .unwrap_or_else(|_| Err(failed("reading settings timed out")));
         match read {
-            Ok(settings) => {
-                all.insert(udid.to_string(), settings);
-            }
+            Ok(settings) => self.settings.replace(udid, Some(settings)),
             Err(e) => {
                 // Never restore an older lease's values over this one's.
-                all.remove(udid);
+                self.settings.replace(udid, None);
                 warn!(
                     device = udid,
                     error = e.message,
@@ -789,8 +844,28 @@ impl Cleaner {
                 );
             }
         }
-        drop(all);
-        self.save_settings();
+    }
+
+    /// A simulator's grant record, through simctl (docs/adr/0039). It is merged, never
+    /// replaced: a value already recorded is older and is the one to put back, whether a
+    /// cleanup that failed left it or `device.configure` recorded it before changing the
+    /// setting. The grant normally booted the simulator already (`remember_baseline`).
+    async fn remember_simulator_settings(&self, udid: &str) {
+        let read = timeout(SIMULATOR_SETTINGS_TIMEOUT, crate::simulator::settings(udid))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out")));
+        match read {
+            Ok(now) => self.settings.update(udid, |record| {
+                for (name, value) in now {
+                    record.entry(name).or_insert(value);
+                }
+            }),
+            Err(e) => warn!(
+                device = udid,
+                error = %e,
+                "could not read the simulator's settings to restore"
+            ),
+        }
     }
 
     /// Put back the settings recorded at the grant, except `later` (kept recorded for a second
@@ -802,7 +877,7 @@ impl Cleaner {
         udid: &str,
         later: &[&str],
     ) -> Result<Step, Failure> {
-        let Some(mut wanted) = self.settings.lock().unwrap().get(udid).cloned() else {
+        let Some(mut wanted) = self.settings.get(udid) else {
             return Ok(skipped(step, "no settings were recorded at the grant"));
         };
         wanted.retain(|name, _| !later.contains(&name.as_str()));
@@ -848,8 +923,7 @@ impl Cleaner {
             }
         }
         if later.is_empty() {
-            self.settings.lock().unwrap().remove(udid);
-            self.save_settings();
+            self.settings.replace(udid, None);
         }
         Ok(done(
             step,
@@ -974,7 +1048,7 @@ impl Cleaner {
 
     /// What was recorded at the grant for a device, if anything.
     pub fn recorded_settings(&self, udid: &str) -> Option<Settings> {
-        self.settings.lock().unwrap().get(udid).cloned()
+        self.settings.get(udid)
     }
 
     /// End a simulated location: Appium Settings' mock location service on Android, the held
@@ -1020,11 +1094,28 @@ impl Cleaner {
 
     /// Called on a grant: the apps present now are the device's baseline, unless one is known.
     pub async fn remember_baseline(&self, platform: Option<Platform>, udid: &str) {
+        let simulator = crate::simulator::is_simulator(udid);
         if self.baselines.lock().unwrap().contains_key(udid) {
+            if simulator {
+                // Running for the grant's settings record, which follows.
+                let booted = timeout(SIMULATOR_GRANT_BOOT_TIMEOUT, crate::simulator::boot(udid))
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out")));
+                if let Err(e) = booted {
+                    warn!(device = udid, error = %e, "could not boot the simulator at its grant");
+                }
+            }
             return;
         }
         let Some(platform) = platform else { return };
-        let listed = timeout(self.baseline_timeout, self.installed(platform, udid))
+        // A simulator may need a cold boot and the wait for its app list first (`installed`),
+        // far longer than the listing's 10 s.
+        let limit = if simulator {
+            SIMULATOR_BASELINE_TIMEOUT
+        } else {
+            self.baseline_timeout
+        };
+        let listed = timeout(limit, self.installed(platform, udid))
             .await
             .unwrap_or_else(|_| Err(failed("listing apps timed out")));
         match listed {
@@ -1046,11 +1137,9 @@ impl Cleaner {
 
     async fn installed(&self, platform: Platform, udid: &str) -> Result<BTreeSet<String>, Failure> {
         if crate::simulator::is_simulator(udid) {
-            // listapps needs a running simulator; a shut-down one is booted to be listed.
-            crate::simulator::boot(udid)
-                .await
-                .map_err(|e| failed(format!("booting the simulator: {e:#}")))?;
-            return crate::simulator::user_apps(udid)
+            // listapps needs a running simulator; a shut-down one is booted, and listed only
+            // once its user apps show (docs/adr/0039).
+            return crate::simulator::user_apps_booting(udid)
                 .await
                 .map_err(|e| failed(format!("listing the simulator's apps: {e:#}")));
         }
@@ -1518,11 +1607,10 @@ impl Cleaner {
                 "no settings were recorded at the grant",
             )),
             Some(record) => {
-                let changed = simulator::restore_settings(udid, &record)
+                let changed = simulator::restore_settings(udid, &record, &self.settings)
                     .await
                     .map_err(|e| failed(format!("putting the settings back: {e:#}")))?;
-                self.settings.lock().unwrap().remove(udid);
-                self.save_settings();
+                self.settings.replace(udid, None);
                 report.steps.push(done(
                     "restore_settings",
                     (!changed.is_empty()).then(|| changed.join("; ")),
@@ -2208,13 +2296,7 @@ eval "$*"
         cleaner
             .remember_settings(Some(Platform::Android), "SER")
             .await;
-        let recorded = cleaner
-            .settings
-            .lock()
-            .unwrap()
-            .get("SER")
-            .cloned()
-            .unwrap();
+        let recorded = cleaner.settings.get("SER").unwrap();
         assert_eq!(recorded[TIME_ZONE].as_deref(), Some("Asia/Kolkata"));
         assert_eq!(recorded[DENSITY].as_deref(), Some("420"));
         assert_eq!(recorded[NIGHT].as_deref(), Some("no"));
@@ -2235,7 +2317,9 @@ eval "$*"
             "time": (Utc::now() - chrono::Duration::days(30)).to_rfc3339(),
             "location": {"latitude": 35.0, "longitude": 139.0},
         }));
-        let result = config.run(&command, Some(Platform::Android), false).await;
+        let result = config
+            .run(&command, Some(Platform::Android), &|| false)
+            .await;
         assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
         // Dark mode is not offered, but a session can still change it (Appium, by hand).
         device.set("night", "yes");
@@ -3054,12 +3138,7 @@ esac
             (simulator::REGION_SETTING.into(), None),
         ]
         .into();
-        cleaner
-            .settings
-            .lock()
-            .unwrap()
-            .insert("SIM".into(), record.clone());
-        cleaner.save_settings();
+        cleaner.settings.replace("SIM", Some(record.clone()));
         drop(cleaner);
 
         let restarted = Cleaner::new("adb".into(), "idi".into(), Vec::new(), path);
@@ -3071,6 +3150,113 @@ esac
                 languages: Some(vec!["en-IN".into(), "hi-IN".into()]),
                 region: None
             })
+        );
+    }
+
+    #[test]
+    fn settings_written_from_many_threads_all_reach_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory that does not exist yet is made.
+        let path = dir.path().join("state").join("node.settings.json");
+        let store = Arc::new(SettingsStore::open(path.clone()));
+        let writers: Vec<_> = (0..16)
+            .map(|i| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    for j in 0..10 {
+                        store.update(&format!("D{i}"), |r| {
+                            r.insert(format!("k{j}"), Some(j.to_string()));
+                        });
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let back = SettingsStore::open(path);
+        for i in 0..16 {
+            assert_eq!(back.get(&format!("D{i}")).unwrap().len(), 10);
+        }
+        let leftovers = std::fs::read_dir(dir.path().join("state"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[tokio::test]
+    async fn a_simulators_grant_keeps_what_was_recorded_before_it() {
+        use crate::simulator::{self, tests::fake};
+        let udid = "FAKESIM-grant-merge";
+        let sim = fake(udid);
+        sim.set("AppleLanguages", "(\n    \"de-DE\"\n)");
+        sim.set("AppleLocale", "de_DE");
+        sim.set("appearance", "dark");
+        let dir = tempfile::tempdir().unwrap();
+        let cleaner = Cleaner::new(
+            "adb".into(),
+            "idi".into(),
+            Vec::new(),
+            dir.path().join("node.cleanup.json"),
+        );
+        // device.configure recorded English before changing it, ahead of the grant's read.
+        cleaner.settings.update(udid, |r| {
+            simulator::insert_locale(
+                r,
+                simulator::SimLocale {
+                    languages: Some(vec!["en".into()]),
+                    region: Some("en_US".into()),
+                },
+            )
+        });
+        cleaner.remember_settings(Some(Platform::Ios), udid).await;
+        let record = cleaner.recorded_settings(udid).unwrap();
+        assert_eq!(record[simulator::LANGUAGES_SETTING].as_deref(), Some("en"));
+        assert_eq!(record[simulator::REGION_SETTING].as_deref(), Some("en_US"));
+        assert_eq!(
+            record[simulator::APPEARANCE_SETTING].as_deref(),
+            Some("dark")
+        );
+        // A read that fails leaves the record as it was.
+        sim.remove("appearance");
+        cleaner.remember_settings(Some(Platform::Ios), udid).await;
+        assert_eq!(cleaner.recorded_settings(udid).unwrap(), record);
+    }
+
+    /// `listapps` output goes through `plutil`, which only macOS has.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_cold_simulator_is_booted_before_its_baseline_is_listed() {
+        use crate::simulator::tests::fake;
+        let udid = "FAKESIM-baseline-boot";
+        let sim = fake(udid);
+        sim.set("shutdown", "");
+        sim.set("boot_delay", "1");
+        // Right after the boot the list has no user apps yet, as on a real simulator.
+        sim.set("apps_late", "2");
+        sim.set(
+            "listapps",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>com.example.kept</key><dict><key>ApplicationType</key><string>User</string></dict>
+<key>com.apple.Preferences</key><dict><key>ApplicationType</key><string>System</string></dict>
+</dict></plist>"#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut cleaner = Cleaner::new(
+            "adb".into(),
+            "idi".into(),
+            Vec::new(),
+            dir.path().join("node.cleanup.json"),
+        );
+        // Shorter than the boot and the wait: a simulator's baseline has its own limit.
+        cleaner.baseline_timeout = Duration::from_millis(500);
+        cleaner.remember_baseline(Some(Platform::Ios), udid).await;
+        assert_eq!(
+            cleaner.baselines.lock().unwrap().get(udid),
+            Some(&BTreeSet::from(["com.example.kept".to_string()]))
         );
     }
 
@@ -3112,11 +3298,16 @@ esac
         };
         let _ = simulator::uninstall(&udid, &added).await;
         install(kept_app);
+        // Shut down, so the grant's own boot is the one that brings it up.
+        let _ = std::process::Command::new("xcrun")
+            .args(["simctl", "shutdown", &udid])
+            .status();
 
-        // The grant: baseline and settings recorded.
+        // The grant: booted, then baseline and settings recorded.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.cleanup.json");
         let cleaner = Cleaner::new("adb".into(), "idi".into(), Vec::new(), path.clone());
+        let store = cleaner.settings_store();
         cleaner.remember_baseline(Some(Platform::Ios), &udid).await;
         cleaner.remember_settings(Some(Platform::Ios), &udid).await;
         let record = cleaner.recorded_settings(&udid).expect("settings recorded");
@@ -3141,7 +3332,7 @@ esac
             _ => unreachable!(),
         };
         let request = Request::parse(&params(json!({ "locale": "ja-JP" }))).unwrap();
-        let refused = simulator_configure(&udid, &request, true, &mut Vec::new())
+        let refused = simulator_configure(&udid, &request, true, &store, &mut Vec::new())
             .await
             .unwrap_err();
         assert_eq!(refused.code, "device_busy");
@@ -3150,7 +3341,7 @@ esac
             Request::parse(&params(json!({ "locale": target, "appearance": other }))).unwrap();
         let started = std::time::Instant::now();
         let mut applied = Vec::new();
-        simulator_configure(&udid, &request, false, &mut applied)
+        simulator_configure(&udid, &request, false, &store, &mut applied)
             .await
             .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
         println!(
@@ -3164,6 +3355,7 @@ esac
             Some(other)
         );
         drop(cleaner);
+        drop(store);
 
         // The cleanup, on a Node restarted since the grant.
         let restarted = Cleaner::new("adb".into(), "idi".into(), Vec::new(), path);
