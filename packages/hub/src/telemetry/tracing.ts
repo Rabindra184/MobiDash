@@ -35,6 +35,7 @@ export const ATTR = {
   RESULT: 'xenon.session.result',
   HEALED: 'xenon.healing.healed',
   HEALING_STRATEGY: 'xenon.healing.result_strategy',
+  HEALING_TIER: 'xenon.healing.tier',
 } as const;
 
 export const METRIC = {

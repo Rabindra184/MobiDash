@@ -72,6 +72,7 @@ import {
   isNoSuchElement,
   locatorOf,
   selfHealingWanted,
+  sessionTiers,
   startsInWeb,
   type HealingSession,
   type HubRequest,
@@ -1059,6 +1060,13 @@ export class AutomationService {
       tunnelRequestId: requestId,
       appiumSessionId: appiumId,
     });
+    const visionSession = new VisionSession(
+      orgId,
+      outcome.sessionId,
+      appiumId,
+      outcome.device.platform ?? '',
+      requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
+    );
     this.active.set(appiumId, {
       appiumId,
       leaseSession: outcome,
@@ -1069,14 +1077,8 @@ export class AutomationService {
       lastRenewedAt: Date.now(),
       timeline: cursor ?? { orgId, sessionId: outcome.sessionId, nextSeq: 1, truncated: false },
       declared: null,
-      healing: this.healingFor(orgId, appiumId, outcome, requested, reply.body),
-      vision: new VisionSession(
-        orgId,
-        outcome.sessionId,
-        appiumId,
-        outcome.device.platform ?? '',
-        requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
-      ),
+      healing: this.healingFor(orgId, appiumId, outcome, requested, reply.body, visionSession),
+      vision: visionSession,
       network: NORMAL,
       capturing: !!capture,
       stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
@@ -1282,7 +1284,12 @@ export class AutomationService {
     const locator = healing && method === 'POST' && rest === '/element' ? locatorOf(body) : null;
     let healed: Awaited<ReturnType<SelfHealing['heal']>> = null;
     if (healing && locator && isNoSuchElement(reply.status, reply.body)) {
-      healed = await this.healing!.engine.heal(healing, this.hubRequest(session), locator);
+      healed = await this.healing!.engine.heal(
+        healing,
+        this.hubRequest(session),
+        locator,
+        context.signal,
+      );
       if (healed)
         ({ reply, requestId } = {
           reply: { ...reply, ...healed.reply },
@@ -1312,7 +1319,7 @@ export class AutomationService {
     this.stepShotAfter(session, method, rest, reply.status, headers['X-Xenon-Command-Id']);
     if (healing && locator && healed) {
       this.recordHeal(session, healing, locator, healed, headers['X-Xenon-Command-Id'] ?? null);
-      headers['X-Xenon-Healed'] = 'Fuzzy XML';
+      headers['X-Xenon-Healed'] = healed.tier;
     } else if (healing && locator && reply.status === 200) {
       this.healing!.engine.afterFind(healing, this.hubRequest(session), locator, reply.body);
     }
@@ -1613,6 +1620,7 @@ export class AutomationService {
     outcome: AllocatedSession,
     requested: Record<string, unknown>,
     appiumAnswer: string,
+    vision: VisionSession,
   ): HealingSession | null {
     const platform = platformOf(outcome.device.platform);
     // The session's own choice wins over the Hub's default.
@@ -1633,6 +1641,11 @@ export class AutomationService {
         appId: appIdOf(answered, requested),
         deviceUdid: outcome.device.udid,
         enabled: true,
+        tiers: sessionTiers(requested),
+        aiWithheld: vision.aiWithheld,
+        // Tiers 3 and 4 answer virtual elements only when this Hub runs the vision commands
+        // that act on them.
+        vision: this.vision ? vision : null,
       },
       startsInWeb(requested),
     );
@@ -1854,16 +1867,17 @@ export class AutomationService {
     healed: NonNullable<Awaited<ReturnType<SelfHealing['heal']>>>,
     commandId: string | null,
   ): void {
-    countHeal('xpath');
+    countHeal(healed.healedStrategy);
     session.span?.addEvent('xenon.heal', {
       [ATTR.HEALED]: true,
-      [ATTR.HEALING_STRATEGY]: 'xpath',
+      [ATTR.HEALING_STRATEGY]: healed.healedStrategy,
+      [ATTR.HEALING_TIER]: healed.tier,
     });
     this.record(session.timeline, {
       kind: 'heal',
       name: 'healed',
-      detail: `xpath ${healed.healedSelector}`,
-      message: `Fuzzy XML, confidence ${healed.confidence}, for ${locator.strategy} ${locator.selector}`,
+      detail: `${healed.healedStrategy} ${healed.healedSelector}`,
+      message: `${healed.tier}, confidence ${healed.confidence}, for ${locator.strategy} ${locator.selector}`,
       startedAt: new Date(),
       durationMs: healed.durationMs,
       appiumSessionId: session.appiumId,
@@ -1880,10 +1894,11 @@ export class AutomationService {
       command: 'findElement',
       strategy: locator.strategy,
       selector: locator.selector,
-      healedStrategy: 'xpath',
+      healedStrategy: healed.healedStrategy,
       healedSelector: healed.healedSelector,
       confidence: healed.confidence,
       durationMs: healed.durationMs,
+      tier: healed.tier,
     }).catch((err) => log.warn(`Heal not stored: ${(err as Error).message}`));
   }
 

@@ -8,6 +8,8 @@
  * without it would give a result the test did not ask for (an offline test on a live network).
  */
 
+import { coerceHealingTiers } from '../healing/healingTiers';
+
 /** Secrets the plugin takes in `xe:options`. The Hub authenticates by header; these are dropped. */
 const OPTION_SECRETS = ['accessKey', 'token', 'sessionToken', 'leaseToken'];
 const OPTION_KEYS = ['xe:options', 'xenon:options'];
@@ -130,16 +132,14 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   ) {
     ignored.push('xe:maskInput (typing is never kept)');
   }
-  // Self-healing (docs/adr/0031). The Hub heals with learnt fingerprints, which is the plugin's
-  // tiers 1 and 2; OCR, Visual AI and LLM (3 to 5) are not built. `[]`, or a list without 1 or 2,
-  // turns healing and learning off. Anything else that is not a list is the plugin's [1,2,3].
-  const tiers = options.healingTiers;
-  if (tiers !== undefined && tiers !== null) {
-    const list = Array.isArray(tiers) ? tiers.filter((t) => Number.isInteger(t)) : [1, 2, 3];
-    add('xenon:selfHealing', list.includes(1) || list.includes(2));
-    const later = list.filter((t) => t >= 3 && t <= 5);
-    if (later.length)
-      ignored.push(`xe:options.healingTiers ${later.join(',')} (OCR, Visual AI, LLM)`);
+  // Self-healing (docs/adr/0031, 0047): the plugin's tiers, 1 and 2 (learnt fingerprints), 3 OCR,
+  // 4 Visual AI, 5 LLM. Read as the plugin's coerceHealingTiersCap: a list of tier numbers is
+  // exactly those, `[]` turns healing and learning off, and anything else that cannot be read is
+  // the local tiers [1,2,3], so a list meant to keep the screen from the AI provider never sends it.
+  const tiers = coerceHealingTiers(options.healingTiers);
+  if (tiers) {
+    add('xenon:selfHealing', tiers.length > 0);
+    add('xenon:healingTiers', tiers);
   }
   // The plugin's team (`xe:options.team`, `teamId`, or the flat spellings older clients send)
   // is the Hub's `xenon:team` (docs/adr/0038): only that team counts on team pools, and a team
