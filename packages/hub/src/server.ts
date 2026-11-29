@@ -184,7 +184,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
     },
     onSessionsRevoked: (ids) => revocationRef.current?.forSessions(ids),
-    onServiceAccountDisabled: (orgId, id) =>
+    onServiceAccountChanged: (orgId, id) =>
       revocationRef.current?.forActorInOrg(orgId, { type: 'service_account', id }),
   });
   // Signed, view-only stream tokens for what browsers load without headers (ADR-0015).
@@ -282,7 +282,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     publicUrl: config.publicUrl ?? null,
     audit,
     authorityBase: config.ssoAuthorityBase,
-    onMembershipEnded: (orgId, userId) =>
+    onMembershipChanged: (orgId, userId) =>
       revocationRef.current?.forActorInOrg(orgId, { type: 'user', id: userId }),
   });
   const { makeSsoPublicRouter, makeSsoAdminRouter } = await import('./routers/v1-sso.router');
@@ -1040,6 +1040,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const liveEvents = new LiveEvents(db, visibility);
       closers.push(() => liveEvents.close());
       liveEventsCloser = (match, reason) => liveEvents.closeWhere(match, reason);
+      // Tests wait on its viewers (a stream is subscribed before they revoke).
+      (server as any).liveEvents = liveEvents;
       app.use('/xenon/api/v1/events', makeV1EventsRouter(liveEvents, resolver));
       app.use(
         '/xenon/api/v1/session-groups',

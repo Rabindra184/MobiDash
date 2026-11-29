@@ -107,8 +107,9 @@ export class Revocation {
 
   /**
    * Closes the live event streams `actor` holds in organisation `orgId` at once, whatever their
-   * credential: a disabled service account, or a person whose role Entra removed (which ends
-   * their membership and sessions in that organisation only). Never throws.
+   * credential: a service account disabled or given another role, or a person whose role Entra
+   * removed or changed at sign-in (in that organisation only). A stream filters with the principal
+   * it opened with, so a changed role ends it; the client reconnects with the new one. Never throws.
    */
   forActorInOrg(orgId: string, actor: { type: string; id: string }): void {
     try {

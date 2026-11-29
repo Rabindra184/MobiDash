@@ -17,7 +17,8 @@ export const OPEN_CHECK_TTL_MS = 5_000;
 
 /** Resolves an API key to its principal; implemented by the key service. */
 export interface KeyVerifier {
-  verify(key: string): Promise<Principal | null>;
+  /** `opts.touch` false: a background re-check, not a use of the key (`last_used_at` stays). */
+  verify(key: string, opts?: ResolveOptions): Promise<Principal | null>;
 }
 
 /** How a credential is resolved. */
@@ -136,8 +137,8 @@ export class PrincipalResolver {
     if (c.kind === 'stream_token') return this.resolveStreamToken(c.token, c.target, opts);
     if (c.kind === 'webdriver_token') return this.resolveWebDriverToken(c.token);
     if (bootstrapKey && safeEqual(c.key, bootstrapKey)) return BOOTSTRAP_PRINCIPAL;
-    if (c.key.startsWith('xk_')) return keys ? keys.verify(c.key) : null;
-    const found = keys ? await keys.verify(c.key) : null;
+    if (c.key.startsWith('xk_')) return keys ? keys.verify(c.key, opts) : null;
+    const found = keys ? await keys.verify(c.key, opts) : null;
     if (found) return found;
     return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
   }

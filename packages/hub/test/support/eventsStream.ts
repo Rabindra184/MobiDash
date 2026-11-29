@@ -1,6 +1,9 @@
 /**
- * A client of `GET /xenon/api/v1/events` for the Hub-level specs: resolves once the stream's
- * `hello` line arrived; `closed` resolves with the `ended` line's reason, or 'closed' without one.
+ * A client of `GET /xenon/api/v1/events` for the Hub-level specs. Given the Hub, resolves once
+ * the stream is subscribed (one more live viewer than before it was opened), so a test revoking
+ * next exercises Revocation's close, not the router's check after subscribing; otherwise once
+ * the `hello` line arrived. `closed` resolves with the `ended` line's reason, or 'closed'.
+ * Open streams one at a time.
  */
 import http from 'http';
 
@@ -10,10 +13,35 @@ export interface EventsStream {
   destroy(): void;
 }
 
-export function openEvents(
+/** How many viewers the Hub's live events have, across organisations. */
+export function liveViewers(hub: http.Server): number {
+  const live = (hub as any).liveEvents;
+  if (!live) return 0;
+  let n = 0;
+  for (const poll of (live as any).orgs.values()) n += poll.viewers.size;
+  return n;
+}
+
+export async function openEvents(
   baseUrl: string,
   headers: Record<string, string>,
+  hub?: http.Server,
 ): Promise<EventsStream> {
+  const before = hub ? liveViewers(hub) : 0;
+  const stream = await openRaw(baseUrl, headers);
+  if (hub) {
+    for (let i = 0; i < 200 && liveViewers(hub) <= before; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    if (liveViewers(hub) <= before) throw new Error('the events stream never subscribed');
+  }
+  return stream;
+}
+
+/** Long enough for a wrongly closed stream to have been seen closing. */
+export const settle = () => new Promise((r) => setTimeout(r, 200));
+
+function openRaw(baseUrl: string, headers: Record<string, string>): Promise<EventsStream> {
   return new Promise((resolve, reject) => {
     let ended: string | null = null;
     let open = true;

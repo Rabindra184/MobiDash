@@ -23,7 +23,7 @@ import {
   localPasswordsAllowed,
 } from '../../src/sso/SsoConfigService';
 import { FAKE_CLIENT_ID, FakeEntra } from '../support/FakeEntra';
-import { openEvents, within } from '../support/eventsStream';
+import { openEvents, settle, within } from '../support/eventsStream';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -384,9 +384,9 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
         const bg = await person(o, 'org_admin', { breakGlass: true });
         const u = await person(o, 'engineer');
         const uCookie = cookieOf(await login(u.email, PASSWORD, hub).expect(200));
-        const passwordLive = await openEvents(baseUrl(), { Cookie: uCookie });
-        const keyLive = await openEvents(baseUrl(), asKey(await keyOf(o, u.id)));
-        const bgLive = await openEvents(baseUrl(), asKey(await keyOf(o, bg.id)));
+        const passwordLive = await openEvents(baseUrl(), { Cookie: uCookie }, hub);
+        const keyLive = await openEvents(baseUrl(), asKey(await keyOf(o, u.id)), hub);
+        const bgLive = await openEvents(baseUrl(), asKey(await keyOf(o, bg.id)), hub);
         try {
           const started = Date.now();
           await request(hub)
@@ -397,6 +397,7 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
           expect(Date.now() - started).to.be.below(2_000);
           expect(await passwordLive.closed).to.equal('no longer allowed to watch');
           // Only password sessions end: keys and the break-glass admin keep theirs.
+          await settle();
           expect(keyLive.isOpen(), "the user's key stream stays").to.equal(true);
           expect(bgLive.isOpen(), "the admin's stream stays").to.equal(true);
         } finally {
@@ -414,8 +415,8 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
         const bg2 = await person(o, 'org_admin', { breakGlass: true });
         const bg1Cookie = cookieOf(await login(bg1.email, PASSWORD, hub).expect(200));
         const bg2Cookie = cookieOf(await login(bg2.email, PASSWORD, hub).expect(200));
-        const live = await openEvents(baseUrl(), { Cookie: bg2Cookie });
-        const other = await openEvents(baseUrl(), { Cookie: bg1Cookie });
+        const live = await openEvents(baseUrl(), { Cookie: bg2Cookie }, hub);
+        const other = await openEvents(baseUrl(), { Cookie: bg1Cookie }, hub);
         try {
           const started = Date.now();
           await request(hub)
@@ -426,6 +427,7 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
           expect(await within(live.closed, 2_000), 'withdrawn stream closed').to.equal(true);
           expect(Date.now() - started).to.be.below(2_000);
           expect(await live.closed).to.equal('no longer allowed to watch');
+          await settle();
           expect(other.isOpen(), "the other admin's stream stays").to.equal(true);
         } finally {
           live.destroy();

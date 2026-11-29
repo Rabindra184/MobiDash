@@ -110,23 +110,17 @@ export async function revokePasswordSessionsInOrg(
   now: Date = new Date(),
   onlyUserId?: string,
 ): Promise<string[]> {
-  const rows: { id: string }[] = await db.userSession.findMany({
-    where: {
-      organizationId: orgId,
-      revokedAt: null,
-      ...(onlyUserId ? { userId: onlyUserId } : {}),
-      user: {
-        identities: { none: { organizationId: orgId } },
-        memberships: { none: { organizationId: orgId, breakGlass: true } },
-      },
-    },
-    select: { id: true },
-  });
-  if (rows.length === 0) return [];
-  const ids = rows.map((r) => r.id);
-  await db.userSession.updateMany({
-    where: { id: { in: ids }, revokedAt: null },
-    data: { revokedAt: now },
-  });
-  return ids;
+  // One statement, so exactly the sessions it ends are the ones named back.
+  const rows: { id: string }[] = await db.$queryRaw`
+    UPDATE user_sessions s SET revoked_at = ${now}
+     WHERE s.organization_id = ${orgId}
+       AND s.revoked_at IS NULL
+       AND (${onlyUserId ?? null}::text IS NULL OR s.user_id = ${onlyUserId ?? null})
+       AND NOT EXISTS (SELECT 1 FROM user_identities i
+                        WHERE i.user_id = s.user_id AND i.organization_id = ${orgId})
+       AND NOT EXISTS (SELECT 1 FROM memberships m
+                        WHERE m.user_id = s.user_id AND m.organization_id = ${orgId}
+                          AND m.break_glass)
+    RETURNING s.id`;
+  return rows.map((r) => r.id);
 }

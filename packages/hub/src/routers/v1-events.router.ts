@@ -1,9 +1,27 @@
 import { Router } from 'express';
 import { requirePermission } from '../auth/middleware';
 import { extractCredential } from '../auth/credentials';
-import { can } from '../auth/principal';
+import { can, type Principal } from '../auth/principal';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
 import { ENDED_NOT_ALLOWED, type LiveEvent, type LiveEvents } from '../events/LiveEvents';
+
+/**
+ * Whether `now` grants what `before` did: the same organisation, actor, role, platform admin flag,
+ * team and scopes. Anything else and the stream's filtering (`LiveEvents`, which reads the
+ * principal it opened with) would be stale.
+ */
+export function sameAccess(now: Principal, before: Principal): boolean {
+  const scopes = (p: Principal) => (p.scopes === 'all' ? 'all' : [...p.scopes].sort().join(','));
+  return (
+    now.orgId === before.orgId &&
+    now.actor.type === before.actor.type &&
+    now.actor.id === before.actor.id &&
+    now.role === before.role &&
+    now.platformAdmin === before.platformAdmin &&
+    (now.teamId ?? null) === (before.teamId ?? null) &&
+    scopes(now) === scopes(before)
+  );
+}
 
 /** More than this waiting to be sent and the viewer is too slow: it is dropped. */
 const MAX_BUFFER_BYTES = 1 << 20;
@@ -54,22 +72,24 @@ export function makeV1EventsRouter(
     ping.unref();
     // Not use of the sign-in (`touch: false`), or an open tab would keep its session from ever
     // going idle. This is also the only way a change made by another process (the Hub's `admin`
-    // command, another Hub) ends the stream; Revocation in this one ends it at once.
-    const check = () =>
-      resolver
-        .resolve(credential, { touch: false })
-        .then((now) => {
-          if (
-            !now ||
-            now.orgId !== principal.orgId ||
-            now.actor.id !== principal.actor.id ||
-            !can(now, 'devices:read')
-          ) {
-            end(ENDED_NOT_ALLOWED);
-          }
-        })
+    // command, another Hub) ends the stream; Revocation in this one ends it at once. The stream
+    // filters with the principal it opened with, so any change to what it grants ends it too: the
+    // client reconnects with the new one. One check at a time.
+    let checking = false;
+    const check = async () => {
+      if (checking || ended) return;
+      checking = true;
+      try {
+        const now = await resolver.resolve(credential, { touch: false });
+        if (!now || !sameAccess(now, principal) || !can(now, 'devices:read')) {
+          end(ENDED_NOT_ALLOWED);
+        }
+      } catch {
         // A transient failure keeps the stream; only a credential that stops resolving ends it.
-        .catch(() => undefined);
+      } finally {
+        checking = false;
+      }
+    };
     const recheck = setInterval(() => void check(), recheckMs);
     recheck.unref();
     res.on('close', () => end());

@@ -105,17 +105,25 @@ This document states what protects that today, what does not yet, and the target
     time. → retired with the legacy path (XEN-070).
 11. **Sign-in rate limiting lives in one Hub process** (in memory). Restarting the Hub resets it,
     and a second Hub would not share it. → a shared store when Hub HA (XEN-072) arrives.
-12. **Changes made with the admin CLI do not close live connections at once.** The CLI writes the
-    database but cannot reach the running Hub's sockets; REST requests are refused from the next
-    one, and open stream viewers and /dashboard sockets close at their next periodic re-check (every
-    2 s). A re-check that cannot reach the database keeps the connection (a stream viewer loses
-    control meanwhile) and tries again.
-13. **Disabling a service account, revoking a key from the CLI, signing out or a session expiring
-    close open connections within one re-check (2 s), not at once.** Revoking a key through the Hub
-    closes its /dashboard sockets at once; its stream viewers follow at the next re-check. A
-    /dashboard socket's re-check does not count as use, so an idle dashboard tab still reaches the
-    12-hour idle limit; a stream viewer's re-check does count, so a session with a viewer open does
-    not idle out while it stays open.
+12. **Changes made with the admin CLI, or by another Hub, do not close live connections at once.**
+    The CLI writes the database but cannot reach the running Hub's connections; REST requests are
+    refused from the next one, open stream viewers and /dashboard sockets close at their next
+    periodic re-check (every 2 s), and live event streams (`GET /xenon/api/v1/events`) at theirs
+    (every 10 s). A re-check that cannot reach the database keeps the connection (a stream viewer
+    loses control meanwhile) and tries again.
+13. **Some changes close stream viewers and sockets within one re-check (2 s), not at once.**
+    Disabling a service account, revoking a key from the CLI, signing out or a session expiring
+    close stream viewers and /dashboard sockets at their next re-check; revoking a key through the
+    Hub closes its /dashboard sockets at once. Live event streams close at once on every change
+    made through this Hub (`auth/Revocation.ts`): a revoked key, a disabled user or service
+    account, a removed membership, a changed role (also a service account's, or one Entra changes
+    at sign-in), a new password, a sign-out, and the password sessions SSO no longer allows. A
+    stream filters with the principal it opened with, so its re-check also ends it when the role,
+    platform admin flag, team or scopes differ; the client reconnects with the new one. An expired
+    session ends a live event stream at its 10 s re-check. The /dashboard socket's and the event
+    stream's re-checks do not count as use (of a sign-in or a key), so an idle dashboard tab still
+    reaches the 12-hour idle limit; a stream viewer's re-check does count, so a session with a
+    viewer open does not idle out while it stays open.
 14. **No self-service sign-out of other sessions; MFA is Entra's, not the Hub's; OIDC is built for
     Microsoft Entra only** (IAM-006, ADR-0044; IAM-007 SAML, IAM-008 SCIM and IAM-009 are not).
     Entra Conditional Access enforces MFA at sign-in; the Hub has no second factor of its own, so
@@ -205,7 +213,13 @@ This document states what protects that today, what does not yet, and the target
       owner can get `tenant_taken`.
     - **Plain-HTTP WebSocket upgrades** (`/socket.io`, stream) are neither redirected nor
       refused; `/xenon/mcp` and `/wd/hub` are outside the HTTPS check (see gap 3).
-    - **Live connections end at the next re-check** after revocation (about 2 s), as in gap 13.
+    - **Live connections end at the next re-check** after an SSO revocation (about 2 s for
+      stream viewers and sockets), as in gap 13; live event streams close at once when the change
+      is made through this Hub (role removed or changed at sign-in, local passwords turned off,
+      break-glass withdrawn), else at their 10 s re-check.
+    - **A password sign-in racing a policy change** (local passwords turned off, break-glass
+      withdrawn) can commit its session after the change's revocation ran: that session, and any
+      stream it opens, lives until it is next checked against the policy.
     - The SSO rate limiters are in-process like gap 11: one counts probes only (never people
       signing in), the other bounds starts at 60 a minute per address.
 

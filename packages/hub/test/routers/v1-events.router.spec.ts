@@ -125,4 +125,63 @@ describe('v1 events router', () => {
     ]);
     expect(stopped).to.equal(true);
   });
+
+  it('ends a stream whose principal no longer grants what it opened with (a lowered role)', async () => {
+    let n = 0;
+    const resolver = {
+      // The check after subscribing sees the same principal; the next re-check a viewer.
+      resolve: async () => (++n < 2 ? principal : { ...principal, role: 'viewer' }),
+    };
+    const live = { subscribe: async () => () => undefined };
+    const lines = await linesOf(appWith(live, resolver, 30));
+    expect(lines).to.deep.equal([
+      { type: 'hello' },
+      { type: 'ended', reason: 'no longer allowed to watch' },
+    ]);
+  });
+
+  it('keeps the stream when the check after subscribing fails, and skips re-checks in flight', async () => {
+    let calls = 0;
+    let release: () => void = () => undefined;
+    const resolver = {
+      resolve: async () => {
+        calls++;
+        if (calls === 1) throw new Error('database away');
+        // The first re-check hangs: the ticks behind it are skipped, not stacked.
+        await new Promise<void>((r) => (release = r));
+        return null;
+      },
+    };
+    const live = { subscribe: async () => () => undefined };
+    const server = await listenLocal(appWith(live, resolver, 20));
+    const lines: any[] = [];
+    const done = new Promise<void>((resolve) => {
+      const req = request(server)
+        .get('/events')
+        .buffer(true)
+        .parse((r, cb) => {
+          let buf = '';
+          r.on('data', (c: Buffer) => {
+            buf += c.toString();
+            let i: number;
+            while ((i = buf.indexOf('\n')) >= 0) {
+              lines.push(JSON.parse(buf.slice(0, i)));
+              buf = buf.slice(i + 1);
+            }
+          });
+          r.on('end', () => cb(null, null));
+        });
+      void req.then(() => resolve());
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    // Still open after the failed check, with one re-check in flight however many ticks passed.
+    expect(lines).to.deep.equal([{ type: 'hello' }]);
+    expect(calls).to.equal(2);
+    release();
+    await done;
+    expect(lines).to.deep.equal([
+      { type: 'hello' },
+      { type: 'ended', reason: 'no longer allowed to watch' },
+    ]);
+  });
 });

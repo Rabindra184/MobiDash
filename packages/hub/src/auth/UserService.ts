@@ -42,9 +42,10 @@ export interface UserServiceOptions {
    */
   onSessionsRevoked?: (sessionIds: string[]) => void;
   /**
-   * Called after a service account was disabled; the Hub closes its live event streams at once.
+   * Called after a service account was disabled or its role changed; the Hub closes its live
+   * event streams at once (they reopen with the new role, if it still may).
    */
-  onServiceAccountDisabled?: (orgId: string, serviceAccountId: string) => void;
+  onServiceAccountChanged?: (orgId: string, serviceAccountId: string) => void;
   /** Where membership, service-account, password and sign-in changes are audited. */
   audit?: AuditSink;
 }
@@ -705,10 +706,8 @@ export class UserService {
       ...(count === 0 ? { outcome: 'failure' as const, reason: 'no such service account' } : {}),
     });
     if (count === 0) return null;
-    if (change.disabled === true) {
-      this.notify(`service account ${id}`, () =>
-        this.options.onServiceAccountDisabled?.(orgId, id),
-      );
+    if (change.disabled === true || change.role !== undefined) {
+      this.notify(`service account ${id}`, () => this.options.onServiceAccountChanged?.(orgId, id));
     }
     return this.db.serviceAccount.findUnique({ where: { id } });
   }

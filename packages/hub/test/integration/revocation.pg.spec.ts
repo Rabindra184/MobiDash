@@ -15,7 +15,7 @@ import { UserService as Users } from '../../src/auth/UserService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { createHubServer } from '../../src/server';
 import { FakeNode } from '../support/FakeNode';
-import { type EventsStream, openEvents } from '../support/eventsStream';
+import { type EventsStream, openEvents, settle } from '../support/eventsStream';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -94,7 +94,7 @@ interface Conn {
 
   /** A live events stream, closed after each test. */
   const events = async (headers: Record<string, string>): Promise<EventsStream> => {
-    const live = await openEvents(origin(), { Origin: origin(), ...headers });
+    const live = await openEvents(origin(), { Origin: origin(), ...headers }, server);
     liveStreams.push(live);
     return live;
   };
@@ -165,6 +165,7 @@ interface Conn {
     expect(await within(live.closed, 1_000), 'events stream closed').to.equal(true);
     expect(await live.closed).to.equal('no longer allowed to watch');
     await request(server).get('/xenon/api/v1/devices').set('Cookie', cookie).expect(401);
+    await settle();
     expect(otherWs.isOpen(), "someone else's viewer stays open").to.equal(true);
     expect(otherLive.isOpen(), "someone else's events stream stays open").to.equal(true);
   });
@@ -231,6 +232,7 @@ interface Conn {
     expect(Date.now() - started).to.be.below(2_000);
     expect(await live.closed).to.equal('no longer allowed to watch');
     // Only the key's own streams: the same user's sign-in and other keys keep theirs.
+    await settle();
     expect(sameUser.isOpen(), "the user's cookie stream stays").to.equal(true);
     expect(bystander.isOpen(), 'bootstrap stream stays').to.equal(true);
   });
@@ -258,6 +260,7 @@ interface Conn {
     expect(Date.now() - started).to.be.below(2_000);
     expect(await cookieLive.closed).to.equal('no longer allowed to watch');
     expect(await keyLive.closed).to.equal('no longer allowed to watch');
+    await settle();
     expect(otherLive.isOpen(), "someone else's events stream stays open").to.equal(true);
   });
 
@@ -276,6 +279,7 @@ interface Conn {
     expect(await within(liveA.closed, 2_000), 'logged-out events stream closed').to.equal(true);
     expect(Date.now() - started).to.be.below(2_000);
     expect(await liveA.closed).to.equal('no longer allowed to watch');
+    await settle();
     expect(liveB.isOpen(), "the other session's stream stays").to.equal(true);
   });
 
@@ -298,7 +302,31 @@ interface Conn {
     expect(await within(live.closed, 2_000), 'service account events closed').to.equal(true);
     expect(Date.now() - started).to.be.below(2_000);
     expect(await live.closed).to.equal('no longer allowed to watch');
+    await settle();
     expect(bystander.isOpen(), "another account's stream stays").to.equal(true);
+  });
+
+  it('closes an open events stream when its service account is demoted', async () => {
+    const sa = await users.createServiceAccount(DEFAULT_ORG_ID, `bot${++n}`, 'org_admin', 'x');
+    const { key } = await keys.create({
+      orgId: DEFAULT_ORG_ID,
+      owner: { type: 'service_account', id: sa.id },
+      name: 'bot',
+      scopes: 'all',
+    });
+    const live = await events({ 'X-Xenon-API-Key': key });
+    const bystander = await events({ 'X-Xenon-API-Key': BOOTSTRAP_KEY });
+    const started = Date.now();
+    // Still allowed to watch, but what it may see (and do) changed.
+    await users.updateServiceAccount(DEFAULT_ORG_ID, sa.id, { role: 'viewer' });
+    expect(await within(live.closed, 2_000), 'demoted account events closed').to.equal(true);
+    expect(Date.now() - started).to.be.below(2_000);
+    expect(await live.closed).to.equal('no longer allowed to watch');
+    await settle();
+    expect(bystander.isOpen(), 'bootstrap stream stays').to.equal(true);
+    // It reconnects with the new role.
+    const again = await events({ 'X-Xenon-API-Key': key });
+    expect(again.isOpen()).to.equal(true);
   });
 
   it('an open events stream does not keep its sign-in session from going idle', async () => {
