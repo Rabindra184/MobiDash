@@ -50,8 +50,6 @@ export interface HubConfig {
   adminExists?: () => Promise<boolean>;
   /** Tests only: how long open dev mode trusts a "no admin yet" answer (5 s by default). */
   openCheckTtlMs?: number;
-  /** How often each /dashboard socket's credential is resolved again (2 s by default). */
-  socketRecheckMs?: number;
   /** Object storage for artifacts (XENON_S3_*); absent when XENON_S3_BUCKET is not set. */
   artifacts?: ArtifactStorageConfig;
   /** XENON_AUDIT_RETENTION_DAYS: how long audit records are kept; 0 keeps them forever. 365. */

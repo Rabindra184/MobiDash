@@ -532,7 +532,7 @@ export const updateServiceAccount = (
   ).then((r) => r.serviceAccount);
 
 // ───────── Shape adapters ─────────
-/** One Node from GET /v1/nodes (the v1 path; legacy Socket.io nodes are not listed). */
+/** One Node from GET /v1/nodes (the v1 path). */
 interface RawV1Node {
   id: string;
   name: string;
@@ -595,7 +595,7 @@ function adaptV1Node(raw: RawV1Node): DashboardNode {
   };
 }
 
-/** One device from GET /v1/devices (the v1 path; legacy Socket.io nodes are not listed). */
+/** One device from GET /v1/devices (the v1 path). */
 interface RawV1Device {
   id: string;
   udid: string;

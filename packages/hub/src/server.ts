@@ -12,7 +12,6 @@ import path from 'path';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import { Server } from 'socket.io';
 import { createLogger, getDbClient } from '@xenon/core';
 import type { HubConfig } from './config';
 import { healthRouter } from './routers/health.router';
@@ -41,8 +40,6 @@ import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { AuditService } from './audit/AuditService';
 import { bindAuditPrincipal, openAuditContext } from './audit/context';
 import { makeAuditRouter } from './routers/audit.router';
-import { socketAuth } from './auth/socketAuth';
-import { SocketRecheck } from './auth/SocketRecheck';
 
 const log = createLogger('HubServer');
 
@@ -130,7 +127,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   // Redirect bare /xenon to /xenon/ so relative asset paths resolve.
   app.get('/xenon', (_req, res) => res.redirect('/xenon/'));
 
-  // ── Auth: one resolver for every surface (REST, /wd/hub, stream viewers, Socket.io) ───
+  // ── Auth: one resolver for every surface (REST, /wd/hub, MCP, stream viewers, event streams) ───
   // The database client is created on first use, so a Hub started without one still serves the
   // bootstrap key.
   // Resolves the Prisma client on each property access, so nothing connects before first use.
@@ -145,7 +142,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       },
     },
   );
-  // Set once Socket.io exists below; until then (and if it never is) revoking only ends sessions.
+  // Set below, once the user services exist; until then revoking only ends sessions.
   const revocationRef: { current?: Revocation } = {};
   // One audit trail for every service (ADR-0014); records are written through the lazy client.
   const audit = new AuditService(lazyDb, { retentionDays: config.auditRetentionDays });
@@ -341,7 +338,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   // Teams (ADR-0038): who a team pool's devices belong to, and what is hidden from everyone else.
   const visibility = new TeamVisibility(lazyDb);
   app.use('/xenon/api/v1/teams', makeV1TeamRouter(new TeamService(lazyDb, audit)));
-  // Stream tokens, outside the multi-node block: the legacy media targets exist without it.
+  // Stream tokens (ADR-0015) for the media a browser loads without headers.
   app.use(
     '/xenon/api/v1/stream-tokens',
     makeStreamTokenRouter({
@@ -354,16 +351,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     }),
   );
 
-  // ── Socket.io ───
-  const io = new Server(server, { cors: { origin: config.allowedOrigins } });
-  // Cookie sign-ins must come from the Hub's own origin or XENON_ALLOWED_ORIGINS.
-  const socketGuard = socketAuth(resolver, {
-    allowedOrigins: config.allowedOrigins,
-    trustProxy: config.trustProxy === true,
-  });
-  // The root namespace has no handlers; guard it anyway so nothing is reachable without a principal.
-  io.use(socketGuard);
-  // The stream relay (multi-node only) fills this in; revocation closes its viewers through it.
+  // ── Revocation: what a change of access closes at once ───
+  // The stream relay (v1 wiring, below) fills this in; revocation closes its viewers through it.
   let streamRelay:
     | { closeForActor: StreamRelayCloser; healthSnapshot: () => StreamHealthSnapshot }
     | undefined;
@@ -373,17 +362,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     sessions: userSessions,
     streams: { closeForActor: (...args) => streamRelay?.closeForActor(...args) ?? 0 },
     events: { closeWhere: (...args) => liveEventsCloser?.(...args) ?? 0 },
-    io,
   });
-
-  // ── /dashboard namespace (Hub ↔ Browser) ───
-  const dashboardNs = io.of('/dashboard');
-  dashboardNs.use(socketGuard);
-  // Every socket's credential is resolved again periodically: a revoked key, an ended or expired
-  // sign-in or a disabled service account closes it, whichever process made the change.
-  const socketRecheck = new SocketRecheck(resolver, config.socketRecheckMs);
-  dashboardNs.on('connection', (socket) => socketRecheck.watch(socket));
-  closers.push(() => socketRecheck.stop());
 
   // ── Health (open, outside /xenon/api) ───
   app.use('/xenon/health', healthRouter);
@@ -923,6 +902,28 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     app.use('/xenon/api/reservation', createReservationRouter(reservationManager, visibility));
   } catch (err: any) {
     log.warn('Reservation routes not mounted: ' + err.message);
+  }
+
+  // Last of the upgrade listeners: an upgrade no channel serves is refused, never left open (the
+  // Socket.io engine used to close them). Each channel matches its own path, some on the raw URL
+  // and some on the parsed one, so a path either form names is left to its channel.
+  {
+    const { isNodeChannelPath, refuseUpgrade } = await import('./node-gateway/NodeTls');
+    const { VIEWER_PATH } = await import('./stream/StreamRelay');
+    const { CLIENT_PATH } = await import('./network/NetworkTunnelService');
+    const served = (p: string) =>
+      isNodeChannelPath(p) || VIEWER_PATH.test(p) || CLIENT_PATH.test(p);
+    server.on('upgrade', (req: http.IncomingMessage, socket: any) => {
+      if (socket.destroyed) return;
+      const raw = (req.url ?? '').split('?')[0];
+      let parsed = raw;
+      try {
+        parsed = new URL(req.url ?? '/', 'http://hub').pathname;
+      } catch {
+        // Unparsable: only the raw form can name a channel.
+      }
+      if (!served(raw) && !served(parsed)) refuseUpgrade(socket, 404, 'Not Found');
+    });
   }
 
   return Object.assign(server, {

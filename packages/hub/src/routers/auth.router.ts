@@ -62,7 +62,7 @@ export function cookieIsSecure(req: Request): boolean {
 }
 
 export function cookieOptions(req: Request): CookieOptions {
-  // Path=/ so the cookie also reaches /socket.io (the /dashboard namespace) and /wd/hub.
+  // Path=/ so the cookie also reaches /wd/hub, outside /xenon/api.
   return { httpOnly: true, sameSite: 'lax', path: '/', secure: cookieIsSecure(req) };
 }
 

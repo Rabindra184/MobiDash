@@ -1,9 +1,11 @@
 /**
  * A Hub with no XENON_NODE_TOKEN and no mutual-TLS listener, and no Node connected: it still
  * serves the v1 API the dashboard reads, and Nodes enroll with an organisation's single-use token.
+ * The legacy Socket.io endpoints (/nodes and /dashboard namespaces) are gone.
  * Skipped unless XENON_TEST_DATABASE_URL is set.
  */
 import { expect } from 'chai';
+import net from 'net';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { createHubServer, type HubServer } from '../../src/server';
@@ -83,6 +85,32 @@ const V1 = '/xenon/api/v1';
       await fakeNode().connect({ name: 'mac-1', enrollmentToken: issued.body.token });
       const listed = await request(server).get(`${V1}/nodes`).set(auth).expect(200);
       expect(listed.body.map((n: { name: string }) => n.name)).to.deep.equal(['mac-1']);
+    });
+
+    it('serves no Socket.io: its HTTP path is 404 and its upgrades are closed', async () => {
+      await request(server).get('/socket.io/?EIO=4&transport=polling').expect(404);
+      await request(server).get('/socket.io/?EIO=4&transport=polling').set(auth).expect(404);
+      for (const path of ['/socket.io/?EIO=4&transport=websocket', '/no-such-channel']) {
+        // An upgrade nobody serves must be closed, never left hanging.
+        const closed = await new Promise<string>((resolve) => {
+          const socket = net.connect(port, '127.0.0.1', () => {
+            socket.write(
+              `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\n` +
+                'Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n' +
+                'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+            );
+          });
+          let answer = '';
+          socket.on('data', (d) => (answer += d.toString()));
+          socket.on('close', () => resolve(answer.split('\r\n')[0] || 'closed'));
+          socket.setTimeout(5_000, () => {
+            resolve('still open');
+            socket.destroy();
+          });
+        });
+        expect(closed, path).to.not.equal('still open');
+        expect(closed, path).to.not.match(/ 101 /);
+      }
     });
   },
 );

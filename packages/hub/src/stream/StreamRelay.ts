@@ -30,7 +30,7 @@ const log = createLogger('StreamRelay');
  * Browser viewers connect here: /xenon/api/v1/devices/:udid/screen?session=..., authenticated by a
  * header, the session cookie, or a signed view-only stream token `?token=` (ADR-0015).
  */
-const VIEWER_PATH = /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/;
+export const VIEWER_PATH = /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/;
 /** A viewer this far behind is dropped rather than buffered without bound. */
 const MAX_VIEWER_BUFFER_BYTES = 8 * 1024 * 1024;
 /** Frames kept since the last keyframe, so a late viewer can start decoding at once. */

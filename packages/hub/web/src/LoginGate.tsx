@@ -485,7 +485,7 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
     setKeyTransport(key);
     try {
       await fetchMe();
-      // Full reload so Socket.io reconnects with the new key.
+      // Full reload so the live event stream reconnects with the new key.
       window.location.reload();
     } catch (err) {
       const e2 = err as ApiError;

@@ -196,7 +196,7 @@ export class NodeGateway extends EventEmitter {
   private upgradeHandler(mode: NodeChannelMode) {
     return (req: http.IncomingMessage, socket: any, head: Buffer) => {
       const pathname = (req.url ?? '').split('?')[0];
-      if (pathname !== nodeProtocol.NODE_WS_PATH) return; // leave Socket.io's upgrades alone
+      if (pathname !== nodeProtocol.NODE_WS_PATH) return; // leave other channels' upgrades alone
       const admitted = admitNodeChannel(req, socket, mode);
       if (!admitted) return;
       const ip = upgradeIp(req, mode === 'plain' && this.trustProxy);

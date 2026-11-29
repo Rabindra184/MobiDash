@@ -5,7 +5,7 @@ export type KeyCredential = {
   kind: 'key';
   key: string;
   /** `message`: sent on an open stream viewer socket (`{type: 'auth'}`, ADR-0015). */
-  source: 'header' | 'bearer' | 'basic' | 'handshake' | 'message';
+  source: 'header' | 'bearer' | 'basic' | 'message';
 };
 
 /**
