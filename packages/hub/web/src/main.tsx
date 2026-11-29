@@ -6,6 +6,7 @@ import { LoginGate } from './LoginGate';
 import { parseConsentRoute, parseWatchRoute, pendingConsent, rememberConsent } from './auth';
 import { WatchScreen } from './screens/Watch';
 import { OAuthConsentScreen } from './screens/OAuthConsent';
+import { tabStore } from './consentReturn';
 import { applyTheme, getTheme } from './theme';
 
 // Before the first paint, so a chosen theme never flashes the other one.
@@ -27,9 +28,10 @@ window.addEventListener('hashchange', () => {
 // An agent's sign-in (`#/oauth/consent/<id>`, ADR-0045) is answered on a page of its own, signed
 // in. A Microsoft sign-in comes back to `/xenon/` without the hash, so the id is kept for this tab
 // until the page has opened it.
-const consentId = parseConsentRoute(window.location.hash) ?? pendingConsent(window.location.hash);
+const consentId =
+  parseConsentRoute(window.location.hash) ?? pendingConsent(tabStore(), window.location.hash);
 if (consentId) {
-  rememberConsent(consentId);
+  rememberConsent(tabStore(), consentId);
   if (!parseConsentRoute(window.location.hash)) {
     window.history.replaceState(
       null,

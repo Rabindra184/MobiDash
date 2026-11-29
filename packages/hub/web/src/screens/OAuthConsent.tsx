@@ -7,6 +7,7 @@ import { Bot } from 'lucide-react';
 import { GateAlert, GateFrame, GateNotice, Head, PrimaryButton, SecondaryButton } from '../gate';
 import { answerOAuthConsent, fetchOAuthConsent, type ApiError, type OAuthConsent } from '../api';
 import { rememberConsent } from '../auth';
+import { tabStore } from '../consentReturn';
 import { useMe } from '../LoginGate';
 
 /** What each scope lets the agent do, in the words of the page. */
@@ -54,7 +55,7 @@ export function OAuthConsentScreen({ id }: { id: string }) {
 
   useEffect(() => {
     // Signed in now: the request no longer needs keeping across a Microsoft sign-in.
-    rememberConsent(null);
+    rememberConsent(tabStore(), null);
     let live = true;
     fetchOAuthConsent(id).then(
       (consent) => live && setView({ kind: 'ready', consent }),

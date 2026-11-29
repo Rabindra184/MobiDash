@@ -127,26 +127,33 @@ export function parseConsentRoute(hash: string): string | null {
   return m ? m[1] : null;
 }
 
+/** Where a tab keeps the consent request a sign-in interrupted (`web/src/consentReturn.ts`). */
+export interface ConsentStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
 const PENDING_CONSENT = 'xenon.oauthConsent';
 
 /**
  * Keeps the consent request across a Microsoft sign-in, whose callback lands on `/xenon/` without
- * the hash. Per tab (sessionStorage), and only the request's id.
+ * the hash. Per tab (sessionStorage), and only the request's id; null forgets it.
  */
-export function rememberConsent(id: string | null): void {
+export function rememberConsent(store: ConsentStore | null, id: string | null): void {
   try {
-    if (id) sessionStorage.setItem(PENDING_CONSENT, id);
-    else sessionStorage.removeItem(PENDING_CONSENT);
+    if (id) store?.setItem(PENDING_CONSENT, id);
+    else store?.removeItem(PENDING_CONSENT);
   } catch {
     /* storage off: a signed-out person opens the agent's link again after signing in */
   }
 }
 
 /** The consent request a sign-in interrupted in this tab, if the page opened with no route. */
-export function pendingConsent(hash: string): string | null {
+export function pendingConsent(store: ConsentStore | null, hash: string): string | null {
   if (hash && hash !== '#' && hash !== '#/') return null;
   try {
-    const id = sessionStorage.getItem(PENDING_CONSENT);
+    const id = store?.getItem(PENDING_CONSENT) ?? null;
     return id && parseConsentRoute(`#/oauth/consent/${id}`) ? id : null;
   } catch {
     return null;
