@@ -108,6 +108,8 @@ tags:
     description: Tenants of the Hub
   - name: Audit
     description: The append-only record of who did what
+  - name: Agent sign-in
+    description: OAuth 2.1 sign-in for AI agents on /xenon/mcp, consent and the grants it makes (ADR-0045)
 paths:
   /xenon/api/v1/devices:
     get:
@@ -4122,6 +4124,305 @@ paths:
               schema: { type: integer }
       security: []
 
+  /xenon/api/v1/oauth/register:
+    post:
+      operationId: registerOAuthClient
+      tags: [Agent sign-in]
+      summary: Register an agent (RFC 7591 dynamic client registration)
+      description: |
+        Public: an agent registers itself before anyone signs it in. Only `redirect_uris` (1 to 10,
+        each `https` with a host, or plain `http` on `127.0.0.1`, `[::1]` or `localhost`; no
+        fragment, no credentials, no custom scheme) and `client_name` (cut to 100 characters) are
+        kept; every client is public (`token_endpoint_auth_method: none`) and no secret is issued.
+        Clients are global, like users, and forgotten after 30 days unused; at most 500 are kept.
+        Rate limited to 20 an hour per client address. Answers any origin (CORS).
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [redirect_uris]
+              properties:
+                redirect_uris: { type: array, minItems: 1, maxItems: 10, items: { type: string } }
+                client_name: { type: string }
+      responses:
+        '201':
+          description: The registered client
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthClient' }
+        '400':
+          description: '`invalid_client_metadata`: a redirect URI the Hub refuses, or none'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '429':
+          description: '`too_many_requests`: this address registered too often, or the Hub is full'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+      security: []
+
+  /xenon/api/v1/oauth/authorize:
+    get:
+      operationId: authorizeOAuthClient
+      tags: [Agent sign-in]
+      summary: Start an agent's sign-in (OAuth 2.1 authorization endpoint)
+      description: |
+        A navigation the agent opens in the person's browser. Checks the client, the redirect URI
+        (exactly as registered, any port on loopback), `response_type=code`, an S256
+        `code_challenge`, the scopes (unknown ones dropped; none asked means all offered) and
+        `resource` (this Hub's `/xenon/mcp`), then writes a consent request (10 minutes) and
+        answers `302` to `/xenon/#/oauth/consent/<id>`, a path on the host the browser used. Every
+        error is answered here as JSON (`400`, `401` `invalid_client`), never by a redirect to the
+        agent: the Hub sends a browser only to its own pages before a person has consented. No
+        credential is read. Rate limited to 100 per 15 minutes per client address.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      parameters:
+        - { name: client_id, in: query, required: true, schema: { type: string } }
+        - { name: redirect_uri, in: query, required: false, schema: { type: string } }
+        - { name: response_type, in: query, required: true, schema: { type: string, enum: [code] } }
+        - { name: code_challenge, in: query, required: true, schema: { type: string } }
+        - {
+            name: code_challenge_method,
+            in: query,
+            required: true,
+            schema: { type: string, enum: [S256] },
+          }
+        - { name: scope, in: query, required: false, schema: { type: string } }
+        - { name: state, in: query, required: false, schema: { type: string, maxLength: 1000 } }
+        - { name: resource, in: query, required: false, schema: { type: string } }
+      responses:
+        '302':
+          description: To the dashboard's consent page
+          headers:
+            Location: { schema: { type: string } }
+        '400':
+          description: An authorize request the Hub refuses, answered directly
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '401':
+          description: '`invalid_client`: no such client'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '429':
+          description: Too many requests from this address
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+      security: []
+
+  /xenon/api/v1/oauth/token:
+    post:
+      operationId: exchangeOAuthToken
+      tags: [Agent sign-in]
+      summary: Exchange a code or a refresh token (OAuth 2.1 token endpoint)
+      description: |
+        Form-encoded. `authorization_code` with `code`, `code_verifier` (PKCE S256), and
+        optionally `redirect_uri` and `resource`: a code is good once, for 60 seconds; a second
+        exchange revokes the grant the first one made. `refresh_token` with `refresh_token` and
+        optionally `scope` (narrowing only): the refresh token rotates on every use, and a spent
+        one presented again revokes the whole grant. Answers an access token `xoa_…` (an hour,
+        good only on `/xenon/mcp`) and a refresh token `xor_…` (30 days unused or 90 days in all,
+        `XENON_MCP_REFRESH_IDLE_DAYS` / `XENON_MCP_REFRESH_MAX_DAYS`, at most the organisation's
+        `apiKeyMaxDays` for an SSO member). `Cache-Control: no-store`. Rate limited to 50 per 15
+        minutes per client address. Answers any origin (CORS).
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type, client_id]
+              properties:
+                grant_type: { type: string, enum: [authorization_code, refresh_token] }
+                client_id: { type: string }
+                code: { type: string }
+                code_verifier: { type: string }
+                redirect_uri: { type: string }
+                refresh_token: { type: string }
+                scope: { type: string }
+                resource: { type: string }
+      responses:
+        '200':
+          description: New tokens
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthTokens' }
+        '400':
+          description: '`invalid_request`, `invalid_grant`, `invalid_scope`, `invalid_target` or `unsupported_grant_type`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '401':
+          description: '`invalid_client`: no such client'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '429':
+          description: Too many requests from this address
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+      security: []
+
+  /xenon/api/v1/oauth/revoke:
+    post:
+      operationId: revokeOAuthToken
+      tags: [Agent sign-in]
+      summary: Revoke an agent's sign-in by one of its tokens (RFC 7009)
+      description: |
+        Form-encoded `client_id` and `token`. An access or refresh token (spent ones included) of
+        this client revokes its whole grant: its tokens stop at once and its agent leases end
+        (`grant_revoked`). Another client's token or an unknown one does nothing, with the same
+        `200`. Rate limited to 50 per 15 minutes per client address. Answers any origin (CORS).
+      x-xenon-permissions: []
+      x-xenon-open: true
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [client_id, token]
+              properties:
+                client_id: { type: string }
+                token: { type: string }
+                token_type_hint: { type: string }
+      responses:
+        '200':
+          description: Revoked, or nothing to revoke
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: '`invalid_request`: no token'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '401':
+          description: '`invalid_client`: no such client'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+        '429':
+          description: Too many requests from this address
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthError' }
+      security: []
+
+  /xenon/api/v1/oauth/consent/{authorizationId}:
+    get:
+      operationId: getOAuthConsent
+      tags: [Agent sign-in]
+      summary: What an agent's sign-in asks for, for the consent page
+      description: |
+        The dashboard cookie only: any other credential is `403` `dashboard_sign_in_required`, and
+        a person with no membership in the session's organisation `403` `not_a_member` (a platform
+        admin included). The first person to open the request binds it to themselves and their
+        session's organisation; another person, another organisation, an answered or expired
+        request and one that never existed are the same `404`. `scopes` are those asked for, cut to
+        the person's role.
+      x-xenon-permissions: []
+      parameters:
+        - { name: authorizationId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OAuthConsent' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      operationId: answerOAuthConsent
+      tags: [Agent sign-in]
+      summary: Allow or deny an agent's sign-in
+      description: |
+        The dashboard cookie with `X-Xenon-CSRF` only (any other credential is `403`
+        `dashboard_sign_in_required`), once. `{ allow }`: answers `{ redirectTo }`, the agent's
+        redirect URI with a single-use code (60 seconds, worthless without the agent's PKCE
+        verifier) and its `state`, or with `error=access_denied` (or `invalid_scope` when the
+        person may grant none of the scopes). JSON, not a redirect: the page navigates there itself.
+        Audited as `oauth.consent`. `404` as for the GET.
+      x-xenon-permissions: []
+      parameters:
+        - { name: authorizationId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [allow]
+              properties:
+                allow: { type: boolean }
+      responses:
+        '200':
+          description: Where the browser goes back to the agent
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redirectTo]
+                properties:
+                  redirectTo: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      security: [{ ApiKey: [] }, { BearerKey: [] }, { SessionCookie: [], Csrf: [] }]
+
+  /xenon/api/v1/oauth/grants:
+    get:
+      operationId: listOAuthGrants
+      tags: [Agent sign-in]
+      summary: The caller's own agent sign-ins in this organisation
+      description: |
+        Live grants only, most recently refreshed first, never a token. A service account has none.
+      x-xenon-permissions: []
+      responses:
+        '200':
+          description: The grants
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/OAuthGrant' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /xenon/api/v1/oauth/grants/{grantId}:
+    delete:
+      operationId: revokeOAuthGrant
+      tags: [Agent sign-in]
+      summary: Revoke an agent's sign-in
+      description: |
+        The caller's own, or any of the organisation's with `members:manage`. Its tokens stop at
+        once, the WebDriver tokens minted under it with them, and its agent leases end
+        (`grant_revoked`). Audited as `oauth.grant_revoke`. Another person's (without
+        `members:manage`), another organisation's, a revoked one and one that never existed are the
+        same `404`.
+      x-xenon-permissions: []
+      parameters:
+        - { name: grantId, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Revoked }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      security: [{ ApiKey: [] }, { BearerKey: [] }, { SessionCookie: [], Csrf: [] }]
+
   /xenon/api/v1/auth/sso/config:
     get:
       operationId: getSsoConfig
@@ -5052,6 +5353,62 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    OAuthError:
+      type: object
+      description: An OAuth error (RFC 6749 §5.2)
+      required: [error]
+      properties:
+        error: { type: string }
+        error_description: { type: string }
+    OAuthClient:
+      type: object
+      required: [client_id, client_name, redirect_uris, token_endpoint_auth_method]
+      properties:
+        client_id: { type: string }
+        client_name: { type: string }
+        redirect_uris: { type: array, items: { type: string } }
+        client_id_issued_at: { type: integer }
+        token_endpoint_auth_method: { type: string, enum: [none] }
+        grant_types: { type: array, items: { type: string } }
+        response_types: { type: array, items: { type: string } }
+    OAuthTokens:
+      type: object
+      required: [access_token, token_type, expires_in, scope, refresh_token]
+      properties:
+        access_token: { type: string, description: '`xoa_…`, good on /xenon/mcp only' }
+        token_type: { type: string, enum: [Bearer] }
+        expires_in: { type: integer }
+        scope: { type: string }
+        refresh_token: { type: string, description: '`xor_…`, rotated on every use' }
+    OAuthConsent:
+      type: object
+      required: [id, client, redirectUri, redirectHost, scopes, expiresAt]
+      properties:
+        id: { type: string }
+        client:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        redirectUri: { type: string }
+        redirectHost: { type: string }
+        scopes:
+          type: array
+          items: { type: string, enum: ['devices:read', 'reservations:own', 'sessions:create'] }
+        expiresAt: { type: string, format: date-time }
+    OAuthGrant:
+      type: object
+      required: [id, clientId, clientName, userId, scopes, createdAt, lastUsedAt, expiresAt]
+      properties:
+        id: { type: string }
+        clientId: { type: string }
+        clientName: { type: string }
+        userId: { type: string }
+        scopes: { type: array, items: { type: string } }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
     SsoConfig:
       type: object
       required:

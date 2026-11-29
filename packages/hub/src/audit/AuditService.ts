@@ -97,7 +97,11 @@ export type AuditAction =
   | 'team.update'
   | 'team.delete'
   | 'team.member_add'
-  | 'team.member_remove';
+  | 'team.member_remove'
+  | 'oauth.client_register'
+  | 'oauth.consent'
+  | 'oauth.grant_revoke'
+  | 'oauth.refresh_reuse';
 
 export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.sign_in',
@@ -193,6 +197,10 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'team.delete',
   'team.member_add',
   'team.member_remove',
+  'oauth.client_register',
+  'oauth.consent',
+  'oauth.grant_revoke',
+  'oauth.refresh_reuse',
 ];
 
 export type AuditOutcome = 'success' | 'failure';

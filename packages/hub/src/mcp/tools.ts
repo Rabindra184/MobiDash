@@ -109,9 +109,13 @@ async function devicesOf(db: any, principal: Principal): Promise<DeviceRow[]> {
   return rows.filter((d) => !hidden.has(d.udid));
 }
 
-/** What a WebDriver token stands on: the caller's key, the bootstrap key or open dev mode. */
+/**
+ * What a WebDriver token stands on: the caller's key, their OAuth grant (ADR-0045), the bootstrap
+ * key or open dev mode. Resolved again on every use, so revoking it refuses the token at once.
+ */
 function mintedVia(p: Principal, bootstrapKeySet: boolean): MintedVia | null {
   if (p.via === 'key' && p.keyId) return { kind: 'key', keyId: p.keyId };
+  if (p.via === 'oauth' && p.grantId) return { kind: 'grant', grantId: p.grantId };
   if (p.via === 'bootstrap') return bootstrapKeySet ? { kind: 'bootstrap' } : { kind: 'open' };
   return null;
 }
@@ -286,7 +290,8 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
             reason: 'agent acquire',
             ...(args.durationMs !== undefined && { durationMs: args.durationMs }),
           },
-          { agent: true },
+          // Under an agent's OAuth grant, revoking the grant ends the lease (ADR-0045).
+          { agent: true, ...(principal.grantId && { grantId: principal.grantId }) },
         )
         .catch(refusalOf);
       if (answer.status !== 'granted') {
@@ -430,7 +435,7 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
       if (!via) {
         throw new ToolRefusal(
           'unsupported_credential',
-          'Connect with an API key to start sessions through this tool.',
+          'Connect with an API key or an OAuth sign-in to start sessions through this tool.',
         );
       }
       const left = principal.credentialExpiresAt

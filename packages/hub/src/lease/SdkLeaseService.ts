@@ -88,6 +88,11 @@ export interface CreateLeaseInput {
 /** How the lease was taken: an agent's (`/xenon/mcp`) needs no heartbeats. Never from a body. */
 export interface CreateLeaseContext {
   agent?: boolean;
+  /**
+   * The agent's OAuth grant (ADR-0045), for an agent's lease only: revoking the grant ends the
+   * lease (`grant_revoked`).
+   */
+  grantId?: string;
 }
 
 type LeasePrincipal = Pick<Principal, 'orgId' | 'actor'> &
@@ -388,6 +393,7 @@ export class SdkLeaseService {
           durationMs,
           heartbeatSeconds,
           agent,
+          grantId: agent ? (context.grantId ?? null) : null,
           reason,
           buildId,
         }),
@@ -434,6 +440,7 @@ export class SdkLeaseService {
       durationMs: number;
       heartbeatSeconds: number;
       agent: boolean;
+      grantId: string | null;
       reason: string | null;
       buildId: string | null;
     },
@@ -442,9 +449,9 @@ export class SdkLeaseService {
     await this.db.$queryRawUnsafe(
       `INSERT INTO sdk_leases (id, organization_id, token_hash, created_by_type, created_by_id,
                                members, heartbeat_seconds, heartbeat_free, duration_ms, reason,
-                               build_id, state, wait_until)
+                               build_id, state, wait_until, grant_id)
        VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, 'WAITING',
-               ${NOW} + ($12::double precision * interval '1 millisecond'))`,
+               ${NOW} + ($12::double precision * interval '1 millisecond'), $13)`,
       l.id,
       orgId,
       sha256Hex(l.token),
@@ -457,6 +464,7 @@ export class SdkLeaseService {
       l.reason,
       l.buildId,
       l.waitMs,
+      l.grantId,
     );
     let row = (await this.load(orgId, l.id))!;
     // Asked now, it comes after everyone already waiting: it takes no device one of them holds.
@@ -978,6 +986,43 @@ export class SdkLeaseService {
       appiumCapabilities: first.appiumCapabilities,
       members,
     };
+  }
+
+  /**
+   * Ends every lease taken under the agent sign-in `grantId` (ADR-0045), once it is revoked.
+   * Answers how many ended now.
+   */
+  async endLeasesOfGrant(grantId: string, reason: string): Promise<number> {
+    const rows: Row[] = await this.db.$queryRawUnsafe(
+      `SELECT ${ROW} FROM sdk_leases WHERE grant_id = $1 AND state <> 'ENDED'`,
+      grantId,
+    );
+    return this.endAll(rows, reason);
+  }
+
+  /**
+   * Ends the agent leases (heartbeat-free, taken through `/xenon/mcp`, under a grant or a key) of
+   * user `userId` in every organisation but `keepOrgIds`: a user who left an organisation, or every
+   * one, holds no phone there through an agent. Answers how many ended now.
+   */
+  async endAgentLeasesOf(userId: string, keepOrgIds: string[], reason: string): Promise<number> {
+    const rows: Row[] = await this.db.$queryRawUnsafe(
+      `SELECT ${ROW} FROM sdk_leases
+        WHERE created_by_type = 'user' AND created_by_id = $1 AND heartbeat_free
+          AND state <> 'ENDED' AND NOT (organization_id = ANY($2::text[]))`,
+      userId,
+      keepOrgIds,
+    );
+    return this.endAll(rows, reason);
+  }
+
+  private async endAll(rows: Row[], reason: string): Promise<number> {
+    let ended = 0;
+    for (const row of rows) {
+      const after = await this.end(row, reason);
+      if (after.endReason === reason) ended++;
+    }
+    return ended;
   }
 
   /**

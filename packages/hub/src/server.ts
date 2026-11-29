@@ -41,6 +41,16 @@ import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { AuditService } from './audit/AuditService';
 import { bindAuditPrincipal, openAuditContext } from './audit/context';
 import { makeAuditRouter } from './routers/audit.router';
+import { OAuthService } from './oauth/OAuthService';
+import { makeOAuthPublicRouter, makeOAuthRouter } from './routers/v1-oauth.router';
+import {
+  AUTHORIZATION_SERVER_PATH,
+  PROTECTED_RESOURCE_PATH,
+  RESOURCE_METADATA_PATH,
+  authorizationServerMetadata,
+  hubOrigin,
+  protectedResourceMetadata,
+} from './oauth/rules';
 
 const log = createLogger('HubServer');
 
@@ -155,11 +165,26 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     audit,
   });
   const userSessions = new UserSessionService(lazyDb, { audit });
+  // Agents' OAuth sign-ins on /xenon/mcp (ADR-0045). Their leases are ended through the SDK lease
+  // service once the v1 wiring below has made it.
+  const oauth = new OAuthService(lazyDb, {
+    audit,
+    refreshIdleDays: config.mcpRefreshIdleDays,
+    refreshMaxDays: config.mcpRefreshMaxDays,
+  });
+  oauth.start();
+  closers.push(() => oauth.stop());
+  /** A user who left an organisation, or every one, keeps no agent sign-in or agent lease there. */
+  const reconcileAgents = (userId: string) =>
+    oauth.reconcileUser(userId).catch((err: Error) => {
+      log.error(`Ending the agents of user ${userId} failed: ${err?.message}`);
+    });
   const userService = new UserService(lazyDb, {
     audit,
     onRevoke: async (userId, reason, opts) => {
       if (revocationRef.current) await revocationRef.current.forUser(userId, { reason, ...opts });
       else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
+      if (reason === 'membership' || reason === 'status') await reconcileAgents(userId);
     },
     onSessionsRevoked: (ids) => revocationRef.current?.forSessions(ids),
     onServiceAccountChanged: (orgId, id, how) =>
@@ -177,7 +202,9 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       keyById: (keyId) => apiKeys.verifyById(keyId),
       sessionById: (sessionId) => userSessions.verifyById(sessionId),
       user: (userId, orgId, issuedAt) => userSessions.principalForUser(userId, orgId, issuedAt),
+      grantById: (grantId) => oauth.principalOfGrant(grantId),
     },
+    oauth,
     // Open dev mode lasts only while nobody could sign in as an admin (a CLI-created one included).
     adminExists:
       config.adminExists ??
@@ -260,8 +287,10 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     publicUrl: config.publicUrl ?? null,
     audit,
     authorityBase: config.ssoAuthorityBase,
-    onMembershipChanged: (orgId, userId, how) =>
-      revocationRef.current?.forActorInOrg(orgId, { type: 'user', id: userId }, how),
+    onMembershipChanged: (orgId, userId, how) => {
+      revocationRef.current?.forActorInOrg(orgId, { type: 'user', id: userId }, how);
+      if (how === 'removed') void reconcileAgents(userId);
+    },
   });
   const { makeSsoPublicRouter, makeSsoAdminRouter } = await import('./routers/v1-sso.router');
   const csrf = csrfGuard(userSessions);
@@ -296,6 +325,16 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       mailer: linkMailer,
     }),
   );
+  // Agent sign-in (ADR-0045): register, authorize, token and revoke need no principal (an agent
+  // holds nothing but its PKCE verifier). Consent and the grant list are mounted behind the guard.
+  app.use(
+    '/xenon/api/v1/oauth',
+    makeOAuthPublicRouter({
+      oauth,
+      publicUrl: config.publicUrl ?? null,
+      limiters: config.oauthLimiters,
+    }),
+  );
   // Mounted on the whole prefix before any router and outside every try block, so a lazily
   // imported router that fails to load can never leave a /xenon/api route open. No API key is read
   // from a URL; a signed stream token (`?token=`) counts only on the media paths a browser loads
@@ -324,6 +363,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   );
   // The audit trail: read and export only (audit:read), never change.
   app.use('/xenon/api/v1/audit', makeAuditRouter(audit));
+  // An agent sign-in's consent (the dashboard's cookie only) and the caller's own grants.
+  app.use('/xenon/api/v1/oauth', makeOAuthRouter(oauth));
   // Single-use Node enrollment tokens of the caller's organisation (nodes:enroll, ADR-0016).
   try {
     const { NodeEnrollmentService } = await import('./node-gateway/NodeEnrollment');
@@ -367,6 +408,16 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
 
   // ── Health (open, outside /xenon/api) ───
   app.use('/xenon/health', healthRouter);
+
+  // ── OAuth discovery for /xenon/mcp (RFC 9728, RFC 8414; ADR-0045), open, on the root ───
+  const discovery =
+    (doc: (origin: string) => object): express.RequestHandler =>
+    (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(doc(hubOrigin(req, config.publicUrl)));
+    };
+  app.get([RESOURCE_METADATA_PATH, PROTECTED_RESOURCE_PATH], discovery(protectedResourceMetadata));
+  app.get(AUTHORIZATION_SERVER_PATH, discovery(authorizationServerMetadata));
 
   // ── Artifacts: rows in Postgres, bytes in S3/MinIO (docs/adr/0012) ───
   // Mounted whether or not storage is configured: reads answer from the database, downloads 503.
@@ -562,6 +613,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       sessions.start(gateway);
       sdkLeases.setDispatch(() => sessions.dispatch());
       sdkLeases.start();
+      // A revoked agent sign-in, or a user who left, ends the agent's leases (ADR-0045).
+      oauth.setLeaseEnder(sdkLeases);
       {
         const { makeSdkLeaseRouter } = await import('./routers/v1-sdk-lease.router');
         const { HUB_VERSION } = await import('./version');
