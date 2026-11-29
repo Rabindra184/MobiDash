@@ -123,7 +123,18 @@ iOS simulators (ADR-0039) are offered only when `XENON_IOS_SIMULATORS` names the
 simulator names and udids separated by commas. Everything on a simulator goes through
 `xcrun simctl`. Its Appium sessions let XCUITest build WebDriverAgent, once per simulator, under
 `~/Library/Developer/Xcode/DerivedData/XenonWDA-<udid>`, so the first session takes a minute or
-more. Its screen shows only while a session runs on it.
+more. Its screen shows only while a session runs on it. `device.configure` sets its locale,
+appearance and location; a locale change restarts its home screen (5 to 10 s) and is refused while
+an Appium session runs on it. A grant records its appearance and locale in the settings file beside
+the Node state, and cleanup puts them back.
+
+To check cleanup on a simulator of your own (it is booted, apps are installed and removed, its
+locale and appearance are changed and put back):
+
+```bash
+XENON_TEST_SIMULATOR=<udid> XENON_TEST_SIMULATOR_APPS=<kept.app>,<added.app> \
+  cargo test -p xenon-node simulator_live -- --ignored --nocapture
+```
 
 ## Private-network tunnels (ADR-0025)
 

@@ -286,21 +286,41 @@ pub fn unsupported(
         .collect()
 }
 
-/// `device.configure` on a simulator (docs/adr/0039): appearance and location through simctl.
-/// The appearance before the first change is kept for cleanup to put back; a simulated
-/// location is always cleared by cleanup.
-async fn simulator_configure(
+/// `device.configure` on a simulator (docs/adr/0039): appearance, locale and location through
+/// simctl. Cleanup puts back the appearance and locale recorded at the grant and always clears
+/// a simulated location.
+///
+/// The locale is written to the simulator's global preferences and the home screen restarted,
+/// which kills every running app, WebDriverAgent included: refused with `device_busy` while
+/// an Appium session runs, unless the simulator already has that locale.
+pub(crate) async fn simulator_configure(
     udid: &str,
     request: &Request,
+    busy: bool,
     applied: &mut Vec<&'static str>,
 ) -> Result<(), Failure> {
     use crate::simulator;
     let failed = |e: anyhow::Error| fail("configure_failed", format!("{e:#}"));
     for name in request.names() {
         match name {
+            "locale" => {
+                let wanted = simulator::SimLocale::of(request.locale.as_ref().unwrap());
+                if !simulator::writable(&wanted) {
+                    return Err(fail("invalid_params", "not a locale a simulator takes"));
+                }
+                // simctl spawn needs a running simulator; a grant can come before Appium boots it.
+                simulator::boot(udid).await.map_err(failed)?;
+                if simulator::locale(udid).await.map_err(failed)? != wanted {
+                    if busy {
+                        return Err(fail(
+                            "device_busy",
+                            "changing a simulator's locale restarts its home screen and every app, including the running WebDriverAgent; set it before starting automation",
+                        ));
+                    }
+                    simulator::set_locale(udid, &wanted).await.map_err(failed)?;
+                }
+            }
             "appearance" => {
-                let before = simulator::appearance(udid).await.map_err(failed)?;
-                simulator::remember_appearance(udid, before);
                 let mode = if request.dark.unwrap() {
                     "dark"
                 } else {
@@ -816,7 +836,7 @@ impl DeviceConfig {
         let mut applied = Vec::new();
         let outcome = match platform {
             Platform::Ios if crate::simulator::is_simulator(udid) => {
-                simulator_configure(udid, &request, &mut applied).await
+                simulator_configure(udid, &request, busy, &mut applied).await
             }
             Platform::Android => self.android(udid, &request, &mut applied).await,
             Platform::Ios => self.ios(udid, &request, busy, &mut applied).await,

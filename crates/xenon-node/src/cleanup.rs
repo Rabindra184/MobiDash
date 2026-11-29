@@ -40,6 +40,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 const UNINSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Recording a baseline at a grant is best effort; it never holds anything up for long.
 const BASELINE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A simulator's settings are read after booting it: a cold boot and three simctl reads.
+const SIMULATOR_SETTINGS_TIMEOUT: Duration = Duration::from_secs(300);
 /// An input runner cleanup starts itself is usually ready in 5–10 s; past this the phone is
 /// locked or the runner's profile has expired.
 const RUNNER_START_TIMEOUT: Duration = Duration::from_secs(75);
@@ -757,14 +759,21 @@ impl Cleaner {
     /// Called on a grant: the settings now are what this lease's cleanup puts back.
     pub async fn remember_settings(&self, platform: Option<Platform>, udid: &str) {
         let Some(platform) = platform else { return };
-        // A simulator's settings are not read through lockdown: its cleanup puts back what
-        // device.configure changed, which that command remembers (docs/adr/0039).
-        if crate::simulator::is_simulator(udid) {
-            return;
-        }
-        let read = timeout(self.baseline_timeout, self.read_settings(platform, udid))
+        let read = if crate::simulator::is_simulator(udid) {
+            // Through simctl, not lockdown (docs/adr/0039). The simulator is booted to be read,
+            // which may take a cold boot's time; Appium would boot it for the session anyway.
+            timeout(
+                self.baseline_timeout.max(SIMULATOR_SETTINGS_TIMEOUT),
+                crate::simulator::settings(udid),
+            )
             .await
-            .unwrap_or_else(|_| Err(failed("reading settings timed out")));
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("booting the simulator timed out")))
+            .map_err(|e| failed(format!("reading the simulator's settings: {e:#}")))
+        } else {
+            timeout(self.baseline_timeout, self.read_settings(platform, udid))
+                .await
+                .unwrap_or_else(|_| Err(failed("reading settings timed out")))
+        };
         let mut all = self.settings.lock().unwrap();
         match read {
             Ok(settings) => {
@@ -1454,7 +1463,8 @@ impl Cleaner {
 
     /// A simulator's round (docs/adr/0039): the apps the session added are uninstalled, the
     /// others stopped (which leaves the home screen), privacy permissions reset, a simulated
-    /// location cleared and the appearance put back. The data of apps that were there before
+    /// location cleared, and the appearance and locale recorded at the grant put back (a locale
+    /// change restarts the home screen, so it is done last). The data of apps that were there before
     /// the lease is left: a simulator offers no way to clear it short of erasing everything.
     async fn clean_simulator(&self, udid: &str, mut report: Report) -> Result<Report, Failure> {
         use crate::simulator;
@@ -1500,16 +1510,24 @@ impl Cleaner {
             .await
             .map_err(|e| failed(format!("clearing the simulated location: {e:#}")))?;
         report.steps.push(done("stop_location", None));
-        match simulator::take_appearance(udid) {
-            Some(Some(mode)) => {
-                simulator::set_appearance(udid, &mode)
+        // Appearance and locale as recorded at the grant (kept in the settings file, so a Node
+        // restart in between does not lose them); the record goes only once they are back.
+        match self.recorded_settings(udid) {
+            None => report.steps.push(skipped(
+                "restore_settings",
+                "no settings were recorded at the grant",
+            )),
+            Some(record) => {
+                let changed = simulator::restore_settings(udid, &record)
                     .await
-                    .map_err(|e| failed(format!("putting the appearance back: {e:#}")))?;
-                report
-                    .steps
-                    .push(done("restore_settings", Some(format!("appearance {mode}"))));
+                    .map_err(|e| failed(format!("putting the settings back: {e:#}")))?;
+                self.settings.lock().unwrap().remove(udid);
+                self.save_settings();
+                report.steps.push(done(
+                    "restore_settings",
+                    (!changed.is_empty()).then(|| changed.join("; ")),
+                ));
             }
-            Some(None) | None => report.steps.push(done("restore_settings", None)),
         }
         report.steps.push(done("verify", None));
         Ok(report)
@@ -3019,5 +3037,158 @@ esac
         assert!(!dir.path().join("gone.com.corp.adhoc").exists());
         assert!(again.baselines.lock().unwrap()["SER"].contains("com.corp.adhoc"));
         assert!(again.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_simulators_grant_record_survives_a_node_restart() {
+        use crate::simulator::{self, SimLocale};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.cleanup.json");
+        let cleaner = Cleaner::new("adb".into(), "idi".into(), Vec::new(), path.clone());
+        let record: Settings = [
+            (simulator::APPEARANCE_SETTING.into(), Some("light".into())),
+            (
+                simulator::LANGUAGES_SETTING.into(),
+                Some("en-IN,hi-IN".into()),
+            ),
+            (simulator::REGION_SETTING.into(), None),
+        ]
+        .into();
+        cleaner
+            .settings
+            .lock()
+            .unwrap()
+            .insert("SIM".into(), record.clone());
+        cleaner.save_settings();
+        drop(cleaner);
+
+        let restarted = Cleaner::new("adb".into(), "idi".into(), Vec::new(), path);
+        let back = restarted.recorded_settings("SIM").unwrap();
+        assert_eq!(back, record);
+        assert_eq!(
+            simulator::recorded_locale(&back),
+            Some(SimLocale {
+                languages: Some(vec!["en-IN".into(), "hi-IN".into()]),
+                region: None
+            })
+        );
+    }
+
+    /// On a simulator of your own (it is booted, apps are installed and removed, its locale and
+    /// appearance are changed and put back):
+    ///
+    ///   XENON_TEST_SIMULATOR=<udid> XENON_TEST_SIMULATOR_APPS=<kept.app>,<added.app> \
+    ///     cargo test -p xenon-node simulator_live -- --ignored --nocapture
+    ///
+    /// Two simulator builds with different bundle ids, neither kept by `is_kept`: the first is
+    /// installed before the grant and must survive, the second after it and must be removed.
+    /// The cleanup runs on a second Cleaner read from the same files, as after a Node restart.
+    #[tokio::test]
+    #[ignore]
+    async fn simulator_live_cleanup_removes_what_a_session_added_and_puts_settings_back() {
+        use crate::device_config::{simulator_configure, Request};
+        use crate::simulator::{self, SimLocale};
+        let udid = std::env::var("XENON_TEST_SIMULATOR").expect("XENON_TEST_SIMULATOR");
+        let apps = std::env::var("XENON_TEST_SIMULATOR_APPS").expect("XENON_TEST_SIMULATOR_APPS");
+        let (kept_app, added_app) = apps.split_once(',').expect("two .app paths");
+        let bundle_id = |app: &str| {
+            let out = std::process::Command::new("plutil")
+                .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+                .arg(format!("{app}/Info.plist"))
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let (kept, added) = (bundle_id(kept_app), bundle_id(added_app));
+        assert!(kept != added && !is_kept(&kept, &[]) && !is_kept(&added, &[]));
+        simulator::mark_for_test(&udid);
+        simulator::boot(&udid).await.unwrap();
+        let install = |app: &str| {
+            let status = std::process::Command::new("xcrun")
+                .args(["simctl", "install", &udid, app])
+                .status()
+                .unwrap();
+            assert!(status.success(), "installing {app}");
+        };
+        let _ = simulator::uninstall(&udid, &added).await;
+        install(kept_app);
+
+        // The grant: baseline and settings recorded.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.cleanup.json");
+        let cleaner = Cleaner::new("adb".into(), "idi".into(), Vec::new(), path.clone());
+        cleaner.remember_baseline(Some(Platform::Ios), &udid).await;
+        cleaner.remember_settings(Some(Platform::Ios), &udid).await;
+        let record = cleaner.recorded_settings(&udid).expect("settings recorded");
+        let before = simulator::recorded_locale(&record).unwrap();
+        let before_mode = record[simulator::APPEARANCE_SETTING].clone().unwrap();
+        println!("recorded at the grant: {record:?}");
+
+        // The session: an app added, appearance flipped, locale changed (not while busy).
+        install(added_app);
+        let target = if before.languages.as_deref() == Some(&["de-DE".to_string()][..]) {
+            "fr-FR"
+        } else {
+            "de-DE"
+        };
+        let other = if before_mode == "dark" {
+            "light"
+        } else {
+            "dark"
+        };
+        let params = |v: Value| match v {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+        let request = Request::parse(&params(json!({ "locale": "ja-JP" }))).unwrap();
+        let refused = simulator_configure(&udid, &request, true, &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "device_busy");
+        assert_eq!(simulator::locale(&udid).await.unwrap(), before);
+        let request =
+            Request::parse(&params(json!({ "locale": target, "appearance": other }))).unwrap();
+        let started = std::time::Instant::now();
+        let mut applied = Vec::new();
+        simulator_configure(&udid, &request, false, &mut applied)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        println!(
+            "configured {applied:?} in {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        let wanted = SimLocale::of(&crate::device_config::Locale::parse(target).unwrap());
+        assert_eq!(simulator::locale(&udid).await.unwrap(), wanted);
+        assert_eq!(
+            simulator::appearance(&udid).await.unwrap().as_deref(),
+            Some(other)
+        );
+        drop(cleaner);
+
+        // The cleanup, on a Node restarted since the grant.
+        let restarted = Cleaner::new("adb".into(), "idi".into(), Vec::new(), path);
+        let mut command = command();
+        command.device_udid = udid.clone();
+        let started = std::time::Instant::now();
+        let result = restarted
+            .run(&command, Some(Platform::Ios), 0, Runners::none())
+            .await;
+        println!(
+            "cleanup in {:.1} s: {:?}",
+            started.elapsed().as_secs_f64(),
+            result.result
+        );
+        assert_eq!(result.status, xenon_proto::CommandStatus::Ok, "{result:?}");
+        let body = result.result.unwrap();
+        assert_eq!(body["uninstalled"], json!([added]));
+        let now = simulator::user_apps(&udid).await.unwrap();
+        assert!(now.contains(&kept) && !now.contains(&added), "{now:?}");
+        assert_eq!(simulator::locale(&udid).await.unwrap(), before);
+        assert_eq!(
+            simulator::appearance(&udid).await.unwrap().as_deref(),
+            Some(before_mode.as_str())
+        );
+        assert!(restarted.recorded_settings(&udid).is_none());
+        simulator::uninstall(&udid, &kept).await.unwrap();
     }
 }

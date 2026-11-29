@@ -219,7 +219,7 @@ engine or WDA screenshots.
 | CFG-015 | Passcode and authentication scenarios | P1  | ⬜     |
 | CFG-016 | Notifications and permissions         | P1  | ⬜     |
 | CFG-017 | Date / time manipulation              | P1  | 🟡     |
-| CFG-018 | Dark / light appearance               | P1  | ⬜     |
+| CFG-018 | Dark / light appearance               | P1  | 🟡     | iOS simulators only (`simctl ui`, ADR-0039); phones ⬜                                           |
 | CFG-019 | Font size and display scaling         | P1  | 🟡     |
 | CFG-020 | Reset device configuration            | P0  | 🟡     |
 | CFG-021 | Media and file injection              | P1  | ⬜     |
@@ -234,7 +234,9 @@ clock, font scale, density and GPS (locale and GPS through Appium Settings). Dar
 not offered on either platform yet: Samsung locks it on Android 10 and no Android phone was seen to
 take it; cleanup restores it all the same. iOS: language, region and GPS; time zone, clock, appearance and
 text size cannot be set from a Mac on an unsupervised iPhone (lockdown ignores the writes, or the
-value cannot be read back to restore), so they are not offered.
+value cannot be read back to restore), so they are not offered. iOS simulators (ADR-0039): locale,
+appearance and GPS through `xcrun simctl`; a locale change restarts the simulator's home screen, so
+it is refused (`device_busy`) while an Appium session runs on it.
 
 CFG-020 so far: after every lease the Node removes session-installed apps, clears app data
 (Android), returns to the home screen and drops port forwards (ADR-0013). On Android it also puts
@@ -247,7 +249,9 @@ language and region, and ends a simulated location. Not reset: Wi-Fi, airplane m
 on either platform, an Android language list beyond its first entry, and on iOS every other
 setting, the data of App Store and TestFlight apps, and all keychain items, which an iPhone does
 not open to a Mac. Ad-hoc and enterprise apps are cleared by reinstalling them when the app library
-holds the exact installed build.
+holds the exact installed build. On an iOS simulator cleanup uninstalls session-installed apps
+(verified live), stops the rest, resets privacy permissions, clears a simulated location and puts
+back the appearance and locale recorded at the grant (ADR-0039); app data is kept.
 
 CFG-013: neither OS offers software microphone injection without root. Spike S4 (ADR-0017) found
 an app-side debug audio source the only reliable route; acoustic playback is placement-dependent
