@@ -1,0 +1,129 @@
+import { expect } from 'chai';
+import { STATUS_BUCKETS } from '../../src/session/RunHistory';
+import { buildOfRun, sessionOfRun, type RawRunSession } from '../../web/src/runModel';
+
+const NOW = Date.parse('2026-11-29T12:00:00.000Z');
+
+const raw = (over: Partial<RawRunSession> = {}): RawRunSession => ({
+  id: 'ses_1',
+  name: 'checkout works',
+  status: 'success',
+  build: 'nightly-42',
+  startedAt: '2026-11-29T11:00:00.000Z',
+  endedAt: '2026-11-29T11:02:30.000Z',
+  failureReason: null,
+  failureCategory: null,
+  device: { udid: 'R58M', name: 'Galaxy S21', platform: 'ANDROID', version: '14' },
+  recording: false,
+  tags: [],
+  ...over,
+});
+
+describe('Overview sessions from GET /v1/sessions (runModel.ts)', () => {
+  it('maps a v1 session onto the row the Overview shows', () => {
+    expect(sessionOfRun(raw(), NOW)).to.deep.include({
+      id: 'ses_1',
+      title: 'checkout works',
+      status: 'success',
+      build_name: 'nightly-42',
+      device_id: 'R58M',
+      device_name: 'Galaxy S21',
+      device_platform: 'android',
+      device_version: '14',
+      duration_ms: 150_000,
+      started_at: Date.parse('2026-11-29T11:00:00.000Z'),
+      failure_category: null,
+      failure_reason: null,
+    });
+  });
+
+  it('counts a running session up to now', () => {
+    expect(sessionOfRun(raw({ status: 'running', endedAt: null }), NOW).duration_ms).to.equal(
+      3_600_000,
+    );
+  });
+
+  it('falls back to the id and the udid when the session or device has no name', () => {
+    const s = sessionOfRun(
+      raw({ name: null, device: { udid: 'R58M', name: null, platform: 'iOS', version: '' } }),
+      NOW,
+    );
+    expect(s.title).to.equal('ses_1');
+    expect(s.device_name).to.equal('R58M');
+    expect(s.device_platform).to.equal('ios');
+  });
+
+  it("reads every status the way the Hub's buckets do", () => {
+    for (const status of STATUS_BUCKETS.passed) {
+      expect(sessionOfRun(raw({ status }), NOW).status).to.equal('success');
+    }
+    for (const status of STATUS_BUCKETS.failed) {
+      expect(sessionOfRun(raw({ status }), NOW).status).to.equal('failed');
+    }
+    expect(sessionOfRun(raw({ status: 'running' }), NOW).status).to.equal('running');
+    // No verdict keeps its own word rather than reading as a pass or a failure.
+    expect(sessionOfRun(raw({ status: 'unmarked' }), NOW).status).to.equal('unmarked');
+  });
+
+  it('keeps the failure reason and category of a failed session', () => {
+    const s = sessionOfRun(
+      raw({ status: 'error', failureReason: 'no such element', failureCategory: 'locator' }),
+      NOW,
+    );
+    expect(s.failure_reason).to.equal('no such element');
+    expect(s.failure_category).to.equal('locator');
+  });
+});
+
+describe('Overview builds from GET /v1/builds (runModel.ts)', () => {
+  const build = {
+    name: 'shop · main',
+    status: 'failed' as const,
+    total: 10,
+    passed: 7,
+    failed: 2,
+    running: 0,
+    other: 1,
+    startedAt: '2026-11-29T10:00:00.000Z',
+    lastActivityAt: '2026-11-29T10:20:00.000Z',
+  };
+
+  it('keys a build by its name, which is all v1 knows it by', () => {
+    const b = buildOfRun(build);
+    expect(b.id).to.equal('shop · main');
+    expect(b.name).to.equal('shop · main');
+    expect(b.commit).to.equal(null);
+    expect(b.author).to.equal(null);
+  });
+
+  it('carries the counts and works out the pass rate over all sessions', () => {
+    expect(buildOfRun(build)).to.deep.include({
+      status: 'failed',
+      total: 10,
+      passed: 7,
+      failed: 2,
+      running: 0,
+      pass_rate: 70,
+    });
+  });
+
+  it('times a finished build from its first start to its last activity', () => {
+    const b = buildOfRun(build);
+    expect(b.started_at).to.equal(Date.parse('2026-11-29T10:00:00.000Z'));
+    expect(b.duration_ms).to.equal(20 * 60_000);
+  });
+
+  it('gives a running build no duration yet', () => {
+    expect(buildOfRun({ ...build, status: 'running', running: 1 }).duration_ms).to.equal(null);
+  });
+
+  it('keeps a build with no verdict as other, not failed', () => {
+    expect(buildOfRun({ ...build, status: 'other' }).status).to.equal('other');
+  });
+
+  it('has a pass rate of 0 with no sessions', () => {
+    expect(buildOfRun({ ...build, total: 0, passed: 0, failed: 0, other: 0 }).pass_rate).to.equal(
+      0,
+    );
+  });
+});

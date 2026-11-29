@@ -378,8 +378,8 @@ export interface TopbarProps {
   onBreadcrumb?: (index: number) => void;
   onOpenPalette?: () => void;
   /**
-   * Running and waiting sessions. Left undefined when the viewer cannot read them (they come from
-   * an instance-wide route), so the top bar never shows a zero it does not know.
+   * Running sessions and requests waiting for a device. Left undefined until read, or when the
+   * viewer cannot read them, so the top bar never shows a zero it does not know.
    */
   active?: number;
   queue?: number;
@@ -731,7 +731,7 @@ const ApiKeyField = () => {
   const [val, setVal] = useState<string>(() => getApiKey() ?? '');
   const save = () => {
     setApiKey(val || null);
-    window.location.reload(); // the transport and socket pick the key up on load
+    window.location.reload(); // the transport and the live events pick the key up on load
   };
   return (
     <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>

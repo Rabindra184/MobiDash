@@ -29,6 +29,7 @@ import {
 } from '../primitives';
 import type { IconProps, StateTone } from '../primitives';
 import { fetchDevices, fetchNodes, fetchSessions, fetchBuilds, useResource } from '../api';
+import type { RunSummary } from '../api';
 import type { Alert, ActivityItem, DashboardBuild, DashboardNode, Session } from '../types';
 import { formatDur, relTime } from '../format';
 import { useEventStream, DashboardEvents, type DashboardEnvelope } from '../realtime';
@@ -37,6 +38,10 @@ interface OverviewScreenProps {
   onNav?: (routeKey: string) => void;
   /** Opens the sessions of one build; without it, build rows have no open control. */
   onOpenBuild?: (build: DashboardBuild) => void;
+  /** The organisation's session totals (`/v1/sessions/summary`), read by the shell; null until read. */
+  summary?: RunSummary | null;
+  /** Requests waiting for a device (`/v1/lab/health`); null when not known. */
+  queued?: number | null;
 }
 
 /** Panel and rail section heading: subhead role, 16/24 600. */
@@ -44,18 +49,24 @@ const HEADING = 'm-0 text-[14px] leading-5 font-semibold tracking-[-0.14px] text
 /** Sentence-case group label inside a panel: 12/16 500 muted. */
 const GROUP_LABEL = 'text-xs leading-4 font-medium text-text-muted';
 
-export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
+export const OverviewScreen = ({
+  onNav,
+  onOpenBuild,
+  summary = null,
+  queued = null,
+}: OverviewScreenProps) => {
   const { data: devices, loading: devLoad } = useResource(fetchDevices);
   const { data: nodes, loading: nodeLoad } = useResource(fetchNodes);
   const { data: sessions, loading: sessLoad } = useResource(fetchSessions);
   const { data: builds, loading: buildLoad } = useResource(fetchBuilds);
-  const initialLoading = devLoad || nodeLoad || sessLoad || buildLoad;
+  const initialLoading = devLoad || nodeLoad || sessLoad || buildLoad || summary === null;
 
+  // Totals over all the organisation's sessions, not just the page of recent ones below.
   const counts = {
-    running: sessions.filter((s) => s.status === 'running').length,
-    pending: sessions.filter((s) => s.status === 'pending').length,
-    success: sessions.filter((s) => s.status === 'success').length,
-    failed: sessions.filter((s) => s.status === 'failed').length,
+    running: summary?.runningNow ?? 0,
+    pending: queued ?? 0,
+    success: summary?.current.passed ?? 0,
+    failed: summary?.current.failed ?? 0,
   };
   const completed = counts.success + counts.failed;
   const passRate = completed > 0 ? +((counts.success / completed) * 100).toFixed(1) : 0;
@@ -81,7 +92,7 @@ export const OverviewScreen = ({ onNav, onOpenBuild }: OverviewScreenProps) => {
       unit: '',
       color: STATE_COLOR.busy,
       deltaGood: true,
-      sub: `${sessions.length} sessions recorded`,
+      sub: `${summary?.current.total ?? 0} sessions recorded`,
     },
     {
       label: 'Queue depth',
@@ -694,22 +705,13 @@ function eventToActivity(env: DashboardEnvelope): ActivityItem {
         sub: payload.failure_reason ?? payload.failureReason ?? '',
       };
     }
-    case DashboardEvents.HEALING_ATTEMPT:
-    case DashboardEvents.HEALING_SUCCESS:
-      return {
-        at: ageSec,
-        kind: 'heal',
-        msg: `Healing tier ${payload.tier ?? '?'} ${env.event === DashboardEvents.HEALING_SUCCESS ? 'resolved' : 'attempted'}`,
-        sub: payload.selector ?? payload.original_selector ?? '',
-        sess: payload.session_id,
-      };
     case DashboardEvents.NODE_CONNECTED:
       return {
         at: ageSec,
         kind: 'node',
         msg: `Node ${payload.name ?? payload.host ?? payload.nodeId ?? ''} connected`,
-        // The v1 stream (node.online) carries no device count; the legacy socket did.
-        sub: payload.deviceCount != null ? `${payload.deviceCount} devices` : 'online',
+        // The stream's node.online carries no device count.
+        sub: 'online',
       };
     case DashboardEvents.NODE_DISCONNECTED:
       return {
@@ -746,8 +748,8 @@ function eventToActivity(env: DashboardEnvelope): ActivityItem {
   }
 }
 
-/** Socket state as dot + word: the still Live marker, or Offline. */
-const SocketState = ({ connected }: { connected: boolean }) =>
+/** Live events state as dot + word: the still Live marker, or Offline. */
+const LiveState = ({ connected }: { connected: boolean }) =>
   connected ? (
     <LiveDot />
   ) : (
@@ -764,12 +766,12 @@ export const LiveActivityPanel = () => {
       title="Activity"
       subtitle={
         !connected
-          ? 'Waiting for socket'
+          ? 'Waiting for the Hub'
           : items.length > 0
             ? `${items.length} recent events`
             : 'Listening for events'
       }
-      right={<SocketState connected={connected} />}
+      right={<LiveState connected={connected} />}
       noPad
       style={{ flex: 1 }}
     >
@@ -781,7 +783,7 @@ export const LiveActivityPanel = () => {
           note={
             connected
               ? 'Events from sessions, devices, and nodes will appear here.'
-              : 'Dashboard socket not connected.'
+              : 'Not connected to the Hub’s live events.'
           }
         />
       ) : (
@@ -1076,7 +1078,7 @@ const RecentBuildsPanel = ({
         compact
         icon={IconBolt}
         title="No builds yet"
-        note="Builds your CI pipeline registers will appear here."
+        note="Sessions that set the xenon:build capability are grouped into builds here."
       />
     ) : (
       builds
@@ -1124,7 +1126,7 @@ const HealthAndActivityRail = ({ alerts }: { alerts: Alert[] }) => {
       <section className="p-4 flex-1 min-h-0 flex flex-col">
         <div className="flex items-center justify-between">
           <h2 className={HEADING}>Activity</h2>
-          <SocketState connected={connected} />
+          <LiveState connected={connected} />
         </div>
         <p className="m-0 mt-0.5 mb-4 text-xs leading-4 text-text-muted">
           {items.length > 0 ? `${items.length} recent events` : 'Listening for events'}

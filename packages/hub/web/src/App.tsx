@@ -17,9 +17,8 @@ import { SelectorHealthScreen } from './screens/SelectorHealth';
 import { LabScreen } from './screens/Lab';
 import { WallScreen } from './screens/Wall';
 import { LiveGridScreen } from './screens/LiveGrid';
-import { NeedsPlatformAdmin } from './primitives';
 import { useMe } from './LoginGate';
-import { fetchSessions, useResource, useSidebarCounts } from './api';
+import { useHubCounts } from './api';
 import { CommandPalette } from './CommandPalette';
 import { Toaster } from './toast';
 import type { DashboardBuild, Density } from './types';
@@ -73,23 +72,16 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   audit: ['Xenon', 'Audit log'],
 };
 
-/**
- * Screens that read instance-wide (legacy) Hub routes: only a platform administrator sees them.
- * Nodes and Webhooks read organisation-scoped v1 routes, so they are not among them.
- */
-const LEGACY_ROUTES: ReadonlySet<RouteKey> = new Set(['overview', 'devices', 'apps']);
-
 export function App() {
   const { can } = useMe();
-  const legacy = can('legacy:access');
   const [route, setRoute] = useState<RouteKey>(() => {
     // Runs was folded into Sessions (its recordings are a filter there).
     const raw = localStorage.getItem('xenon.route');
     const saved = (
       raw === 'recordings' ? 'sessions' : raw === 'settings' ? 'account' : raw
     ) as RouteKey | null;
-    if (saved && saved in BREADCRUMBS && (legacy || !LEGACY_ROUTES.has(saved))) return saved;
-    return legacy ? 'overview' : 'remote';
+    if (saved && saved in BREADCRUMBS) return saved;
+    return 'overview';
   });
   // The build the Builds screen opens on, when another screen sends the user there.
   const [buildOpen, setBuildOpen] = useState<string | null>(null);
@@ -128,13 +120,9 @@ export function App() {
   // The navigation drawer below 1024px.
   const [navOpen, setNavOpen] = useState(false);
   const closeNav = useCallback(() => setNavOpen(false), []);
-  // Instance-wide counts and sessions would only 403 without `legacy:access`.
-  const counts = useSidebarCounts(undefined, legacy, can('webhooks:manage'));
-
-  // Sessions used to compute live active/queue in Topbar.
-  const { data: sessions } = useResource(fetchSessions, { enabled: legacy });
-  const activeCount = sessions.filter((s) => s.status === 'running').length;
-  const queueCount = sessions.filter((s) => s.status === 'pending').length;
+  // Sidebar counts, and the running and waiting sessions the top bar and the Overview show.
+  const { counts, summary, queued } = useHubCounts(undefined, can('webhooks:manage'));
+  const activeCount = summary?.runningNow;
 
   // ⌘K / Ctrl-K opens the palette; "/" moves to the page's search field, unless the user is
   // typing or a dialog is open.
@@ -193,37 +181,37 @@ export function App() {
     setRemoteKey((k) => k + 1);
     goTo('remote');
   };
-  // The legacy Overview's builds carry a name as well as their legacy id.
-  const openBuild = (b: DashboardBuild) => openBuildByName(b.name || b.id);
+  // A v1 build is known by its name.
+  const openBuild = (b: DashboardBuild) => openBuildByName(b.name);
 
-  const screen =
-    !legacy && LEGACY_ROUTES.has(route) ? (
-      <div style={{ flex: 1, overflow: 'auto', display: 'grid', placeItems: 'center' }}>
-        <NeedsPlatformAdmin />
-      </div>
-    ) : (
-      (
-        {
-          overview: <OverviewScreen onNav={(k) => goTo(k as RouteKey)} onOpenBuild={openBuild} />,
-          lab: <LabScreen />,
-          sessions: <SessionsPage onOpenBuild={openBuildByName} />,
-          builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
-          healing: <SelectorHealthScreen />,
-          devices: <DevicesScreen onOpenDevice={openDevice} />,
-          remote: <RemoteControlScreen key={remoteKey} />,
-          live: <LiveGridScreen onOpenDevice={openDevice} />,
-          nodes: <NodesScreen />,
-          webhooks: <WebhooksScreen />,
-          ai: <AiSettingsScreen />,
-          sso: <SsoSettingsScreen />,
-          reservations: <ReservationsScreen />,
-          apps: <AppsScreen />,
-          account: <AccountScreen />,
-          organization: <OrganizationScreen />,
-          audit: <AuditScreen />,
-        } as Record<RouteKey, JSX.Element>
-      )[route]
-    );
+  const screen = (
+    {
+      overview: (
+        <OverviewScreen
+          onNav={(k) => goTo(k as RouteKey)}
+          onOpenBuild={openBuild}
+          summary={summary}
+          queued={queued}
+        />
+      ),
+      lab: <LabScreen />,
+      sessions: <SessionsPage onOpenBuild={openBuildByName} />,
+      builds: <BuildsPage key={buildsKey} initialBuild={buildOpen} />,
+      healing: <SelectorHealthScreen />,
+      devices: <DevicesScreen onOpenDevice={openDevice} />,
+      remote: <RemoteControlScreen key={remoteKey} />,
+      live: <LiveGridScreen onOpenDevice={openDevice} />,
+      nodes: <NodesScreen />,
+      webhooks: <WebhooksScreen />,
+      ai: <AiSettingsScreen />,
+      sso: <SsoSettingsScreen />,
+      reservations: <ReservationsScreen />,
+      apps: <AppsScreen />,
+      account: <AccountScreen />,
+      organization: <OrganizationScreen />,
+      audit: <AuditScreen />,
+    } as Record<RouteKey, JSX.Element>
+  )[route];
 
   if (wall) return <WallScreen onExit={closeWall} />;
 
@@ -247,8 +235,8 @@ export function App() {
           onOpenTweaks={() => setTweaksOpen((o) => !o)}
           tweaksAvailable
           onOpenPalette={() => setPaletteOpen(true)}
-          active={legacy ? activeCount : undefined}
-          queue={legacy ? queueCount : undefined}
+          active={activeCount ?? undefined}
+          queue={queued ?? undefined}
           onOpenNav={() => setNavOpen(true)}
           onOpenApi={() => goTo('account')}
           onOpenLab={() => goTo('lab')}

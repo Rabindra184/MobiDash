@@ -23,7 +23,6 @@ export default defineConfig({
       '/xenon/health': hub,
       // The live inspector's Appium session (docs/adr/0042).
       '/wd/hub':       hub,
-      '/socket.io':    { target: hub.replace(/^http/, 'ws'), ws: true },
     },
   },
 });

@@ -32,8 +32,8 @@ import type {
   Platform,
   Reservation,
   Session,
-  SessionStatus,
 } from './types';
+import { buildOfRun, sessionOfRun, type RawRunBuild, type RawRunSession } from './runModel';
 
 const API_BASE = '/xenon/api';
 const API_KEY_STORAGE_KEY = 'xenon.apiKey';
@@ -106,7 +106,7 @@ export function setKeyTransport(key: string | null): void {
 }
 
 // Event name the LoginGate listens for to return to the sign-in form when the credential is no
-// longer accepted (REST 401 or socket UNAUTHORIZED). Only a 401 fires it, never a 403.
+// longer accepted (a 401 from REST or the live events). Only a 401 fires it, never a 403.
 export const UNAUTH_EVENT = 'xenon:unauthorized';
 
 export function clearApiKeyAndSignalUnauth(): void {
@@ -675,105 +675,6 @@ function adaptV1Device(raw: RawV1Device): DashboardDevice {
   };
 }
 
-interface RawSession {
-  id: string;
-  name?: string | null;
-  status?: string | null;
-  buildId?: string | null;
-  build?: { name?: string | null } | null;
-  deviceUdid?: string | null;
-  deviceName?: string | null;
-  devicePlatform?: string | null;
-  deviceVersion?: string | null;
-  startTime?: string | number | null;
-  endTime?: string | number | null;
-  failureCategory?: string | null;
-  desiredCapabilities?: string | null;
-  failureReason?: string | null;
-  aiAnalysis?: string | null;
-}
-
-function adaptSession(raw: RawSession): Session {
-  const started = raw.startTime ? new Date(raw.startTime).getTime() : Date.now();
-  const ended = raw.endTime ? new Date(raw.endTime).getTime() : null;
-  const duration = ended ? ended - started : Math.max(0, Date.now() - started);
-  const statusStr = String(raw.status ?? 'pending').toLowerCase();
-  const status = statusStr as SessionStatus;
-  const platformStr = String(raw.devicePlatform ?? '').toLowerCase();
-  const device_platform: Platform = platformStr === 'ios' ? 'ios' : 'android';
-  return {
-    id: raw.id,
-    title: raw.name ?? raw.id,
-    status,
-    build_id: raw.buildId ?? null,
-    build_name: raw.build?.name ?? null,
-    device_id: raw.deviceUdid ?? null,
-    device_name: raw.deviceName ?? raw.deviceUdid ?? '',
-    device_platform,
-    device_version: raw.deviceVersion ?? '',
-    node_host: null,
-    duration_ms: duration,
-    started_at: started,
-    healing_count: 0,
-    failure_category: raw.failureCategory ?? null,
-    commands_count: 0,
-    commands_failed: 0,
-    author: null,
-    capabilities: (safeJson(raw.desiredCapabilities) as Record<string, unknown> | null) ?? {},
-    failure_reason: raw.failureReason ?? null,
-    ai_analysis: raw.aiAnalysis ?? null,
-  };
-}
-
-interface RawBuild {
-  id: string;
-  name?: string | null;
-  status?: string | null;
-  sessionCount?: number | null;
-  total?: number | null;
-  passedCount?: number | null;
-  passed?: number | null;
-  failedCount?: number | null;
-  failed?: number | null;
-  startTime?: string | number | null;
-  endTime?: string | number | null;
-}
-
-function adaptBuild(raw: RawBuild): DashboardBuild {
-  const total = raw.sessionCount ?? raw.total ?? 0;
-  const passed = raw.passedCount ?? raw.passed ?? 0;
-  const failed = raw.failedCount ?? raw.failed ?? 0;
-  return {
-    id: raw.id,
-    name: raw.name ?? raw.id,
-    app: raw.name?.split(' · ')[0] ?? raw.name ?? '',
-    branch: raw.name?.split(' · ')[1] ?? '',
-    status: String(raw.status ?? 'running').toLowerCase(),
-    total,
-    passed,
-    failed,
-    running: Math.max(0, total - passed - failed),
-    pass_rate: total > 0 ? +((passed / total) * 100).toFixed(1) : 0,
-    duration_ms:
-      raw.endTime && raw.startTime
-        ? new Date(raw.endTime).getTime() - new Date(raw.startTime).getTime()
-        : null,
-    started_at: raw.startTime ? new Date(raw.startTime).getTime() : null,
-    commit: null,
-    author: null,
-    tags: [],
-  };
-}
-
-function safeJson(v: unknown): unknown {
-  if (!v || typeof v !== 'string') return null;
-  try {
-    return JSON.parse(v);
-  } catch {
-    return null;
-  }
-}
-
 interface RawReservation {
   udid: string;
   name?: string | null;
@@ -880,10 +781,14 @@ export const fetchDeviceHistory = (
     `/v1/devices/${encodeURIComponent(deviceId)}/history${qs ? `?${qs}` : ''}`,
   );
 };
+/** The newest sessions (one page of `GET /v1/sessions`), as the Overview shows them. */
 export const fetchSessions = (): Promise<Session[]> =>
-  apiFetch<RawSession[]>('/dashboard/session').then((r) => r.map(adaptSession));
+  apiFetch<{ sessions: RawRunSession[] }>('/v1/sessions?limit=200').then((r) =>
+    r.sessions.map((s) => sessionOfRun(s)),
+  );
+/** The most recently active builds (one page of `GET /v1/builds`). */
 export const fetchBuilds = (): Promise<DashboardBuild[]> =>
-  apiFetch<RawBuild[]>('/dashboard/build').then((r) => r.map(adaptBuild));
+  apiFetch<{ builds: RawRunBuild[] }>('/v1/builds?limit=200').then((r) => r.builds.map(buildOfRun));
 /** The organisation's v1 webhooks, for the sidebar count only (the screen reads adminApi). */
 const fetchWebhookList = (): Promise<unknown[]> =>
   apiFetch<{ webhooks?: unknown[] }>('/v1/webhooks').then((r) => r.webhooks ?? []);
@@ -1236,67 +1141,28 @@ export const fetchHar = (id: string): Promise<unknown> =>
 export const artifactDownloadUrl = (id: string): Promise<string> =>
   apiFetch<{ url: string }>(`/v1/artifacts/${encodeURIComponent(id)}/download`).then((r) => r.url);
 
-interface RawSessionLog {
-  id: string;
-  commandName?: string | null;
-  url: string;
-  method: string;
-  title?: string | null;
-  subtitle?: string | null;
-  body?: string | null;
-  response?: string | null;
-  isSuccess?: boolean | null;
-  isError?: boolean;
-  isHealed?: boolean;
-  originalSelector?: string | null;
-  healedSelector?: string | null;
-  duration?: number | null;
-  createdAt: string | number;
-}
-
-function adaptSessionLog(raw: RawSessionLog, idx: number): import('./types').CommandLogEntry {
-  const kind: 'ok' | 'error' | 'heal' = raw.isError ? 'error' : raw.isHealed ? 'heal' : 'ok';
-  const ts = new Date(raw.createdAt).toISOString().slice(11, 23);
-  let status = 200;
-  if (raw.response) {
-    const m = raw.response.match(/"status"\s*:\s*(\d+)/);
-    if (m) status = Number(m[1]);
-  }
-  if (raw.isError && status === 200) status = 500;
-  return {
-    idx,
-    ts,
-    method: raw.method,
-    path: raw.url,
-    name: raw.commandName ?? raw.title ?? '?',
-    status,
-    duration_ms: raw.duration ?? 0,
-    arg: raw.originalSelector ?? raw.subtitle ?? null,
-    note: raw.healedSelector ?? null,
-    kind,
-    tier: null,
-  };
-}
-
-export const fetchSessionCommandLog = (
-  sessionId: string,
-): Promise<import('./types').CommandLogEntry[]> =>
-  apiFetch<RawSessionLog[]>(`/dashboard/session/${encodeURIComponent(sessionId)}/session_log`).then(
-    (r) => r.map(adaptSessionLog),
-  );
-
 // ───────── Global sidebar counts ─────────
 // Polls every 5s. Endpoints that 4xx/5xx silently become null so the sidebar
 // stays stable; a single failed fetch never crashes the shell.
 export interface SidebarCounts {
   [route: string]: number | null;
   sessions: number | null;
+  /** At most one page (200) of `/v1/builds`, which has no total. */
   builds: number | null;
   devices: number | null;
   nodes: number | null;
   reservations: number | null;
   apps: number | null;
   webhooks: number | null;
+}
+
+/** What the shell and the Overview show of the organisation's sessions, read once per poll. */
+export interface HubCounts {
+  counts: SidebarCounts;
+  /** All-time totals and running now (`/v1/sessions/summary`); null until read or if refused. */
+  summary: RunSummary | null;
+  /** Requests waiting for a device (`/v1/lab/health` `queue.waiting`); null if not readable. */
+  queued: number | null;
 }
 
 const EMPTY_COUNTS: SidebarCounts = {
@@ -1317,32 +1183,47 @@ async function countOf<T>(fetcher: () => Promise<T[]>): Promise<number | null> {
   }
 }
 
-/** `enabled` false (no `legacy:access`) skips the instance-wide endpoints, which would only 403. */
-export function useSidebarCounts(
+const orNull = <T>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
+
+export function useHubCounts(
   pollMs = POLL_INTERVAL_MS,
-  enabled = true,
   /** False without `webhooks:manage`: the v1 webhook list would only answer 403. */
   webhookCount = true,
-): SidebarCounts {
-  const [counts, setCounts] = useState<SidebarCounts>(EMPTY_COUNTS);
+): HubCounts {
+  const [state, setState] = useState<HubCounts>({
+    counts: EMPTY_COUNTS,
+    summary: null,
+    queued: null,
+  });
 
   useEffect(() => {
-    if (!enabled) {
-      setCounts(EMPTY_COUNTS);
-      return undefined;
-    }
     let cancelled = false;
     const load = async () => {
-      const [sessions, builds, devices, nodes, reservations, apps, webhooks] = await Promise.all([
-        countOf(fetchSessions),
-        countOf(fetchBuilds),
-        countOf(fetchDevices),
-        countOf(fetchNodes),
-        countOf(fetchReservations),
-        countOf(fetchApps),
-        webhookCount ? countOf(fetchWebhookList) : Promise.resolve(null),
-      ]);
-      if (!cancelled) setCounts({ sessions, builds, devices, nodes, reservations, apps, webhooks });
+      const [summary, health, builds, devices, nodes, reservations, apps, webhooks] =
+        await Promise.all([
+          orNull(fetchRunSummary({})),
+          orNull(fetchLabHealth()),
+          countOf(fetchBuilds),
+          countOf(fetchDevices),
+          countOf(fetchNodes),
+          countOf(fetchReservations),
+          countOf(fetchApps),
+          webhookCount ? countOf(fetchWebhookList) : Promise.resolve(null),
+        ]);
+      if (cancelled) return;
+      setState({
+        counts: {
+          sessions: summary ? summary.current.total : null,
+          builds,
+          devices,
+          nodes,
+          reservations,
+          apps,
+          webhooks,
+        },
+        summary,
+        queued: health ? health.queue.waiting : null,
+      });
     };
     load();
     window.addEventListener(REFRESH_EVENT, load);
@@ -1352,9 +1233,9 @@ export function useSidebarCounts(
       window.removeEventListener(REFRESH_EVENT, load);
       if (t) clearInterval(t);
     };
-  }, [pollMs, enabled, webhookCount]);
+  }, [pollMs, webhookCount]);
 
-  return counts;
+  return state;
 }
 
 // ───────── Mutations ─────────

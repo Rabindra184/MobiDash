@@ -506,8 +506,8 @@ Running things locally:
   with `scripts/test-install-node-dry-run.sh` (anywhere), `scripts/test-install-node-macos.sh`
   (sandboxed `HOME`, registers nothing) and `scripts/test-install-node.sh <linux archive>`, which
   needs Docker.
-- Dashboard dev loop: `pnpm --filter @xenon/hub dev:web` (Vite on 5173, proxying `/xenon/api`,
-  `/wd/hub` and `/socket.io` to 4723, or to the Hub named by `XENON_DEV_HUB`).
+- Dashboard dev loop: `pnpm --filter @xenon/hub dev:web` (Vite on 5173, proxying `/xenon/api`
+  and `/wd/hub` to 4723, or to the Hub named by `XENON_DEV_HUB`).
 - Docker: `docker/docker-compose.yml` (single machine), `docker/docker-compose.multi.yml` (Hub plus
   Nodes), `bash docker/smoke-test.sh`. `docker/hub-entrypoint.sh` runs `prisma migrate deploy` first.
 
