@@ -388,11 +388,17 @@ pub enum CommandType {
     /// The plugin's capture scripts on a running capture (docs/adr/0034).
     #[serde(rename = "network.capture")]
     NetworkCapture,
+    /// Start recording the device for the session holding its lease, mid-lease (docs/adr/0048).
+    #[serde(rename = "recording.start")]
+    RecordingStart,
+    /// Stop that recording; its parts are uploaded as for one asked for at the grant.
+    #[serde(rename = "recording.stop")]
+    RecordingStop,
 }
 
 impl CommandType {
     /// Every command type, in protocol order.
-    pub const ALL: [CommandType; 18] = [
+    pub const ALL: [CommandType; 20] = [
         CommandType::LeaseGrant,
         CommandType::LeaseEnd,
         CommandType::StreamOpen,
@@ -411,6 +417,8 @@ impl CommandType {
         CommandType::DeviceClipboard,
         CommandType::DeviceNetwork,
         CommandType::NetworkCapture,
+        CommandType::RecordingStart,
+        CommandType::RecordingStop,
     ];
 
     /// Lease commands and cleanup move the device's fencing token. Stream commands carry token 0
@@ -440,6 +448,8 @@ impl CommandType {
                 | CommandType::DeviceClipboard
                 | CommandType::DeviceNetwork
                 | CommandType::NetworkCapture
+                | CommandType::RecordingStart
+                | CommandType::RecordingStop
         )
     }
 
@@ -463,6 +473,8 @@ impl CommandType {
             CommandType::DeviceClipboard => "device.clipboard",
             CommandType::DeviceNetwork => "device.network",
             CommandType::NetworkCapture => "network.capture",
+            CommandType::RecordingStart => "recording.start",
+            CommandType::RecordingStop => "recording.stop",
         }
     }
 }
