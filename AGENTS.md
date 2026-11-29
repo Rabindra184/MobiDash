@@ -128,7 +128,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   (Android `/proc`; iOS device CPU from `sysmontap`) and sends `session.metrics` batches; the Hub
   believes one only from the device's Node for a session holding (or just ended) its lease, shifts
   it by `sent_at`, and serves `GET /xenon/api/v1/sessions/:id/metrics` in the plugin's shape.
-  Package names pass a strict check on both sides before any shell.
+  Package names pass a strict check on both sides before any shell. Thresholds and trends
+  (`session/SessionPerformance.ts`): a session's batches are rolled up into one
+  `session_performance` row when its last batch arrives (or a sweep once they go quiet), with its
+  verdict against `xenon:performanceThresholds` (Xenon's own; the plugin has none). A verdict
+  flags a session, never rewrites its result; `xenon: assertPerformance` fails a test while it
+  runs. Trends (`GET /xenon/api/v1/sessions/performance-trends`) read those rows, never the raw
+  batches.
 - **Failures and bug reports** (ADR-0036, `packages/hub/src/failures/`): a failed v1 session is
   filed under the plugin's categories (ported unchanged; the Hub's own end reasons matched whole
   first) after its end commits (`SessionHistory.onFailed`), into `Session.failure_category`.

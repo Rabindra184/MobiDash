@@ -1,6 +1,6 @@
 # ADR-0035: CPU and memory per session (XEN-138)
 
-Status: accepted, 2026-11-28
+Status: accepted, 2026-11-28; thresholds and trends 2026-11-29
 
 ## Context
 
@@ -74,14 +74,96 @@ capture is. Another organisation's session is 404.
 **Dashboard.** The session's evidence panel has a Performance section: latest, peak and average
 beside a line of the run, polled while the session runs.
 
+### Thresholds and assertions (PERF-011, 2026-11-29)
+
+**Names.** The plugin has none to keep: its design (`2026-10-02-session-performance-design.md`)
+lists threshold alerts and comparing sessions as out of scope, and its `xenon:minBatteryLevel` and
+`xenon:maxThermalStatus` are allocation gates on a device's health, not limits on a run. So the
+names are Xenon's own, and the figures are the read's sample fields: `appCpu`, `appMemMb`,
+`deviceCpu`, `deviceMemMb`.
+
+**Asking for it.** `xenon:performanceThresholds` is an object of figure to a number (its `max`) or
+to `{ max?, avg?, p95? }` over the session, e.g. `{ "appCpu": { "max": 80, "avg": 40 },
+"appMemMb": 400 }`. It is checked before any device is leased: anything else is refused 400, as is
+asking for it with `xenon:metrics: false`. A session whose Node does not list `session.metrics` is
+not started (500 `session not created`): limits with nothing to judge them by would read as a
+pass. The limits are stored when the session starts (below), so a Hub restart keeps them.
+
+**Rolled up once per session.** `session_performance` has one row per session: for each series
+its count, sum, peak and 95th percentile (`percentile_cont` over `jsonb_array_elements` of its
+batches), its app and platform, and its verdict. It is written when the session's `final` batch
+is stored, off the gateway's queue as the batch itself is. A session whose last batch never comes
+(its Node died, its connection was lost) is rolled up by a sweep every minute once its batches
+have been quiet for 2 minutes, and again if more arrive later (`summarized_at` is the newest batch
+it read, on the database's clock); the sweep looks only at batches of the last day and takes 50
+sessions a run. A session with limits that ended with no batch at all is judged `no_data`.
+
+**The verdict.** `breached` if any limit is over (a value equal to its limit passes); else
+`no_data` if a limit had no samples (an iPhone has no memory figures; a session without its app
+none for it); else `passed`. `none` for a session without limits, `pending` until rolled up.
+
+**It flags, it never fails the session.** The last batch arrives after the lease has ended, when
+the session's result, its failure filing (ADR-0036) and its webhooks are already committed;
+rewriting the result then would contradict all three. The verdict is shown beside the result:
+`performance` on each session of `GET /sessions` and its export (a last CSV column), `overLimit`
+counts on the summary and on builds, an `overLimit=true` filter, and the limits with each value in
+the session's metrics read (`performance`).
+
+**Failing a test.** `xenon: assertPerformance` (Hub-answered, like `xenon: step`) checks the
+limits given (`{ appCpu: { max: 80 } }`), else the session's own, against the samples stored so
+far. Over a limit it answers a WebDriver error (`unknown error`, "Performance over its limit:
+appCpu max 92.1 > 80"), so the test fails where it asked. Batches arrive every 10 s, so the newest
+seconds are not counted; with nothing to judge by it answers `{ verdict: "no_data" }` rather than
+fail or pass. Each assertion is a timeline step (`performance: passed`, ...). It is in the one list
+of Hub-answered scripts, so `xe: assertPerformance` and the MCP `xenon_execute_script` answer it
+too.
+
+### Trends (PERF-012, 2026-11-29)
+
+`GET /xenon/api/v1/sessions/performance-trends?by=day|build&app=&platform=` plus the session
+listing's filters. It reads `session_performance` joined to `Session`, never the raw batches, so a
+month of trend is one row per session and survives the batches' 30-day retention; the rows are
+kept as long as the organisation. Per day (UTC; 30 days unless asked, 92 at most) or per build
+(the 30 most recent): sessions, sessions over their limits, and for each figure the
+sample-weighted mean, the mean of the sessions' own 95th percentiles, and the peak. App CPU is a
+share of the device and memory varies by phone, so a trend means something for one app on one
+platform; the answer lists the apps and platforms the filter has figures for, and the dashboard
+draws the commonest unless one is chosen. Sessions on devices hidden from the caller (ADR-0038)
+are left out of every figure, except the caller's own, through the listing's own scope. App names
+are readable to the organisation's members as the session read already makes them.
+
+The dashboard draws it on the Sessions page (per day, the page's filters) and on each build (per
+build, the build marked), as an average and a p95 line on one zero-based scale with a table of the
+same figures.
+
+### App figures on iOS: not built
+
+The route exists. The instruments `sysmontap` service takes process attributes (`procAttrs`:
+`pid`, `cpuUsage`, `physFootprint`) and then sends a `Processes` dictionary keyed by pid; the
+`deviceinfo` service's `runningProcesses` gives each pid's executable path, and
+`ApplicationListing` maps a bundle id (`appium:bundleId`) to its bundle path, so the session's app
+can be found by path. It is not built because three things can only be learnt on a phone, and no
+iPhone was attached when this was written (Constitution 18):
+
+- whether `Processes` arrives in the same row as `SystemCPUUsage` on iOS 26 (the sampler reads
+  only rows with it, after idevice's own reader dropped most CPU rows);
+- the unit of per-process `cpuUsage` (a share of one core, as on macOS, or of the device);
+- how reliably a bundle id resolves to a pid as the app restarts during a session.
+
+Building it means a phone run that answers those, then an optional `metrics.app_bundle_id` in the
+protocol, the request only when a bundle id was asked for, and the present device-CPU
+configuration kept for every other session, with a fall back to it for the rest of a session on
+any failure. Until then an iPhone session's app limits judge `no_data`.
+
 ## Consequences
 
 - Sampling costs one short `adb shell` every 2 s on Android, and one held instruments
   connection on an iPhone.
+- One `session_performance` row per session, kept with the organisation; rolling a session up
+  reads at most its 2000 batches once.
 - Not built:
-  - thresholds and assertions (PERF-011);
-  - trends across runs (PERF-012);
   - frame rate, network usage, battery;
-  - app figures on iOS;
+  - app figures on iOS (above);
+  - limits or trends per organisation by default (limits are per session);
   - sampling outside `/wd/hub` sessions (native runtime, manual control);
   - the plugin's REST path `/xenon/api/sessions/:id/metrics`.

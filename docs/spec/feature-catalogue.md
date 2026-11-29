@@ -354,8 +354,8 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | PERF-008 | Crash and ANR metrics                 | P1  | ⬜     |
 | PERF-009 | Frame rate and dropped frames         | P1  | ⬜     |
 | PERF-010 | Startup comparison                    | P2  | ⬜     |
-| PERF-011 | Performance thresholds and assertions | P1  | ⬜     |
-| PERF-012 | Performance trends                    | P2  | ⬜     |
+| PERF-011 | Performance thresholds and assertions | P1  | ✅     |
+| PERF-012 | Performance trends                    | P2  | ✅     |
 | PERF-013 | Device temperature                    | P2  | ⬜     |
 | PERF-014 | Long-running stability tests          | P1  | ⬜     |
 
@@ -512,7 +512,7 @@ feature users have today without a port planned.
 | DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | built: ADR-0029; iOS from syslog, not os_trace |
 | DBG-009, DBG-010, DBG-025 | Network capture through a proxy, request mocks, HAR export                    | `services/interceptor`                           | Android only                                   |
 | CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | built: XEN-133 without the real-phone relay    |
-| PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: CPU only                                  |
+| PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: CPU only; thresholds, trends: Xenon's own |
 | DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                |
 | DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                |
 | AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | built: XEN-186 (Fuzzy XML, learnt only)        |
