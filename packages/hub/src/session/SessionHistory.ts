@@ -1,5 +1,6 @@
 import { createLogger } from '@xenon/core';
 import { DEFAULT_ORG_ID } from '../auth/principal';
+import { liveOwnershipLeaseSql } from '../lease/LeaseService';
 import type { AcquireResult } from '../lease/LeaseService';
 import { enqueueWebhook, sessionEventPayload } from '../webhooks/v1/enqueue';
 
@@ -8,6 +9,8 @@ const log = createLogger('SessionHistory');
 const MAX_NAME = 200;
 const MAX_TAG = 64;
 const MAX_TAGS = 32;
+/** Failure reason of a session found orphaned when the Hub starts. */
+export const HUB_RESTART = 'hub_restart';
 
 /** `Session.tags` as a list; anything else stored there reads as no tags. */
 export function parseTags(stored: string | null | undefined): string[] {
@@ -155,6 +158,47 @@ export class SessionHistory {
       });
     });
     if (closed && result === 'failed') this.onFailed?.(sessionId);
+  }
+
+  /**
+   * At startup: fail every `running` row whose session no longer holds a live ownership lease,
+   * with reason `hub_restart`. A v1 session whose lease is still live survives a Hub restart
+   * (its Node keeps the device) and is left running; legacy rows, which never had a lease, and
+   * sessions whose lease ran out while the Hub was down are closed like any failed end, with
+   * their webhooks. Returns how many were failed.
+   */
+  async recoverOrphans(): Promise<number> {
+    const endTime = new Date();
+    const rows: any[] = await this.db.$transaction(async (tx: any) => {
+      const closed: any[] = await tx.$queryRawUnsafe(
+        `WITH failed AS (
+           UPDATE "Session" s
+              SET status = 'failed', "endTime" = $1, failure_reason = $2, "updatedAt" = $1
+            WHERE s.status = 'running'
+              AND NOT EXISTS (
+                SELECT 1 FROM device_leases l
+                 WHERE l.owner_type = 'session' AND l.owner_id = s.id
+                   AND l.organization_id = s.organization_id
+                   AND ${liveOwnershipLeaseSql('l')})
+           RETURNING s.*)
+         SELECT f.id, f.name, f.status, f.failure_reason AS "failureReason",
+                f."startTime", f."endTime", f.device_udid AS "deviceUdid",
+                f.device_name AS "deviceName", f.device_platform AS "devicePlatform",
+                f.device_version AS "deviceVersion", f.tags,
+                f.organization_id AS "organizationId", b.name AS "buildName"
+           FROM failed f LEFT JOIN "Build" b ON b.id = f.build_id`,
+        endTime,
+        HUB_RESTART,
+      );
+      for (const row of closed) {
+        const payload = sessionEventPayload({ ...row, tags: parseTags(row.tags) }, true);
+        await enqueueWebhook(tx, row.organizationId, 'session_failed', payload);
+        await enqueueWebhook(tx, row.organizationId, 'session_stopped', payload);
+      }
+      return closed;
+    });
+    for (const row of rows) this.onFailed?.(row.id);
+    return rows.length;
   }
 
   /**

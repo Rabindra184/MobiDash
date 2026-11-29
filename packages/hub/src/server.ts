@@ -73,7 +73,15 @@ export function nodeTlsServerOf(server: http.Server): https.Server | undefined {
   return nodeTlsServers.get(server);
 }
 
-export async function createHubServer(config: HubConfig): Promise<http.Server> {
+/**
+ * The Hub's HTTP server, not yet listening. `recoverOrphanedSessions` is run once by the
+ * process entry point before it listens: it fails the `running` sessions a restart orphaned
+ * (`SessionHistory.recoverOrphans`), through the v1 path's history when there is one so the
+ * failures are analysed like any other.
+ */
+export type HubServer = http.Server & { recoverOrphanedSessions(): Promise<number> };
+
+export async function createHubServer(config: HubConfig): Promise<HubServer> {
   const app = express();
   const server = http.createServer(app);
   // Everything started below that outlives a request (intervals, sweeps, EventBus listeners) is
@@ -599,6 +607,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     }
   }
 
+  // The v1 path's session history, if it is wired, for startup recovery.
+  let sessionHistoryForRecovery: import('./session/SessionHistory').SessionHistory | null = null;
+
   // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
   // Runs beside the Socket.io /nodes namespace until the Rust Node replaces the TypeScript one.
   // The mutual-TLS Node listener turns the path on by itself: organisation enrollment tokens
@@ -696,6 +707,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         log.error(`Session recording is off: ${(err as Error).message}`);
       }
       const sessionHistory = new SessionHistory(db);
+      sessionHistoryForRecovery = sessionHistory;
       // Heals, fingerprints and selector states (ADR-0031), read by its routes and MCP tools.
       let selectorHealth: import('./healing/SelectorHealthService').SelectorHealthService | null =
         null;
@@ -1110,40 +1122,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── Session lifecycle monitors (stub data sources for now) ───
   try {
     const { SessionHeartbeatMonitor } = await import('./session/SessionHeartbeatMonitor');
-    const { SessionRecovery } = await import('./session/SessionRecovery');
     const { QueueProcessor } = await import('./session/QueueProcessor');
     const { getDbClient } = await import('@xenon/core');
     const prisma: any = getDbClient();
 
-    // SessionRecovery: recover orphaned sessions from DB on startup
-    const recovery = new SessionRecovery({
-      findRunningSessions: async () => {
-        return (await prisma.session.findMany({ where: { status: 'running' } })) as any;
-      },
-      pingNodeForSession: async (nodeId: string, _sessionId: string) => {
-        return nodeRegistry.getAll().some((n) => n.nodeId === nodeId);
-      },
-      markSessionFailed: async (sessionId: string, reason: string) => {
-        const row = await prisma.session
-          .update({
-            where: { id: sessionId },
-            data: { status: 'failed', failureReason: reason, endTime: new Date() },
-          })
-          .catch(() => null);
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, {
-          orgId: row?.organizationId,
-          sessionId,
-          failureReason: reason,
-        });
-      },
-      markSessionRecovered: async (_sessionId: string) => {
-        /* no-op: session is still running */
-      },
-    });
-    const recoverySummary = await recovery.recover();
-    log.info(
-      `Session recovery: ${recoverySummary.recovered} recovered, ${recoverySummary.failed} failed`,
-    );
+    // Startup recovery of orphaned sessions is `recoverOrphanedSessions` (below), run by the
+    // entry point: the legacy SessionRecovery failed every running row, live v1 sessions too.
 
     // SessionHeartbeatMonitor — Prisma + NodeRegistry backed
     const findSocketByNodeId = (nodeId: string): string | null => {
@@ -1436,5 +1420,10 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     log.warn('Failed to mount control proxy: ' + err.message);
   }
 
-  return server;
+  return Object.assign(server, {
+    recoverOrphanedSessions: async (): Promise<number> => {
+      const { SessionHistory } = await import('./session/SessionHistory');
+      return (sessionHistoryForRecovery ?? new SessionHistory(getDbClient())).recoverOrphans();
+    },
+  });
 }
