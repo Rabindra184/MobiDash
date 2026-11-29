@@ -91,12 +91,14 @@ describe('Live inspector attached to a running test: the dashboard (ADR-0042, am
       expect(testEnded(busy)).to.equal(false);
       const forbidden = await refusal(
         attachedSourceWith(
-          fakeHub(403, { error: 'forbidden', message: 'not allowed to inspect this session' })
-            .fetcher,
+          fakeHub(403, {
+            error: 'forbidden',
+            message: 'only the creator or an admin may inspect this test',
+          }).fetcher,
           's1',
         ),
       );
-      expect(forbidden.message).to.equal('not allowed to inspect this session');
+      expect(forbidden.message).to.equal('only the creator or an admin may inspect this test');
     });
 
     it("asks the session record, not the test's Appium session, whether the test still runs", async () => {

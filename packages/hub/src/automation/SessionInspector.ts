@@ -38,6 +38,10 @@ export const INSPECT_STRATEGIES: readonly string[] = [
   '-ios class chain',
 ];
 
+/** Who may, said to anyone else (ADR-0042, amended 2026-11-29). */
+export const NOT_ALLOWED =
+  "only the test's creator or an organisation admin with devices:control may inspect this test";
+
 /** Reads per viewer, session and kind in any second (ADR-0042, amended 2026-11-29). */
 export const INSPECT_RATES: Record<InspectRead, number> = { source: 1, window: 1, find: 4 };
 /** One read waits at most this long; Appium still finishes it, but the viewer is answered. */
@@ -224,9 +228,9 @@ export class SessionInspector {
       await audit?.record({
         ...event,
         outcome: 'failure',
-        reason: 'not allowed to inspect this session',
+        reason: NOT_ALLOWED,
       });
-      throw new InspectError(403, 'forbidden', 'not allowed to inspect this session');
+      throw new InspectError(403, 'forbidden', NOT_ALLOWED);
     }
     const target = automation.inspectTarget(p.orgId, sessionId, this.timeoutMs);
     if (!target) {
@@ -255,26 +259,27 @@ export class SessionInspector {
         limit.retryAfterMs,
       );
     }
-    if (!this.attached.has(viewer)) {
-      // Audited once per viewer and session, at the first read allowed; the reads themselves are
-      // not, and the detail names no locator and no capability.
-      if (this.attached.size >= MAX_AUDITED) {
-        const oldest = this.attached.values().next();
-        if (!oldest.done) this.attached.delete(oldest.value);
-      }
-      this.attached.add(viewer);
-      await audit?.record({
-        ...event,
-        outcome: 'success',
-        detail: {
-          deviceId: target.device.id,
-          udid: target.device.udid,
-          creator: creator.createdById === p.actor.id && creator.createdByType === p.actor.type,
-        },
-      });
-    }
+    // Taken before anything awaits, so two reads arriving together cannot both pass the check.
     this.inFlight.add(sessionId);
     try {
+      if (!this.attached.has(viewer)) {
+        // Audited once per viewer and session, at the first read allowed; the reads themselves
+        // are not, and the detail names no locator and no capability.
+        if (this.attached.size >= MAX_AUDITED) {
+          const oldest = this.attached.values().next();
+          if (!oldest.done) this.attached.delete(oldest.value);
+        }
+        this.attached.add(viewer);
+        await audit?.record({
+          ...event,
+          outcome: 'success',
+          detail: {
+            deviceId: target.device.id,
+            udid: target.device.udid,
+            creator: creator.createdById === p.actor.id && creator.createdByType === p.actor.type,
+          },
+        });
+      }
       return await run(target);
     } finally {
       this.inFlight.delete(sessionId);

@@ -23,7 +23,14 @@ const engineer = principal('bob');
 const admin = principal('carol', { role: 'org_admin' });
 
 /** A fake running test: what reached its tunnel, and a clock the test moves. */
-function rig(opts: { running?: boolean; matches?: number; slow?: Promise<void> } = {}) {
+function rig(
+  opts: {
+    running?: boolean;
+    matches?: number;
+    slow?: Promise<void>;
+    slowAudit?: Promise<void>;
+  } = {},
+) {
   const sent: Array<{ method: string; path: string; body?: string }> = [];
   const audited: any[] = [];
   let now = 1_000_000;
@@ -38,7 +45,12 @@ function rig(opts: { running?: boolean; matches?: number; slow?: Promise<void> }
       creatorOf: async (id, orgId) =>
         id === 's1' && orgId === ORG ? { createdByType: 'user', createdById: 'alice' } : null,
     },
-    audit: { record: async (e: any) => void audited.push(e) } as any,
+    audit: {
+      record: async (e: any) => {
+        if (opts.slowAudit) await opts.slowAudit;
+        audited.push(e);
+      },
+    } as any,
     automation: {
       inspectTarget: (orgId: string, sessionId: string) =>
         running && orgId === ORG && sessionId === 's1'
@@ -223,5 +235,18 @@ describe('Live inspector attached to a running test (ADR-0042, amended 2026-11-2
     await first;
     expect(sent).to.have.length(1);
     await inspector.window(admin, 's1');
+  });
+
+  it('holds the one-read lock while the attach is audited, so two first reads cannot both run', async () => {
+    let release!: () => void;
+    const slowAudit = new Promise<void>((r) => (release = r));
+    const { inspector, sent } = rig({ slowAudit });
+    const first = inspector.source(creator, 's1');
+    await new Promise((r) => setImmediate(r));
+    const err = await refusal(inspector.window(admin, 's1'));
+    expect(err.code).to.equal('inspector_busy');
+    release();
+    await first;
+    expect(sent).to.have.length(1);
   });
 });

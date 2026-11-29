@@ -8244,6 +8244,7 @@ components:
         - session.configure_device
         - session.device_log_view
         - session.clipboard_read
+        - session.inspector_attach
         - pool.create
         - pool.update
         - pool.delete

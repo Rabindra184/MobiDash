@@ -53,6 +53,13 @@ const PAGE = `<hierarchy><android.widget.Button text="Sign in" resource-id="com.
     const inspectPath = (sessionId: string, what: string) =>
       `/xenon/api/v1/sessions/${sessionId}/inspect/${what}`;
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    async function until(check: () => Promise<boolean>, what: string) {
+      for (let i = 0; i < 100; i++) {
+        if (await check()) return;
+        await sleep(50);
+      }
+      throw new Error(`timed out waiting for ${what}`);
+    }
 
     /** A fake UiAutomator2 behind the tunnel. */
     function fakeApp(r: any): { status: number; value: unknown } | undefined {
@@ -196,7 +203,12 @@ const PAGE = `<hierarchy><android.widget.Button text="Sign in" resource-id="com.
       const { appiumId, sessionId } = await aliceTest();
       // One command of the test's own, so its timeline is not empty.
       await hub().get(`/wd/hub/session/${appiumId}/source`).set(as('alice')).expect(200);
-      const commandsBefore = await db.sessionCommand.count();
+      // The timeline is written behind the reply: wait for the test's own entries to land.
+      await until(async () => (await db.sessionCommand.count()) >= 1, 'the test command');
+      await sleep(300);
+      const commandsBefore: number = await db.sessionCommand.count();
+      // Due for renewal: a command of the test's own now would move the lease's expiry.
+      for (const active of (automation as any).active.values()) active.lastRenewedAt = 0;
       const [leaseBefore] = await db.deviceLease.findMany();
       const sentBefore = node.tunnelRequests.length;
 
@@ -230,10 +242,20 @@ const PAGE = `<hierarchy><android.widget.Button text="Sign in" resource-id="com.
         `POST /session/${appiumId}/elements`,
       ]);
       expect(JSON.stringify(sent)).to.not.include('hunter2');
-      // Not the test's commands, and not its activity: the timeline and the lease stand still.
-      expect(await db.sessionCommand.count()).to.equal(commandsBefore);
+      // Not the test's activity: the lease, due for renewal, does not move.
       const [leaseAfter] = await db.deviceLease.findMany();
       expect(leaseAfter.expiresAt.getTime()).to.equal(leaseBefore.expiresAt.getTime());
+      // Not the test's commands: one more of the test's own is the only entry added.
+      await hub().get(`/wd/hub/session/${appiumId}/source`).set(as('alice')).expect(200);
+      await until(
+        async () => (await db.sessionCommand.count()) >= commandsBefore + 1,
+        'the second test command',
+      );
+      await sleep(200);
+      expect(await db.sessionCommand.count()).to.equal(commandsBefore + 1);
+      // And that command, as the test's activity, renewed the lease the reads left alone.
+      const [renewed] = await db.deviceLease.findMany();
+      expect(renewed.expiresAt.getTime()).to.be.greaterThan(leaseBefore.expiresAt.getTime());
       const timeline = await hub()
         .get(`/xenon/api/v1/sessions/${sessionId}/commands`)
         .set(as('alice'))

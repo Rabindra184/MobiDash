@@ -474,11 +474,14 @@ function DeviceViewer({
   const selecting = inspecting && (attached || inspector.mode === 'select');
   // Attach once, on opening from a running session; the request is then spent.
   const attachedOnce = useRef(false);
+  /** Set while attaching: the page's request is spent at once, the attach takes a moment. */
+  const [attaching, setAttaching] = useState(false);
   useEffect(() => {
     if (!attachTo || attachedOnce.current) return;
     attachedOnce.current = true;
     onAttachUsed?.();
-    void inspector.attach(attachTo);
+    setAttaching(true);
+    void inspector.attach(attachTo).finally(() => setAttaching(false));
   }, [attachTo]);
   /**
    * The room the phone has (the stage minus its padding), from 1024px up where the stage has a
@@ -787,7 +790,7 @@ function DeviceViewer({
   const canClipboard = deviceCan(device, 'device.clipboard', false);
   const canLogs = deviceCan(device, 'device.logs.open', false);
   const hint = inspector.starting
-    ? attachTo && !inspecting
+    ? attaching
       ? 'Attaching to the running test.'
       : 'Starting an Appium session on the device. A first session can take a minute or more.'
     : attached
@@ -997,7 +1000,7 @@ function DeviceViewer({
                       }
                     >
                       <Ic size={14} aria-hidden="true" />
-                      {inspector.starting && key === 'inspect' && !attachTo
+                      {inspector.starting && key === 'inspect' && !attaching
                         ? 'Starting…'
                         : attached && key === 'inspect'
                           ? 'Inspect (read only)'
