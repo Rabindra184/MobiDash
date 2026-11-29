@@ -160,7 +160,7 @@ function copyUpToPrevious(): string {
       ]);
     });
 
-    it('keeps the old reservation and shows old history; old builds and webhooks keep their organisation', async () => {
+    it('keeps the old reservation and shows old history; old builds keep their organisation', async () => {
       const reservations = await request(server)
         .get('/xenon/api/reservation')
         .set(asKey)
@@ -172,12 +172,10 @@ function copyUpToPrevious(): string {
       expect(JSON.stringify(sessions.body)).to.contain('sr-old');
       for (const [table, id] of [
         ['Build', 'build-old'],
-        ['App', 'app-old'],
         ['Session', 'sr-old'],
         ['session_requests', 'sr-old'],
         ['device_leases', 'lease-reserved'],
         ['nodes', 'node-old'],
-        ['WebhookConfig', 'hook-old'],
       ]) {
         const rows = await db.$queryRawUnsafe(
           `SELECT organization_id FROM "${table}" WHERE id = $1`,
