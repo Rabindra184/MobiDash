@@ -1251,7 +1251,26 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     log.warn('Session lifecycle wiring failed: ' + err.message);
   }
 
-  // ── Plan 7 routers (Apps + Reservations + Device Management) ───
+  // ── Reservations (/xenon/api/reservation, plugin-compatible) and their expiry sweep ───
+  try {
+    const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
+    const { ReservationManager } = await import('./reservation/ReservationManager');
+    const { createReservationRouter } = await import('./routers/reservation.router');
+    const prisma: any = getDbClient();
+    const reservationManager = new ReservationManager(
+      new ReservationLeases(prisma as any),
+      prisma,
+      undefined,
+      audit,
+    );
+    reservationManager.startSweep();
+    closers.push(() => reservationManager.stopSweep());
+    app.use('/xenon/api/reservation', createReservationRouter(reservationManager, visibility));
+  } catch (err: any) {
+    log.warn('Reservation routes not mounted: ' + err.message);
+  }
+
+  // ── Legacy routers (Apps, Device Management, webhooks) ───
   try {
     const path = await import('path');
     const { getDbClient, EventBus, WebhookEventTypes } = await import('@xenon/core');
@@ -1260,8 +1279,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     const { createAppRouter } = await import('./routers/app.router');
     const fileUpload = (await import('express-fileupload')).default;
     const { createAppInstallRouter } = await import('./routers/app-install.router');
-    const { ReservationManager } = await import('./reservation/ReservationManager');
-    const { createReservationRouter } = await import('./routers/reservation.router');
     const { DeviceBlockManager } = await import('./reservation/DeviceBlockManager');
     const { DeviceAdminService: BlockAdmin } = await import('./device/DeviceAdminService');
     const { createDeviceMgmtRouter } = await import('./routers/device-mgmt.router');
@@ -1357,18 +1374,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     const hubBaseUrl = `http://localhost:${config.port}`;
     app.use(CONTROL_BASE_PATH, createAppInstallRouter(installer, hubBaseUrl));
 
-    // ReservationManager + router + sweep
-    const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
-    const reservationManager = new ReservationManager(
-      new ReservationLeases(prisma as any),
-      prisma,
-      undefined,
-      audit,
-    );
-    reservationManager.startSweep();
-    closers.push(() => reservationManager.stopSweep());
-    app.use('/xenon/api/reservation', createReservationRouter(reservationManager, visibility));
-
     // DeviceBlockManager + router
     const deviceBlockManager = new DeviceBlockManager(prisma, new BlockAdmin(prisma, { audit }));
     app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager, visibility));
@@ -1401,7 +1406,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       `Plan 7 routers mounted; WebhookDispatcher subscribed to ${allEvents.length} event types`,
     );
   } catch (err: any) {
-    log.warn('Plan 7 wiring failed: ' + err.message);
+    log.warn('Legacy router wiring failed: ' + err.message);
   }
 
   // Control proxy: forwards device control requests to the Node that owns the target device.
