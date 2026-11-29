@@ -39,6 +39,16 @@ const TIMEOUT_MS: Record<AppAction, number> = {
 
 const SHA256 = /^[0-9a-f]{64}$/;
 
+/**
+ * The farm's own apps, which cleanup always keeps (the Node's `is_kept` built-ins): installing a
+ * library build under one of these ids would leave it on the device for every later lease.
+ */
+const FARM_APP_PREFIXES = ['dev.xenon.', 'io.appium.', 'com.facebook.WebDriverAgent'];
+
+export function isFarmApp(packageId: string): boolean {
+  return FARM_APP_PREFIXES.some((p) => packageId.startsWith(p)) || packageId.endsWith('.xctrunner');
+}
+
 export interface AppView {
   id: string;
   platform: 'android' | 'ios';
@@ -100,6 +110,7 @@ const NODE_CODE_STATUS: Record<string, number> = {
   wrong_target: 409,
   invalid_app: 422,
   device_busy: 409,
+  baseline_app: 409,
 };
 
 export interface AppLibraryOptions {
@@ -441,6 +452,15 @@ export class AppLibraryService {
     if ((device.platform ?? '').toLowerCase() !== app.platform) {
       return refuse(
         new AppLibraryError(422, 'platform_mismatch', `the app is for ${app.platform}`),
+      );
+    }
+    if (action === 'install' && isFarmApp(app.packageId)) {
+      return refuse(
+        new AppLibraryError(
+          403,
+          'protected_app',
+          `${app.packageId} is one of the farm's own apps; it is never installed from the library`,
+        ),
       );
     }
     if (action === 'install') {

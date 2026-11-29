@@ -35,7 +35,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **App-library builds on iOS simulators** (XEN-188, ADR-0039): upload a simulator `.app` zipped
   with `ditto -c -k --keepParent` (a `.zip`, also from the dashboard and `xenon apps upload`).
   Apps now carry `buildTarget` (`device` or `simulator`), read from the file. Simulators list
-  `app.install`, and the Node checks the archive before it unpacks it and runs `simctl install`.
+  `app.install` only on a Node with `XENON_SIMULATOR_APP_INSTALL=1` (a simulator app runs as the
+  Node's macOS user). The Node checks the archive and unpacks it itself, then runs `simctl install`.
+  Farm app ids are refused `protected_app` (403), and on a simulator an app it had before the lease
+  `baseline_app` (409).
   Installing a simulator build on an iPhone, or an IPA on a simulator, is refused with 409
   `wrong_target`. The Apps page labels simulator builds and offers each build only on matching
   devices. Migration `20261130010000_library_app_build_target` adds `library_apps.build_target`.

@@ -42,7 +42,8 @@ A simulator's capabilities come from a list of its own, whatever else the Node i
 - `stream.open` and `screen.input`
 - `session.recording`
 - `device.screenshot`
-- `app.install` (simulator builds from the app library, XEN-188, below), `app.uninstall`,
+- `app.install` (simulator builds from the app library, XEN-188, only with
+  `XENON_SIMULATOR_APP_INSTALL=1`, below), `app.uninstall`,
   `app.launch` and `app.terminate`
 - `device.logs.open`
 - `device.cleanup`
@@ -254,24 +255,57 @@ How the Hub tells builds apart, from the stored file only, by ranged reads:
   to a real iPhone, or an IPA to a simulator. Launch, terminate and uninstall go by bundle id and
   are not checked. Cleanup's reinstall offers device builds only.
 
-The Node, for `app.install` on a simulator (`sim_install.rs`):
+**Trust boundary.** A simulator app runs as the Node's own macOS user, with that user's files,
+keychain and network. Installing library builds on simulators is therefore opt-in per Node:
+`XENON_SIMULATOR_APP_INSTALL=1`. Without it, simulators do not list `app.install` and the Node
+refuses it as `unsupported`. Run a Node that opts in under a dedicated macOS user with no other
+devices, credentials or secrets (`docs/spec/security.md`).
+
+Refused before anything is downloaded:
+
+- A farm app (`dev.xenon.*`, `io.appium.*`, `com.facebook.WebDriverAgent*`, `*.xctrunner`, and on
+  the Node `XENON_CLEANUP_KEEP`) is refused `protected_app`, by the Hub and by the Node, on every
+  device. Cleanup keeps those ids, so a library build under one would outlive the lease.
+- On a simulator, a bundle id that was there at the grant (cleanup's baseline) is refused 409
+  `baseline_app`. Cleanup keeps it, so the session's build would stay.
+- The `app.*` commands wait for the grant's settling lock, as session starts do (below).
+
+The Node, for `app.install` on a simulator (`sim_install.rs`), security review XEN-188:
 
 1. It boots the simulator, then downloads and verifies size and SHA-256 as for phones.
-2. It reads the zip's central directory itself, without extracting. It refuses:
+2. It never hands the archive to an extractor. `ditto -x -k` was used first and was dropped: it
+   follows what the archive says (local entries, modes, links) beyond what the checks saw. No zip,
+   inflate or Unicode crate is in the Node's dependencies, so the Node has a small inflater of its
+   own (after zlib's `puff.c`), checked by each entry's CRC-32.
+3. From the central directory, it refuses:
    - an IPA (`wrong_target`);
    - absolute names, `..`, `.` or empty components, backslashes;
-   - a name twice, compared case-insensitively as APFS does;
-   - an entry under a symlink entry;
-   - a local header that names another file than its central entry;
-   - encrypted entries, anything beside the bundle but `__MACOSX/`;
+   - names over 1024 bytes or 64 components;
+   - non-ASCII names. Without Unicode normalisation, an NFC and an NFD spelling APFS treats as one
+     name could not be told apart;
+   - a name twice, compared case-insensitively;
+   - an entry under any entry not named as a directory (a link or a file);
+   - encrypted entries, methods other than stored and deflate;
+   - anything beside the bundle but `__MACOSX/`, which is checked and never unpacked;
    - more than 8 GiB declared.
-3. `ditto -x -k` unpacks it into a 0700 directory beside the Node's downloads.
-4. The written tree is walked without following links. A symlink that leaves it (absolute or
-   climbing out), anything but files, directories and links, or more than 8 GiB of files is
-   refused. Symlinks inside the bundle are allowed.
-5. The bundle's Info.plist must name the bundle id the Hub sent and `iPhoneSimulator`.
-6. `xcrun simctl install <udid> <X.app>`, then the zip and the directory are deleted however the
-   command ended.
+4. The local entries must cover the file exactly from offset 0 to the central directory, in
+   order. Each local header must agree with its central entry (name, method, CRC, sizes, data
+   descriptor). Nothing can hide between listed entries.
+5. It refuses to start when the disk lacks what is declared plus 256 MiB. Then it unpacks into a
+   0700 directory beside the Node's downloads:
+   - every entry must inflate to exactly its declared size and CRC; a running count stops it at
+     the declared total;
+   - files are created `O_NOFOLLOW`, new, 0644, or 0755 when the entry has an execute bit (no
+     setuid, no world-writable);
+   - directories are 0755, created one component at a time, never through a link;
+   - a symlink whose target is absolute or contains `..` is refused, and every link must resolve
+     inside the canonical root;
+   - the tree is then walked again without following links.
+6. The bundle's Info.plist must be a regular file of at most 4 MiB naming the bundle id the Hub
+   sent and `iPhoneSimulator`. It is parsed off the async runtime.
+7. `xcrun simctl install <udid> <X.app>`. The zip and the directory are deleted however the
+   command ended; a read-only directory is made writable first and a failed removal is logged.
+   At start the Node sweeps unpacked trees (`*.d`) and downloads its last run left behind.
 
 ### Hub
 

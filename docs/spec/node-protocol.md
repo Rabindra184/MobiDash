@@ -147,11 +147,14 @@ before it acts on `device.cleanup`, before it answers a newer `lease.grant`, and
     `tool_missing`, `unsupported` (iOS launch and terminate: `idevicedebug` needs a developer disk
     image and does not work from iOS 17, `devicectl` drops the capture device per ADR-0006),
     `wrong_target` (an IPA sent to a simulator), `invalid_app` (a zipped `.app` that fails the
-    entry checks). On an iOS simulator (ADR-0039) the binary is a zipped `.app` built for it: the
-    Node checks every entry (no absolute path, `..`, duplicate name, entry under a symlink, or
-    more than the size cap), unpacks it with `ditto -x -k` into a private directory, checks the
-    unpacked tree again (no symlink leaving it), checks the bundle id, runs `simctl install` and
-    deletes the directory. Uninstall, launch and terminate go through `simctl` there.
+    entry checks), `protected_app` (a farm app, also on install), `baseline_app` (a simulator app
+    that was there at the grant). On an iOS simulator (ADR-0039), only with
+    `XENON_SIMULATOR_APP_INSTALL=1`, the binary is a zipped `.app` built for it. The Node never hands
+    it to an extractor: it checks the central directory and that the local entries cover the file
+    exactly. It unpacks it itself (a CRC-checked inflater, fixed file modes, no link with `..` or an
+    absolute target, the declared size enforced while writing), checks the bundle, runs
+    `simctl install` and deletes the directory. Uninstall, launch and terminate go through `simctl`
+    there.
 
 ## Hub rules
 

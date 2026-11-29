@@ -557,8 +557,23 @@ type Headers = Record<string, string>;
         platform: 'ios',
         package_id: 'com.example.SimOnly',
       });
+      // The farm's own ids are never installed from the library, on any device.
+      const farm = await upload(simulatorApp('dev.xenon.Lookalike'), 'Lookalike.zip');
+      expect(farm.status, JSON.stringify(farm.body)).to.equal(201);
+      const sent = nodeA.appCommands.length;
+      const protectedApp = await call('post', `${V1}/apps/${farm.body.app.id}/install`, asA, {
+        sessionId: onSim,
+      });
+      expect(protectedApp.status).to.equal(403);
+      expect(protectedApp.body.error).to.equal('protected_app');
+      expect(nodeA.appCommands.length, 'nothing reached the Node').to.equal(sent);
       const audited = await db.auditEvent.findFirst({
-        where: { organizationId: ORG_A, action: 'app.install', outcome: 'failure' },
+        where: {
+          organizationId: ORG_A,
+          action: 'app.install',
+          outcome: 'failure',
+          reason: { not: { contains: 'farm' } },
+        },
         orderBy: { occurredAt: 'desc' },
       });
       expect(audited?.reason).to.match(/simulator|IPA/);

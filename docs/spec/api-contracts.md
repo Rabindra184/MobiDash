@@ -762,6 +762,10 @@ sessionId, udid, action, result }`. Runs the Node command `app.*` on the device 
   `422 platform_mismatch`, `409 wrong_target` (install only: an iOS simulator build to an iPhone
   or an IPA to a simulator, with `buildTarget` and `deviceType`; checked before the profile),
   `409 device_busy` (install on a simulator whose grant is still listing its apps after 160 s),
+  `403 protected_app` (install of a farm app id: `dev.xenon.*`, `io.appium.*`,
+  `com.facebook.WebDriverAgent*`, `*.xctrunner`), `409 baseline_app` (a simulator app that was
+  there at the grant), `501 unsupported` (a simulator on a Node without
+  `XENON_SIMULATOR_APP_INSTALL=1`),
   `422 device_not_provisioned` / `profile_expired` (an iOS install on a
   device the profile does not name, or after it expired; checked before the Node is asked), `501
   not_supported_by_node` (Node does not list the command), `503
