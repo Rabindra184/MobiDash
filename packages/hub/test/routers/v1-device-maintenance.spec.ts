@@ -60,7 +60,7 @@ function fakes() {
   return { admin, db, calls, lease: () => (leased = true) };
 }
 
-function appAs(role: Role, f: ReturnType<typeof fakes>) {
+function appAs(role: Role, f: ReturnType<typeof fakes>, hidden: string[] = []) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -71,6 +71,10 @@ function appAs(role: Role, f: ReturnType<typeof fakes>) {
     '/v1/devices',
     makeV1DeviceRouter(f.db, { isConnected: () => true }, undefined, {
       admin: f.admin as any,
+      visibility: {
+        deviceHidden: async (_p: Principal, udid: string) => hidden.includes(udid),
+        hiddenUdids: async () => new Set(hidden),
+      } as any,
     }),
   );
   return app;
@@ -107,6 +111,28 @@ describe('v1 device maintenance routes', () => {
       .put('/v1/devices/other/tags')
       .send({ tags: ['a'] })
       .expect(404);
+  });
+
+  it('returns 404 for a device a team pool hides from the caller', async () => {
+    const f = fakes();
+    const app = await listenLocal(appAs('org_admin', f, ['u-1']));
+    for (const action of ['block', 'unblock', 'quarantine', 'unquarantine']) {
+      await request(app).post(`/v1/devices/d1/${action}`).send({ reason: 'x' }).expect(404);
+    }
+    await request(app).get('/v1/devices/d1/tags').expect(404);
+    await request(app)
+      .put('/v1/devices/d1/tags')
+      .send({ tags: ['a'] })
+      .expect(404);
+    expect(f.calls).to.have.length(0);
+  });
+
+  it('refuses an empty reason', async () => {
+    const f = fakes();
+    const app = await listenLocal(appAs('org_admin', f));
+    await request(app).post('/v1/devices/d1/block').send({ reason: '' }).expect(400);
+    await request(app).post('/v1/devices/d1/quarantine').send({ reason: '' }).expect(400);
+    expect(f.calls).to.have.length(0);
   });
 
   it('returns 403 for a viewer and an engineer', async () => {

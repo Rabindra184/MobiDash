@@ -231,10 +231,10 @@ export function makeV1DeviceRouter(
   const visibleDevice = async (p: Principal, id: string) => {
     const device = await db.device.findFirst({
       where: { id, organizationId: p.orgId },
-      select: { id: true, udid: true },
+      select: { id: true, udid: true, tags: true },
     });
     if (!device || (await options.visibility?.deviceHidden(p, device.udid))) return null;
-    return device as { id: string; udid: string };
+    return device as { id: string; udid: string; tags: string | null };
   };
   const maintenance = (
     action: 'enterMaintenance' | 'exitMaintenance' | 'quarantine' | 'unquarantine',
@@ -247,8 +247,11 @@ export function makeV1DeviceRouter(
         res.status(400).json({ error: 'invalid_request', message: 'reason is required' });
         return;
       }
-      if (reason !== undefined && typeof reason !== 'string') {
-        res.status(400).json({ error: 'invalid_request', message: 'reason must be a string' });
+      // The OpenAPI schema says minLength 1: an empty reason would replace the default note.
+      if (reason !== undefined && (typeof reason !== 'string' || reason.length === 0)) {
+        res
+          .status(400)
+          .json({ error: 'invalid_request', message: 'reason must be a non-empty string' });
         return;
       }
       try {
@@ -286,11 +289,7 @@ export function makeV1DeviceRouter(
         res.status(404).json({ error: 'Device not found' });
         return;
       }
-      const row = await db.device.findFirst({
-        where: { id: device.id, organizationId: req.principal!.orgId },
-        select: { tags: true },
-      });
-      res.json({ tags: parseTags(row?.tags) });
+      res.json({ tags: parseTags(device.tags) });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }
