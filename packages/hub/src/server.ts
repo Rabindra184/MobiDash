@@ -907,24 +907,29 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   // Last of the upgrade listeners: an upgrade no channel serves is refused, never left open (the
   // Socket.io engine used to close them). Each channel matches its own path, some on the raw URL
   // and some on the parsed one, so a path either form names is left to its channel.
-  {
-    const { isNodeChannelPath, refuseUpgrade } = await import('./node-gateway/NodeTls');
+  // Its own try: if a channel module cannot load, no channel exists, so every upgrade is refused.
+  let served: (p: string) => boolean = () => false;
+  try {
+    const { isNodeChannelPath } = await import('./node-gateway/NodeTls');
     const { VIEWER_PATH } = await import('./stream/StreamRelay');
     const { CLIENT_PATH } = await import('./network/NetworkTunnelService');
-    const served = (p: string) =>
-      isNodeChannelPath(p) || VIEWER_PATH.test(p) || CLIENT_PATH.test(p);
-    server.on('upgrade', (req: http.IncomingMessage, socket: any) => {
-      if (socket.destroyed) return;
-      const raw = (req.url ?? '').split('?')[0];
-      let parsed = raw;
-      try {
-        parsed = new URL(req.url ?? '/', 'http://hub').pathname;
-      } catch {
-        // Unparsable: only the raw form can name a channel.
-      }
-      if (!served(raw) && !served(parsed)) refuseUpgrade(socket, 404, 'Not Found');
-    });
+    served = (p) => isNodeChannelPath(p) || VIEWER_PATH.test(p) || CLIENT_PATH.test(p);
+  } catch (err: any) {
+    log.warn('Upgrade channels not known, every upgrade is refused: ' + err.message);
   }
+  server.on('upgrade', (req: http.IncomingMessage, socket: any) => {
+    if (socket.destroyed) return;
+    const raw = (req.url ?? '').split('?')[0];
+    let parsed = raw;
+    try {
+      parsed = new URL(req.url ?? '/', 'http://hub').pathname;
+    } catch {
+      // Unparsable: only the raw form can name a channel.
+    }
+    if (served(raw) || served(parsed)) return;
+    socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+  });
 
   return Object.assign(server, {
     recoverOrphanedSessions: async (): Promise<number> => {

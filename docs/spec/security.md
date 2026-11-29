@@ -100,9 +100,9 @@ This document states what protects that today, what does not yet, and the target
    installer re-signs it); the runners use a personal team whose 7-day profiles the Node renews.
    Not Developer ID, not notarized: each Mac trusts its own builds. → a paid team.
 9. ~~REST API-key check is not constant-time~~ — closed: every key and token check is constant-time.
-10. **Legacy Socket.io `/nodes` namespace is open when `XENON_NODE_TOKEN` is unset** (single-machine
-    mode): any client can register as a Node there. With the token set it is checked in constant
-    time. → retired with the legacy path (XEN-070).
+10. ~~Legacy Socket.io `/nodes` namespace is open when `XENON_NODE_TOKEN` is unset~~ — closed: the
+    Socket.io server is gone (XEN-070). `/ws/nodes` is always served and admits only an
+    organisation's enrollment token, the shared `XENON_NODE_TOKEN` or an enrolled Node's credential.
 11. **Sign-in rate limiting lives in one Hub process** (in memory). Restarting the Hub resets it,
     and a second Hub would not share it. → a shared store when Hub HA (XEN-072) arrives.
 12. **Changes made with the admin CLI, or by another Hub, do not close live connections at once.**

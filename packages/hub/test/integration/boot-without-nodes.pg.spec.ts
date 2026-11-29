@@ -90,6 +90,8 @@ const V1 = '/xenon/api/v1';
     it('serves no Socket.io: its HTTP path is 404 and its upgrades are closed', async () => {
       await request(server).get('/socket.io/?EIO=4&transport=polling').expect(404);
       await request(server).get('/socket.io/?EIO=4&transport=polling').set(auth).expect(404);
+      // The legacy REST surface is gone too: a platform admin passes the guard to a 404.
+      await request(server).get('/xenon/api/nodes').set(auth).expect(404);
       for (const path of ['/socket.io/?EIO=4&transport=websocket', '/no-such-channel']) {
         // An upgrade nobody serves must be closed, never left hanging.
         const closed = await new Promise<string>((resolve) => {
