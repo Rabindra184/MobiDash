@@ -17,7 +17,12 @@ const MAX_BUFFER_BYTES = 1 << 20;
  * through this Hub (a key revoked, a user disabled or changed) ends it at once instead
  * (`auth/Revocation.ts`); the re-check is the backstop for changes made elsewhere.
  */
-export function makeV1EventsRouter(live: LiveEvents, resolver: PrincipalResolver): Router {
+export function makeV1EventsRouter(
+  live: LiveEvents,
+  resolver: PrincipalResolver,
+  /** How often the credential is resolved again; tests shorten it. */
+  recheckMs = 10_000,
+): Router {
   const router = Router();
 
   router.get('/', requirePermission('devices:read'), async (req, res) => {
@@ -47,9 +52,12 @@ export function makeV1EventsRouter(live: LiveEvents, resolver: PrincipalResolver
     };
     const ping = setInterval(() => write({ type: 'ping' }), 15_000);
     ping.unref();
-    const recheck = setInterval(() => {
-      void resolver
-        .resolve(credential)
+    // Not use of the sign-in (`touch: false`), or an open tab would keep its session from ever
+    // going idle. This is also the only way a change made by another process (the Hub's `admin`
+    // command, another Hub) ends the stream; Revocation in this one ends it at once.
+    const check = () =>
+      resolver
+        .resolve(credential, { touch: false })
         .then((now) => {
           if (
             !now ||
@@ -62,7 +70,7 @@ export function makeV1EventsRouter(live: LiveEvents, resolver: PrincipalResolver
         })
         // A transient failure keeps the stream; only a credential that stops resolving ends it.
         .catch(() => undefined);
-    }, 10_000);
+    const recheck = setInterval(() => void check(), recheckMs);
     recheck.unref();
     res.on('close', () => end());
     write({ type: 'hello' });
@@ -77,7 +85,13 @@ export function makeV1EventsRouter(live: LiveEvents, resolver: PrincipalResolver
       end('events unavailable');
       return;
     }
-    if (ended) stop();
+    if (ended) {
+      stop();
+      return;
+    }
+    // A revocation between this request's authentication and the subscription found no viewer
+    // to close: check once now that Revocation can find it.
+    void check();
   });
 
   return router;

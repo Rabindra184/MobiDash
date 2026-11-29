@@ -15,6 +15,7 @@ import { UserService as Users } from '../../src/auth/UserService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { createHubServer } from '../../src/server';
 import { FakeNode } from '../support/FakeNode';
+import { type EventsStream, openEvents } from '../support/eventsStream';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -41,7 +42,7 @@ interface Conn {
   let heartbeat: NodeJS.Timeout | undefined;
   const sockets: WebSocket[] = [];
   const ioClients: ClientSocket[] = [];
-  const requests: http.ClientRequest[] = [];
+  const liveStreams: EventsStream[] = [];
   let n = 0;
 
   async function person(role = 'engineer') {
@@ -91,53 +92,12 @@ interface Conn {
       c.once('connect_error', reject);
     });
 
-  /** A live events stream; `closed` resolves with its `ended` reason, or 'closed' without one. */
-  const events = (
-    headers: Record<string, string>,
-  ): Promise<Conn & { ended: () => string | null }> =>
-    new Promise((resolve, reject) => {
-      let ended: string | null = null;
-      let open = true;
-      let buf = '';
-      const req = http.get(
-        `http://127.0.0.1:${port}/xenon/api/v1/events`,
-        { headers: { Origin: origin(), ...headers } },
-        (res) => {
-          if (res.statusCode !== 200) {
-            reject(new Error(`events answered ${res.statusCode}`));
-            res.resume();
-            return;
-          }
-          res.setEncoding('utf8');
-          const closed = new Promise<number | string>((done) =>
-            res.once('end', () => {
-              open = false;
-              done(ended ?? 'closed');
-            }),
-          );
-          res.on('data', (chunk: string) => {
-            buf += chunk;
-            let i: number;
-            while ((i = buf.indexOf('\n')) >= 0) {
-              const line = JSON.parse(buf.slice(0, i));
-              buf = buf.slice(i + 1);
-              if (line.type === 'ended') ended = line.reason;
-              // The router writes hello before the subscription is in place: give it a moment.
-              if (line.type === 'hello') {
-                void sleep(300).then(() =>
-                  resolve({ closed, isOpen: () => open, ended: () => ended }),
-                );
-              }
-            }
-          });
-        },
-      );
-      requests.push(req);
-      req.once('error', (err) => {
-        open = false;
-        reject(err);
-      });
-    });
+  /** A live events stream, closed after each test. */
+  const events = async (headers: Record<string, string>): Promise<EventsStream> => {
+    const live = await openEvents(origin(), { Origin: origin(), ...headers });
+    liveStreams.push(live);
+    return live;
+  };
 
   const within = async (p: Promise<unknown>, ms: number) =>
     Promise.race([p.then(() => true), sleep(ms).then(() => false)]);
@@ -170,7 +130,7 @@ interface Conn {
     if (heartbeat) clearInterval(heartbeat);
     for (const s of sockets.splice(0)) s.terminate();
     for (const c of ioClients.splice(0)) c.close();
-    for (const r of requests.splice(0)) r.destroy();
+    for (const l of liveStreams.splice(0)) l.destroy();
     await node?.crash();
     if (server) {
       const closed = new Promise((resolve) => server.close(resolve));
@@ -183,7 +143,7 @@ interface Conn {
   afterEach(() => {
     for (const s of sockets.splice(0)) s.terminate();
     for (const c of ioClients.splice(0)) c.close();
-    for (const r of requests.splice(0)) r.destroy();
+    for (const l of liveStreams.splice(0)) l.destroy();
   });
 
   it('removing a membership closes the stream and dashboard sockets and refuses the cookie', async () => {
@@ -299,6 +259,60 @@ interface Conn {
     expect(await cookieLive.closed).to.equal('no longer allowed to watch');
     expect(await keyLive.closed).to.equal('no longer allowed to watch');
     expect(otherLive.isOpen(), "someone else's events stream stays open").to.equal(true);
+  });
+
+  it('closes an open events stream at logout, only that sign-in session', async () => {
+    const u = await person('engineer');
+    const a = await signIn(u.email);
+    const b = await signIn(u.email);
+    const liveA = await events({ Cookie: a.cookie });
+    const liveB = await events({ Cookie: b.cookie });
+    const started = Date.now();
+    await request(server)
+      .post('/xenon/api/v1/auth/logout')
+      .set('Cookie', a.cookie)
+      .set('X-Xenon-CSRF', a.csrf)
+      .expect(204);
+    expect(await within(liveA.closed, 2_000), 'logged-out events stream closed').to.equal(true);
+    expect(Date.now() - started).to.be.below(2_000);
+    expect(await liveA.closed).to.equal('no longer allowed to watch');
+    expect(liveB.isOpen(), "the other session's stream stays").to.equal(true);
+  });
+
+  it('closes an open events stream when its service account is disabled', async () => {
+    const sa = await users.createServiceAccount(DEFAULT_ORG_ID, `bot${++n}`, 'engineer', 'x');
+    const other = await users.createServiceAccount(DEFAULT_ORG_ID, `bot${++n}`, 'engineer', 'x');
+    const keyOf = async (id: string) =>
+      (
+        await keys.create({
+          orgId: DEFAULT_ORG_ID,
+          owner: { type: 'service_account', id },
+          name: 'bot',
+          scopes: 'all',
+        })
+      ).key;
+    const live = await events({ 'X-Xenon-API-Key': await keyOf(sa.id) });
+    const bystander = await events({ 'X-Xenon-API-Key': await keyOf(other.id) });
+    const started = Date.now();
+    await users.updateServiceAccount(DEFAULT_ORG_ID, sa.id, { disabled: true });
+    expect(await within(live.closed, 2_000), 'service account events closed').to.equal(true);
+    expect(Date.now() - started).to.be.below(2_000);
+    expect(await live.closed).to.equal('no longer allowed to watch');
+    expect(bystander.isOpen(), "another account's stream stays").to.equal(true);
+  });
+
+  it('an open events stream does not keep its sign-in session from going idle', async () => {
+    const u = await person('engineer');
+    const { cookie } = await signIn(u.email);
+    const live = await events({ Cookie: cookie });
+    // Last seen two minutes ago: any use now would slide it (touch writes at most once a minute).
+    const seen = new Date(Date.now() - 2 * 60_000);
+    await db.userSession.updateMany({ where: { userId: u.id }, data: { lastSeenAt: seen } });
+    // Past one periodic re-check (10 s).
+    await sleep(10_500);
+    expect(live.isOpen(), 'the stream is still open').to.equal(true);
+    const row = await db.userSession.findFirst({ where: { userId: u.id } });
+    expect(row.lastSeenAt.getTime()).to.equal(seen.getTime());
   });
 
   describe('/dashboard sockets are re-checked (final review, important 1)', () => {

@@ -87,10 +87,47 @@ export class Revocation {
   }
 
   /**
+   * Closes the live event streams of the sign-in sessions `sessionIds` at once: a logout, or the
+   * password sessions SSO no longer allows (`revokePasswordSessionsInOrg`). Only those sessions'
+   * streams; the user's other sign-ins and keys keep theirs. Sockets and stream viewers follow at
+   * their own re-check. Never throws.
+   */
+  forSessions(sessionIds: string[]): void {
+    if (sessionIds.length === 0) return;
+    const ids = new Set(sessionIds);
+    try {
+      this.deps.events.closeWhere(
+        (p) => p.via === 'cookie' && !!p.sessionId && ids.has(p.sessionId),
+        ENDED_NOT_ALLOWED,
+      );
+    } catch (err) {
+      log.error(`Could not close the event streams of ended sessions: ${(err as Error)?.message}`);
+    }
+  }
+
+  /**
+   * Closes the live event streams `actor` holds in organisation `orgId` at once, whatever their
+   * credential: a disabled service account, or a person whose role Entra removed (which ends
+   * their membership and sessions in that organisation only). Never throws.
+   */
+  forActorInOrg(orgId: string, actor: { type: string; id: string }): void {
+    try {
+      this.deps.events.closeWhere(
+        (p) => p.orgId === orgId && p.actor.type === actor.type && p.actor.id === actor.id,
+        ENDED_NOT_ALLOWED,
+      );
+    } catch (err) {
+      log.error(
+        `Could not close the event streams of ${actor.type} ${actor.id}: ${(err as Error)?.message}`,
+      );
+    }
+  }
+
+  /**
    * Closes the live event streams and /dashboard sockets opened with API key `keyId` at once, after
    * it was revoked through this Hub; only that key's, so the owner's sign-ins and other keys keep
-   * theirs. Its stream viewers, and keys revoked elsewhere (the CLI), end at the next periodic
-   * re-check. Never throws.
+   * theirs. Its stream viewers, and keys revoked by another process (the Hub's `admin` command
+   * works on the database), end at the next periodic re-check. Never throws.
    */
   async forKey(keyId: string): Promise<void> {
     try {

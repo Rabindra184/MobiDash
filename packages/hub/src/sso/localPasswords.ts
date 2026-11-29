@@ -99,16 +99,18 @@ export async function passwordUsable(db: any, userId: string): Promise<boolean> 
 
 /**
  * Ends the live sessions in `orgId` that came from a password and belong to someone who is not
- * break-glass there (only `onlyUserId`'s, when given). The caller decides the rule is on. Live
- * sockets and stream viewers follow at their next re-check, which verifies the session again.
+ * break-glass there (only `onlyUserId`'s, when given). The caller decides the rule is on. Returns
+ * the ended sessions' ids, so the caller can close their live event streams once it commits
+ * (`Revocation.forSessions`); sockets and stream viewers follow at their next re-check, which
+ * verifies the session again.
  */
 export async function revokePasswordSessionsInOrg(
   db: any,
   orgId: string,
   now: Date = new Date(),
   onlyUserId?: string,
-): Promise<number> {
-  const { count } = await db.userSession.updateMany({
+): Promise<string[]> {
+  const rows: { id: string }[] = await db.userSession.findMany({
     where: {
       organizationId: orgId,
       revokedAt: null,
@@ -118,7 +120,13 @@ export async function revokePasswordSessionsInOrg(
         memberships: { none: { organizationId: orgId, breakGlass: true } },
       },
     },
+    select: { id: true },
+  });
+  if (rows.length === 0) return [];
+  const ids = rows.map((r) => r.id);
+  await db.userSession.updateMany({
+    where: { id: { in: ids }, revokedAt: null },
     data: { revokedAt: now },
   });
-  return count;
+  return ids;
 }

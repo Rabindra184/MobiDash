@@ -92,6 +92,12 @@ export interface SsoLoginServiceDeps {
   /** Tests point this at a fake; the real authority otherwise. */
   authorityBase?: string;
   now?: () => Date;
+  /**
+   * Told when a sign-in found the person's role removed in Entra and ended their membership and
+   * sessions in `orgId`, once that committed: the Hub closes their live event streams there at
+   * once (`Revocation.forActorInOrg`).
+   */
+  onMembershipEnded?: (orgId: string, userId: string) => void;
 }
 
 /**
@@ -100,7 +106,7 @@ export interface SsoLoginServiceDeps {
  * must leave none behind.
  */
 type Decision =
-  | { denied: DeniedReason; userId?: string; events?: AuditEventInput[] }
+  | { denied: DeniedReason; userId?: string; events?: AuditEventInput[]; ended?: boolean }
   | { userId: string; role: string; created: boolean; events: AuditEventInput[] };
 
 /** A membership change Entra caused at the person's own sign-in, as UserService audits its own. */
@@ -291,6 +297,15 @@ export class SsoLoginService {
     return holder ? 'taken' : 'ok';
   }
 
+  /** The removal is committed: a failure to close connections is logged, never thrown. */
+  private membershipEnded(orgId: string, userId: string): void {
+    try {
+      this.deps.onMembershipEnded?.(orgId, userId);
+    } catch (err) {
+      log.error(`Could not close the connections of user ${userId}: ${(err as Error)?.message}`);
+    }
+  }
+
   private async finishLogin(
     row: any,
     config: SsoConfigRow,
@@ -324,7 +339,10 @@ export class SsoLoginService {
     for (const event of decision.events ?? []) {
       await this.deps.audit?.record({ ...event, ...(a.ip ? { ip: a.ip } : {}) });
     }
-    if ('denied' in decision) return this.denied(orgId, decision.denied, a.ip, decision.userId);
+    if ('denied' in decision) {
+      if (decision.ended && decision.userId) this.membershipEnded(orgId, decision.userId);
+      return this.denied(orgId, decision.denied, a.ip, decision.userId);
+    }
 
     // After the commit: if this fails the state is already spent, so the browser starts again.
     const session = await this.deps.sessions.create(decision.userId, orgId, {
@@ -385,6 +403,7 @@ export class SsoLoginService {
         return {
           denied: 'no_role',
           userId,
+          ended: true,
           events: [memberEvent('member.remove', orgId, userId, { role: membership!.role })],
         };
       }

@@ -9,6 +9,7 @@ import { SlidingWindowLimiter } from '../../src/auth/SlidingWindowLimiter';
 import { UserService } from '../../src/auth/UserService';
 import { createHubServer } from '../../src/server';
 import { FAKE_CLIENT_ID, FakeEntra } from '../support/FakeEntra';
+import { openEvents, within } from '../support/eventsStream';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -40,15 +41,16 @@ const ROLE_MAP = {
     ssoLimiter?: LoginRateLimiter,
     publicUrl = 'http://localhost:4723',
     ssoStartWindow?: SlidingWindowLimiter,
+    nodeToken: string | null = null,
   ): Promise<http.Server> {
     const s = await createHubServer({
       port: 0,
       dbProvider: 'postgresql',
       databaseUrl: process.env.DATABASE_URL!,
-      nodeToken: null,
+      nodeToken,
       apiKey: 'sso-router-bootstrap',
       allowedOrigins: [],
-      isMultiNode: false,
+      isMultiNode: nodeToken !== null,
       devMode: false,
       publicUrl,
       loginLimiter: limiter,
@@ -475,6 +477,70 @@ const ROLE_MAP = {
       expect(res.status, JSON.stringify(res.body)).to.equal(200);
       expect(new URL(res.body.redirectUrl).origin).to.equal(base);
       expect(cookiesOf(res).some((c) => c.startsWith('xenon_sso_bind='))).to.equal(true);
+    });
+  });
+
+  describe('live connections', () => {
+    // The events stream is on the v1 path, which a multi-node Hub with a Node token mounts.
+    let hub: http.Server;
+    before(async () => {
+      hub = await boot(
+        new LoginRateLimiter({ emailLimit: 1000 }),
+        undefined,
+        undefined,
+        undefined,
+        'enroll-me',
+      );
+    });
+
+    /** A whole Entra sign-in as `oid` with `roles`; the session cookie, or null when denied. */
+    async function entraSignIn(slug: string, oid: string, roles: string[], email: string) {
+      const start = await request(hub).get(`${V1}/auth/sso/start`).query({ org: slug });
+      const target = new URL(start.headers.location);
+      const binding = cookiesOf(start)
+        .find((c) => c.startsWith('xenon_sso_bind='))!
+        .split(';')[0];
+      entra.nextIdToken = await entra.issue({
+        nonce: target.searchParams.get('nonce')!,
+        oid,
+        email,
+        name: 'Person',
+        roles,
+      });
+      const cb = await request(hub)
+        .get(`${V1}/auth/sso/callback`)
+        .query({
+          state: target.searchParams.get('state')!,
+          code: entra.authorize(start.headers.location),
+        })
+        .set('Cookie', binding);
+      const session = cookiesOf(cb).find((c) => c.startsWith('xenon_session='));
+      return session ? session.split(';')[0] : null;
+    }
+
+    it('a role removed in Entra closes their event streams in that organisation at once', async () => {
+      const o = await org();
+      await configure(o.id);
+      const oid = randomUUID();
+      const email = `gone.${randomUUID().slice(0, 6)}@contoso.com`;
+      const cookie = await entraSignIn(o.slug, oid, ['Xenon.Engineer'], email);
+      expect(cookie).to.not.equal(null);
+      const bystander = await signedIn(o.id, 'engineer');
+      const addr = hub.address() as import('net').AddressInfo;
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+      const live = await openEvents(baseUrl, { Cookie: cookie! });
+      const other = await openEvents(baseUrl, { Cookie: bystander.cookie });
+      try {
+        const started = Date.now();
+        expect(await entraSignIn(o.slug, oid, [], email)).to.equal(null);
+        expect(await within(live.closed, 2_000), 'their stream closed').to.equal(true);
+        expect(Date.now() - started).to.be.below(2_000);
+        expect(await live.closed).to.equal('no longer allowed to watch');
+        expect(other.isOpen(), "a bystander's stream stays").to.equal(true);
+      } finally {
+        live.destroy();
+        other.destroy();
+      }
     });
   });
 });

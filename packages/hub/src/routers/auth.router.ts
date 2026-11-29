@@ -34,6 +34,8 @@ export interface AuthRouterDeps {
   warn?: (message: string) => void;
   /** Builds the dummy hash for unknown emails; a fresh random password hashed by default. */
   dummyHash?: () => Promise<string>;
+  /** Told the sign-in session a logout ended; the Hub closes its live event streams at once. */
+  onLogout?: (sessionId: string) => void;
 }
 
 /**
@@ -262,7 +264,13 @@ export function makeLoginRouter({
  * `POST /logout` and `POST /password`. Mount behind `requireAuth` and `csrfGuard`, so a cookie
  * caller must send `X-Xenon-CSRF`.
  */
-export function makeAuthRouter({ db, sessions, limiter, users: usersDep }: AuthRouterDeps): Router {
+export function makeAuthRouter({
+  db,
+  sessions,
+  limiter,
+  users: usersDep,
+  onLogout,
+}: AuthRouterDeps): Router {
   const router = Router();
   // The default still ends the user's other sign-ins; the Hub passes one that closes sockets too.
   const users =
@@ -275,7 +283,14 @@ export function makeAuthRouter({ db, sessions, limiter, users: usersDep }: AuthR
     '/logout',
     wrap(async (req, res) => {
       const p = req.principal!;
-      if (p.via === 'cookie' && p.sessionId) await sessions.revoke(p.sessionId);
+      if (p.via === 'cookie' && p.sessionId) {
+        await sessions.revoke(p.sessionId);
+        try {
+          onLogout?.(p.sessionId);
+        } catch {
+          // The session is revoked: its connections end at their re-check instead.
+        }
+      }
       res.clearCookie(SESSION_COOKIE, cookieOptions(req));
       res.status(204).end();
     }),

@@ -183,6 +183,9 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       if (revocationRef.current) await revocationRef.current.forUser(userId, { reason, ...opts });
       else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
     },
+    onSessionsRevoked: (ids) => revocationRef.current?.forSessions(ids),
+    onServiceAccountDisabled: (orgId, id) =>
+      revocationRef.current?.forActorInOrg(orgId, { type: 'service_account', id }),
   });
   // Signed, view-only stream tokens for what browsers load without headers (ADR-0015).
   const streamTokens = new StreamTokens(config.streamTokenSecrets ?? null);
@@ -238,6 +241,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     sessions: userSessions,
     users: userService,
     limiter: loginLimiter,
+    onLogout: (sessionId: string) => revocationRef.current?.forSessions([sessionId]),
   };
   // Entra sign-in (docs/superpowers/specs/2026-11-28-entra-sso-and-https-design.md). Stored client
   // secrets need XENON_SECRETS_KEY; without it saving settings answers 503 and nothing else is lost.
@@ -259,6 +263,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     audit,
     undefined,
     config.ssoAuthorityBase,
+    (ids) => revocationRef.current?.forSessions(ids),
   );
   if (!isSecurePublicUrl(config.publicUrl)) {
     // Only here can an organisation that relies on SSO alone be locked out (`start` refuses).
@@ -277,6 +282,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     publicUrl: config.publicUrl ?? null,
     audit,
     authorityBase: config.ssoAuthorityBase,
+    onMembershipEnded: (orgId, userId) =>
+      revocationRef.current?.forActorInOrg(orgId, { type: 'user', id: userId }),
   });
   const { makeSsoPublicRouter, makeSsoAdminRouter } = await import('./routers/v1-sso.router');
   const csrf = csrfGuard(userSessions);

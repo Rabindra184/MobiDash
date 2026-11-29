@@ -64,4 +64,65 @@ describe('v1 events router', () => {
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  /** The stream's lines until it ends. */
+  const linesOf = async (app: express.Express) => {
+    const res = await request(await listenLocal(app))
+      .get('/events')
+      .buffer(true)
+      .parse((r, done) => {
+        let body = '';
+        r.on('data', (c: Buffer) => (body += c.toString()));
+        r.on('end', () => done(null, body));
+      });
+    return String(res.body)
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+  };
+
+  const appWith = (live: any, resolver: any, recheckMs?: number) => {
+    const app = express();
+    app.use((req, _res, next) => {
+      (req as any).principal = principal;
+      next();
+    });
+    app.use('/events', makeV1EventsRouter(live, resolver, recheckMs));
+    return app;
+  };
+
+  it('re-checks the credential without counting it as use (touch: false)', async () => {
+    const calls: unknown[] = [];
+    let n = 0;
+    const resolver = {
+      resolve: async (_c: unknown, opts: unknown) => {
+        calls.push(opts);
+        // Allowed at the check after subscribing and the first re-check; gone at the second.
+        return ++n < 3 ? principal : null;
+      },
+    };
+    const live = { subscribe: async () => () => undefined };
+    const lines = await linesOf(appWith(live, resolver, 30));
+    expect(lines).to.deep.equal([
+      { type: 'hello' },
+      { type: 'ended', reason: 'no longer allowed to watch' },
+    ]);
+    expect(calls).to.have.length(3);
+    for (const opts of calls) expect(opts).to.deep.equal({ touch: false });
+  });
+
+  it('ends at once a stream whose credential was revoked before its subscription was in place', async () => {
+    let stopped = false;
+    const resolver = { resolve: async () => null };
+    const live = { subscribe: async () => () => void (stopped = true) };
+    const started = Date.now();
+    // The 10 s re-check never runs here: the check right after subscribing ends it.
+    const lines = await linesOf(appWith(live, resolver));
+    expect(Date.now() - started).to.be.below(2_000);
+    expect(lines).to.deep.equal([
+      { type: 'hello' },
+      { type: 'ended', reason: 'no longer allowed to watch' },
+    ]);
+    expect(stopped).to.equal(true);
+  });
 });
