@@ -1,0 +1,128 @@
+# ADR-0048: On-demand recording, and marks burned into a copy (XEN-187)
+
+Status: accepted, 2026-11-29. Catalogue: STR-019, STR-010, DBG-002. Supersedes in part ADR-0037
+("on-demand recording is not built", "not burned in") and ADR-0030 ("the recording tools refuse").
+Related: ADR-0018 (session recording), ADR-0019 (capabilities), ADR-0026 (timeline), ADR-0036.
+
+## Context
+
+ADR-0037 attached marks, bookmarks and proof bundles to session recordings and left two things
+out: starting a recording mid-session, and marks burned into the video. ADR-0030 served the
+plugin's MCP recording tools only to refuse them.
+
+**Decided by the owner, 2026-11-29**, reversing both:
+
+1. A session, or an MCP agent holding a lease and running a session on it, may start and stop
+   recording mid-session, not only with `xenon:record` at its start.
+2. Marks and bookmarks may be burned into a copy of the video.
+
+## Decision
+
+### On-demand recording
+
+**Protocol.** Two new optional Node commands (`docs/spec/node-protocol.md`):
+
+- `recording.start {lease_id, owner_id, recording {max_size, max_bytes, max_seconds}}` answers
+  `state: started`, or `already_recording` (nothing changes) while that lease is recorded;
+- `recording.stop {lease_id}` answers `stopped` or `not_recording`.
+
+Both carry the token of the device's current lease and never move it. The Hub sends them only to a
+Node that lists them in `supported_commands`; otherwise it answers `409 unsupported`.
+
+**Node** (`crates/xenon-node/src/recording.rs`). The existing recorder, with the same limits and
+upload path, `media_started_at` included.
+
+- The lease check is repeated under the recorder's own lock just before capture starts. A start
+  that loses a race with `lease.end` is refused `lease_not_current` and never records the cleanup.
+- Each take started mid-lease has its own segment (the starting command's id). The segment is in
+  its spool file names, its upload `request_id` (`recording:{lease}:{segment}:{part}`) and its
+  artifact name, so a second take of one lease never collides with the first. A recording asked
+  for at the grant keeps the names older Nodes used.
+- A stop finishes the take's parts and uploads them.
+- `lease.end`, cleanup and a newer grant still stop any recording.
+
+**Hub** (`recordings/RecordingControl.ts`), one service behind three surfaces:
+
+- `POST /xenon/api/v1/sessions/:id/recording/start|stop`, with `devices:control`;
+- `xenon: startRecording` / `xenon: stopRecording` on `/wd/hub`. These are Xenon's own scripts:
+  the plugin had none. It recorded through its REST and MCP tools only.
+- the MCP tools `xenon_start_recording` / `xenon_stop_recording` (`devices:control`).
+
+Rules the service applies on every surface:
+
+- **Who.** The session's creator, or a role that acts on others' sessions, as for input.
+  Someone else's session is 403, another organisation's 404, and a hidden one 404 by team
+  visibility.
+- **When.** Only while the session holds its device (`409 lease_not_held`). A stop after the end
+  answers `not_recording`, since the end stopped it.
+- **Storage.** No artifact storage is `501 storage_not_configured`.
+- **Recorded.** A successful start marks the session recorded (`Session.videoRecordingEnabled`,
+  `session_requests.recording = 'on'`), so the player and the "recorded" filter show it.
+- **Trail.** Each start and stop is audited (`session.recording_start`, `session.recording_stop`,
+  with `via`). It is also noted on the Appium session's timeline through that session's own
+  cursor; a script writes its own entry with its command's correlation.
+
+**MCP mapping.** The plugin's shapes are kept: `udids` in and `{groupId}` out for start, `groupId`
+in and `{proofBundleUrl}` out for stop. Here a recording belongs to a session (ADR-0037), so:
+
+- each udid names the caller's own session running on that phone (`no_session` if none, or if it
+  is someone else's);
+- `groupId` is those session ids joined by commas;
+- `proofBundleUrl` is the first session's `POST …/proof-bundle`, with each session's in
+  `sessions`.
+
+### Burned-in marks
+
+`GET /xenon/api/v1/sessions/:id/recording/burned?part=N` (`artifacts:read`, team visibility)
+answers an MP4 copy of one part, with the marks showing at each moment and each bookmark's label
+(for 4 s) drawn on. The stored part is never changed. Audited: `session.recording_burn`.
+
+**How it is drawn** (`recordings/BurnIn.ts`):
+
+- The Hub copies the part through the artifact store into a private temporary directory (0700).
+- It cuts the part's time at every change of what shows. For each moment it renders a transparent
+  PNG the picture's size: SVG through sharp, drawn as the dashboard player draws it.
+- ffmpeg overlays that PNG sequence (a concat list) on the video and encodes H.264.
+
+**ffmpeg is optional.** It is found through `XENON_FFMPEG` (an absolute path), else on PATH. The
+Hub probes it once for `overlay`, `scale`, the `concat` demuxer, the PNG decoder and an H.264
+encoder (libx264, VideoToolbox or OpenH264). Missing any of these, the route answers
+`501 burn_in_unavailable`.
+
+The overlay is drawn by the Hub, not by ffmpeg's `ass` or `drawtext`, for two reasons:
+
+- the Homebrew ffmpeg on the lab Mac has neither libass nor freetype;
+- no mark text ever reaches an ffmpeg argument or filter string.
+
+**Safety.**
+
+- ffmpeg runs from an argument array, never a shell, in the temporary directory, on file names the
+  Hub chose (`in.mp4`, `overlays.txt`, `oN.png`, `out.mp4`).
+- Every text drawn is XML-escaped with control characters dropped. Colours pass only as checked
+  `#RRGGBB`.
+- Limits: 15 minutes, 4 GiB in and out (`-fs`), 3000 moments, two burns at once (`429 busy`).
+  ffmpeg is killed when the client goes away.
+- The output is written to a file first, so a failure answers a status before the first byte. The
+  directory is removed afterwards.
+
+**Docker.** The Hub image installs Debian's `ffmpeg` (libx264, overlay, concat) and
+`fonts-dejavu-core` for the labels.
+
+### Dashboard
+
+- A running session's evidence panel has Start recording and Stop recording for who holds
+  `devices:control`. The Hub decides whether that person may act on the session.
+- The recording player has "Download with marks" for the part on screen.
+
+## Consequences
+
+- A session may have several takes, each with its own parts, placed on the Hub's clock by their
+  first frames. Marks, bookmarks, the player and proof bundles take them like any part.
+- Burning is CPU work on the Hub, bounded to two at once.
+- Not built:
+  - recording a phone outside any session (the plugin's recording groups);
+  - a composite of several phones in one video;
+  - burning a whole session's parts into one file (one part per request).
+- Not verified on a real device. The Node side is tested against an in-memory capture stream, and
+  the Hub side against a fake Node and a real ffmpeg on a generated clip. The Docker image was not
+  rebuilt here.

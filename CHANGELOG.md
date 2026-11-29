@@ -18,6 +18,19 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **On-demand recording** (STR-019, ADR-0048): start and stop recording a running session's
+  device mid-session with `POST /xenon/api/v1/sessions/:id/recording/start|stop`,
+  `xenon: startRecording` / `xenon: stopRecording`, or the MCP tools `xenon_start_recording` /
+  `xenon_stop_recording`, which now work for the caller's own session instead of answering
+  `unsupported`. They need `devices:control` (they needed `sessions:create` when they only
+  refused). The Node gets the optional commands `recording.start` and `recording.stop`; with an
+  older Node the Hub answers `409 unsupported`. The dashboard's session panel has Start and Stop
+  recording.
+- **Marks burned into a copy** (STR-019, ADR-0048): `GET
+  /xenon/api/v1/sessions/:id/recording/burned?part=N` and the player's "Download with marks" give a
+  part as MP4 with its marks and bookmark labels drawn on. Needs ffmpeg on the Hub (`XENON_FFMPEG`,
+  else on PATH; otherwise `501 burn_in_unavailable`). The Hub image now installs `ffmpeg` and
+  `fonts-dejavu-core`.
 
 ## 0.2.0 (2026-11-29)
 

@@ -289,6 +289,29 @@ no device, `409 busy` while an Appium session runs on the device (read it throug
 Appium Settings APK) or `501 not_supported_by_node`, `503` with the Node offline, `502` when the
 read failed. The text is never stored or logged; the audit trail records the read and its length.
 
+### `POST /:sessionId/recording/start`, `POST /:sessionId/recording/stop` (STR-019, ADR-0048)
+
+Records the session's device from now, or stops. `200 { sessionId, state }`, `state` one of
+`started`, `already_recording` (nothing changed), `stopped`, `not_recording` (also after the session
+ended: its end stopped any recording). Needs `devices:control` and is bound to the creator like the
+clipboard; the Node command carries the lease's fencing token. The parts are uploaded as `video`
+artifacts of the session when the recording stops, placed by their first frames as for
+`xenon:record`, and a start marks the session recorded. `404` unknown or hidden session, `403`
+someone else's, `409 lease_not_held` (start) once it holds no device, `409 unsupported` when the
+Node does not offer `recording.start`/`recording.stop` or cannot record the device,
+`501 storage_not_configured`, `503 node_offline`. Audited (`session.recording_start`/`_stop`). The
+same from a test: `xenon: startRecording` / `xenon: stopRecording`; from an agent, the MCP tools
+`xenon_start_recording {udids}` / `xenon_stop_recording {groupId}`.
+
+### `GET /:sessionId/recording/burned[?part=N]` (STR-019, ADR-0048)
+
+One part (from 1, the default) of the session's recording as `video/mp4` with the marks showing at
+each moment and each bookmark's label (for 4 s) drawn on; the stored part is not changed. Needs
+`artifacts:read`. `400` a bad `part`, `404 not_found` (unknown session or part), `413 too_large`,
+`422 too_many_marks` / `unreadable_video`, `429 busy` (two at once), `501 burn_in_unavailable` when
+the Hub has no suitable ffmpeg (`XENON_FFMPEG`), `502 burn_in_failed`. Audited
+(`session.recording_burn`).
+
 ### `GET /:sessionId/device-log/live[?level=&process=&contains=]` (DBG-004/005/006, ADR-0029)
 
 The device's log as it is written, for as long as the session holds the device. `level` is the

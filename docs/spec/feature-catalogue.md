@@ -101,7 +101,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-007 | Orientation handling              | P0  | ✅     | stream and touches follow a rotation (XEN-044); iOS landscape touches are slower (session routes)                                                                                          |
 | STR-008 | Reconnection                      | P0  | 🟡     | automatic with back-off (Remote control, wall, share links); real-device run ⬜                                                                                                            |
 | STR-009 | Multiple read-only viewers        | P1  | ✅     |                                                                                                                                                                                            |
-| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`; MP4 per session (ADR-0018); bitrate, rotation ⬜                                                                                                                    |
+| STR-010 | Session recording                 | P0  | 🟡     | opt-in `xenon:record`, or started and stopped mid-session (ADR-0048); MP4 per session (ADR-0018); bitrate, rotation ⬜                                                                     |
 | STR-011 | Screenshot capture                | P0  | ✅     | dashboard and `POST /sessions/:id/screenshots`; full resolution; iOS through instruments where a runner is configured (ADR-0019)                                                           |
 | STR-012 | Stream health metrics             | P0  | 🟡     | relay counts starts, startup, drops, slow viewers, fps (ADR-0033); Lab + metrics; real-device run ⬜                                                                                       |
 | STR-013 | Audio                             | P2  | 🟡     | Android 11+ capture (scrcpy 5.0.1, probed per device) for call checks (ADR-0017); no audio in the browser stream; iOS not built                                                            |
@@ -110,7 +110,7 @@ A device has two independent states: **connection** (connected, disconnected, un
 | STR-016 | Quality controls                  | P1  | ⬜     |                                                                                                                                                                                            |
 | STR-017 | Several screens in one view       | P1  | 🟡     | wall view (`#/wall`); Live devices (chosen devices in a 1, 2×1, 2×2, 3×2 or fitted grid, recorded to a video in the browser with drawings and marked errors); view only, no input per tile |
 | STR-018 | Synchronised multi-device viewing | P2  | ⬜     |                                                                                                                                                                                            |
-| STR-019 | Recording marks and proof bundle  | P2  | 🟡     | session recordings: marks, bookmarks, proof bundle (ADR-0037); burned-in marks, on-demand recording ⬜                                                                                     |
+| STR-019 | Recording marks and proof bundle  | P2  | 🟡     | session recordings: marks, bookmarks, proof bundle (ADR-0037); on-demand recording, marks burned into a copy (ADR-0048); on-demand not yet run on a real device                            |
 
 A stream failure never ends an automation execution, and streaming never uses the automation
 engine or WDA screenshots.
@@ -281,34 +281,34 @@ and wired headset-jack loopback is untested.
 
 ## 10. Diagnostics, logs and debugging
 
-| Id      | Feature                                   | Pri | Status | Notes                                                                                                                                                     |
-| ------- | ----------------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DBG-001 | Automatic screenshots                     | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                   |
-| DBG-002 | Full test video                           | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`; not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018)          |
-| DBG-003 | Step-level screenshots                    | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                          |
-| DBG-004 | Device logs                               | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                   |
-| DBG-005 | logcat collection                         | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                      |
-| DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                            |
+| Id      | Feature                                   | Pri | Status | Notes                                                                                                                                                                                               |
+| ------- | ----------------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DBG-001 | Automatic screenshots                     | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                                                             |
+| DBG-002 | Full test video                           | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`, or `xenon: startRecording` mid-session (ADR-0048); not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018) |
+| DBG-003 | Step-level screenshots                    | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                                                                    |
+| DBG-004 | Device logs                               | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                                                             |
+| DBG-005 | logcat collection                         | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                                                                |
+| DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                                                                      |
 | DBG-007 | Crash detection                           | P1  | ⬜     |
 | DBG-008 | ANR detection                             | P1  | ⬜     |
-| DBG-009 | Network request/response inspection       | P1  | 🟡     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence; live ⬜                                        |
-| DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                |
+| DBG-009 | Network request/response inspection       | P1  | 🟡     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence; live ⬜                                                                                  |
+| DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                                                          |
 | DBG-011 | Request timing                            | P1  | ⬜     |
 | DBG-012 | Console and app logs                      | P1  | ⬜     |
 | DBG-013 | Distributed trace correlation             | P1  | ⬜     |
-| DBG-014 | Command timeline                          | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                               |
+| DBG-014 | Command timeline                          | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                                                                         |
 | DBG-015 | Device state timeline                     | P1  | ⬜     |
 | DBG-016 | Failure classification                    | P1  | 🟡     |
-| DBG-017 | Automatic failure evidence                | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡                                 |
-| DBG-018 | Correlation ids across subsystems         | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026) |
+| DBG-017 | Automatic failure evidence                | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡                                                                           |
+| DBG-018 | Correlation ids across subsystems         | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026)                                           |
 | DBG-019 | Shareable debug report                    | P1  | 🟡     |
 | DBG-020 | Failure comparison across devices         | P1  | ⬜     |
 | DBG-021 | Flaky-test identification                 | P2  | ⬜     |
 | DBG-022 | AI failure diagnosis                      | P2  | 🟡     |
 | DBG-023 | Visual regression testing                 | P1  | ⬜     |
 | DBG-024 | Automated accessibility audit             | P1  | ⬜     |
-| DBG-025 | Network mocking                           | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                       |
-| DBG-026 | Healing events in the live activity panel | P2  | ⬜     | the legacy Socket.io feed that carried them is gone (XEN-070); `/v1/events` has no healing events, so the Overview panel does not show heals; ADR-0031    |
+| DBG-025 | Network mocking                           | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                                                                 |
+| DBG-026 | Healing events in the live activity panel | P2  | ⬜     | the legacy Socket.io feed that carried them is gone (XEN-070); `/v1/events` has no healing events, so the Overview panel does not show heals; ADR-0031                                              |
 
 The single execution timeline (allocation → install → steps → network → assertion → evidence →
 cleanup), every event carrying execution, device, session and trace ids, is a core feature.

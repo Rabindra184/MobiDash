@@ -2,6 +2,10 @@
 
 Status: accepted, 2026-11-26
 
+Superseded in part by ADR-0048 (2026-11-29): `xenon_start_recording` and `xenon_stop_recording` no
+longer refuse. They record the caller's own session on each phone named, mid-session, and need
+`devices:control`. "The recording tools refuse" below describes the earlier behaviour.
+
 ## Context
 
 The Xenon plugin (2.39) has two features the Hub lacked:
