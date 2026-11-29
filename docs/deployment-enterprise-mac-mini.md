@@ -9,6 +9,9 @@ service model) and ADR-0012 (artifact storage).
 > commands have not been run end to end on a fresh Mac mini. Treat Section 13 as the acceptance
 > test, and fix this document when reality differs.
 
+> Just one Mac mini with the Hub, the Node and the phones on it? Start with
+> `docs/deployment-single-mac-mini.md`, then come back here for hardening.
+
 ## 1. Decide the topology first
 
 Two facts from the repository shape everything else:
