@@ -116,12 +116,17 @@ function copyUpToPrevious(): string {
         ['session_requests', 'sr-1'],
         ['Build', 'build-1'],
         ['Session', 'sess-1'],
-        ['App', 'app-1'],
-        ['WebhookConfig', 'hook-1'],
       ];
       for (const [table, id] of existing) {
         expect(await orgOf(table, id), table).to.equal('org_default');
       }
+    });
+
+    it('drops the legacy App and WebhookConfig tables, rows and all', async () => {
+      const rows = await db.$queryRawUnsafe(
+        `SELECT to_regclass('"App"')::text AS app, to_regclass('"WebhookConfig"')::text AS hook`,
+      );
+      expect(rows).to.deep.equal([{ app: null, hook: null }]);
     });
 
     it('refuses a device lease without an organisation', async () => {

@@ -56,6 +56,14 @@ const LEASE_COLUMNS = leaseColumns();
 const groupIntact = (l: string): string => `(${l}.group_id IS NULL OR NOT EXISTS (
   SELECT 1 FROM device_leases g
    WHERE g.group_id = ${l}.group_id AND (g.state <> 'ACTIVE' OR g.expires_at <= ${NOW})))`;
+/**
+ * SQL condition: the `device_leases` row aliased `l` is a live ownership lease, read exactly as
+ * this service reads one (ACTIVE, not overdue, its group intact). For callers that must decide
+ * in their own statement whether a session still holds its device.
+ */
+export const liveOwnershipLeaseSql = (l: string): string =>
+  `(${l}.kind = '${OWNERSHIP}' AND ${l}.state = 'ACTIVE' AND ${l}.expires_at > ${NOW}
+    AND ${groupIntact(l)})`;
 /** Most devices in one multi-device grant (constitution 13). */
 export const MAX_GROUP_SIZE = 10;
 /**

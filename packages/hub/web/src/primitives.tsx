@@ -10,7 +10,6 @@ import type {
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, RefObject } from 'react';
 import type { Platform as PlatformOS } from './types';
-import { isLegacyForbidden } from './api';
 
 // ======================== ICONS ========================
 // Tiny inline SVGs. stroke=1.5, 14x14 default. Line icons at 1.6 stroke.
@@ -921,30 +920,14 @@ export const EmptyState = ({ icon: Ic, title, note, action, compact, inline }: E
     </div>
   );
 
-/**
- * Shown where a screen reads an instance-wide (legacy) Hub route, which answers 403
- * `legacy:access` to anyone but a platform administrator.
- */
-export const NeedsPlatformAdmin = ({ compact }: { compact?: boolean }) => (
-  <EmptyState
-    icon={IconAlert}
-    compact={compact}
-    title="Needs a platform administrator"
-    note="This view reads instance-wide data that only a platform administrator can see. Remote control and Reservations work for your organisation."
-  />
+/** A load error as text. */
+export const LoadError = ({ error }: { error: Error }) => (
+  <div style={{ padding: 16 }}>
+    <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>
+      Failed to load: {error.message}
+    </FieldError>
+  </div>
 );
-
-/** A load error as text, or the platform-administrator notice for a legacy 403. */
-export const LoadError = ({ error }: { error: Error }) =>
-  isLegacyForbidden(error) ? (
-    <NeedsPlatformAdmin compact />
-  ) : (
-    <div style={{ padding: 16 }}>
-      <FieldError style={{ fontSize: 14, lineHeight: '20px' }}>
-        Failed to load: {error.message}
-      </FieldError>
-    </div>
-  );
 
 export interface ErrorBannerProps {
   title?: string;
@@ -953,7 +936,6 @@ export interface ErrorBannerProps {
 }
 
 export const ErrorBanner = ({ title = 'Failed to load', error, onRetry }: ErrorBannerProps) => {
-  if (isLegacyForbidden(error)) return <NeedsPlatformAdmin compact />;
   const msg = typeof error === 'string' ? error : (error?.message ?? String(error));
   return (
     <div

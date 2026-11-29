@@ -22,7 +22,7 @@ Postgres (`now() AT TIME ZONE 'utc'`), never by a Hub process clock.
 | `supported_commands`                                 | `command_type`s from `node.hello`; empty: the original six (ADR-0013)       |
 | `organization_id`                                    | FK → `organizations`, default `org_default`                                 |
 
-### `Device` (legacy table, extended)
+### `Device` (from the original schema, extended)
 
 Primary key `(udid, host)` (legacy). v1 code addresses devices by the unique `id`.
 
@@ -43,7 +43,7 @@ Primary key `(udid, host)` (legacy). v1 code addresses devices by the unique `id
 | `cleanup_not_before`, `cleanup_attempts`                                                     | claim / retry time of the round's command; inconclusive answers in a row                   |
 | `last_leased_at`                                                                             | for least-recently-used allocation                                                         |
 | `organization_id`                                                                            | FK → `organizations`, default `org_default`                                                |
-| `busy`, `offline`, `userBlocked`, `sessionId`, `reservedBy`, `reservedUntil`, …              | legacy; `userBlocked` is mirrored for old queries, the rest are not written by v1          |
+| `sessionId`, `reservedBy`, `reservedUntil`, …                                                | from the retired legacy path; not written by v1                                            |
 
 Index: `(lifecycle_state, platform)`.
 
@@ -142,7 +142,7 @@ strategy, selector)`; `node_name`, `attributes` (JSONB: identity attributes and 
   (`open`, `resolved`), `detail`, `opened_at`, `resolved_at`, `occurrences`. Opened by a
   conditional upsert and resolved in place, so concurrent sweeps change a row once.
 
-### `Session` (legacy dashboard table, written by v1)
+### `Session` (the original dashboard table, written by v1)
 
 One row per allocated v1 session (`SessionHistory`): device fields inline, `status` `running` →
 `success` / `failed`, `failure_reason`, `desired_capabilities`, `session_capabilities` (Appium's
@@ -232,10 +232,10 @@ A trigger refuses `UPDATE` and `TRUNCATE`, and `DELETE` unless the transaction s
 ### `organization_id` on existing tables
 
 Every tenant-scoped table has a required `organization_id` FK and index: `Device`, `nodes`,
-`device_leases`, `session_requests`, `Session`, `App`, `Build`, `WebhookConfig`. The migration
-creates `org_default` ("Default") and moves every existing row into it
-(`identity-upgrade.pg.spec.ts` serves such a database with only `XENON_API_KEY`). Tables that legacy
-code writes default to `org_default`; `device_leases` and `session_requests` have no default, so v1
+`device_leases`, `session_requests`, `Session`, `Build` (and `App`, `WebhookConfig` until they were
+dropped). The migration creates `org_default` ("Default") and moves every existing row into it
+(`identity-upgrade.pg.spec.ts` serves such a database with only `XENON_API_KEY`). Tables that the retired
+legacy code wrote default to `org_default`; `device_leases` and `session_requests` have no default, so v1
 code must always say which organisation. `session_requests` also gains `created_by_type` /
 `created_by_id`, the principal that made the request.
 
@@ -270,8 +270,8 @@ The v1 app library (XEN-111): `id`, `organization_id` (FK), `artifact_id` (FK, u
 `platform` (`android` / `ios`), `package_id`, `version`, `build_number` (all read from the file),
 `name` (display file name), `signing` (JSONB, XEN-112: APK signature schemes or the IPA's
 provisioning profile; null for older rows), `size_bytes`, `sha256` (unique per organisation: the same bytes are
-stored once), `created_by_type` / `created_by_id`, `created_at`. Replaces the legacy `App` table
-for v1 callers; deleting a row deletes its artifact row and object.
+stored once), `created_by_type` / `created_by_id`, `created_at`. Replaced the legacy `App` table
+(dropped); deleting a row deletes its artifact row and object.
 
 ### `webhook_endpoints` (`WebhookEndpoint`), `webhook_deliveries` (`WebhookEndpointDelivery`), ADR-0028
 
@@ -287,7 +287,7 @@ secrets, stored as written), `format` (`json` / `slack`), `template`, `events` (
 `response_status`, `error` (a code), `delivered_at`, `created_at`. Rows are written only by
 `xenon_webhook_enqueue(org, event, payload)`, called by the `device_events_webhooks` trigger and by
 `SessionHistory` inside their own transactions; finished rows are deleted after
-`XENON_WEBHOOK_RETENTION_DAYS`. The legacy `WebhookConfig` / `WebhookDelivery` tables are separate.
+`XENON_WEBHOOK_RETENTION_DAYS`. The legacy `WebhookConfig` / `WebhookDelivery` tables are dropped.
 
 ## Planned entities
 
@@ -302,36 +302,41 @@ Every new table carries `organization_id` from the start.
 
 ## Legacy tables
 
-`Build`, `SessionLog`, `Log`, `Profiling`, `App`, `PendingSession`, `CLIArgs`, `WebhookConfig`,
-`WebhookDelivery`, `WebConfig`, `LocatorEtalon` belong to the earlier path and the AI healing stack.
-`PendingSession` is superseded by `session_requests`.
+`SessionLog`, `Log`, `Profiling`, `App`, `PendingSession`, `CLIArgs`, `WebhookConfig`,
+`WebhookDelivery`, `WebConfig`, `LocatorEtalon`, and the columns `Session.video_recording`,
+`Session.is_profiling_available`, `Device.busy`, `Device.offline` and `Device.userBlocked` belonged
+to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); their data is gone.
+`Build` stays: v1 sessions name their build there. `Device.node_id` is the v1 Node's id and
+`Session.video_recording_enabled` is written by `SessionHistory`.
 
 ## Migrations
 
-| Migration                                | Adds                                                                            |
-| ---------------------------------------- | ------------------------------------------------------------------------------- |
-| `20260419000000_init`                    | legacy schema                                                                   |
-| `20261121000000_nodes_and_device_leases` | `nodes`, `device_leases`, Device `id` / lifecycle columns, partial unique index |
-| `20261121010000_session_requests`        | `session_requests`                                                              |
-| `20261121020000_lease_note`              | `device_leases.note`                                                            |
-| `20261121030000_device_admin_state`      | `state_reason`, `reported_ready`, `grant_failures`                              |
-| `20261122000000_identity_and_tenancy`    | identity tables, default organisation, required `organization_id` + backfill    |
-| `20261122010000_artifacts`               | `artifacts`                                                                     |
-| `20261122100000_device_cleanup`          | Device `cleanup_*` columns, `nodes.supported_commands`                          |
-| `20261122200000_audit_events`            | `audit_events`                                                                  |
-| `20261122300000_app_library`             | `library_apps`                                                                  |
-| `20261122310000_device_connection_state` | Device `connection_state` + backfill, `device_events` and its triggers          |
-| `20261122400000_app_signing`             | `library_apps.signing`                                                          |
-| `20261122500000_session_recording`       | `session_requests.recording`                                                    |
-| `20261122600000_device_capabilities`     | Device `reported_capabilities`                                                  |
-| `20261122700000_device_pools_and_groups` | Device `model`, `manufacturer`, `metadata`; pool and group tables               |
-| `20261125100000_session_groups`          | `device_leases.group_id`; `session_requests` group and hold columns             |
-| `20261125300000_session_commands`        | `session_commands`                                                              |
-| `20261126200000_sdk_leases`              | `sdk_leases`; `session_requests.kind`                                           |
-| `20261127100000_self_healing`            | fingerprints, heals, selector states, events and finds                          |
-| `20261127200000_lab_operations`          | `lab_alert_settings`, `lab_alerts`                                              |
-| `20261127300000_network_capture`         | `nodes.capture_ca_pem`                                                          |
-| `20261128100000_ai_settings`             | `ai_settings`                                                                   |
+| Migration                                | Adds                                                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `20260419000000_init`                    | legacy schema                                                                               |
+| `20261121000000_nodes_and_device_leases` | `nodes`, `device_leases`, Device `id` / lifecycle columns, partial unique index             |
+| `20261121010000_session_requests`        | `session_requests`                                                                          |
+| `20261121020000_lease_note`              | `device_leases.note`                                                                        |
+| `20261121030000_device_admin_state`      | `state_reason`, `reported_ready`, `grant_failures`                                          |
+| `20261122000000_identity_and_tenancy`    | identity tables, default organisation, required `organization_id` + backfill                |
+| `20261122010000_artifacts`               | `artifacts`                                                                                 |
+| `20261122100000_device_cleanup`          | Device `cleanup_*` columns, `nodes.supported_commands`                                      |
+| `20261122200000_audit_events`            | `audit_events`                                                                              |
+| `20261122300000_app_library`             | `library_apps`                                                                              |
+| `20261122310000_device_connection_state` | Device `connection_state` + backfill, `device_events` and its triggers                      |
+| `20261122400000_app_signing`             | `library_apps.signing`                                                                      |
+| `20261122500000_session_recording`       | `session_requests.recording`                                                                |
+| `20261122600000_device_capabilities`     | Device `reported_capabilities`                                                              |
+| `20261122700000_device_pools_and_groups` | Device `model`, `manufacturer`, `metadata`; pool and group tables                           |
+| `20261125100000_session_groups`          | `device_leases.group_id`; `session_requests` group and hold columns                         |
+| `20261125300000_session_commands`        | `session_commands`                                                                          |
+| `20261126200000_sdk_leases`              | `sdk_leases`; `session_requests.kind`                                                       |
+| `20261127100000_self_healing`            | fingerprints, heals, selector states, events and finds                                      |
+| `20261127200000_lab_operations`          | `lab_alert_settings`, `lab_alerts`                                                          |
+| `20261127300000_network_capture`         | `nodes.capture_ca_pem`                                                                      |
+| `20261128100000_ai_settings`             | `ai_settings`                                                                               |
+| `20261128200000_entra_sso`               | `sso_configs`, `sso_login_states`, `user_identities`; `memberships` `break_glass`, `source` |
+| `20261129093458_drop_legacy_tables`      | drops the legacy tables and columns (XEN-070, above)                                        |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

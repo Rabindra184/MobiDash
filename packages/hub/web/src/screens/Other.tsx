@@ -1,29 +1,20 @@
-// Settings, the stub screens and the bulk-action pieces. (Devices is Devices.tsx, Nodes is Nodes.tsx.)
+// The stub screens and the bulk-action pieces. (Devices is Devices.tsx, Nodes is Nodes.tsx.)
 
-import { useState, useMemo } from 'react';
+import { useState } from 'react';
 import type { ComponentType, FormEvent } from 'react';
 
 import {
   Status,
   IconX,
   Btn,
-  Input,
   EmptyState,
-  ErrorBanner,
-  Skeleton,
-  IconSearch,
   IconChevRight,
-  IconPlus,
   Dialog,
   Field,
   FieldError,
   controlStyle,
 } from '../primitives';
-import { fetchBuilds, useResource, fetchDeviceTags, setDeviceTags } from '../api';
-import type { DashboardBuild } from '../types';
-import { FilterPill, PageTitle } from './Sessions';
-import type { FilterPillOption } from './Sessions';
-import { BuildRow } from './Overview';
+import { fetchDeviceTags, setDeviceTags } from '../api';
 import { runBulk } from './Reservations';
 import type { BulkResult } from './Reservations';
 
@@ -89,7 +80,7 @@ export const TagDialog = ({
   onClose,
   onDone,
 }: {
-  devices: { udid: string; name: string; tags: string[] }[];
+  devices: { id: string; name: string; tags: string[] }[];
   onClose: () => void;
   onDone: (results: BulkResult[]) => void;
 }) => {
@@ -116,10 +107,8 @@ export const TagDialog = ({
       devices,
       (d) => d.name,
       async (d) => {
-        const current = await fetchDeviceTags(d.udid);
-        await setDeviceTags(d.udid, [
-          ...new Set([...current.filter((t) => !remove.has(t)), ...add]),
-        ]);
+        const current = await fetchDeviceTags(d.id);
+        await setDeviceTags(d.id, [...new Set([...current.filter((t) => !remove.has(t)), ...add])]);
       },
     );
     onDone(results);
@@ -262,120 +251,3 @@ export const StubScreen = ({ icon, title, note, onBack }: StubScreenProps) => (
     />
   </div>
 );
-
-// =============== SETTINGS SCREEN ===============
-
-export interface BuildsScreenProps {
-  /** Opens the sessions of one build; without it, rows have no open control. */
-  onOpenBuild?: (build: DashboardBuild) => void;
-}
-
-export const BuildsScreen = ({ onOpenBuild }: BuildsScreenProps = {}) => {
-  const { data: builds, loading, error, refetch } = useResource(fetchBuilds);
-  const [q, setQ] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-
-  const statusOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const b of builds) counts.set(b.status, (counts.get(b.status) ?? 0) + 1);
-    return [
-      ['all', `All · ${builds.length}`] as FilterPillOption,
-      ...[...counts.entries()]
-        .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([k, c]): FilterPillOption => [k, `${k.charAt(0).toUpperCase()}${k.slice(1)} · ${c}`]),
-    ];
-  }, [builds]);
-
-  const shown = useMemo(
-    () =>
-      builds.filter((b) => {
-        if (statusFilter !== 'all' && b.status !== statusFilter) return false;
-        if (q && !`${b.name} ${b.id}`.toLowerCase().includes(q.toLowerCase())) return false;
-        return true;
-      }),
-    [builds, statusFilter, q],
-  );
-
-  return (
-    <div className="flex-1 flex flex-col min-h-0 p-6 gap-4">
-      <PageTitle>Builds</PageTitle>
-      <div className="flex items-center gap-2 flex-wrap flex-none">
-        <Input
-          placeholder="Filter builds…"
-          icon={<IconSearch size={16} style={{ color: 'var(--text-muted)' }} />}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          style={{ width: 260 }}
-        />
-        <FilterPill
-          label="status"
-          value={statusFilter}
-          setValue={setStatusFilter}
-          options={statusOptions}
-        />
-        <FilterPill
-          label="app"
-          value="all"
-          options={[['all', 'All apps']]}
-          disabled
-          title="Not available: the Hub's build records carry no app, only a name"
-        />
-        <span className="ml-auto text-sm text-text-muted tabnum">
-          {shown.length === builds.length
-            ? `${builds.length} builds`
-            : `${shown.length} of ${builds.length} builds`}
-        </span>
-      </div>
-      {error && <ErrorBanner error={error} onRetry={refetch} />}
-      <div className="bg-raised border border-line rounded-card flex-1 min-h-0 overflow-auto">
-        {loading && builds.length === 0 ? (
-          <div
-            aria-busy="true"
-            aria-label="Loading builds"
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16 }}
-          >
-            {[0, 1, 2, 3].map((i) => (
-              <Skeleton key={i} height={36} />
-            ))}
-          </div>
-        ) : !loading && builds.length === 0 ? (
-          <EmptyState
-            icon={IconPlus}
-            title="No builds yet"
-            note="Builds are created by your CI pipeline. Call POST /xenon/api/builds to register one."
-          />
-        ) : (
-          <>
-            {shown.length === 0 && (
-              <EmptyState
-                icon={IconSearch}
-                title="No builds match this filter"
-                note="Clear the filter or change the search."
-                action={
-                  <Btn
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setQ('');
-                      setStatusFilter('all');
-                    }}
-                  >
-                    Clear filters
-                  </Btn>
-                }
-              />
-            )}
-            {shown.map((b, i) => (
-              <BuildRow
-                key={b.id}
-                build={b}
-                last={i === shown.length - 1}
-                onOpen={onOpenBuild && (() => onOpenBuild(b))}
-              />
-            ))}
-          </>
-        )}
-      </div>
-    </div>
-  );
-};

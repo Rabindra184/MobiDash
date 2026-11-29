@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-11-21
 
+Superseded in part by XEN-070 (2026-11-29): `packages/node` was removed outright rather than shrunk
+to the Appium plugin; the Rust Node is the only Node (`CHANGELOG.md`, 0.2.0).
+
 ## Context
 
 The device-farm blueprint calls for Rust in both Hub and Node. The project has one builder who

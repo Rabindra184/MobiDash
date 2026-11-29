@@ -99,26 +99,29 @@ export async function passwordUsable(db: any, userId: string): Promise<boolean> 
 
 /**
  * Ends the live sessions in `orgId` that came from a password and belong to someone who is not
- * break-glass there (only `onlyUserId`'s, when given). The caller decides the rule is on. Live
- * sockets and stream viewers follow at their next re-check, which verifies the session again.
+ * break-glass there (only `onlyUserId`'s, when given). The caller decides the rule is on. Returns
+ * the ended sessions' ids, so the caller can close their live event streams once it commits
+ * (`Revocation.forSessions`); sockets and stream viewers follow at their next re-check, which
+ * verifies the session again.
  */
 export async function revokePasswordSessionsInOrg(
   db: any,
   orgId: string,
   now: Date = new Date(),
   onlyUserId?: string,
-): Promise<number> {
-  const { count } = await db.userSession.updateMany({
-    where: {
-      organizationId: orgId,
-      revokedAt: null,
-      ...(onlyUserId ? { userId: onlyUserId } : {}),
-      user: {
-        identities: { none: { organizationId: orgId } },
-        memberships: { none: { organizationId: orgId, breakGlass: true } },
-      },
-    },
-    data: { revokedAt: now },
-  });
-  return count;
+): Promise<string[]> {
+  // One statement, so exactly the sessions it ends are the ones named back. The column has no
+  // zone and holds UTC (as Prisma writes it); a bound Date is a timestamptz, so convert it.
+  const rows: { id: string }[] = await db.$queryRaw`
+    UPDATE user_sessions s SET revoked_at = (${now}::timestamptz AT TIME ZONE 'utc')
+     WHERE s.organization_id = ${orgId}
+       AND s.revoked_at IS NULL
+       AND (${onlyUserId ?? null}::text IS NULL OR s.user_id = ${onlyUserId ?? null})
+       AND NOT EXISTS (SELECT 1 FROM user_identities i
+                        WHERE i.user_id = s.user_id AND i.organization_id = ${orgId})
+       AND NOT EXISTS (SELECT 1 FROM memberships m
+                        WHERE m.user_id = s.user_id AND m.organization_id = ${orgId}
+                          AND m.break_glass)
+    RETURNING s.id`;
+  return rows.map((r) => r.id);
 }

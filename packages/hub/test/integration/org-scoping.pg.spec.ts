@@ -263,7 +263,6 @@ function principalOf(orgId: string, userId: string): Principal {
         nodeToken: 'enroll-me',
         apiKey: BOOTSTRAP_KEY,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -311,31 +310,34 @@ function principalOf(orgId: string, userId: string): Principal {
     });
 
     it("cannot block, unblock, quarantine or tag another organisation's device", async () => {
-      const devices = '/xenon/api/devices';
-      await request(server).post(`${devices}/pixel-a/block`).set(asB).send({}).expect(404);
+      // The v1 routes name a device by its id, so the shared udid is no question here.
+      const devices = '/xenon/api/v1/devices';
+      const pixelA = (await row('pixel-a', 'mac-a')).id;
+      const sharedB = (await row('shared', 'mac-b')).id;
+      await request(server).post(`${devices}/${pixelA}/block`).set(asB).send({}).expect(404);
       await request(server)
-        .post(`${devices}/pixel-a/quarantine`)
+        .post(`${devices}/${pixelA}/quarantine`)
         .set(asB)
         .send({ reason: 'x' })
         .expect(404);
-      await request(server).post(`${devices}/pixel-a/unblock`).set(asB).send({}).expect(404);
-      await request(server).post(`${devices}/pixel-a/unquarantine`).set(asB).send({}).expect(404);
+      await request(server).post(`${devices}/${pixelA}/unblock`).set(asB).send({}).expect(404);
+      await request(server).post(`${devices}/${pixelA}/unquarantine`).set(asB).send({}).expect(404);
       await request(server)
-        .post(`${devices}/pixel-a/tags`)
+        .put(`${devices}/${pixelA}/tags`)
         .set(asB)
         .send({ tags: ['x'] })
         .expect(404);
-      await request(server).get(`${devices}/pixel-a/tags`).set(asB).expect(404);
+      await request(server).get(`${devices}/${pixelA}/tags`).set(asB).expect(404);
       expect(await row('pixel-a', 'mac-a')).to.include({ lifecycleState: 'AVAILABLE', tags: null });
 
       // Its own organisation can; and the shared udid blocks only the caller's device.
-      await request(server).post(`${devices}/pixel-a/block`).set(asA).send({}).expect(200);
+      await request(server).post(`${devices}/${pixelA}/block`).set(asA).send({}).expect(200);
       expect((await row('pixel-a', 'mac-a')).lifecycleState).to.equal('MAINTENANCE');
-      await request(server).post(`${devices}/shared/block`).set(asB).send({}).expect(200);
+      await request(server).post(`${devices}/${sharedB}/block`).set(asB).send({}).expect(200);
       expect((await row('shared', 'mac-b')).lifecycleState).to.equal('MAINTENANCE');
       expect((await row('shared', 'mac-a')).lifecycleState).to.equal('AVAILABLE');
-      await request(server).post(`${devices}/shared/unblock`).set(asB).send({}).expect(200);
-      await request(server).post(`${devices}/pixel-a/unblock`).set(asA).send({}).expect(200);
+      await request(server).post(`${devices}/${sharedB}/unblock`).set(asB).send({}).expect(200);
+      await request(server).post(`${devices}/${pixelA}/unblock`).set(asA).send({}).expect(200);
     });
 
     it("cannot reserve, see or release another organisation's device", async () => {

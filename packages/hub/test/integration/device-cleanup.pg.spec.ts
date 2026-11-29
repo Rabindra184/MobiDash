@@ -3,6 +3,7 @@
  * runs device.cleanup. Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
+import { targetOf } from '../support/deviceTarget';
 import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -380,7 +381,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(await stateOf('a')).to.equal(DeviceState.QUARANTINED);
 
     node.cleanupBehaviour = 'ok';
-    expect(await new DeviceAdminService(db).unquarantine(ORG, 'a')).to.equal(DeviceState.CLEANUP);
+    expect(
+      await new DeviceAdminService(db).unquarantine(ORG, await targetOf(db, ORG, 'a')),
+    ).to.equal(DeviceState.CLEANUP);
     await settle();
     expect(node.cleanups).to.have.length(2);
     expect(node.cleanups[0].command_id).to.not.equal(node.cleanups[1].command_id);

@@ -14,10 +14,10 @@ describe('Hub Config', () => {
     const config = parseConfig(env);
     expect(config.port).to.equal(4723);
     expect(config.dbProvider).to.equal('sqlite');
-    expect(config.isMultiNode).to.be.false;
+    expect(config.nodeToken).to.equal(null);
   });
 
-  it('should mark isMultiNode true when XENON_NODE_TOKEN is set', () => {
+  it('reads XENON_NODE_TOKEN as the shared Node enrollment token', () => {
     const env = {
       XENON_PORT:        '4723',
       XENON_DB_PROVIDER: 'postgresql',
@@ -27,7 +27,7 @@ describe('Hub Config', () => {
       XENON_ALLOWED_ORIGINS: '',
     };
     const config = parseConfig(env);
-    expect(config.isMultiNode).to.be.true;
+    expect(config.nodeToken).to.equal('secret-token');
   });
 
   it('derives devMode from NODE_ENV', () => {

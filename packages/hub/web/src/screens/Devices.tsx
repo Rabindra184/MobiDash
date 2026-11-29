@@ -426,6 +426,9 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
     }
     return [...byUdid.values()];
   };
+  // Maintenance routes take the device's id, so two hosts' phones with one udid are both acted on.
+  const blockTargetsOf = (ids: string[]) =>
+    devices.filter((d) => ids.includes(d.id)).map((d) => ({ id: d.id, name: d.name }));
   const finish = (action: string, results: BulkResult[]) => {
     setBulk({ action, results });
     refetch();
@@ -434,9 +437,9 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
     setRunning(action);
     setBulk(null);
     const results = await runBulk(
-      targetsOf(ids),
+      blockTargetsOf(ids),
       (t) => t.name,
-      (t) => (action === 'Block' ? blockDevice(t.udid) : unblockDevice(t.udid)),
+      (t) => (action === 'Block' ? blockDevice(t.id) : unblockDevice(t.id)),
     );
     setRunning(null);
     finish(action, results);
@@ -1112,7 +1115,9 @@ export const DevicesScreen = ({ onOpenDevice }: { onOpenDevice?: (udid: string) 
       )}
       {dialog?.kind === 'tag' && (
         <TagDialog
-          devices={targetsOf(dialog.ids)}
+          devices={devices
+            .filter((d) => dialog.ids.includes(d.id))
+            .map((d) => ({ id: d.id, name: d.name, tags: d.tags ?? [] }))}
           onClose={() => setDialog(null)}
           onDone={(r) => {
             setDialog(null);

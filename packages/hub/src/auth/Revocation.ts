@@ -1,5 +1,6 @@
 import { createLogger } from '@xenon/core';
-import type { Server } from 'socket.io';
+import { ENDED_ACCESS_CHANGED, ENDED_NOT_ALLOWED } from '../events/LiveEvents';
+import type { Principal } from './principal';
 import type { RevokeReason } from './UserService';
 import type { UserSessionService } from './UserSessionService';
 
@@ -11,17 +12,23 @@ export type StreamRelayCloser = (
   opts?: { exceptSessionId?: string; cookieOnly?: boolean },
 ) => number;
 
+/** `LiveEvents.closeWhere`; returns how many live event streams it closed. */
+export type LiveEventsCloser = (match: (p: Principal) => boolean, reason: string) => number;
+
 export interface RevocationDeps {
   sessions: UserSessionService;
   streams: { closeForActor: StreamRelayCloser };
-  io: Server;
+  /** The open `GET /xenon/api/v1/events` streams (ADR-0040). */
+  events: { closeWhere: LiveEventsCloser };
 }
 
 /**
  * Ends what a user already has open when their access changes: their browser sessions, their
- * stream viewers and their /dashboard sockets. Sessions are revoked in the database first, so a
- * failure closing sockets never leaves a session alive. Each step is guarded and logged (without
- * secrets); nothing here throws, because the change that triggered it is already committed.
+ * stream viewers and their live event streams. Sessions are revoked in
+ * the database first, so a failure closing connections never leaves a session alive. Each step
+ * is guarded and logged (without secrets); nothing here throws, because the change that
+ * triggered it is already committed. Connections are closed in this process only (one Hub):
+ * those held by another Hub end at their own periodic re-check (10 s for event streams).
  */
 export class Revocation {
   constructor(private readonly deps: RevocationDeps) {}
@@ -49,36 +56,75 @@ export class Revocation {
       log.error(`Could not close the stream viewers of user ${userId}: ${(err as Error)?.message}`);
     }
     try {
-      const sockets = await this.deps.io.of('/dashboard').fetchSockets();
-      for (const socket of sockets) {
-        const p = socket.data?.principal;
-        if (!p || p.actor?.type !== 'user' || p.actor.id !== userId) continue;
-        if (cookieOnly && p.via !== 'cookie') continue;
-        if (exceptSessionId && p.sessionId === exceptSessionId) continue;
-        socket.disconnect(true);
-      }
+      // Every organisation, as the user's sessions are.
+      this.deps.events.closeWhere(
+        (p) =>
+          p.actor.type === 'user' &&
+          p.actor.id === userId &&
+          !(cookieOnly && p.via !== 'cookie') &&
+          !(exceptSessionId && p.sessionId === exceptSessionId),
+        // A role change keeps the user signed in with their keys: those streams reconnect. Their
+        // browser sessions are revoked either way, so a cookie stream's reconnect gets the sign-in.
+        opts.reason === 'role' ? ENDED_ACCESS_CHANGED : ENDED_NOT_ALLOWED,
+      );
+    } catch (err) {
+      log.error(`Could not close the event streams of user ${userId}: ${(err as Error)?.message}`);
+    }
+  }
+
+  /**
+   * Closes the live event streams of the sign-in sessions `sessionIds` at once: a logout, or the
+   * password sessions SSO no longer allows (`revokePasswordSessionsInOrg`). Only those sessions'
+   * streams; the user's other sign-ins and keys keep theirs. Stream viewers follow at their own
+   * re-check. Never throws.
+   */
+  forSessions(sessionIds: string[]): void {
+    if (sessionIds.length === 0) return;
+    const ids = new Set(sessionIds);
+    try {
+      this.deps.events.closeWhere(
+        (p) => p.via === 'cookie' && !!p.sessionId && ids.has(p.sessionId),
+        ENDED_NOT_ALLOWED,
+      );
+    } catch (err) {
+      log.error(`Could not close the event streams of ended sessions: ${(err as Error)?.message}`);
+    }
+  }
+
+  /**
+   * Closes the live event streams `actor` holds in organisation `orgId` at once, whatever their
+   * credential: a service account disabled or given another role, or a person whose role Entra
+   * removed or changed at sign-in (in that organisation only). A stream filters with the principal
+   * it opened with, so a changed role ends it; the client reconnects with the new one. Never throws.
+   */
+  forActorInOrg(
+    orgId: string,
+    actor: { type: string; id: string },
+    how: 'removed' | 'role' = 'removed',
+  ): void {
+    try {
+      this.deps.events.closeWhere(
+        (p) => p.orgId === orgId && p.actor.type === actor.type && p.actor.id === actor.id,
+        how === 'role' ? ENDED_ACCESS_CHANGED : ENDED_NOT_ALLOWED,
+      );
     } catch (err) {
       log.error(
-        `Could not close the dashboard sockets of user ${userId}: ${(err as Error)?.message}`,
+        `Could not close the event streams of ${actor.type} ${actor.id}: ${(err as Error)?.message}`,
       );
     }
   }
 
   /**
-   * Closes the /dashboard sockets opened with API key `keyId` at once, after it was revoked through
-   * this Hub. Its stream viewers, and keys revoked elsewhere (the CLI), end at the next periodic
-   * re-check. Never throws.
+   * Closes the live event streams opened with API key `keyId` at once, after
+   * it was revoked through this Hub; only that key's, so the owner's sign-ins and other keys keep
+   * theirs. Its stream viewers, and keys revoked by another process (the Hub's `admin` command
+   * works on the database), end at the next periodic re-check. Never throws.
    */
-  async forKey(keyId: string): Promise<void> {
+  forKey(keyId: string): void {
     try {
-      const sockets = await this.deps.io.of('/dashboard').fetchSockets();
-      for (const socket of sockets) {
-        if (socket.data?.principal?.keyId === keyId) socket.disconnect(true);
-      }
+      this.deps.events.closeWhere((p) => p.keyId === keyId, ENDED_NOT_ALLOWED);
     } catch (err) {
-      log.error(
-        `Could not close the dashboard sockets of key ${keyId}: ${(err as Error)?.message}`,
-      );
+      log.error(`Could not close the event streams of key ${keyId}: ${(err as Error)?.message}`);
     }
   }
 }

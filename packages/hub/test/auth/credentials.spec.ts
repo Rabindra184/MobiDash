@@ -61,11 +61,6 @@ describe('extractCredential', () => {
     expect(extractCredential(req({}, '/xenon/api/v1/sessions/s1/clipboard?token=t'))).to.equal(
       null,
     );
-    expect(extractCredential(req({}, '/xenon/api/control/u1/stream?token=t3'))).to.deep.equal({
-      kind: 'stream_token',
-      token: 't3',
-      target: { target: 'control', id: 'u1' },
-    });
     expect(
       extractCredential(req({}, '/xenon/api/v1/devices/a%3Ab/screen?token=t&session=s')),
     ).to.deep.equal({
@@ -73,9 +68,11 @@ describe('extractCredential', () => {
       token: 't',
       target: { target: 'screen', id: 'a:b' },
     });
-    expect(
-      extractCredential(req({}, '/xenon/api/dashboard/session/s1/video?token=t')),
-    ).to.deep.include({ target: { target: 'video', id: 's1' } });
+    // The retired legacy media paths (control MJPEG stream, session video) take none.
+    expect(extractCredential(req({}, '/xenon/api/control/u1/stream?token=t'))).to.equal(null);
+    expect(extractCredential(req({}, '/xenon/api/dashboard/session/s1/video?token=t'))).to.equal(
+      null,
+    );
   });
 
   it('prefers header, then bearer, then basic, then a stream token, then the cookie', () => {
@@ -84,17 +81,19 @@ describe('extractCredential', () => {
       'x-xenon-api-key': 'h',
       authorization: 'Bearer b',
     };
-    expect(extractCredential(req(all, '/xenon/api/control/u1/stream?token=q'))).to.deep.equal({
+    expect(extractCredential(req(all, '/xenon/api/v1/devices/u1/screen?token=q'))).to.deep.equal({
       kind: 'key',
       key: 'h',
       source: 'header',
     });
     const { 'x-xenon-api-key': _h, ...noHeader } = all;
-    expect(extractCredential(req(noHeader, '/xenon/api/control/u1/stream?token=q'))).to.include({
+    expect(extractCredential(req(noHeader, '/xenon/api/v1/devices/u1/screen?token=q'))).to.include({
       source: 'bearer',
     });
     expect(
-      extractCredential(req({ cookie: 'xenon_session=c' }, '/xenon/api/control/u1/stream?token=q')),
+      extractCredential(
+        req({ cookie: 'xenon_session=c' }, '/xenon/api/v1/devices/u1/screen?token=q'),
+      ),
     ).to.include({ kind: 'stream_token' });
     expect(extractCredential(req({ cookie: 'xenon_session=c' }, '/x?token=q'))).to.deep.equal({
       kind: 'cookie',
@@ -112,11 +111,10 @@ describe('extractCredential', () => {
       ({ headers: {}, url, method, originalUrl }) as unknown as http.IncomingMessage;
     const q = '?token=k&session=s';
 
-    it('accepts it (GET only) on the stream WebSocket, the control MJPEG stream and session video', () => {
+    it('accepts it (GET only) on the stream WebSocket', () => {
       for (const path of [
         '/xenon/api/v1/devices/emulator-5554/screen',
-        '/xenon/api/control/00008110-ABC/stream',
-        '/xenon/api/dashboard/session/s1/video',
+        '/xenon/api/v1/devices/00008110-ABC/screen',
       ]) {
         expect(extractCredential(at(path + q)), path).to.deep.include({
           kind: 'stream_token',
@@ -127,7 +125,7 @@ describe('extractCredential', () => {
     });
 
     it('matches the full path when mounted under a prefix (Express originalUrl)', () => {
-      const r = at(`/control/u1/stream${q}`, 'GET', `/xenon/api/control/u1/stream${q}`);
+      const r = at(`/devices/u1/screen${q}`, 'GET', `/xenon/api/v1/devices/u1/screen${q}`);
       expect(extractCredential(r)).to.include({ kind: 'stream_token' });
       const other = at(`/v1/me${q}`, 'GET', `/xenon/api/v1/me${q}`);
       expect(extractCredential(other)).to.equal(null);
@@ -138,27 +136,30 @@ describe('extractCredential', () => {
         '/xenon/api/v1/me',
         '/xenon/api/v1/api-keys',
         '/xenon/api/nodes',
-        '/xenon/api/control/u1/stream/start',
-        '/xenon/api/control/u1/stream/',
+        '/xenon/api/v1/devices/u1/screen/start',
+        '/xenon/api/v1/devices/u1/screen/',
         '/xenon/api/v1/devices/u1/screen/extra',
         '/xenon/api/v1/devices//screen',
-        '/prefix/xenon/api/control/u1/stream',
+        '/prefix/xenon/api/v1/devices/u1/screen',
         '/wd/hub/session',
         '/socket.io/',
+        // Retired with the legacy path (XEN-070).
+        '/xenon/api/control/u1/stream',
+        '/xenon/api/dashboard/session/s1/video',
       ]) {
         expect(extractCredential(at(url + q)), url).to.equal(null);
       }
-      expect(extractCredential(at('/xenon/api/control/u1/stream' + q, 'POST'))).to.equal(null);
+      expect(extractCredential(at('/xenon/api/v1/devices/u1/screen' + q, 'POST'))).to.equal(null);
     });
 
     it('matches the raw path the router sees, never a dot-segment-normalised one', () => {
       for (const url of [
-        '/wd/hub/session/x/../../../../xenon/api/control/u1/stream',
-        '/xenon/api/v1/me/../../control/u1/stream',
-        '/xenon/api/v1/me/%2e%2e/%2e%2e/control/u1/stream',
-        '/xenon/api/v1/me/%2E%2E/%2E%2E/control/u1/stream',
-        '/xenon/api/v1/me\\..\\..\\control/u1/stream',
-        '/xenon/api/control/./u1/stream',
+        '/wd/hub/session/x/../../../../xenon/api/v1/devices/u1/screen',
+        '/xenon/api/v1/me/../devices/u1/screen',
+        '/xenon/api/v1/me/%2e%2e/devices/u1/screen',
+        '/xenon/api/v1/me/%2E%2E/devices/u1/screen',
+        '/xenon/api/v1/me\\..\\devices/u1/screen',
+        '/xenon/api/v1/devices/./u1/screen',
       ]) {
         expect(extractCredential(at(url + q)), url).to.equal(null);
       }
@@ -194,8 +195,8 @@ describe('extractCredential', () => {
     for (const url of [
       '//?token=x',
       'http://[?token=x',
-      '//xenon/api/control/u1/stream?token=x',
-      'http://hub/xenon/api/control/u1/stream?token=x',
+      '//xenon/api/v1/devices/u1/screen?token=x',
+      'http://hub/xenon/api/v1/devices/u1/screen?token=x',
     ]) {
       const r = { headers: {}, url } as any;
       expect(extractCredential(r), url).to.equal(null);

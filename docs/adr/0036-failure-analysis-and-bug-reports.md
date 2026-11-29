@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-11-28
 
+Superseded in part by XEN-070 (2026-11-29): the legacy path and its AI providers are removed;
+`Session` rows it wrote keep their old statuses.
+
 ## Context
 
 The Xenon plugin files every failed session under a category with a runbook (DBG-016), asks an AI

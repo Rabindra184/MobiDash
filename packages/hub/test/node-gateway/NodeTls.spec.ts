@@ -3,7 +3,6 @@ import { createHash } from 'crypto';
 import {
   certificateMatchesPin,
   checkPeerCertificate,
-  isNodeChannelPath,
   parseNodeTlsConfig,
 } from '../../src/node-gateway/NodeTls';
 
@@ -46,16 +45,6 @@ describe('Node mutual TLS (ADR-0016)', () => {
       expect(certificateMatchesPin({ certificateSha256: null }, null, false)).to.equal(true);
       expect(certificateMatchesPin({ certificateSha256: null }, sha, true)).to.equal(false);
     });
-  });
-
-  it('knows the four Node channel paths', () => {
-    expect(isNodeChannelPath('/ws/nodes')).to.equal(true);
-    expect(isNodeChannelPath('/ws/nodes/media/s')).to.equal(true);
-    expect(isNodeChannelPath('/ws/nodes/tunnel/t')).to.equal(true);
-    expect(isNodeChannelPath('/ws/nodes/net/c')).to.equal(true);
-    expect(isNodeChannelPath('/xenon/api/v1/network-tunnels/t/connect')).to.equal(false);
-    expect(isNodeChannelPath('/xenon/api/v1/devices/x/screen')).to.equal(false);
-    expect(isNodeChannelPath('/ws/nodesx')).to.equal(false);
   });
 
   describe('parseNodeTlsConfig', () => {

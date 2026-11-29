@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-11-27
 
+Superseded in part by XEN-070 (2026-11-29): the legacy path's Socket.io events are gone, so the gap
+noted for them no longer exists.
+
 ## Context
 
 The Xenon plugin groups people into teams:

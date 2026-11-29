@@ -6,11 +6,11 @@ import { parseTags, type SessionSummary } from './SessionHistory';
  * their totals and their export. Everything is counted in SQL over the whole range asked for,
  * never from a loaded page, and every query is bound to one organisation.
  *
- * The `Session` table is also written by the legacy path, whose statuses differ, so every
- * filter, count and export goes through one mapping: `STATUS_BUCKETS`.
+ * The `Session` table still holds rows the retired legacy path wrote, whose statuses differ, so
+ * every filter, count and export goes through one mapping: `STATUS_BUCKETS`.
  */
 
-/** How a stored status reads: the legacy path writes more than `running`, `success`, `failed`. */
+/** How a stored status reads: older rows hold more than `running`, `success`, `failed`. */
 export const STATUS_BUCKETS = {
   passed: ['success', 'passed', 'ended'],
   failed: ['failed', 'error', 'timeout'],

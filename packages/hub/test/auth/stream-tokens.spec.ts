@@ -70,8 +70,9 @@ describe('StreamTokens', () => {
     const t = new StreamTokens([SECRET], clock);
     const { token } = t.mint(engineer(), { kind: 'key', keyId: 'key1' }, screen, 60_000);
     expect(t.verify(token, { target: 'screen', id: 'other' })).to.equal(null);
-    expect(t.verify(token, { target: 'control', id: 'pixel' })).to.equal(null);
-    expect(t.verify(token, { target: 'video', id: 'pixel' })).to.equal(null);
+    // The retired legacy targets.
+    expect(t.verify(token, { target: 'control' as any, id: 'pixel' })).to.equal(null);
+    expect(t.verify(token, { target: 'video' as any, id: 'pixel' })).to.equal(null);
   });
 
   it('rotates: the first secret signs, every listed secret verifies', () => {
@@ -232,17 +233,11 @@ describe('PrincipalResolver with stream tokens', () => {
     expect(await closing.resolve(cred(open), admitted)).to.equal(null);
   });
 
-  it('legacy targets carry legacy:access only from a minter that holds it', async () => {
+  it('never resolves a token for a retired legacy target, even from a platform admin', async () => {
     const control = { target: 'control', udid: 'pixel', use: 'own' };
-    const onControl = { target: 'control' as const, id: 'pixel' };
+    const onControl = { target: 'control' as any, id: 'pixel' };
     const byAdmin = mint({ kind: 'bootstrap' }, BOOTSTRAP_PRINCIPAL, control);
-    const p = (await resolver({ bootstrapKey: 'k' }).resolve(cred(byAdmin, onControl)))!;
-    expect(p.scopes).to.deep.equal(['streams:view', 'legacy:access']);
-    expect(can(p, 'legacy:access')).to.equal(true);
-    expect(can(p, 'devices:control')).to.equal(false);
-    // An engineer's token for a legacy target never resolves.
-    const byEngineer = mint({ kind: 'key', keyId: 'key1' }, engineer(), control);
-    expect(await resolver().resolve(cred(byEngineer, onControl))).to.equal(null);
+    expect(await resolver({ bootstrapKey: 'k' }).resolve(cred(byAdmin, onControl))).to.equal(null);
   });
 
   it('own tokens last a minute', () => {

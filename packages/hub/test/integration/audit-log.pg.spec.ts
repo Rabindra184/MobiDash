@@ -133,7 +133,6 @@ type Headers = Record<string, string>;
       nodeToken: 'enroll-me',
       apiKey: bootstrap,
       allowedOrigins: [],
-      isMultiNode: true,
       devMode: false,
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -232,7 +231,7 @@ type Headers = Record<string, string>;
     const [row] = await expectRecords(ORG_A, 'device.quarantine', since);
     expect(row).to.include({ actorType: 'system', actorId: 'hub', ip: null, targetId: 'pixel-a' });
     expect(row.detail).to.include({ automatic: true });
-    await call('post', '/xenon/api/devices/pixel-a/unquarantine', adminA.headers, {}).expect(200);
+    await call('post', `${V1}/devices/${device.id}/unquarantine`, adminA.headers, {}).expect(200);
   });
 
   describe('keys, service accounts and members', () => {
@@ -352,21 +351,23 @@ type Headers = Record<string, string>;
 
     it('records maintenance and quarantine, and a change refused while the device is leased', async () => {
       const since = await mark();
+      const { id } = await db.device.findFirst({ where: { udid: 'pixel-a' } });
+      const devicePath = `${V1}/devices/${id}`;
       const s = await session(adminA.headers);
-      await call('post', '/xenon/api/devices/pixel-a/block', adminA.headers, {}).expect(409);
+      await call('post', `${devicePath}/block`, adminA.headers, {}).expect(409);
       const [refused] = await expectRecords(ORG_A, 'device.maintenance_enter', since);
       expect(refused).to.include({ outcome: 'failure', targetId: 'pixel-a' });
       expect(refused.reason).to.match(/leased/i);
       await call('delete', `${V1}/sessions/${s.sessionId}`, adminA.headers).expect(204);
 
-      await call('post', '/xenon/api/devices/pixel-a/block', adminA.headers, {
+      await call('post', `${devicePath}/block`, adminA.headers, {
         reason: 'cable',
       }).expect(200);
-      await call('post', '/xenon/api/devices/pixel-a/unblock', adminA.headers, {}).expect(200);
-      await call('post', '/xenon/api/devices/pixel-a/quarantine', adminA.headers, {
+      await call('post', `${devicePath}/unblock`, adminA.headers, {}).expect(200);
+      await call('post', `${devicePath}/quarantine`, adminA.headers, {
         reason: 'flaky',
       }).expect(200);
-      await call('post', '/xenon/api/devices/pixel-a/unquarantine', adminA.headers, {}).expect(200);
+      await call('post', `${devicePath}/unquarantine`, adminA.headers, {}).expect(200);
       const rows = await expectRecords(ORG_A, 'device.maintenance_enter', since, 2);
       expect(rows[1]).to.include({ outcome: 'success', actorId: adminA.actorId });
       expect(rows[1].detail).to.include({ note: 'cable', state: 'MAINTENANCE' });
@@ -429,10 +430,11 @@ type Headers = Record<string, string>;
   });
 
   describe('legacy use and denials', () => {
-    it('records legacy-route use once per actor and route, however often it is polled', async () => {
+    it('records use of a path outside the organisation-scoped routes once per actor and route', async () => {
       const since = await mark();
+      // No legacy route is left: the guard still lets a platform admin through, to a 404.
       for (let i = 0; i < 3; i++) {
-        await call('get', '/xenon/api/nodes', { 'X-Xenon-API-Key': bootstrap }).expect(200);
+        await call('get', '/xenon/api/nodes', { 'X-Xenon-API-Key': bootstrap }).expect(404);
       }
       const [row] = await expectRecords(DEFAULT_ORG_ID, 'legacy.access', since);
       expect(row).to.include({ actorType: 'bootstrap', targetId: 'GET /xenon/api/nodes' });

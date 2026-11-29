@@ -99,7 +99,8 @@ export interface DashboardDevice {
 export interface Session {
   id: string;
   title: string;
-  status: SessionStatus;
+  /** A status with no verdict (the legacy path's `unmarked`, say) keeps its own word. */
+  status: SessionStatus | (string & {});
   build_id: string | null;
   build_name: string | null;
   device_id: string | null;
@@ -162,20 +163,6 @@ export interface HealingEvent {
   duration_ms: number;
   summary: string;
   resolved_selector?: string;
-}
-
-export interface CommandLogEntry {
-  idx: number;
-  ts: string;
-  method: string;
-  path: string;
-  name: string;
-  status: number;
-  duration_ms: number;
-  arg: string | null;
-  note: string | null;
-  kind: 'ok' | 'error' | 'heal';
-  tier: string | null;
 }
 
 export interface DeviceLogEntry {

@@ -45,8 +45,8 @@ is both.
 - One Mac mini Node (starting estimate, not measured): Apple silicon, 16 GB RAM, 512 GB SSD, wired Ethernet. Plan for roughly 6 to 8
   phones per Mac (USB hub bandwidth and scrcpy/H.264 encoding are the limits; measure before
   committing to more). Use powered, data-rated USB hubs, not unpowered ones.
-- Only one Hub process is supported today (sign-in rate limiting and live-socket revocation are
-  in-process; see `docs/spec/security.md`, gaps 11 and 13). Do not plan an active/active Hub.
+- Only one Hub process is supported today (sign-in rate limiting and the closing of live connections on
+  revocation are in-process; see `docs/spec/security.md`, gaps 11 and 13). Do not plan an active/active Hub.
 
 ## 2. Mac mini host hardening [Mac mini Node, and Hub host in Topology B]
 
@@ -155,7 +155,6 @@ mkdir -p /opt/xenon && cd /opt/xenon
   echo "XENON_API_KEY=$(openssl rand -hex 32)"
   echo "XENON_STREAM_TOKEN_SECRET=$(openssl rand -base64 48 | tr -d '\n')"
   echo "XENON_SECRETS_KEY=$(openssl rand -base64 48 | tr -d '\n')"
-  echo "XENON_NODE_TOKEN=$(openssl rand -hex 32)"   # locks the legacy /nodes namespace; no Node holds it
   echo "MINIO_ROOT_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/')"
   echo "MINIO_KMS_SECRET_KEY=xenon-key:$(head -c32 /dev/urandom | base64)"
 } > .env
@@ -232,9 +231,8 @@ services:
       XENON_PUBLIC_URL: https://xenon.corp.example
       XENON_ALLOWED_ORIGINS: https://xenon.corp.example
       XENON_TRUST_PROXY: '1'
-      # Never leave this unset: without it the legacy Socket.io /nodes namespace has no auth (security.md gap 10).
-      # It is a random value that no Node is given; Nodes enroll with organisation tokens (Section 7).
-      XENON_NODE_TOKEN: ${XENON_NODE_TOKEN:?}
+      # No XENON_NODE_TOKEN: unset, no shared token can enroll a Node; Nodes enroll with
+      # single-use organisation tokens (Section 7).
       # Node mutual TLS (Section 6).
       XENON_NODE_TLS_PORT: '4724'
       XENON_NODE_TLS_CERT: /run/xenon-tls/hub.crt
@@ -318,11 +316,9 @@ bootstrap credential: remove `XENON_API_KEY` from `.env` and the compose file, k
 without a real admin key or user, which is the safety net, but check that the user you created
 works before relying on it.
 
-Keep `XENON_NODE_TOKEN` set to the random value from Section 3.2 and never give it to a Node. Do
-not unset it: without it the legacy Socket.io `/nodes` namespace has no authentication, and the
-shared token also enrolls Nodes into the default organisation, so a value no Node holds is the safe
-state. Additionally, if your proxy can match paths, refuse `/socket.io/` requests that you do not
-need (the dashboard's own Socket.io use is separate; test the dashboard after adding the rule).
+Leave `XENON_NODE_TOKEN` unset. It is only the shared, reusable enrollment into the default
+organisation; without it a Node can enroll only with a single-use token an organisation admin
+issued (Section 7). The Hub serves its Node channels whether or not it is set.
 
 People sign in with email and password (`POST /xenon/api/v1/auth/login`) until you turn on
 Microsoft Entra sign-in (Section 8.1; SAML is not built). Keep local administrators for break-glass
@@ -368,8 +364,8 @@ the Hub host with a certificate from your enterprise CA (or ACME if you have an 
 service). It must:
 
 - terminate TLS 1.2+ (prefer 1.3) for `xenon.corp.example`, forward to `127.0.0.1:4723`, and pass
-  WebSocket upgrades (`/xenon/api/v1/devices/*/screen`, `/xenon/api/v1/events`, `/wd/hub`
-  streaming, Socket.io);
+  WebSocket upgrades (`/xenon/api/v1/devices/*/screen`, `/wd/hub` streaming) and stream the
+  NDJSON responses (`/xenon/api/v1/events`);
 - set `X-Forwarded-For` and `X-Forwarded-Proto` (the Hub trusts exactly one hop with
   `XENON_TRUST_PROXY`; never expose the Hub's own port directly or clients could spoof them);
 - terminate TLS for `artifacts.xenon.corp.example` to `127.0.0.1:9000`. The Hub signs this host
@@ -612,7 +608,7 @@ next to SSO. To make Entra the only way in:
 - With SSO on and local passwords off, the Hub warns at start if `XENON_PUBLIC_URL` is not
   `https://`: Entra sign-in is refused then, and only break-glass admins can sign in.
 - Not covered: `/xenon/health*`, `/wd/hub`, `/xenon/mcp` and the Node channels are left alone, and
-  plain-HTTP WebSocket upgrades (`/socket.io`, stream sockets) are neither redirected nor refused.
+  plain-HTTP WebSocket upgrades (the device screen socket) are neither redirected nor refused.
   Close port 80 and 4723 to users at the proxy and firewall; that is the real protection.
 
 **If the dashboard loops or nobody can sign in after enabling HTTPS**
@@ -753,10 +749,6 @@ From `docs/spec/security.md`, still open at the time of writing:
   service accounts when an admin leaves: their keys never expire. Details in Section 8.1.
 - mTLS opt-in, no Node revocation route (re-enroll), Node key is a file, not in the keychain.
 - Free-team iOS signing and un-notarized helpers (Section 9).
-- The legacy Socket.io `/nodes` namespace still exists until the legacy path is retired. It is
-  protected only by `XENON_NODE_TOKEN`, which Section 3 sets to a random value no Node holds;
-  anyone who obtains that value can register as a legacy Node. Residual risk: keep the token
-  secret and rotate it with the other secrets.
 - Admin CLI changes reach open connections after about 2 seconds, not instantly.
 - Auto-login on the Mac mini conflicts with FileVault (Section 2.2).
 
@@ -773,10 +765,9 @@ Run this before the lab takes real work, and keep the output with the change rec
 - [ ] The Hub started with `NODE_ENV=production`, and an unauthenticated
       `curl https://xenon.corp.example/xenon/api/v1/devices` returns 401.
 - [ ] The bootstrap `XENON_API_KEY` is removed from the running config
-      (`docker compose exec hub env | grep XENON_API_KEY` prints nothing), and `XENON_NODE_TOKEN`
-      is still set to the random value that no Node uses.
-- [ ] An unauthenticated Socket.io connection to the `/nodes` namespace through the proxy (no
-      `auth.token`) is refused.
+      (`docker compose exec hub env | grep -E 'XENON_API_KEY|XENON_NODE_TOKEN'` prints nothing).
+- [ ] `curl -i https://xenon.corp.example/socket.io/` answers 404 (the legacy Socket.io server is
+      gone since 0.2.0), and a WebSocket upgrade to a path no channel serves is refused with 404.
 - [ ] The Hub log shows no warning about Node channels running without TLS client certificates
       (the exact wording is not verified; check the start-up log for any such warning).
 - [ ] A backup restores into a scratch Postgres and MinIO, and an artifact downloads.

@@ -27,7 +27,7 @@ async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     err.status = res.status;
     // The Hub names the field a 400 is about; a form shows the message beside it.
     (err as { field?: string }).field = (parseJson(raw) as { field?: string } | null)?.field;
-    err.kind = classifyFailure(res.status, parseJson(raw));
+    err.kind = classifyFailure(res.status);
     (err as { body?: unknown }).body = parseJson(raw);
     if (err.kind === 'unauthenticated') clearApiKeyAndSignalUnauth();
     throw err;

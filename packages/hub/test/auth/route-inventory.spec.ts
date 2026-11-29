@@ -21,6 +21,8 @@ import { createHubServer } from '../../src/server';
 import type { HubConfig } from '../../src/config';
 
 const KEY = 'k';
+/** Answers from the Hub alone (no database), for the credential checks. */
+const SDK_VERSION = '/xenon/api/v1/sdk/version';
 
 const baseConfig: HubConfig = {
   port: 0,
@@ -29,7 +31,6 @@ const baseConfig: HubConfig = {
   nodeToken: null,
   apiKey: KEY,
   allowedOrigins: [],
-  isMultiNode: false,
   devMode: false,
 };
 
@@ -161,6 +162,20 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       const mounts = new Set<string>();
       walk(app._router.stack, '', probes, mounts);
       for (const expected of [
+        '/xenon/api/reservation',
+        '/xenon/api/sdk',
+        '/xenon/api/healing',
+        '/xenon/api/v1/artifacts',
+        '/xenon/api/v1/apps',
+        // The v1 path mounts with no XENON_NODE_TOKEN (this Hub has none).
+        '/xenon/api/v1/nodes',
+        '/xenon/api/v1/devices',
+        '/xenon/api/v1/sessions',
+      ]) {
+        expect([...mounts], expected).to.include(expected);
+      }
+      // The legacy routers are gone (XEN-070).
+      for (const gone of [
         '/xenon/api/devices',
         '/xenon/api/nodes',
         '/xenon/api/session',
@@ -168,12 +183,9 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         '/xenon/api/dashboard',
         '/xenon/api/apps',
         '/xenon/api/control',
-        '/xenon/api/reservation',
         '/xenon/api/webhooks',
-        '/xenon/api/v1/artifacts',
-        '/xenon/api/v1/apps',
       ]) {
-        expect([...mounts], expected).to.include(expected);
+        expect([...mounts], gone).to.not.include(gone);
       }
     });
 
@@ -190,6 +202,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         p === '/xenon/api' ||
         p.startsWith('/xenon/health') ||
         p === '/xenon/mcp' ||
+        p.startsWith('/xenon/mcp/') ||
         p.startsWith('/wd/hub');
       const outside = [...mounts, ...probes.map((x) => x.path)].filter((p) => !allowed(p));
       expect(outside).to.deep.equal([]);
@@ -230,7 +243,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       ]);
     });
 
-    it('answers 401 on the control proxy, v1 routes and unknown /xenon/api paths', async () => {
+    it('answers 401 on v1 routes, the old legacy paths and unknown /xenon/api paths', async () => {
       await expectAllRefused(base, [
         { method: 'get', path: '/xenon/api/control/some-udid/info' },
         { method: 'post', path: '/xenon/api/control/some-udid/tap' },
@@ -325,22 +338,24 @@ describe('route inventory: no /xenon/api route without a principal', function ()
     });
 
     it('refuses a wrong key', async () => {
-      await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'wrong').expect(401);
+      await request(base).get(SDK_VERSION).set('X-Xenon-API-Key', 'wrong').expect(401);
     });
 
     it('lets the bootstrap key through by header and bearer', async () => {
-      await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', KEY).expect(200);
-      await request(base).get('/xenon/api/nodes').set('Authorization', `Bearer ${KEY}`).expect(200);
+      await request(base).get(SDK_VERSION).set('X-Xenon-API-Key', KEY).expect(200);
+      await request(base).get(SDK_VERSION).set('Authorization', `Bearer ${KEY}`).expect(200);
     });
 
     it('never takes an API key from a URL, media paths included', async () => {
       for (const p of [
+        SDK_VERSION,
         '/xenon/api/nodes',
         '/xenon/api/v1/me',
         '/xenon/api/v1/artifacts/some-id/download',
         '/xenon/api/v1/artifacts/some-id/har',
         '/xenon/api/v1/artifacts/some-id/log',
         '/xenon/api/v1/apps/some-id/download',
+        '/xenon/api/v1/devices/u1/screen',
         '/xenon/api/control/u1/stream',
         '/xenon/api/dashboard/session/s1/video',
       ]) {
@@ -352,45 +367,24 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         .expect(401);
     });
 
-    it('takes a stream token only on the one media path it was minted for', async () => {
-      const mint = async (body: object) =>
-        (
-          await request(base)
-            .post('/xenon/api/v1/stream-tokens')
-            .set('X-Xenon-API-Key', KEY)
-            .send(body)
-            .expect(201)
-        ).body.token as string;
-      const control = await mint({ target: 'control', udid: 'u1' });
-      const video = await mint({ target: 'video', sessionId: 's1' });
-      // Authenticated on its own path (whatever the route then answers, it is not 401).
-      const onControl = await request(base).get(`/xenon/api/control/u1/stream?token=${control}`);
-      expect(onControl.status).to.not.equal(401);
-      const onVideo = await request(base).get(
-        `/xenon/api/dashboard/session/s1/video?token=${video}`,
-      );
-      expect(onVideo.status).to.not.equal(401);
-      // Nowhere else: another device, another target, another method, another route.
+    it('mints no token for the retired legacy media targets and takes none on their paths', async () => {
+      for (const body of [
+        { target: 'control', udid: 'u1' },
+        { target: 'video', sessionId: 's1' },
+      ]) {
+        await request(base)
+          .post('/xenon/api/v1/stream-tokens')
+          .set('X-Xenon-API-Key', KEY)
+          .send(body)
+          .expect(400);
+      }
       for (const url of [
-        `/xenon/api/control/u2/stream?token=${control}`,
-        `/xenon/api/dashboard/session/s1/video?token=${control}`,
-        `/xenon/api/control/u1/stream?token=${video}`,
-        `/xenon/api/control/u1/stream/status?token=${control}`,
-        `/xenon/api/nodes?token=${control}`,
-        `/xenon/api/v1/me?token=${control}`,
-        `/xenon/api/dashboard/session/s2/video?token=${video}`,
+        '/xenon/api/v1/devices/u1/screen?token=xst1.bogus.sig',
+        '/xenon/api/control/u1/stream?token=xst1.bogus.sig',
+        '/xenon/api/dashboard/session/s1/video?token=xst1.bogus.sig',
       ]) {
         await request(base).get(url).expect(401);
       }
-      await request(base)
-        .post(`/xenon/api/control/u1/stream?token=${control}`)
-        .send({})
-        .expect(401);
-      // A token cannot mint another.
-      await request(base)
-        .post(`/xenon/api/v1/stream-tokens?token=${control}`)
-        .send({ target: 'control', udid: 'u1' })
-        .expect(401);
     });
 
     it('leaves /xenon/health open', async () => {
@@ -408,8 +402,8 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         adminExists: async () => false,
       });
       try {
-        await request(base).get('/xenon/api/nodes').expect(200);
-        await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'stale').expect(200);
+        await request(base).get(SDK_VERSION).expect(200);
+        await request(base).get(SDK_VERSION).set('X-Xenon-API-Key', 'stale').expect(200);
       } finally {
         await new Promise((resolve) => server.close(resolve));
         await disconnectQuietly();
@@ -419,8 +413,8 @@ describe('route inventory: no /xenon/api route without a principal', function ()
     it('refuses every REST request outside dev mode', async () => {
       const { server, base } = await boot({ ...baseConfig, apiKey: null, devMode: false });
       try {
-        await request(base).get('/xenon/api/nodes').expect(401);
-        await request(base).get('/xenon/api/nodes').set('X-Xenon-API-Key', 'any').expect(401);
+        await request(base).get(SDK_VERSION).expect(401);
+        await request(base).get(SDK_VERSION).set('X-Xenon-API-Key', 'any').expect(401);
       } finally {
         await new Promise((resolve) => server.close(resolve));
         await disconnectQuietly();
@@ -428,9 +422,9 @@ describe('route inventory: no /xenon/api route without a principal', function ()
     });
   });
 
-  describe('when the app-install router fails to import', () => {
+  describe('when the reservation router fails to import', () => {
     const modulePath = require.resolve(
-      path.join(__dirname, '../../src/routers/app-install.router'),
+      path.join(__dirname, '../../src/routers/reservation.router'),
     );
     let saved: NodeModule | undefined;
     let server: http.Server;
@@ -461,10 +455,10 @@ describe('route inventory: no /xenon/api route without a principal', function ()
       await disconnectQuietly();
     });
 
-    it('still answers 401 on the control proxy', async () => {
+    it('still answers 401 on its paths', async () => {
       await expectAllRefused(base, [
-        { method: 'get', path: '/xenon/api/control/some-udid/info' },
-        { method: 'post', path: '/xenon/api/control/some-udid/tap' },
+        { method: 'get', path: '/xenon/api/reservation' },
+        { method: 'post', path: '/xenon/api/reservation/some-udid/reserve' },
       ]);
     });
   });

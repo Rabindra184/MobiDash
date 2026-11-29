@@ -148,15 +148,16 @@ Weights are 400, 500 and 600 only. Numbers that line up (tables, stats, counters
 
 ### Breakpoints
 
-Tailwind's `md` (768px), `lg` (1024px) and `xl` (1280px). Every screen works from 375px wide with
-no sideways page scroll.
+Tailwind's `md` (768px), `lg` (1024px), `xl` (1280px) and `2xl` (1536px, the top bar only). Every
+screen works from 375px wide with no sideways page scroll.
 
 | Width          | Navigation                                 | Top bar                                                                  |
 | -------------- | ------------------------------------------ | ------------------------------------------------------------------------ |
 | below 768px    | drawer from the menu button                | page name only; search, refresh, Tweaks and account as icons; API hidden |
 | 768 to 1023px  | drawer from the menu button                | breadcrumb and search field; Tweaks and API as icons                     |
 | 1024 to 1279px | sidebar (full or icons, the user's choice) | adds the Live / Offline state                                            |
-| 1280px and up  | sidebar                                    | adds Active and Queue (platform administrators only) and button labels   |
+| 1280px and up  | sidebar                                    | adds Active and Queue (from the lab's health) and button labels          |
+| 1536px and up  | sidebar                                    | adds the account's name beside its initials                              |
 
 - The drawer is a modal: Escape and the backdrop close it, focus starts on the current page and
   returns to the menu button.
@@ -209,7 +210,8 @@ order so each step ships on its own:
 4. Rework screens one by one, starting with Remote control and Devices (most used), then
    Account and Organization, then the legacy screens as XEN-070 replaces them.
 
-All four steps are done: every dashboard screen, the legacy ones included, uses these tokens.
+All four steps are done: every dashboard screen uses these tokens (the legacy screens were
+removed with XEN-070).
 The old token names and the keyframe animations have been removed from `tokens.css` and
 `tailwind.config.js`; use only the names above.
 

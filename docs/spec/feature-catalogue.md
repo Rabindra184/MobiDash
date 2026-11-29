@@ -42,26 +42,28 @@ A device has two independent states: **connection** (connected, disconnected, un
 
 ## 2. Distributed Node infrastructure
 
-| Id      | Feature                           | Pri | Status | Notes                                          |
-| ------- | --------------------------------- | --- | ------ | ---------------------------------------------- |
-| NOD-001 | Installable Node agent            | P0  | 🟡     | `install-node.sh` (ADR-0021); real reboot ⬜   |
-| NOD-002 | Secure registration               | P0  | ✅     | token (API, dashboard) → per-Node credential   |
-| NOD-003 | mTLS authentication               | P0  | ✅     | pinned self-signed Node certificates, ADR-0016 |
-| NOD-004 | Discovery on each Node            | P0  | ✅     |                                                |
-| NOD-005 | Heartbeat and health monitoring   | P0  | ✅     | heartbeat; host health sampled (ADR-0023)      |
-| NOD-006 | Online / offline / degraded       | P0  | ✅     | degraded from host resources (ADR-0023)        |
-| NOD-007 | Resource monitoring               | P1  | 🟡     | CPU load, memory, disk; macOS + Linux only     |
-| NOD-008 | Reconnection                      | P0  | ✅     | jittered backoff                               |
-| NOD-009 | Restart and device reconciliation | P0  | ✅     | leases survive Node restarts                   |
-| NOD-010 | Draining before maintenance       | P1  | ⬜     |                                                |
-| NOD-011 | Remote configuration              | P1  | ⬜     |                                                |
-| NOD-012 | Upgrades and version management   | P1  | ⬜     |                                                |
-| NOD-013 | Capability registration           | P0  | ✅     | commands per Node, capabilities per device     |
-| NOD-014 | Many Nodes under one Hub          | P0  | ✅     |                                                |
-| NOD-015 | Geographically distributed Nodes  | P1  | 🟡     | outbound-only design; untested over WAN        |
-| NOD-016 | Node workload limits              | P1  | ⬜     |                                                |
-| NOD-017 | Offline recovery and local policy | P1  | 🟡     | leases kept; local-operation policy ⬜         |
-| NOD-018 | Clustering and HA                 | P2  | ⬜     |                                                |
+| Id      | Feature                                         | Pri | Status | Notes                                                                  |
+| ------- | ----------------------------------------------- | --- | ------ | ---------------------------------------------------------------------- |
+| NOD-001 | Installable Node agent                          | P0  | 🟡     | `install-node.sh` (ADR-0021); real reboot ⬜                           |
+| NOD-002 | Secure registration                             | P0  | ✅     | token (API, dashboard) → per-Node credential                           |
+| NOD-003 | mTLS authentication                             | P0  | ✅     | pinned self-signed Node certificates, ADR-0016                         |
+| NOD-004 | Discovery on each Node                          | P0  | ✅     |                                                                        |
+| NOD-005 | Heartbeat and health monitoring                 | P0  | ✅     | heartbeat; host health sampled (ADR-0023)                              |
+| NOD-006 | Online / offline / degraded                     | P0  | ✅     | degraded from host resources (ADR-0023)                                |
+| NOD-007 | Resource monitoring                             | P1  | 🟡     | CPU load, memory, disk; macOS + Linux only                             |
+| NOD-008 | Reconnection                                    | P0  | ✅     | jittered backoff                                                       |
+| NOD-009 | Restart and device reconciliation               | P0  | ✅     | leases survive Node restarts                                           |
+| NOD-010 | Draining before maintenance                     | P1  | ⬜     |                                                                        |
+| NOD-011 | Remote configuration                            | P1  | ⬜     |                                                                        |
+| NOD-012 | Upgrades and version management                 | P1  | ⬜     |                                                                        |
+| NOD-013 | Capability registration                         | P0  | ✅     | commands per Node, capabilities per device                             |
+| NOD-014 | Many Nodes under one Hub                        | P0  | ✅     |                                                                        |
+| NOD-015 | Geographically distributed Nodes                | P1  | 🟡     | outbound-only design; untested over WAN                                |
+| NOD-016 | Node workload limits                            | P1  | ⬜     |                                                                        |
+| NOD-017 | Offline recovery and local policy               | P1  | 🟡     | leases kept; local-operation policy ⬜                                 |
+| NOD-018 | Clustering and HA                               | P2  | ⬜     |                                                                        |
+| NOD-019 | Node HTTP health endpoint                       | P2  | ⬜     | deferred: liveness is `nodeIsUp` (heartbeat), so nothing needs it yet  |
+| NOD-020 | Node resource isolation (`nice` / `taskpolicy`) | P2  | ⬜     | never wired on the Node; belongs with noisy-neighbour limits (NOD-016) |
 
 ## 3. Allocation and scheduling
 
@@ -132,6 +134,7 @@ engine or WDA screenshots.
 | CTRL-013 | Several users requesting control | P1  | 🟡     | second request refused; hand-over ⬜                                                                            |
 | CTRL-014 | Remote clipboard                 | P2  | 🟡     | Android read through Appium Settings (ADR-0029); iOS: unsupported (only the app in front may read it); no write |
 | CTRL-015 | Keyboard shortcuts               | P2  | ⬜     |                                                                                                                 |
+| CTRL-016 | Remote lock and unlock           | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                      |
 
 ## 6. Native automation engine (core differentiator — ADR-0009)
 
@@ -191,8 +194,9 @@ engine or WDA screenshots.
 | APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                        |
 | APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices |
 | APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                        |
-| APP-016 | Build metadata and SHA verification | P1  | 🟡     | md5 in legacy library                                                                                                  |
+| APP-016 | Build metadata and SHA verification | P1  | 🟡     | v1 library: SHA-256 of the stored file, version read from the file (XEN-111); the legacy md5 library is gone (XEN-070) |
 | APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                        |
+| APP-018 | List installed apps                 | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                             |
 
 ## 8. Device configuration and real-world conditions
 
@@ -251,58 +255,60 @@ and wired headset-jack loopback is untested.
 
 ## 9. Execution orchestration
 
-| Id      | Feature                     | Pri | Status | Notes                                                                                        |
-| ------- | --------------------------- | --- | ------ | -------------------------------------------------------------------------------------------- |
-| EXE-001 | Create execution            | P0  | 🟡     | v1 sessions / WebDriver sessions; `executions` ⬜                                            |
-| EXE-002 | Test suites                 | P1  | ⬜     |                                                                                              |
-| EXE-003 | Suite execution             | P0  | ⬜     |                                                                                              |
-| EXE-004 | Parallel execution          | P0  | ✅     |                                                                                              |
-| EXE-005 | Execution queues            | P1  | ✅     | session queue                                                                                |
-| EXE-006 | Priorities                  | P1  | ✅     |                                                                                              |
-| EXE-007 | Multi-device execution      | P1  | ⬜     |                                                                                              |
-| EXE-008 | Cancellation                | P0  | 🟡     | per session                                                                                  |
-| EXE-009 | Timeout                     | P0  | 🟡     | queue deadline, lease expiry                                                                 |
-| EXE-010 | Automatic cleanup           | P0  | 🟡     | lease and processes; device data 🟡 (ADR-0013)                                               |
-| EXE-011 | Retry policies              | P1  | ⬜     |                                                                                              |
-| EXE-012 | Grouping and tagging        | P1  | ✅     | `xenon:build` and tags (`xenon: addTag`); Sessions and Builds pages filter by both (XEN-184) |
-| EXE-013 | Environment configuration   | P1  | ⬜     |                                                                                              |
-| EXE-014 | Scheduled execution         | P1  | ⬜     |                                                                                              |
-| EXE-015 | Selection and filtering     | P1  | ⬜     |                                                                                              |
-| EXE-016 | Sharding                    | P1  | ⬜     |                                                                                              |
-| EXE-017 | Dependencies                | P2  | ⬜     |                                                                                              |
-| EXE-018 | Recovery after Node failure | P1  | ⬜     |                                                                                              |
-| EXE-019 | History and comparison      | P0  | 🟡     | history, totals, CSV/JSON export, build pages (XEN-184); run-to-run comparison ⬜            |
-| EXE-020 | Execution APIs and webhooks | P0  | 🟡     | APIs ✅; v1 webhooks ⬜                                                                      |
+| Id      | Feature                                          | Pri | Status | Notes                                                                                        |
+| ------- | ------------------------------------------------ | --- | ------ | -------------------------------------------------------------------------------------------- |
+| EXE-001 | Create execution                                 | P0  | 🟡     | v1 sessions / WebDriver sessions; `executions` ⬜                                            |
+| EXE-002 | Test suites                                      | P1  | ⬜     |                                                                                              |
+| EXE-003 | Suite execution                                  | P0  | ⬜     |                                                                                              |
+| EXE-004 | Parallel execution                               | P0  | ✅     |                                                                                              |
+| EXE-005 | Execution queues                                 | P1  | ✅     | session queue                                                                                |
+| EXE-006 | Priorities                                       | P1  | ✅     |                                                                                              |
+| EXE-007 | Multi-device execution                           | P1  | ⬜     |                                                                                              |
+| EXE-008 | Cancellation                                     | P0  | 🟡     | per session                                                                                  |
+| EXE-009 | Timeout                                          | P0  | 🟡     | queue deadline, lease expiry                                                                 |
+| EXE-010 | Automatic cleanup                                | P0  | 🟡     | lease and processes; device data 🟡 (ADR-0013)                                               |
+| EXE-011 | Retry policies                                   | P1  | ⬜     |                                                                                              |
+| EXE-012 | Grouping and tagging                             | P1  | ✅     | `xenon:build` and tags (`xenon: addTag`); Sessions and Builds pages filter by both (XEN-184) |
+| EXE-013 | Environment configuration                        | P1  | ⬜     |                                                                                              |
+| EXE-014 | Scheduled execution                              | P1  | ⬜     |                                                                                              |
+| EXE-015 | Selection and filtering                          | P1  | ⬜     |                                                                                              |
+| EXE-016 | Sharding                                         | P1  | ⬜     |                                                                                              |
+| EXE-017 | Dependencies                                     | P2  | ⬜     |                                                                                              |
+| EXE-018 | Recovery after Node failure                      | P1  | ⬜     |                                                                                              |
+| EXE-019 | History and comparison                           | P0  | 🟡     | history, totals, CSV/JSON export, build pages (XEN-184); run-to-run comparison ⬜            |
+| EXE-020 | Execution APIs and webhooks                      | P0  | 🟡     | APIs ✅; v1 webhooks ⬜                                                                      |
+| EXE-021 | ChromeDriver pre-sync for mobile-browser testing | P2  | ⬜     | never wired; with the mobile-browser expansion (product boundaries)                          |
 
 ## 10. Diagnostics, logs and debugging
 
-| Id      | Feature                             | Pri | Status | Notes                                                                                                                                                     |
-| ------- | ----------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| DBG-001 | Automatic screenshots               | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                   |
-| DBG-002 | Full test video                     | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`; not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018)          |
-| DBG-003 | Step-level screenshots              | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                          |
-| DBG-004 | Device logs                         | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                   |
-| DBG-005 | logcat collection                   | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                      |
-| DBG-006 | iOS diagnostic logs                 | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                            |
-| DBG-007 | Crash detection                     | P1  | ⬜     |
-| DBG-008 | ANR detection                       | P1  | ⬜     |
-| DBG-009 | Network request/response inspection | P1  | 🟡     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence; live ⬜                                        |
-| DBG-010 | HAR export                          | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                |
-| DBG-011 | Request timing                      | P1  | ⬜     |
-| DBG-012 | Console and app logs                | P1  | ⬜     |
-| DBG-013 | Distributed trace correlation       | P1  | ⬜     |
-| DBG-014 | Command timeline                    | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                               |
-| DBG-015 | Device state timeline               | P1  | ⬜     |
-| DBG-016 | Failure classification              | P1  | 🟡     |
-| DBG-017 | Automatic failure evidence          | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡                                 |
-| DBG-018 | Correlation ids across subsystems   | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026) |
-| DBG-019 | Shareable debug report              | P1  | 🟡     |
-| DBG-020 | Failure comparison across devices   | P1  | ⬜     |
-| DBG-021 | Flaky-test identification           | P2  | ⬜     |
-| DBG-022 | AI failure diagnosis                | P2  | 🟡     |
-| DBG-023 | Visual regression testing           | P1  | ⬜     |
-| DBG-024 | Automated accessibility audit       | P1  | ⬜     |
-| DBG-025 | Network mocking                     | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                       |
+| Id      | Feature                                   | Pri | Status | Notes                                                                                                                                                     |
+| ------- | ----------------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DBG-001 | Automatic screenshots                     | P0  | 🟡     | Appium sessions: screenshot on a failed command, one per distinct failure (ADR-0026); native runtime ⬜                                                   |
+| DBG-002 | Full test video                           | P0  | 🟡     | opt-in `xenon:record`, also through `/wd/hub`; not on by default (ADR-0026); Android recordings were empty 2026-11-22 to 11-25, fixed (ADR-0018)          |
+| DBG-003 | Step-level screenshots                    | P0  | 🟡     | Appium: `xenon: step` with `screenshot: true` (ADR-0026); a screenshot per step automatically ⬜                                                          |
+| DBG-004 | Device logs                               | P0  | ✅     | the session span as a `device_log` artifact (ADR-0026); live, filtered view of a held device (ADR-0029)                                                   |
+| DBG-005 | logcat collection                         | P0  | ✅     | `logcat.txt` per Appium session (ADR-0026); live view filtered by level, package and text (ADR-0029)                                                      |
+| DBG-006 | iOS diagnostic logs                       | P1  | 🟡     | `idevicesyslog` per Appium session and live (ADR-0026, ADR-0029); no Debug level, crash reports or sysdiagnose                                            |
+| DBG-007 | Crash detection                           | P1  | ⬜     |
+| DBG-008 | ANR detection                             | P1  | ⬜     |
+| DBG-009 | Network request/response inspection       | P1  | 🟡     | captured on the Node, read with `xenon: getRequests` and in the HAR (ADR-0034); shown in session evidence; live ⬜                                        |
+| DBG-010 | HAR export                                | P1  | ✅     | HAR 1.2 as a `network_capture` artifact, and `xenon: exportHar` (ADR-0034)                                                                                |
+| DBG-011 | Request timing                            | P1  | ⬜     |
+| DBG-012 | Console and app logs                      | P1  | ⬜     |
+| DBG-013 | Distributed trace correlation             | P1  | ⬜     |
+| DBG-014 | Command timeline                          | P0  | 🟡     | Appium sessions: every WebDriver command, `GET /v1/sessions/:id/commands`, dashboard Sessions (ADR-0026); native runtime ⬜                               |
+| DBG-015 | Device state timeline                     | P1  | ⬜     |
+| DBG-016 | Failure classification                    | P1  | 🟡     |
+| DBG-017 | Automatic failure evidence                | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡                                 |
+| DBG-018 | Correlation ids across subsystems         | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026) |
+| DBG-019 | Shareable debug report                    | P1  | 🟡     |
+| DBG-020 | Failure comparison across devices         | P1  | ⬜     |
+| DBG-021 | Flaky-test identification                 | P2  | ⬜     |
+| DBG-022 | AI failure diagnosis                      | P2  | 🟡     |
+| DBG-023 | Visual regression testing                 | P1  | ⬜     |
+| DBG-024 | Automated accessibility audit             | P1  | ⬜     |
+| DBG-025 | Network mocking                           | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                       |
+| DBG-026 | Healing events in the live activity panel | P2  | ⬜     | the legacy Socket.io feed that carried them is gone (XEN-070); `/v1/events` has no healing events, so the Overview panel does not show heals; ADR-0031    |
 
 The single execution timeline (allocation → install → steps → network → assertion → evidence →
 cleanup), every event carrying execution, device, session and trace ids, is a core feature.
@@ -403,24 +409,24 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 
 ## 15. Identity and access management
 
-| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                                                                 |
-| ------- | -------------------------------- | --- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| IAM-001 | Organisations                    | P0  | 🟡     | platform admins create organisations (API); all v1 data scoped; Nodes join `org_default` and move only by database update (XEN-066); no rename/delete                                                 |
-| IAM-002 | Users                            | P0  | ✅     | local email/password accounts, invites and reset links (emailed with SMTP), CLI `create-user`; no disable-user route yet                                                                              |
-| IAM-003 | RBAC                             | P0  | ✅     | viewer / engineer / org admin / platform admin, enforced in the Hub (routes, leases, streams, automation); fixed roles (custom: IAM-015)                                                              |
-| IAM-004 | Project permissions              | P1  | 🟡     | teams built (ADR-0038); projects not built: the plugin's are unused                                                                                                                                   |
-| IAM-005 | Device-group permissions         | P1  | ✅     | teams on pools: a pool that lists a team grants its devices to the team and hides them from others (ADR-0038)                                                                                         |
-| IAM-006 | OIDC                             | P1  | 🟡     | Entra only (ADR-0044): PKCE, App Roles, break-glass, HTTPS enforced; fake-IdP tests, no real tenant yet (docs/sso-manual-acceptance.md); IAM-007, IAM-008 open                                        |
-| IAM-007 | SAML SSO                         | P1  | ⬜     |                                                                                                                                                                                                       |
-| IAM-008 | SCIM provisioning                | P2  | ⬜     |                                                                                                                                                                                                       |
-| IAM-009 | MFA enforcement                  | P1  | ⬜     |                                                                                                                                                                                                       |
-| IAM-010 | API keys and service accounts    | P0  | ✅     | per-organisation keys owned by a user or service account; hashed, shown once, scoped, CLI `create-key`                                                                                                |
-| IAM-011 | Token expiry and revocation      | P0  | ✅     | key expiry and revocation; sessions idle 12 h / absolute 7 days; revocation closes live sockets (not for CLI changes)                                                                                 |
-| IAM-012 | Session management               | P1  | 🟡     | cookie sessions with timeouts and revocation on password/role change; no session list or sign-out-everywhere                                                                                          |
-| IAM-013 | Audit logs                       | P1  | ✅     | `audit_events`, append-only, per organisation: sign-in, keys, members, sessions, devices, reservations, control, legacy use, denials (ADR-0014); dashboard Config → Audit log with filters and export |
-| IAM-014 | IP allowlisting                  | P1  | ⬜     |                                                                                                                                                                                                       |
-| IAM-015 | Fine-grained policies            | P1  | ⬜     |                                                                                                                                                                                                       |
-| IAM-016 | Multiple organisations / tenants | P1  | 🟡     | many organisations per Hub, users in several, organisation switch; shared Node pools ⬜                                                                                                               |
+| Id      | Feature                          | Pri | Status | Notes                                                                                                                                                                                                           |
+| ------- | -------------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| IAM-001 | Organisations                    | P0  | 🟡     | platform admins create organisations (API); all v1 data scoped; Nodes join `org_default` and move only by database update (XEN-066); no rename/delete                                                           |
+| IAM-002 | Users                            | P0  | ✅     | local email/password accounts, invites and reset links (emailed with SMTP), CLI `create-user`; no disable-user route yet                                                                                        |
+| IAM-003 | RBAC                             | P0  | ✅     | viewer / engineer / org admin / platform admin, enforced in the Hub (routes, leases, streams, automation); fixed roles (custom: IAM-015)                                                                        |
+| IAM-004 | Project permissions              | P1  | 🟡     | teams built (ADR-0038); projects not built: the plugin's are unused                                                                                                                                             |
+| IAM-005 | Device-group permissions         | P1  | ✅     | teams on pools: a pool that lists a team grants its devices to the team and hides them from others (ADR-0038)                                                                                                   |
+| IAM-006 | OIDC                             | P1  | 🟡     | Entra only (ADR-0044): PKCE, App Roles, break-glass, HTTPS enforced; fake-IdP tests, no real tenant yet (docs/sso-manual-acceptance.md); IAM-007, IAM-008 open                                                  |
+| IAM-007 | SAML SSO                         | P1  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-008 | SCIM provisioning                | P2  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-009 | MFA enforcement                  | P1  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-010 | API keys and service accounts    | P0  | ✅     | per-organisation keys owned by a user or service account; hashed, shown once, scoped, CLI `create-key`                                                                                                          |
+| IAM-011 | Token expiry and revocation      | P0  | ✅     | key expiry and revocation; sessions idle 12 h / absolute 7 days; revocation closes live streams (not for CLI changes)                                                                                           |
+| IAM-012 | Session management               | P1  | 🟡     | cookie sessions with timeouts and revocation on password/role change; no session list or sign-out-everywhere                                                                                                    |
+| IAM-013 | Audit logs                       | P1  | ✅     | `audit_events`, append-only, per organisation: sign-in, keys, members, sessions, devices, reservations, control, restricted-route use, denials (ADR-0014); dashboard Config → Audit log with filters and export |
+| IAM-014 | IP allowlisting                  | P1  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-015 | Fine-grained policies            | P1  | ⬜     |                                                                                                                                                                                                                 |
+| IAM-016 | Multiple organisations / tenants | P1  | 🟡     | many organisations per Hub, users in several, organisation switch; shared Node pools ⬜                                                                                                                         |
 
 ## 16. Security, compliance and data governance
 
@@ -430,7 +436,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | SEC-002 | mTLS Hub ↔ Node                      | P0  | ✅     |                                                                                                                        |
 | SEC-003 | Encrypted artifact storage           | P0  | ✅     | SSE-S3 (or SSE-KMS) signed into every upload and verified before an artifact is available (ADR-0012)                   |
 | SEC-004 | Secrets management                   | P0  | 🟡     | hashed Node credentials; secret store ⬜                                                                               |
-| SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, `/dashboard` and webhooks scoped; isolation matrix; legacy routes platform-admin only     |
+| SEC-005 | Tenant isolation                     | P0  | ✅     | v1 REST, `/wd/hub`, streams, live events and webhooks scoped; isolation matrix; legacy routes removed (XEN-070)        |
 | SEC-006 | Device access audit                  | P1  | ✅     | session, lease, maintenance/quarantine, reservation and control records with actor, key and address                    |
 | SEC-007 | Retention policies                   | P1  | ⬜     |                                                                                                                        |
 | SEC-008 | Artifact access control              | P0  | ✅     | `artifacts:read`, organisation-scoped (404 across organisations), isolation matrix rows                                |
@@ -502,8 +508,9 @@ Each epic is broken into ids when it is scheduled.
 The original Appium plugin (`@xenon-device-management/xenon`, 2.39, a sibling checkout named `xenon`;
 read-only reference, see `AGENTS.md`) already ships many ⬜ features below. Port its logic and
 lessons, not its Appium-coupled code: in Xenon each one runs on protocol v1, the Rust Node,
-organisation scoping and the lease model. Retiring the legacy path (XEN-070) should not drop a
-feature users have today without a port planned.
+organisation scoping and the lease model. Retiring the legacy path (XEN-070) recorded what it
+dropped without a port as ⬜ rows above (CTRL-016, APP-018, NOD-019, NOD-020, DBG-026, EXE-021);
+everything else it removed is listed in `CHANGELOG.md`.
 
 | Catalogue ids             | In the plugin                                                                 | Plugin module (`src/…`)                          | Limits there                                   |
 | ------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------- |
@@ -565,15 +572,15 @@ Counts are maintained by hand; recount when statuses change.
 | Area                | Features | ✅     | 🟡     | ⬜      |
 | ------------------- | -------- | ------ | ------ | ------- |
 | 1 Devices           | 18       | 10     | 3      | 5       |
-| 2 Nodes             | 18       | 9      | 4      | 5       |
+| 2 Nodes             | 20       | 9      | 4      | 7       |
 | 3 Scheduling        | 18       | 13     | 1      | 4       |
 | 4 Streaming         | 19       | 9      | 4      | 6       |
-| 5 Control           | 15       | 8      | 4      | 3       |
+| 5 Control           | 16       | 8      | 4      | 4       |
 | 6 Automation engine | 34       | 1      | 19     | 14      |
-| 7 Apps              | 17       | 7      | 1      | 9       |
+| 7 Apps              | 18       | 7      | 1      | 10      |
 | 8 Configuration     | 21       | 2      | 8      | 11      |
-| 9 Execution         | 20       | 4      | 6      | 10      |
-| 10 Diagnostics      | 25       | 4      | 8      | 13      |
+| 9 Execution         | 21       | 4      | 6      | 11      |
+| 10 Diagnostics      | 26       | 4      | 8      | 14      |
 | 11 Multi-device     | 15       | 1      | 8      | 6       |
 | 12 Performance      | 14       | 0      | 0      | 14      |
 | 13 Artifacts        | 13       | 1      | 5      | 7       |
@@ -582,4 +589,4 @@ Counts are maintained by hand; recount when statuses change.
 | 16 Security         | 18       | 6      | 3      | 9       |
 | 17 Analytics        | 14       | 4      | 2      | 8       |
 | 18 Operations       | 16       | 0      | 7      | 9       |
-| **Total**           | **330**  | **87** | **89** | **154** |
+| **Total**           | **336**  | **87** | **89** | **160** |

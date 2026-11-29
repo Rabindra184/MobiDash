@@ -57,7 +57,6 @@ umask 077
 cat > docker/.env <<EOF
 DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/')
 XENON_API_KEY=$(openssl rand -hex 32)
-XENON_NODE_TOKEN=$(openssl rand -hex 32)
 MINIO_ROOT_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/')
 MINIO_KMS_SECRET_KEY=xenon-key:$(head -c32 /dev/urandom | base64)
 XENON_S3_PUBLIC_ENDPOINT=http://<the Mac mini's address>:9000
@@ -68,8 +67,8 @@ docker compose -f docker/docker-compose.yml logs -f xenon     # wait until it is
 
 Notes:
 
-- `XENON_NODE_TOKEN` turns on the Node path on the Hub. It is never given to the Node: each Node
-  enrolls with a single-use token you create in the dashboard (step 5).
+- There is no Node token to set: the Hub always accepts Nodes, and each Node enrolls with a
+  single-use token you create in the dashboard (step 5).
 - `XENON_S3_PUBLIC_ENDPOINT` is where phones' recordings, logs and app builds are uploaded and
   downloaded from. Use the Mac mini's name or address, reachable from the Node (the same Mac) and from
   people's browsers.

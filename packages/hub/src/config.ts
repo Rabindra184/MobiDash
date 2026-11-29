@@ -8,7 +8,7 @@ export interface HubConfig {
   port: number;
   dbProvider: 'postgresql' | 'sqlite';
   databaseUrl: string;
-  /** XENON_NODE_TOKEN: the legacy, reusable Node bootstrap token into the default organisation. */
+  /** XENON_NODE_TOKEN: an optional, reusable Node enrollment token into the default organisation. */
   nodeToken: string | null;
   /**
    * XENON_NODE_TLS_PORT / _CERT / _KEY (/ _HOST): the mutual-TLS listener for Node channels
@@ -40,7 +40,6 @@ export interface HubConfig {
   ssoLimiter?: Pick<LoginRateLimiter, 'check' | 'recordFailure'>;
   /** Tests only: the bound on SSO starts per address (by default 60 a minute). */
   ssoStartWindow?: Pick<SlidingWindowLimiter, 'take'>;
-  isMultiNode: boolean;
   /**
    * True unless NODE_ENV is 'production'. With no API key, dev mode admits every request until
    * the first usable admin key or admin user exists; from then on it is closed for good.
@@ -50,8 +49,6 @@ export interface HubConfig {
   adminExists?: () => Promise<boolean>;
   /** Tests only: how long open dev mode trusts a "no admin yet" answer (5 s by default). */
   openCheckTtlMs?: number;
-  /** How often each /dashboard socket's credential is resolved again (2 s by default). */
-  socketRecheckMs?: number;
   /** Object storage for artifacts (XENON_S3_*); absent when XENON_S3_BUCKET is not set. */
   artifacts?: ArtifactStorageConfig;
   /** XENON_AUDIT_RETENTION_DAYS: how long audit records are kept; 0 keeps them forever. 365. */
@@ -150,7 +147,6 @@ export function parseConfig(env: Record<string, string | undefined> = process.en
     publicUrl: env.XENON_PUBLIC_URL?.trim() || undefined,
     smtpUrl: env.XENON_SMTP_URL?.trim() || undefined,
     smtpFrom: env.XENON_SMTP_FROM?.trim() || undefined,
-    isMultiNode: nodeToken !== null,
     devMode: env.NODE_ENV !== 'production',
     artifacts: parseArtifactStorageConfig(env),
     auditRetentionDays: retentionDays(env.XENON_AUDIT_RETENTION_DAYS),

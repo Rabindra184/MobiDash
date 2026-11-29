@@ -7,12 +7,13 @@ runs per user on macOS but system-wide on Linux: ADR-0021.
 
 ## Before you start
 
-- A Hub reachable from this machine, with its Node path on: its mutual-TLS Node listener
-  (`XENON_NODE_TLS_PORT`, `XENON_NODE_TLS_CERT`, `XENON_NODE_TLS_KEY`), or `XENON_NODE_TOKEN` set.
+- A Hub reachable from this machine. It always serves the Node channels: on its mutual-TLS Node
+  listener when it has one (`XENON_NODE_TLS_PORT`, `XENON_NODE_TLS_CERT`, `XENON_NODE_TLS_KEY`),
+  otherwise on its main port.
 - An enrollment token. Normally an organisation admin issues a single-use one for their
   organisation (the dashboard's Nodes page, or `POST /xenon/api/v1/node-enrollment-tokens`; valid
-  an hour by default), and the Node joins that organisation. The Hub's shared `XENON_NODE_TOKEN` still works and enrolls into the
-  default organisation (legacy). Put the token in a file only you can read, or type it when the
+  an hour by default), and the Node joins that organisation. If the Hub sets the shared `XENON_NODE_TOKEN`, that
+  token also works and enrolls into the default organisation. Put the token in a file only you can read, or type it when the
   installer asks. The installer never takes it on the command line, so it stays out of shell
   history and `ps`. A single-use token works once: a Node whose credential is lost needs a new one.
 
@@ -88,7 +89,7 @@ nothing, never prompts, and needs neither root nor sudo. `--dry-run --uninstall`
 be removed.
 
 Other settings go in with `--env KEY=VALUE`, which takes `XENON_*` or `RUST_LOG` and can be
-repeated, for example `--env XENON_APPIUM_ARGS="--use-plugins xenon-orchestrator"`. Do not use it
+repeated, for example `--env XENON_HEALTH_INTERVAL_S=120`. Do not use it
 for secrets. The settings are the variables listed in `crates/xenon-node/src/main.rs` and the
 Node README.
 

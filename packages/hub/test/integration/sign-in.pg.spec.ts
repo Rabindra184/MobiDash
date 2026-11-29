@@ -12,7 +12,6 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { WebSocket } from 'ws';
-import { io as clientIo, type Socket as ClientSocket } from 'socket.io-client';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { UserService } from '../../src/auth/UserService';
 import { UserSessionService } from '../../src/auth/UserSessionService';
@@ -40,7 +39,6 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   let port: number;
   let heartbeat: NodeJS.Timeout | undefined;
   const sockets: WebSocket[] = [];
-  const ioClients: ClientSocket[] = [];
   let n = 0;
 
   /** A user with a password and `role` in the default organisation. */
@@ -83,7 +81,6 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       nodeToken: 'enroll-me',
       apiKey: BOOTSTRAP_KEY,
       allowedOrigins: ['https://dash.example'],
-      isMultiNode: true,
       devMode: false,
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -101,7 +98,6 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   after(async () => {
     if (heartbeat) clearInterval(heartbeat);
     for (const s of sockets.splice(0)) s.terminate();
-    for (const c of ioClients.splice(0)) c.close();
     await node?.crash();
     if (server) {
       const closed = new Promise((resolve) => server.close(resolve));
@@ -113,7 +109,6 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   afterEach(() => {
     for (const s of sockets.splice(0)) s.terminate();
-    for (const c of ioClients.splice(0)) c.close();
   });
 
   describe('login', () => {
@@ -132,7 +127,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(parts[0]).to.match(/^xenon_session=[A-Za-z0-9_-]{43}$/);
       expect(parts).to.include('HttpOnly');
       expect(parts).to.include('SameSite=Lax');
-      // Path=/ so the cookie also reaches /socket.io (the /dashboard namespace) and /wd/hub.
+      // Path=/ so the cookie also reaches /wd/hub, outside /xenon/api.
       expect(parts).to.include('Path=/');
       expect(parts).to.not.include('Secure');
 
@@ -239,8 +234,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(res.body.organizations).to.deep.equal([
         { id: DEFAULT_ORG_ID, name: 'Default', role: 'org_admin' },
       ]);
-      // Platform admins may use the legacy routes.
-      await request(server).get('/xenon/api/nodes').set('Cookie', cookie).expect(200);
+      // Platform admins pass the legacy guard (to a 404: no legacy route is left).
+      await request(server).get('/xenon/api/nodes').set('Cookie', cookie).expect(404);
     });
   });
 
@@ -422,27 +417,6 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
         await open({ 'X-Xenon-API-Key': BOOTSTRAP_KEY, Origin: 'https://evil.example' }),
       ).to.equal(101);
     });
-
-    it('refuses a cookie /dashboard Socket.io connection from a foreign Origin', async () => {
-      const u = await person('viewer');
-      // The Cookie header sent is the pair from the login response's Set-Cookie, as a browser
-      // would send it: Path=/ covers /socket.io.
-      const { cookie, res } = await signIn(u.email);
-      expect((res.headers['set-cookie'] as any)[0]).to.match(/Path=\/(;|$)/);
-      const connect = (origin: string) =>
-        new Promise<string>((resolve) => {
-          const c = clientIo(`http://127.0.0.1:${port}/dashboard`, {
-            transports: ['websocket'],
-            reconnection: false,
-            extraHeaders: { Cookie: cookie, Origin: origin },
-          });
-          ioClients.push(c);
-          c.on('connect', () => resolve('connected'));
-          c.on('connect_error', (err) => resolve(err.message));
-        });
-      expect(await connect('https://evil.example')).to.equal('FORBIDDEN_ORIGIN');
-      expect(await connect(`http://127.0.0.1:${port}`)).to.equal('connected');
-    });
   });
 
   describe('an explicit credential wins over the session cookie (one precedence rule)', () => {
@@ -586,30 +560,6 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
           'X-Xenon-API-Key': key,
         }),
       ).to.equal(101);
-    });
-
-    it('Socket.io: a key header or auth.key beside a cookie acts as the key; a bad one fails', async () => {
-      const { cookie, key } = await cookieAndOtherKey();
-      const connect = (headers: Record<string, string>, auth: Record<string, string> = {}) =>
-        new Promise<string>((resolve) => {
-          const c = clientIo(`http://127.0.0.1:${port}/dashboard`, {
-            transports: ['websocket'],
-            reconnection: false,
-            extraHeaders: { Cookie: cookie, Origin: `http://127.0.0.1:${port}`, ...headers },
-            auth,
-          });
-          ioClients.push(c);
-          c.on('connect', () => resolve('connected'));
-          c.on('connect_error', (err) => resolve(err.message));
-        });
-      expect(await connect({})).to.equal('connected');
-      expect(await connect({ 'X-Xenon-API-Key': BAD_KEY })).to.equal('UNAUTHORIZED');
-      expect(await connect({}, { key: BAD_KEY })).to.equal('UNAUTHORIZED');
-      // A valid key: the foreign Origin no longer matters, proving the key (not the cookie) won.
-      expect(await connect({ 'X-Xenon-API-Key': key, Origin: 'https://evil.example' })).to.equal(
-        'connected',
-      );
-      expect(await connect({ Origin: 'https://evil.example' }, { key })).to.equal('connected');
     });
   });
 

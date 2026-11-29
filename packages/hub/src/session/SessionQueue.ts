@@ -3,14 +3,19 @@
  *
  * All timing uses the database clock, and a request is claimed with SKIP LOCKED before any
  * allocation work starts, so several Hub processes can drain one queue without handing a
- * request to two of them. Nothing here touches leases or Nodes.
+ * request to two of them. Leases are only read here, for liveness through LeaseService's own
+ * predicate (`liveOwnershipLeaseSql`); nothing here writes a lease or talks to a Node.
  *
  * A multi-device request (ADR-0022) is one row per member sharing `group_id`. Its members always
  * move together: only the lead (index 0) is ever claimed, and every transition below that names
  * one member applies to its whole group, so no member is ever queued, allocated or settled alone.
  */
 
+import { liveOwnershipLeaseSql } from '../lease/LeaseService';
+
 const NOW = `(now() AT TIME ZONE 'utc')`;
+/** How long a released lease's session is left to the end that released it. */
+const END_GRACE_S = 30;
 
 export type SessionRequestState =
   | 'QUEUED'
@@ -331,6 +336,38 @@ export class SessionQueue {
       maxAttempts,
     );
     return rows[0]?.state ?? 'FAILED';
+  }
+
+  /**
+   * Allocated session requests (never an SDK lease's) that no longer hold a live ownership
+   * lease, read as LeaseService reads one: their lease ran out or was ended and nobody has
+   * closed them yet. A lease released in the last END_GRACE_S seconds holds its request back.
+   * At most `limit`, oldest first; one row per request, so a group shows each member whose lease
+   * is gone.
+   */
+  async allocatedWithoutLease(
+    limit: number,
+  ): Promise<{ id: string; organizationId: string; groupId: string | null }[]> {
+    return this.db.$queryRawUnsafe(
+      `SELECT r.id, r.organization_id AS "organizationId", r.group_id AS "groupId"
+         FROM session_requests r
+        WHERE r.state = 'ALLOCATED' AND r.kind = 'session'
+          AND NOT EXISTS (
+            SELECT 1 FROM device_leases l
+             WHERE l.owner_type = 'session' AND l.owner_id = r.id
+               AND l.organization_id = r.organization_id
+               AND ${liveOwnershipLeaseSql('l')})
+          -- A lease released moments ago is a session being ended (end() releases, then
+          -- finishes the request): leave it to that end, with its own result and reason.
+          AND NOT EXISTS (
+            SELECT 1 FROM device_leases x
+             WHERE x.owner_type = 'session' AND x.owner_id = r.id
+               AND x.organization_id = r.organization_id
+               AND x.released_at > ${NOW} - interval '${END_GRACE_S} seconds')
+        ORDER BY r.queued_at, r.id
+        LIMIT $1`,
+      limit,
+    );
   }
 
   /**

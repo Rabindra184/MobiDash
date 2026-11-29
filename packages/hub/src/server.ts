@@ -12,28 +12,10 @@ import path from 'path';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import { Server } from 'socket.io';
-import {
-  NodeEvents,
-  HubEvents,
-  createLogger,
-  EventBus,
-  WebhookEventTypes,
-  CONTROL_BASE_PATH,
-  getDbClient,
-} from '@xenon/core';
-import type {
-  RegisterPayload,
-  HeartbeatPayload,
-  DeviceUpdatePayload,
-  SessionEndedPayload,
-} from '@xenon/core';
+import { createLogger, getDbClient } from '@xenon/core';
 import type { HubConfig } from './config';
-import { NodeRegistry } from './node-registry/NodeRegistry';
-import { DeviceAllocator } from './allocation/DeviceAllocator';
-import { SessionRouter } from './session/SessionRouter';
-import { BuildService } from './build/BuildService';
-import { mountRouters } from './routers';
+import { healthRouter } from './routers/health.router';
+import { refuseUnclaimedUpgrades } from './http/upgradeClaim';
 import { ApiKeyService } from './auth/ApiKeyService';
 import { PrincipalResolver } from './auth/PrincipalResolver';
 import { csrfGuard, requireAuth } from './auth/middleware';
@@ -41,7 +23,7 @@ import { LoginRateLimiter } from './auth/LoginRateLimiter';
 import { UserSessionService } from './auth/UserSessionService';
 import { UserService } from './auth/UserService';
 import { UserTokenService } from './auth/UserTokenService';
-import { Revocation, type StreamRelayCloser } from './auth/Revocation';
+import { Revocation, type LiveEventsCloser, type StreamRelayCloser } from './auth/Revocation';
 import {
   makeAuthRouter,
   makeLoginRouter,
@@ -59,10 +41,6 @@ import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { AuditService } from './audit/AuditService';
 import { bindAuditPrincipal, openAuditContext } from './audit/context';
 import { makeAuditRouter } from './routers/audit.router';
-import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
-import { SocketRecheck } from './auth/SocketRecheck';
-import { DEFAULT_ORG_ID } from './auth/principal';
-import { DashboardBroadcaster } from './dashboard/DashboardBroadcaster';
 
 const log = createLogger('HubServer');
 
@@ -73,10 +51,18 @@ export function nodeTlsServerOf(server: http.Server): https.Server | undefined {
   return nodeTlsServers.get(server);
 }
 
-export async function createHubServer(config: HubConfig): Promise<http.Server> {
+/**
+ * The Hub's HTTP server, not yet listening. `recoverOrphanedSessions` is run once by the
+ * process entry point before it listens: it fails the `running` sessions a restart orphaned
+ * (`SessionHistory.recoverOrphans`), through the v1 path's history when there is one so the
+ * failures are analysed like any other.
+ */
+export type HubServer = http.Server & { recoverOrphanedSessions(): Promise<number> };
+
+export async function createHubServer(config: HubConfig): Promise<HubServer> {
   const app = express();
   const server = http.createServer(app);
-  // Everything started below that outlives a request (intervals, sweeps, EventBus listeners) is
+  // Everything started below that outlives a request (intervals, sweeps, listeners) is
   // undone here when the server closes, so a closed Hub leaves nothing running in the process.
   const closers: Array<() => void> = [];
   server.on('close', () => {
@@ -142,7 +128,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Redirect bare /xenon to /xenon/ so relative asset paths resolve.
   app.get('/xenon', (_req, res) => res.redirect('/xenon/'));
 
-  // ── Auth: one resolver for every surface (REST, /wd/hub, stream viewers, Socket.io) ───
+  // ── Auth: one resolver for every surface (REST, /wd/hub, MCP, stream viewers, event streams) ───
   // The database client is created on first use, so a Hub started without one still serves the
   // bootstrap key.
   // Resolves the Prisma client on each property access, so nothing connects before first use.
@@ -157,7 +143,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       },
     },
   );
-  // Set once Socket.io exists below; until then (and if it never is) revoking only ends sessions.
+  // Set below, once the user services exist; until then revoking only ends sessions.
   const revocationRef: { current?: Revocation } = {};
   // One audit trail for every service (ADR-0014); records are written through the lazy client.
   const audit = new AuditService(lazyDb, { retentionDays: config.auditRetentionDays });
@@ -175,6 +161,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       if (revocationRef.current) await revocationRef.current.forUser(userId, { reason, ...opts });
       else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
     },
+    onSessionsRevoked: (ids) => revocationRef.current?.forSessions(ids),
+    onServiceAccountChanged: (orgId, id, how) =>
+      revocationRef.current?.forActorInOrg(orgId, { type: 'service_account', id }, how),
   });
   // Signed, view-only stream tokens for what browsers load without headers (ADR-0015).
   const streamTokens = new StreamTokens(config.streamTokenSecrets ?? null);
@@ -230,6 +219,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     sessions: userSessions,
     users: userService,
     limiter: loginLimiter,
+    onLogout: (sessionId: string) => revocationRef.current?.forSessions([sessionId]),
   };
   // Entra sign-in (docs/superpowers/specs/2026-11-28-entra-sso-and-https-design.md). Stored client
   // secrets need XENON_SECRETS_KEY; without it saving settings answers 503 and nothing else is lost.
@@ -251,6 +241,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     audit,
     undefined,
     config.ssoAuthorityBase,
+    (ids) => revocationRef.current?.forSessions(ids),
   );
   if (!isSecurePublicUrl(config.publicUrl)) {
     // Only here can an organisation that relies on SSO alone be locked out (`start` refuses).
@@ -269,6 +260,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     publicUrl: config.publicUrl ?? null,
     audit,
     authorityBase: config.ssoAuthorityBase,
+    onMembershipChanged: (orgId, userId, how) =>
+      revocationRef.current?.forActorInOrg(orgId, { type: 'user', id: userId }, how),
   });
   const { makeSsoPublicRouter, makeSsoAdminRouter } = await import('./routers/v1-sso.router');
   const csrf = csrfGuard(userSessions);
@@ -310,8 +303,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   const apiAuth = requireAuth(resolver);
   app.use('/xenon/api', apiAuth);
   app.use('/xenon/api', bindAuditPrincipal);
-  // Legacy instance-wide routes need `legacy:access` (platform admins); the organisation-scoped
-  // ones are exempted by path inside the guard. Unknown paths are restricted by default.
+  // Paths outside the organisation-scoped surfaces need `legacy:access` (platform admins, who
+  // then get the 404 of a removed legacy route); unknown paths are restricted by default.
   app.use('/xenon/api', restrictLegacyRoutes);
   // Cookie-authenticated POST/PUT/PATCH/DELETE need X-Xenon-CSRF; API-key requests are exempt.
   app.use('/xenon/api', csrf);
@@ -346,7 +339,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Teams (ADR-0038): who a team pool's devices belong to, and what is hidden from everyone else.
   const visibility = new TeamVisibility(lazyDb);
   app.use('/xenon/api/v1/teams', makeV1TeamRouter(new TeamService(lazyDb, audit)));
-  // Stream tokens, outside the multi-node block: the legacy media targets exist without it.
+  // Stream tokens (ADR-0015) for the media a browser loads without headers.
   app.use(
     '/xenon/api/v1/stream-tokens',
     makeStreamTokenRouter({
@@ -359,195 +352,21 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     }),
   );
 
-  // ── Socket.io ───
-  const io = new Server(server, { cors: { origin: config.allowedOrigins } });
-  // Cookie sign-ins must come from the Hub's own origin or XENON_ALLOWED_ORIGINS.
-  const socketGuard = socketAuth(resolver, {
-    allowedOrigins: config.allowedOrigins,
-    trustProxy: config.trustProxy === true,
-  });
-  // The root namespace has no handlers; guard it anyway so nothing is reachable without a principal.
-  io.use(socketGuard);
-  // The stream relay (multi-node only) fills this in; revocation closes its viewers through it.
+  // ── Revocation: what a change of access closes at once ───
+  // The stream relay (v1 wiring, below) fills this in; revocation closes its viewers through it.
   let streamRelay:
     | { closeForActor: StreamRelayCloser; healthSnapshot: () => StreamHealthSnapshot }
     | undefined;
+  // The live events stream (v1 wiring, below) fills this in; revocation ends its viewers at once.
+  let liveEventsCloser: LiveEventsCloser | undefined;
   revocationRef.current = new Revocation({
     sessions: userSessions,
     streams: { closeForActor: (...args) => streamRelay?.closeForActor(...args) ?? 0 },
-    io,
+    events: { closeWhere: (...args) => liveEventsCloser?.(...args) ?? 0 },
   });
 
-  // ── Core services ───
-  const nodeRegistry = new NodeRegistry();
-
-  const allocator = new DeviceAllocator({
-    getNodes: () => nodeRegistry.getAll(),
-  });
-
-  const sessionRouter = new SessionRouter({
-    allocator,
-    emitToNode: (socketId, event, payload) => {
-      io.of('/nodes').to(socketId).emit(event, payload);
-    },
-    sessionTtlMs: 30 * 60 * 1000,
-  });
-
-  // ── BuildService (Prisma-backed, with in-memory stub fallback) ───
-  let buildService: BuildService;
-  try {
-    const { getDbClient } = await import('@xenon/core');
-    const { createPrismaBuildServiceDeps } = await import('./build/PrismaBuildServiceDeps');
-    const prisma = getDbClient();
-    buildService = new BuildService(createPrismaBuildServiceDeps(prisma));
-    log.info('BuildService wired to Prisma');
-  } catch (err: any) {
-    log.warn('BuildService fell back to in-memory stub: ' + err.message);
-    buildService = new BuildService();
-  }
-
-  // The organisation owning a session row; undefined (the default organisation) when unknown.
-  const sessionOrgId = async (sessionId: string): Promise<string | undefined> => {
-    try {
-      const { getDbClient } = await import('@xenon/core');
-      const row = await (getDbClient() as any).session.findUnique({
-        where: { id: sessionId },
-        select: { organizationId: true },
-      });
-      return row?.organizationId;
-    } catch {
-      return undefined;
-    }
-  };
-
-  // ── /nodes namespace (Hub ↔ Node) ───
-  const nodesNs = io.of('/nodes');
-
-  if (config.isMultiNode && config.nodeToken) {
-    nodesNs.use(nodeTokenAuth(config.nodeToken));
-  }
-
-  nodesNs.on('connection', (socket) => {
-    log.info(`Node socket connected: ${socket.id}`);
-
-    socket.on(NodeEvents.REGISTER, (payload: RegisterPayload) => {
-      nodeRegistry.register(socket.id, payload);
-      socket.emit(HubEvents.NODE_ACK, { nodeId: payload.nodeId });
-    });
-
-    socket.on(NodeEvents.HEARTBEAT, (_payload: HeartbeatPayload) => {
-      nodeRegistry.heartbeat(socket.id);
-    });
-
-    socket.on(NodeEvents.DEVICE_UPDATE, (payload: DeviceUpdatePayload) => {
-      nodeRegistry.updateDevices(socket.id, payload.devices);
-    });
-
-    socket.on(
-      NodeEvents.SESSION_ENDED,
-      async (payload: SessionEndedPayload & { deviceUdid?: string }) => {
-        allocator.release(payload.deviceUdid ?? '');
-        const orgId = await sessionOrgId(payload.sessionId);
-        const eventType =
-          payload.status === 'FAILED'
-            ? WebhookEventTypes.SESSION_FAIL
-            : WebhookEventTypes.SESSION_END;
-        EventBus.emit(eventType, {
-          orgId,
-          sessionId: payload.sessionId,
-          status: payload.status,
-          failureReason: payload.reason,
-          udid: payload.deviceUdid,
-        });
-      },
-    );
-
-    // Node-originated video: persist path on Session.videoRecording.
-    socket.on(NodeEvents.VIDEO_RECORDED, async (payload: any) => {
-      if (!payload?.sessionId || !payload?.path) return;
-      try {
-        const { getDbClient } = await import('@xenon/core');
-        const prisma: any = getDbClient();
-        await prisma.session.update({
-          where: { id: String(payload.sessionId) },
-          data: { videoRecording: String(payload.path) },
-        });
-        log.info(
-          `Video recorded for session ${payload.sessionId}: ${payload.path} (${payload.sizeBytes ?? '?'} bytes)`,
-        );
-      } catch (err: any) {
-        // Session may not be persisted (manual_ prefix or never tracked); log + move on.
-        log.warn(`Video path persist failed for ${payload.sessionId}: ${err.message}`);
-      }
-    });
-
-    // Node-originated learning: persist etalon signatures centrally so other Nodes benefit.
-    socket.on(NodeEvents.LEARNING, async (payload: any) => {
-      if (!payload?.selector || !Array.isArray(payload?.attributes)) return;
-      try {
-        const { getDbClient } = await import('@xenon/core');
-        const prisma: any = getDbClient();
-        const attrs: Record<string, string> = {};
-        for (const a of payload.attributes as { name: string; value: string }[]) {
-          if (a?.name && a?.value != null) attrs[a.name] = a.value;
-        }
-        const incomingNodeName =
-          typeof payload.nodeName === 'string' && payload.nodeName.length > 0
-            ? payload.nodeName
-            : null;
-        const update: Record<string, any> = {
-          strategy: String(payload.strategy ?? ''),
-          attributes: JSON.stringify(attrs),
-          lastSeen: new Date(),
-        };
-        // Only overwrite nodeName when Node sent a real value — otherwise keep whatever is in DB.
-        if (incomingNodeName) update.nodeName = incomingNodeName;
-        await prisma.locatorEtalon.upsert({
-          where: { selector: payload.selector },
-          update,
-          create: {
-            selector: payload.selector,
-            strategy: String(payload.strategy ?? ''),
-            attributes: JSON.stringify(attrs),
-            nodeName: incomingNodeName ?? 'Unknown',
-            lastSeen: new Date(),
-          },
-        });
-      } catch (err: any) {
-        log.warn(`node:learning persist failed: ${err.message}`);
-      }
-    });
-
-    socket.on('disconnect', () => {
-      log.warn(`Node socket disconnected: ${socket.id}`);
-      nodeRegistry.remove(socket.id);
-    });
-  });
-
-  // ── /dashboard namespace (Hub ↔ Browser) ───
-  const dashboardNs = io.of('/dashboard');
-  dashboardNs.use(socketGuard);
-  // Every socket's credential is resolved again periodically: a revoked key, an ended or expired
-  // sign-in or a disabled service account closes it, whichever process made the change.
-  const socketRecheck = new SocketRecheck(resolver, config.socketRecheckMs);
-  dashboardNs.on('connection', (socket) => socketRecheck.watch(socket));
-  closers.push(() => socketRecheck.stop());
-
-  // ── Node dead handler ───
-  nodeRegistry.on('node:dead', (node) => {
-    log.error(`Node declared dead: ${node.nodeId}`);
-    // Legacy NodeRegistry Nodes all belong to the default organisation.
-    new DashboardBroadcaster(io).emitNodeDead(DEFAULT_ORG_ID, {
-      nodeId: node.nodeId,
-      host: node.host,
-    });
-  });
-
-  nodeRegistry.start();
-  closers.push(() => nodeRegistry.stop());
-
-  // ── REST API ───
-  mountRouters(app, { nodeRegistry, sessionRouter, buildService });
+  // ── Health (open, outside /xenon/api) ───
+  app.use('/xenon/health', healthRouter);
 
   // ── Artifacts: rows in Postgres, bytes in S3/MinIO (docs/adr/0012) ───
   // Mounted whether or not storage is configured: reads answer from the database, downloads 503.
@@ -599,11 +418,13 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     }
   }
 
+  // The v1 path's session history, if it is wired, for startup recovery.
+  let sessionHistoryForRecovery: import('./session/SessionHistory').SessionHistory | null = null;
+
   // ── Node protocol v1: lease-backed allocation over /ws/nodes (docs/adr/0003, 0004) ───
-  // Runs beside the Socket.io /nodes namespace until the Rust Node replaces the TypeScript one.
-  // The mutual-TLS Node listener turns the path on by itself: organisation enrollment tokens
-  // need no XENON_NODE_TOKEN.
-  if (config.isMultiNode || config.nodeTls) {
+  // Always on: the dashboard and every client read v1 only. Nodes enroll with an organisation's
+  // single-use token; XENON_NODE_TOKEN only adds the shared one into the default organisation.
+  {
     try {
       const { getDbClient } = await import('@xenon/core');
       const { LeaseService } = await import('./lease/LeaseService');
@@ -696,6 +517,8 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         log.error(`Session recording is off: ${(err as Error).message}`);
       }
       const sessionHistory = new SessionHistory(db);
+      sessionHistory.audit = audit;
+      sessionHistoryForRecovery = sessionHistory;
       // Heals, fingerprints and selector states (ADR-0031), read by its routes and MCP tools.
       let selectorHealth: import('./healing/SelectorHealthService').SelectorHealthService | null =
         null;
@@ -907,7 +730,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       }
       app.use(
         '/xenon/api/v1/devices',
-        makeV1DeviceRouter(db, gateway, relay, { sets: deviceSets, audit, visibility }),
+        makeV1DeviceRouter(db, gateway, relay, {
+          sets: deviceSets,
+          audit,
+          visibility,
+          admin: new DeviceAdminService(db as any, { audit }),
+        }),
       );
       app.use('/xenon/api/v1/pools', makeV1DeviceSetRouter(deviceSets, 'pool'));
       app.use('/xenon/api/v1/groups', makeV1DeviceSetRouter(deviceSets, 'group'));
@@ -1011,6 +839,9 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       const { makeV1EventsRouter } = await import('./routers/v1-events.router');
       const liveEvents = new LiveEvents(db, visibility);
       closers.push(() => liveEvents.close());
+      liveEventsCloser = (match, reason) => liveEvents.closeWhere(match, reason);
+      // Tests wait on its viewers (a stream is subscribed before they revoke).
+      (server as any).liveEvents = liveEvents;
       app.use('/xenon/api/v1/events', makeV1EventsRouter(liveEvents, resolver));
       app.use(
         '/xenon/api/v1/session-groups',
@@ -1055,308 +886,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     }
   }
 
-  // ── Dashboard services + router ───
+  // ── Reservations (/xenon/api/reservation, plugin-compatible) and their expiry sweep ───
   try {
-    const { getDbClient } = await import('@xenon/core');
-    const { createDashboardRouter } = await import('./routers/dashboard.router');
-    const { joinOrgRoom } = await import('./dashboard/DashboardBroadcaster');
-    const { DashboardEventHandler } = await import('./dashboard/DashboardEventHandler');
-    const { FailureAnalysisService } = await import('./dashboard/FailureAnalysisService');
-    const { MetricsService } = await import('./dashboard/services/metrics-service');
-    const { WebConfigService } = await import('./dashboard/services/config-service');
-    const { AIService } = await import('./services/AIService');
-
-    const prisma = getDbClient();
-    const metricsService = new MetricsService(prisma);
-    const configService = new WebConfigService(prisma);
-    const aiService = new AIService({
-      aiProvider: process.env.XENON_AI_PROVIDER as any,
-      aiModel: process.env.XENON_AI_MODEL,
-      anthropicApiKey: process.env.ANTHROPIC_API_KEY,
-      geminiApiKey: process.env.GEMINI_API_KEY,
-      openaiApiKey: process.env.OPENAI_API_KEY,
-    });
-    const failureAnalysis = new FailureAnalysisService(prisma, aiService);
-
-    app.use('/xenon/api/dashboard', createDashboardRouter(prisma));
-    // Services retained for event handler + future wiring
-    void configService;
-
-    // Initialize broadcaster on the existing io instance
-    const broadcaster = new DashboardBroadcaster(io);
-    const _eventHandler = new DashboardEventHandler(
-      prisma,
-      broadcaster,
-      metricsService,
-      failureAnalysis,
-    );
-
-    // Browser clients join their own organisation's room
-    io.of('/dashboard').on('connection', (socket) => {
-      joinOrgRoom(socket);
-      log.info(`Dashboard client connected: ${socket.id}`);
-    });
-
-    log.info('Dashboard services mounted at /xenon/api/dashboard');
-  } catch (err: any) {
-    log.warn('Failed to mount dashboard services: ' + err.message);
-  }
-
-  // ── Session lifecycle monitors (stub data sources for now) ───
-  try {
-    const { SessionHeartbeatMonitor } = await import('./session/SessionHeartbeatMonitor');
-    const { SessionRecovery } = await import('./session/SessionRecovery');
-    const { QueueProcessor } = await import('./session/QueueProcessor');
-    const { getDbClient } = await import('@xenon/core');
-    const prisma: any = getDbClient();
-
-    // SessionRecovery: recover orphaned sessions from DB on startup
-    const recovery = new SessionRecovery({
-      findRunningSessions: async () => {
-        return (await prisma.session.findMany({ where: { status: 'running' } })) as any;
-      },
-      pingNodeForSession: async (nodeId: string, _sessionId: string) => {
-        return nodeRegistry.getAll().some((n) => n.nodeId === nodeId);
-      },
-      markSessionFailed: async (sessionId: string, reason: string) => {
-        const row = await prisma.session
-          .update({
-            where: { id: sessionId },
-            data: { status: 'failed', failureReason: reason, endTime: new Date() },
-          })
-          .catch(() => null);
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, {
-          orgId: row?.organizationId,
-          sessionId,
-          failureReason: reason,
-        });
-      },
-      markSessionRecovered: async (_sessionId: string) => {
-        /* no-op: session is still running */
-      },
-    });
-    const recoverySummary = await recovery.recover();
-    log.info(
-      `Session recovery: ${recoverySummary.recovered} recovered, ${recoverySummary.failed} failed`,
-    );
-
-    // SessionHeartbeatMonitor — Prisma + NodeRegistry backed
-    const findSocketByNodeId = (nodeId: string): string | null => {
-      const node = nodeRegistry.getAll().find((n) => n.nodeId === nodeId);
-      return node ? ((node as any).socketId ?? null) : null;
-    };
-
-    const heartbeatMonitor = new SessionHeartbeatMonitor({
-      intervalMs: 5_000,
-      getActiveSessions: async () => {
-        const rows = await prisma.session.findMany({
-          where: { status: 'running' },
-          select: { id: true, nodeId: true },
-        });
-        const active: { sessionId: string; nodeSocketId: string }[] = [];
-        for (const r of rows) {
-          const socketId = findSocketByNodeId(r.nodeId);
-          if (socketId) active.push({ sessionId: r.id, nodeSocketId: socketId });
-        }
-        return active;
-      },
-      checkSessionHealth: async (session) => {
-        // Healthy = owning Node socket still registered and not dead
-        const liveSocket = nodeRegistry
-          .getAll()
-          .some((n) => (n as any).socketId === session.nodeSocketId && !(n as any).isDead);
-        return liveSocket
-          ? { isHealthy: true }
-          : { isHealthy: false, errorType: 'DEAD_DRIVER', message: 'Node socket unreachable' };
-      },
-      onSessionDead: async (sessionId, reason) => {
-        const row = await prisma.session
-          .update({
-            where: { id: sessionId },
-            data: { status: 'failed', failureReason: reason, endTime: new Date() },
-          })
-          .catch((err: any) => {
-            log.warn(`Failed to mark session ${sessionId} dead: ${err.message}`);
-            return null;
-          });
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, {
-          orgId: row?.organizationId,
-          sessionId,
-          failureReason: reason,
-        });
-      },
-      thresholdDegraded: 1,
-      thresholdSuspect: 3,
-      thresholdDead: 6,
-    });
-    heartbeatMonitor.start();
-    closers.push(() => heartbeatMonitor.stop());
-    log.info('SessionHeartbeatMonitor started (Prisma-backed)');
-
-    // QueueProcessor — Prisma-backed
-    const queueProcessor = new QueueProcessor({
-      intervalMs: 10_000,
-      findExpiredEntries: async () => {
-        const now = Date.now();
-        const rows = await prisma.pendingSession.findMany({
-          where: { timeoutAt: { not: null, lte: now } },
-        });
-        return rows as any;
-      },
-      markPendingFailed: async (id: number) => {
-        await prisma.pendingSession.delete({ where: { id } }).catch(() => {});
-      },
-      getAllPendingSessions: async () => {
-        const rows = await prisma.pendingSession.findMany({ orderBy: { createdAt: 'asc' } });
-        return rows as any;
-      },
-      getDeviceCountsByPlatform: async (platform: string) => {
-        const [matched, available] = await Promise.all([
-          prisma.device.count({ where: { platform } }),
-          prisma.device.count({
-            where: { platform, busy: false, offline: false, userBlocked: false },
-          }),
-        ]);
-        return { matched, available };
-      },
-      getAverageSessionDuration: async (platform: string) => {
-        // Average over last 50 completed sessions for this platform
-        const rows = await prisma.session.findMany({
-          where: {
-            devicePlatform: platform,
-            // codebase normalizes passed→success (see DashboardCommands.normalize)
-            status: { in: ['success', 'failed'] },
-            endTime: { not: null },
-          },
-          orderBy: { endTime: 'desc' },
-          take: 50,
-          select: { startTime: true, endTime: true },
-        });
-        if (rows.length === 0) return 60_000; // default 60s
-        const total = rows.reduce((sum: number, r: any) => {
-          const dur = r.endTime
-            ? new Date(r.endTime).getTime() - new Date(r.startTime).getTime()
-            : 0;
-          return sum + Math.max(0, dur);
-        }, 0);
-        return Math.floor(total / rows.length);
-      },
-    });
-    queueProcessor.start();
-    closers.push(() => queueProcessor.stop());
-    log.info('QueueProcessor started (Prisma-backed)');
-  } catch (err: any) {
-    log.warn('Session lifecycle wiring failed: ' + err.message);
-  }
-
-  // ── Plan 7 routers (Apps + Reservations + Device Management) ───
-  try {
-    const path = await import('path');
-    const { getDbClient, EventBus, WebhookEventTypes } = await import('@xenon/core');
-    const { AppRepository } = await import('./apps/AppRepository');
-    const { AppInstaller } = await import('./apps/AppInstaller');
-    const { createAppRouter } = await import('./routers/app.router');
-    const fileUpload = (await import('express-fileupload')).default;
-    const { createAppInstallRouter } = await import('./routers/app-install.router');
+    const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
     const { ReservationManager } = await import('./reservation/ReservationManager');
     const { createReservationRouter } = await import('./routers/reservation.router');
-    const { DeviceBlockManager } = await import('./reservation/DeviceBlockManager');
-    const { DeviceAdminService: BlockAdmin } = await import('./device/DeviceAdminService');
-    const { createDeviceMgmtRouter } = await import('./routers/device-mgmt.router');
-    const { WebhookRegistry } = await import('./webhooks/WebhookRegistry');
-    const { WebhookDispatcher } = await import('./webhooks/WebhookDispatcher');
-    const { WebhookDeliveryLog } = await import('./webhooks/WebhookDeliveryLog');
-    const axios = await import('axios');
-
     const prisma: any = getDbClient();
-    const appsPath = process.env.XENON_APPS_PATH ?? path.join(process.cwd(), 'xenon-apps');
-
-    // AppRepository + router
-    const appRepo = new AppRepository(prisma, appsPath);
-    app.use(
-      '/xenon/api/apps',
-      fileUpload({
-        useTempFiles: true,
-        tempFileDir: path.join(appsPath, '.tmp'),
-        limits: { fileSize: 2 * 1024 * 1024 * 1024 }, // 2 GB cap
-        abortOnLimit: true,
-      }),
-      createAppRouter(appRepo),
-    );
-
-    // AppInstaller + router
-    const nodeLookup = {
-      findNodeForDevice: async (udid: string) => {
-        for (const node of nodeRegistry.getAll()) {
-          if (node.devices.some((d: any) => d.udid === udid)) {
-            return { nodeId: node.nodeId, socketId: (node as any).socketId };
-          }
-        }
-        return null;
-      },
-    };
-    const { randomUUID } = await import('crypto');
-    const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
-    const controlProxyAdapter = {
-      sendInstallCommand: async (
-        socketId: string,
-        udid: string,
-        src: string,
-        plat: string,
-      ): Promise<{ success: boolean; message?: string }> => {
-        const normalized = String(plat).toLowerCase();
-        if (normalized !== 'ios' && normalized !== 'android') {
-          return { success: false, message: `Unsupported platform: ${plat}` };
-        }
-        const platform = normalized as 'android' | 'ios';
-        const installId = randomUUID();
-        const payload = { installId, udid, appSource: src, platform };
-
-        return new Promise((resolve) => {
-          const targetSocket = io.of('/nodes').sockets.get(socketId);
-          if (!targetSocket) {
-            resolve({ success: false, message: `Node socket ${socketId} not connected` });
-            return;
-          }
-
-          const cleanup = () => {
-            clearTimeout(timer);
-            targetSocket.off(NodeEvents.INSTALL_RESULT, listener);
-            targetSocket.off('disconnect', onDisconnect);
-          };
-
-          const timer = setTimeout(() => {
-            cleanup();
-            resolve({ success: false, message: `Install timed out after ${INSTALL_TIMEOUT_MS}ms` });
-          }, INSTALL_TIMEOUT_MS);
-
-          const listener = (result: any) => {
-            if (result?.installId !== installId) return;
-            cleanup();
-            resolve({ success: !!result.success, message: result.message });
-          };
-
-          const onDisconnect = () => {
-            cleanup();
-            resolve({
-              success: false,
-              message: `Node socket ${socketId} disconnected during install`,
-            });
-          };
-
-          targetSocket.on(NodeEvents.INSTALL_RESULT, listener);
-          targetSocket.once('disconnect', onDisconnect);
-          targetSocket.emit(HubEvents.INSTALL_APP, payload);
-          log.info(`Sent install-app ${installId} to socket ${socketId} for device ${udid}`);
-        });
-      },
-    };
-    const installer = new AppInstaller(appRepo, nodeLookup, controlProxyAdapter);
-    const hubBaseUrl = `http://localhost:${config.port}`;
-    app.use(CONTROL_BASE_PATH, createAppInstallRouter(installer, hubBaseUrl));
-
-    // ReservationManager + router + sweep
-    const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
     const reservationManager = new ReservationManager(
       new ReservationLeases(prisma as any),
       prisma,
@@ -1366,70 +901,26 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     reservationManager.startSweep();
     closers.push(() => reservationManager.stopSweep());
     app.use('/xenon/api/reservation', createReservationRouter(reservationManager, visibility));
-
-    // DeviceBlockManager + router
-    const deviceBlockManager = new DeviceBlockManager(prisma, new BlockAdmin(prisma, { audit }));
-    app.use('/xenon/api/devices', createDeviceMgmtRouter(deviceBlockManager, visibility));
-
-    // Webhook dispatcher subscription to EventBus
-    const webhookRegistry = new WebhookRegistry(prisma);
-    const deliveryLog = new WebhookDeliveryLog(prisma);
-    const httpPost = async (url: string, body: any, headers?: Record<string, string>) => {
-      const res = await axios.default.post(url, body, { headers });
-      return { status: res.status };
-    };
-    const dispatcher = new WebhookDispatcher(webhookRegistry, httpPost, deliveryLog);
-
-    // Webhook REST router
-    const { createWebhookRouter } = await import('./routers/webhook.router');
-    app.use('/xenon/api/webhooks', createWebhookRouter(webhookRegistry, dispatcher));
-
-    const allEvents = Object.values(WebhookEventTypes);
-    for (const eventType of allEvents) {
-      const onEvent = (payload: any) => {
-        dispatcher.dispatch(eventType as string, payload).catch((err: any) => {
-          log.warn(`Webhook dispatch failed for ${eventType}: ${err.message}`);
-        });
-      };
-      EventBus.on(eventType as string, onEvent);
-      closers.push(() => EventBus.off(eventType as string, onEvent));
-    }
-
-    log.info(
-      `Plan 7 routers mounted; WebhookDispatcher subscribed to ${allEvents.length} event types`,
-    );
   } catch (err: any) {
-    log.warn('Plan 7 wiring failed: ' + err.message);
+    log.warn('Reservation routes not mounted: ' + err.message);
   }
 
-  // Control proxy: forwards device control requests to the Node that owns the target device.
-  // Uses axios as the default HTTP client. NodeRegistry lookup shim maps UDID → Node address.
-  try {
-    const axios = await import('axios');
-    const { createControlProxyRouter } = await import('./routers/control-proxy');
+  // Last of the upgrade listeners, on every listener: an upgrade no channel claimed is refused at
+  // once, and a claimed one that never answers is dropped (the Socket.io engine used to close
+  // unclaimed upgrades). Registered here, after every channel, whatever loaded.
+  refuseUnclaimedUpgrades(server);
+  const tlsListener = nodeTlsServers.get(server);
+  if (tlsListener) refuseUnclaimedUpgrades(tlsListener as unknown as http.Server);
 
-    const controlProxyRouter = createControlProxyRouter({
-      nodeRegistry: {
-        findNodeByDeviceUdid: (udid: string) => {
-          for (const node of nodeRegistry.getAll()) {
-            if (node.devices.some((d: any) => d.udid === udid)) {
-              return { id: node.nodeId, address: `http://${node.host}:${node.port}` };
-            }
-          }
-          return null;
-        },
-      },
-      httpClient: {
-        get: (url: string, config?: any) => axios.default.get(url, config),
-        post: (url: string, data?: any, config?: any) => axios.default.post(url, data, config),
-      },
-    });
-    // Already behind the /xenon/api guard; named again so the proxy never depends on mount order.
-    app.use(CONTROL_BASE_PATH, apiAuth, controlProxyRouter);
-    log.info('Control proxy mounted at ' + CONTROL_BASE_PATH);
-  } catch (err: any) {
-    log.warn('Failed to mount control proxy: ' + err.message);
-  }
-
-  return server;
+  return Object.assign(server, {
+    recoverOrphanedSessions: async (): Promise<number> => {
+      const { SessionHistory } = await import('./session/SessionHistory');
+      let history = sessionHistoryForRecovery;
+      if (!history) {
+        history = new SessionHistory(getDbClient());
+        history.audit = audit;
+      }
+      return history.recoverOrphans();
+    },
+  });
 }

@@ -78,6 +78,7 @@ import {
   type SelfHealing,
 } from '../healing/SelfHealing';
 import { platformOf } from '../healing/locatorMatch';
+import { claimUpgrade } from '../http/upgradeClaim';
 import {
   NETWORK_COMMAND,
   NORMAL,
@@ -541,6 +542,7 @@ export class AutomationService {
   ): void {
     const path = (req.url ?? '').split('?')[0];
     if (!path.startsWith(nodeProtocol.NODE_TUNNEL_WS_PREFIX)) return;
+    claimUpgrade(req);
     let tunnelId: string;
     try {
       tunnelId = decodeURIComponent(path.slice(nodeProtocol.NODE_TUNNEL_WS_PREFIX.length));

@@ -116,7 +116,6 @@ const ORG_ADMIN_NEEDED = 'organization needs at least one org admin';
         nodeToken: null,
         apiKey: 'identity-bootstrap',
         allowedOrigins: [],
-        isMultiNode: false,
         devMode: false,
         publicUrl: PUBLIC_URL,
         loginLimiter: new LoginRateLimiter({ emailLimit: 1000 }),

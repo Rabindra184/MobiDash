@@ -23,6 +23,7 @@ import {
   localPasswordsAllowed,
 } from '../../src/sso/SsoConfigService';
 import { FAKE_CLIENT_ID, FakeEntra } from '../support/FakeEntra';
+import { openEvents, settle, within } from '../support/eventsStream';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -52,15 +53,17 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
     let savedSecretsKey: string | undefined;
     let n = 0;
 
-    async function boot(limiter: LoginRateLimiter): Promise<http.Server> {
+    async function boot(
+      limiter: LoginRateLimiter,
+      nodeToken: string | null = null,
+    ): Promise<http.Server> {
       const s = await createHubServer({
         port: 0,
         dbProvider: 'postgresql',
         databaseUrl: process.env.DATABASE_URL!,
-        nodeToken: null,
+        nodeToken,
         apiKey: BOOTSTRAP,
         allowedOrigins: [],
-        isMultiNode: false,
         devMode: false,
         publicUrl: 'http://localhost:4723',
         // Reset links are "emailed" to a port nobody listens on: the link is made, sending fails.
@@ -358,6 +361,79 @@ type Role = 'org_admin' | 'engineer' | 'viewer';
       await svc.enable(o, adminOf(o, bg.id));
       expect(await sessions.verify(again.token)).to.equal(null);
       await db.ssoConfig.delete({ where: { organizationId: o } });
+    });
+
+    describe('live event streams', () => {
+      // The events stream is on the v1 path, which a multi-node Hub with a Node token mounts.
+      let hub: http.Server;
+      before(async () => {
+        hub = await boot(new LoginRateLimiter({ emailLimit: 1000 }), 'enroll-me');
+        users = (hub as any).userService;
+      });
+      after(() => {
+        users = (server as any).userService;
+      });
+      const baseUrl = () => `http://127.0.0.1:${(hub.address() as any).port}`;
+
+      it("enabling SSO with local passwords off closes the password sessions' streams at once", async () => {
+        const o = await org();
+        const tenantId = entra.tenantId;
+        await db.ssoConfig.deleteMany({ where: { tenantId } });
+        await configure(o, { tenantId, enabled: false });
+        const bg = await person(o, 'org_admin', { breakGlass: true });
+        const u = await person(o, 'engineer');
+        const uCookie = cookieOf(await login(u.email, PASSWORD, hub).expect(200));
+        const passwordLive = await openEvents(baseUrl(), { Cookie: uCookie }, hub);
+        const keyLive = await openEvents(baseUrl(), asKey(await keyOf(o, u.id)), hub);
+        const bgLive = await openEvents(baseUrl(), asKey(await keyOf(o, bg.id)), hub);
+        try {
+          const started = Date.now();
+          await request(hub)
+            .post(`${V1}/auth/sso/config/enable`)
+            .set(asKey(await keyOf(o, bg.id)))
+            .expect(200);
+          expect(await within(passwordLive.closed, 2_000), 'password stream closed').to.equal(true);
+          expect(Date.now() - started).to.be.below(2_000);
+          expect(await passwordLive.closed).to.equal('no longer allowed to watch');
+          // Only password sessions end: keys and the break-glass admin keep theirs.
+          await settle();
+          expect(keyLive.isOpen(), "the user's key stream stays").to.equal(true);
+          expect(bgLive.isOpen(), "the admin's stream stays").to.equal(true);
+        } finally {
+          for (const l of [passwordLive, keyLive, bgLive]) l.destroy();
+          await db.ssoConfig.delete({ where: { organizationId: o } });
+        }
+      });
+
+      it("withdrawing break-glass closes that person's password session streams at once", async () => {
+        const o = await org();
+        const tenantId = entra.tenantId;
+        await db.ssoConfig.deleteMany({ where: { tenantId } });
+        await configure(o, { tenantId });
+        const bg1 = await person(o, 'org_admin', { breakGlass: true });
+        const bg2 = await person(o, 'org_admin', { breakGlass: true });
+        const bg1Cookie = cookieOf(await login(bg1.email, PASSWORD, hub).expect(200));
+        const bg2Cookie = cookieOf(await login(bg2.email, PASSWORD, hub).expect(200));
+        const live = await openEvents(baseUrl(), { Cookie: bg2Cookie }, hub);
+        const other = await openEvents(baseUrl(), { Cookie: bg1Cookie }, hub);
+        try {
+          const started = Date.now();
+          await request(hub)
+            .put(`${V1}/users/${bg2.id}/break-glass`)
+            .set(asKey(await keyOf(o, bg1.id)))
+            .send({ value: false })
+            .expect((res) => expect(res.status).to.be.within(200, 204));
+          expect(await within(live.closed, 2_000), 'withdrawn stream closed').to.equal(true);
+          expect(Date.now() - started).to.be.below(2_000);
+          expect(await live.closed).to.equal('no longer allowed to watch');
+          await settle();
+          expect(other.isOpen(), "the other admin's stream stays").to.equal(true);
+        } finally {
+          live.destroy();
+          other.destroy();
+          await db.ssoConfig.delete({ where: { organizationId: o } });
+        }
+      });
     });
 
     it('the last break-glass user cannot be demoted, disabled or deleted while local passwords are off', async () => {

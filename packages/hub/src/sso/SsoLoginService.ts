@@ -92,6 +92,13 @@ export interface SsoLoginServiceDeps {
   /** Tests point this at a fake; the real authority otherwise. */
   authorityBase?: string;
   now?: () => Date;
+  /**
+   * Told when a sign-in changed what the person may do in `orgId` (Entra removed their role,
+   * ending their membership and sessions there, or changed it), once that committed: the Hub
+   * closes their live event streams there at once (`Revocation.forActorInOrg`), and they reopen
+   * with what the person may do now.
+   */
+  onMembershipChanged?: (orgId: string, userId: string, how: 'removed' | 'role') => void;
 }
 
 /**
@@ -100,8 +107,15 @@ export interface SsoLoginServiceDeps {
  * must leave none behind.
  */
 type Decision =
-  | { denied: DeniedReason; userId?: string; events?: AuditEventInput[] }
-  | { userId: string; role: string; created: boolean; events: AuditEventInput[] };
+  | { denied: DeniedReason; userId?: string; events?: AuditEventInput[]; changed?: boolean }
+  | {
+      userId: string;
+      role: string;
+      created: boolean;
+      events: AuditEventInput[];
+      /** An existing membership's role changed. */
+      changed?: boolean;
+    };
 
 /** A membership change Entra caused at the person's own sign-in, as UserService audits its own. */
 function memberEvent(
@@ -291,6 +305,15 @@ export class SsoLoginService {
     return holder ? 'taken' : 'ok';
   }
 
+  /** The change is committed: a failure to close connections is logged, never thrown. */
+  private membershipChanged(orgId: string, userId: string, how: 'removed' | 'role'): void {
+    try {
+      this.deps.onMembershipChanged?.(orgId, userId, how);
+    } catch (err) {
+      log.error(`Could not close the connections of user ${userId}: ${(err as Error)?.message}`);
+    }
+  }
+
   private async finishLogin(
     row: any,
     config: SsoConfigRow,
@@ -321,6 +344,12 @@ export class SsoLoginService {
     }
     if (!outcome.spent) return { kind: 'denied', reason: 'bad_state' };
     const decision = outcome.value!;
+    // Committed: close what the change outdates before anything else can fail.
+    if (decision.changed && decision.userId) {
+      // Denied with a change: Entra removed the role, and the membership with it.
+      const how = 'denied' in decision ? 'removed' : 'role';
+      this.membershipChanged(orgId, decision.userId, how);
+    }
     for (const event of decision.events ?? []) {
       await this.deps.audit?.record({ ...event, ...(a.ip ? { ip: a.ip } : {}) });
     }
@@ -385,10 +414,12 @@ export class SsoLoginService {
         return {
           denied: 'no_role',
           userId,
+          changed: true,
           events: [memberEvent('member.remove', orgId, userId, { role: membership!.role })],
         };
       }
       let effective: string = role;
+      let changed = false;
       const events: AuditEventInput[] = [];
       if (!membership) {
         await tx.membership.create({
@@ -398,6 +429,7 @@ export class SsoLoginService {
       } else if (membership.source === 'sso' && !membership.breakGlass) {
         if (membership.role !== role) {
           await tx.membership.update({ where: key, data: { role } });
+          changed = true;
           events.push(
             memberEvent('member.role_change', orgId, userId, { role, from: membership.role }),
           );
@@ -408,7 +440,7 @@ export class SsoLoginService {
         effective = membership.role;
       }
       await tx.user.update({ where: { id: userId }, data: { lastLoginAt: now } });
-      return { userId, role: effective, created: false, events };
+      return { userId, role: effective, created: false, events, changed };
     }
 
     if (!role) return { denied: 'no_role' };

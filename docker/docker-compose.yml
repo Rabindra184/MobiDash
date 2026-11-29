@@ -3,7 +3,7 @@
 # WARNING: Defaults here are DEV-ONLY. For any non-local deployment set:
 #   DB_PASSWORD        — Postgres superuser password (default: xenon_dev)
 #   XENON_API_KEY      — REST API key (required, enforced below)
-#   XENON_NODE_TOKEN   — pre-shared token if remote nodes connect
+#   XENON_NODE_TOKEN   — optional shared Node enrollment into the default organisation
 #   MINIO_ROOT_PASSWORD, MINIO_KMS_SECRET_KEY — object storage for artifacts (defaults are dev-only;
 #                        generate a key with: echo "xenon-key:$(head -c32 /dev/urandom | base64)")
 #   XENON_S3_PUBLIC_ENDPOINT — the MinIO address Nodes and browsers reach (default localhost:9000)
