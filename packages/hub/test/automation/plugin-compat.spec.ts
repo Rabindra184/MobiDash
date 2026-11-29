@@ -291,6 +291,33 @@ describe('Execute commands written for the Xenon plugin', () => {
     expect(xenonScript('{"script":"xenon: debug; evil()"}')).to.equal(null);
   });
 
+  it("answers the autowait commands itself, and the appium-wait-plugin's two names for them", () => {
+    const script = (s: string) => JSON.stringify({ script: s, args: [{ enabled: true }] });
+    expect(xenonScript(script('xe:setAutowaitProperties'))).to.deep.equal({
+      kind: 'setAutowaitProperties',
+      args: [{ enabled: true }],
+    });
+    expect(xenonScript(script('xenon: getAutowaitProperties'))?.kind).to.equal(
+      'getAutowaitProperties',
+    );
+    expect(xenonScript(script('plugin: setWaitPluginProperties'))?.kind).to.equal(
+      'setAutowaitProperties',
+    );
+    expect(xenonScript(script('plugin:getWaitPluginProperties'))?.kind).to.equal(
+      'getAutowaitProperties',
+    );
+    // Only those two: any other plugin: script is not the Hub's and goes on to Appium.
+    for (const other of [
+      'plugin: somethingElse',
+      'plugin: setSessionName',
+      'plugin: setAutowaitProperties',
+      'plugin: setWaitPluginProperties; evil()',
+      'xe: setWaitPluginProperties',
+    ]) {
+      expect(xenonScript(script(other)), other).to.equal(null);
+    }
+  });
+
   it('reads a verdict as an object or as two arguments, in any case', () => {
     expect(pluginVerdict([{ status: 'FAILED', reason: ' declined ' }])).to.deep.equal({
       result: 'failed',

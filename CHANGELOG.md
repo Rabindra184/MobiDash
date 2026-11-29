@@ -18,6 +18,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **Autowait** (AUT-013, ADR-0027): the plugin's implicit wait at `/wd/hub`. `xenon:autowait`
+  `{ enabled, timeoutMs, intervalMs, excludeEnabledCheck }` (off by default; 10 s, 500 ms; at most
+  60 s) asks a root find again until it finds the element (`[]` for `/elements` after the
+  timeout; self-healing after the wait) and waits for an element to be enabled before a click,
+  value or clear. `xe: setAutowaitProperties` and `getAutowaitProperties`, and the
+  appium-wait-plugin's `plugin: setWaitPluginProperties` and `getWaitPluginProperties`, are now
+  answered by the Hub instead of reaching Appium; `xenon_execute_script` accepts the first two.
 
 ## 0.2.0 (2026-11-29)
 

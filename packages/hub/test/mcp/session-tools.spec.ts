@@ -96,7 +96,14 @@ describe('MCP session tools', () => {
       const { tool, calls } = toolsWith(() => ok(null));
       const run = (script: string) =>
         refusal(tool('xenon_execute_script').run({ script, sessionId: 's' }, caller));
-      for (const script of ['return 1', 'mobile: shell', 'document.title', '']) {
+      for (const script of [
+        'return 1',
+        'mobile: shell',
+        'document.title',
+        '',
+        // The appium-wait-plugin's name is /wd/hub's alias; this tool takes the prefixed names.
+        'plugin: setWaitPluginProperties',
+      ]) {
         const err = await run(script);
         expect(err.error).to.equal('bad_request');
         expect(err.message).to.contain('must start with');
@@ -108,6 +115,8 @@ describe('MCP session tools', () => {
         'xenon: smartTap(); evil()',
         'xe: step; return 1',
         'xe:',
+        'xe: setWaitPluginProperties',
+        'xe: setAutowaitProperties; return 1',
       ]) {
         const err = await run(script);
         expect(err.error).to.equal('bad_request');

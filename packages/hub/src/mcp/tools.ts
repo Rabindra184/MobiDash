@@ -565,8 +565,9 @@ const EXECUTE_DESCRIPTION =
 /**
  * `xenon_execute_script` (docs/adr/0030), with the plugin's name, arguments and answer. Only a
  * command the Hub answers itself is run: anything else under the prefix would go on to Appium,
- * where `xe: document.title` in a webview is JavaScript, which this tool must never run. So the
- * plugin's vision and autowait commands, not built here, are refused rather than forwarded.
+ * where `xe: document.title` in a webview is JavaScript, which this tool must never run. The
+ * plugin's vision and autowait commands are the Hub's own (`XENON_SCRIPT_KINDS`); any other name
+ * is refused rather than forwarded.
  */
 function executeScriptTool(automation: Pick<AutomationService, 'command'>): McpTool {
   const unknownSession = (id: string) =>

@@ -222,7 +222,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   itself and the Hub drops a client's `webDriverAgentUrl` (XEN-051). `/wd/hub` parses its own
   bodies (64 MB); the global JSON parser skips it. The Xenon plugin's `xe:` capabilities and
   `xenon: setSessionStatus`-style commands are translated in `automation/pluginCompat.ts` only
-  (ADR-0027): translate, ignore or refuse, never fake. Evidence (ADR-0026): every command is a
+  (ADR-0027): translate, ignore or refuse, never fake. The plugin's autowait is the Hub's
+  (`xenon:autowait`, `automation/autowait.ts`): repeated finds and enabled checks are its own
+  requests (`evidence: false`), one timeline entry per client command. Evidence (ADR-0026): every command is a
   `session_commands` row (`automation/CommandTimeline.ts`, never a body), read at
   `GET /xenon/api/v1/sessions/:id/commands`; `xenon: step` / `xenon: status` scripts are answered by
   the Hub. The Node (`crates/xenon-node/src/evidence.rs`) screenshots a failed command before it

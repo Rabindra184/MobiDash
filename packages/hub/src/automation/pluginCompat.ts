@@ -257,11 +257,24 @@ export const XENON_SCRIPT_KINDS = [
   'assertVisualState',
   // Xenon's own: CPU and memory limits checked while the test runs (docs/adr/0035).
   'assertPerformance',
+  // The plugin's implicit wait (catalogue AUT-013, automation/autowait.ts).
+  'setAutowaitProperties',
+  'getAutowaitProperties',
 ] as const;
 
 export type XenonScriptKind = (typeof XENON_SCRIPT_KINDS)[number];
 
 const SCRIPT = new RegExp(`^\\s*(?:xenon|xe):\\s*(${XENON_SCRIPT_KINDS.join('|')})\\s*$`);
+
+/**
+ * The appium-wait-plugin's names for the autowait commands, which the Xenon plugin also answered.
+ * Only these two: any other `plugin:` script is not the Hub's and goes to Appium as before.
+ */
+const WAIT_PLUGIN_SCRIPT = /^\s*plugin\s*:\s*(setWaitPluginProperties|getWaitPluginProperties)\s*$/;
+const WAIT_PLUGIN_KINDS: Record<string, XenonScriptKind> = {
+  setWaitPluginProperties: 'setAutowaitProperties',
+  getWaitPluginProperties: 'getAutowaitProperties',
+};
 
 /** The Hub's own command a script string names, alone after its prefix; null for any other. */
 export function xenonScriptKind(script: unknown): XenonScriptKind | null {
@@ -313,8 +326,9 @@ export function visionRoute(method: string, rest: string): VisionRoute | null {
 }
 
 /**
- * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, and the
- * plugin's session-detail commands. Null for anything else, which goes to Appium.
+ * An execute-script the Hub answers itself: its own `xenon: step` and `xenon: status`, the
+ * plugin's session-detail commands, and the appium-wait-plugin's two `plugin:` autowait names.
+ * Null for anything else, which goes to Appium.
  */
 export function xenonScript(
   body: string | undefined,
@@ -326,7 +340,8 @@ export function xenonScript(
   } catch {
     return null;
   }
-  const kind = xenonScriptKind(parsed?.script);
+  const alias = typeof parsed?.script === 'string' ? WAIT_PLUGIN_SCRIPT.exec(parsed.script) : null;
+  const kind = alias ? WAIT_PLUGIN_KINDS[alias[1]] : xenonScriptKind(parsed?.script);
   if (!kind) return null;
   return { kind, args: Array.isArray(parsed.args) ? parsed.args : [] };
 }

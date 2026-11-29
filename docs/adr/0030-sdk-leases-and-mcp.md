@@ -152,7 +152,8 @@ answers `{ script, value }`. `sessionId` is the Appium session's id, the one app
   else is `bad_request` before a session is looked up, and nothing is sent to the phone: over
   `/wd/hub` an unmatched script goes on to Appium, where `xe: document.title` in a webview is
   JavaScript. The plugin's vision and autowait commands (`smartTap`, `omniClick`,
-  `setAutowaitProperties`, …) are not built here, so they are refused the same way, not forwarded.
+  `setAutowaitProperties`, …) were refused the same way until built (ADR-0041; autowait
+  2026-11-29, ADR-0027); now they are in the list.
 - **The session's own command.** The tool calls `AutomationService.command` with
   `POST /execute/sync`, as the caller. Ownership (`auth/sessionOwnership.ts`), the lease renewal,
   the command timeline and each command's answer are therefore `/wd/hub`'s, with no second copy.
@@ -221,7 +222,8 @@ never goes in the URL.
   - OAuth sign-in for agents (INT-018 stays partial): no `resource_metadata` challenge is sent;
   - the plugin's self-healing and selector tools (XEN-186): since built, ADR-0031;
   - recording on demand: the two recording tools answer `unsupported` (above);
-  - the plugin's vision and autowait commands through `xenon_execute_script`.
+  - the plugin's vision and autowait commands through `xenon_execute_script`: since built
+    (ADR-0041, ADR-0027).
 
 ## Real-device run (`xenon_execute_script` and the recording tools, 2026-11-27)
 
