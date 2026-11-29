@@ -25,6 +25,23 @@ version, set from the release tag (`.github/workflows/release.yml`).
   value or clear. `xe: setAutowaitProperties` and `getAutowaitProperties`, and the
   appium-wait-plugin's `plugin: setWaitPluginProperties` and `getWaitPluginProperties`, are now
   answered by the Hub instead of reaching Appium; `xenon_execute_script` accepts the first two.
+- **Healing tiers 3 to 5** (AUT-031, ADR-0047): after Fuzzy XML, a failed root find on `/wd/hub`
+  is tried by OCR (the learnt words, or the text a locator names), then Visual AI, then an LLM.
+  OCR and Visual AI answer the real element under what they found, else a virtual
+  `omni_heal_*` element that click, rect, text and send keys act on. The LLM's XPath is used only
+  when it selects exactly one element. `X-Xenon-Healed` and the heal's `tier` name the tier;
+  `aiHeals` counts Visual AI and LLM heals.
+- **`xenon:healingTiers`**: the plugin's `xe:options.healingTiers` is no longer ignored past tier
+  2. A list of tier numbers runs exactly those; an unreadable value runs only `[1, 2, 3]`; none
+  runs 1 to 4.
+- **"Send page source"** AI setting (`sendPageSource`, dashboard AI settings, or
+  `XENON_AI_PAGE_SOURCE=send`): off by default. LLM healing runs only with it on and only for a
+  session that lists tier 5. The page source sent never holds `value` or typed text.
+
+### Changed
+
+- A plugin `healingTiers` list that names only tiers 3 to 5 now turns self-healing on (it turned
+  it off). A text locator that was never learnt may now be healed by OCR (ADR-0047).
 
 ## 0.2.0 (2026-11-29)
 

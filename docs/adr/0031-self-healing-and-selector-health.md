@@ -169,3 +169,20 @@ dashboard's Selector Health page lists the tabs and their actions.
   - hotspots and the CI gate (`/healing/hotspots`, `/violations`);
   - the `selector_health_digest` webhook;
   - the plugin's lab-wide switch in the dashboard (the Hub's is `XENON_SELF_HEALING`).
+
+## Amended 2026-11-29
+
+Decided with the owner; the full decision is ADR-0047. The text above stands as it was decided.
+
+- **Tiers 3 to 5 are built**: OCR, then Visual AI, then an LLM, after Fuzzy XML. They are no
+  longer ignored.
+- **"The client never sees a synthetic id"** no longer holds for OCR and Visual AI. When no real
+  element of the page is plainly under what they found, they answer a virtual element
+  (`omni_heal_ocr_…`, `omni_heal_ai_…`), which the vision commands act on (ADR-0041).
+- **"Without a fingerprint, never"** no longer holds for OCR and Visual AI. They may use the text
+  a locator names outright (an accessibility id, an XPath `@text`, ...). An `id` locator that was
+  never learnt still heals nothing.
+- **`healingTiers`** is read as the plugin's `coerceHealingTiersCap` and kept as
+  `xenon:healingTiers`. A list of only 3 to 5 now turns healing on. An unreadable list is the
+  local tiers `[1, 2, 3]`.
+- **`X-Xenon-Healed`** and the heal's `tier` name the tier that healed it.

@@ -47,7 +47,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | 4   | XEN-183 ✅ | Live device-log view; clipboard read (done 2026-11-26, ADR-0029)                                        | DBG-004–006, CTRL-014   | protocol, Node, device run          |
 | 5   | XEN-184 ✅ | Sessions and builds pages: totals, build page, CSV export, tags (done 2026-11-26)                       | EXE-012/019             | Hub and dashboard                   |
 | 6   | XEN-185 🟡 | MCP server and SDK leases (ADR-0030; left: OAuth; recording tools refuse, no on-demand recording)       | INT-018, SCH-008        | Hub only                            |
-| 7   | XEN-186 🟡 | Self-healing, Selector health (ADR-0031); OCR, AI vision (ADR-0041); inspector (ADR-0042); autowait     | AUT-005/013/031/032/034 | page source and screenshot per find |
+| 7   | XEN-186 🟡 | Self-healing, all tiers (ADR-0031, 0047), Selector health; OCR, AI vision (0041); inspector; autowait   | AUT-005/013/031/032/034 | page source and screenshot per find |
 | 8   | XEN-133 🟡 | Network profiles (2026-11-27, ADR-0032); left: real-phone throttling (on-device VPN), loss, airplane    | CFG-005–009             | Node, device run                    |
 | 9   | XEN-136 🟡 | Network capture, mocks and HAR (2026-11-27, ADR-0034); left: live view, emulator CA, iOS                | DBG-009/010/025         | XEN-142 proxy path, device run      |
 | 10  | XEN-138 ✅ | CPU and memory, iOS app figures, thresholds, trends (2026-11-29, ADR-0035); iOS device memory not read  | PERF-004/005/011/012    | Node, device run                    |
