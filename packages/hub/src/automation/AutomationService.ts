@@ -884,25 +884,24 @@ export class AutomationService {
       this.gateway.supports?.(outcome.device.nodeId, SESSION_METRICS_CAPABILITY) === true
         ? metricsFor(requested)
         : null;
-    if (thresholds) {
-      // Limits with nothing to judge them by would read as a pass: no session instead.
-      const why = !metrics
-        ? "Xenon could not apply xenon:performanceThresholds: the device's Node does not sample CPU and memory"
-        : await this.performance!.expect(orgId, outcome.sessionId, thresholds).then(
-            () => null,
-            (err) => `Xenon could not keep xenon:performanceThresholds: ${(err as Error).message}`,
-          );
-      if (why) {
-        await this.sessions.end(
-          outcome.sessionId,
-          orgId,
-          'performance_thresholds_unsupported',
-          'failed',
-        );
-        const reply = started(webdriverError(500, 'session not created', why));
-        await this.timeline?.flush();
-        return reply;
-      }
+    // Limits with nothing to judge them by would read as a pass: no session instead.
+    if (thresholds && !metrics) {
+      if (channel) this.networkTunnels!.closeChannel(channel.channelId, 'session not started');
+      await this.sessions.end(
+        outcome.sessionId,
+        orgId,
+        'performance_thresholds_unsupported',
+        'failed',
+      );
+      const reply = started(
+        webdriverError(
+          500,
+          'session not created',
+          "Xenon could not apply xenon:performanceThresholds: the device's Node does not sample CPU and memory",
+        ),
+      );
+      await this.timeline?.flush();
+      return reply;
     }
     const appToStop = sessionAppPackage(requested, outcome.device.platform ?? '');
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
@@ -1021,6 +1020,20 @@ export class AutomationService {
       capturing: !!capture,
       stepShots: stepScreenshotsRequested(requested) ? new StepShots() : null,
     });
+    if (thresholds) {
+      // Kept only once Appium has the session, so a start that failed gets no verdict.
+      try {
+        await this.performance!.expect(orgId, outcome.sessionId, thresholds);
+      } catch (err) {
+        const session = this.active.get(appiumId)!;
+        await this.finish(session, 'performance thresholds not kept', 'failed');
+        return webdriverError(
+          500,
+          'session not created',
+          `Xenon could not keep xenon:performanceThresholds: ${(err as Error).message}`,
+        );
+      }
+    }
     if (capture) this.auditCapture(principal, outcome.sessionId, capture as CaptureParams);
     if (profile && profile !== 'Normal') {
       const session = this.active.get(appiumId)!;

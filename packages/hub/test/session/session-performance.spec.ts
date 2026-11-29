@@ -56,7 +56,7 @@ describe('Performance thresholds (docs/adr/0035)', () => {
     const stats = (over: Partial<SessionStats>): SessionStats => ({ ...emptyStats(), ...over });
 
     it('passes a value equal to its limit, and breaches one above', () => {
-      const s = stats({ appCpu: { n: 4, sum: 100, peak: 50, p95: 48.04 } });
+      const s = stats({ appCpu: { n: 4, sum: 100, peak: 50, p95: 48 } });
       expect(evaluate({ appCpu: { max: 50, avg: 25, p95: 48 } }, s)).to.deep.equal({
         verdict: 'passed',
         checks: [
@@ -68,6 +68,12 @@ describe('Performance thresholds (docs/adr/0035)', () => {
       const over = evaluate({ appCpu: { max: 49.9 } }, s);
       expect(over.verdict).to.equal('breached');
       expect(over.checks[0].breached).to.equal(true);
+      // Judged on the exact figure, though shown rounded.
+      const near = evaluate(
+        { appCpu: { max: 80 } },
+        stats({ appCpu: { n: 1, sum: 80.04, peak: 80.04, p95: 80.04 } }),
+      );
+      expect(near.checks[0]).to.include({ value: 80, breached: true });
     });
 
     it('is no_data when a limit had no samples and nothing breached', () => {

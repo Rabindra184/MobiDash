@@ -198,9 +198,11 @@ export function PerformanceTrend({
       .then((d) => {
         if (!live) return;
         setData(d);
-        // A trend is read for one app on one kind of phone: the commonest, unless chosen.
-        if (!appId && d.apps.length > 0) {
-          setApp(JSON.stringify([d.apps[0]!.appId, d.apps[0]!.platform]));
+        // A trend is read for one app on one kind of phone: the commonest, unless chosen and
+        // still among what this filter has figures for.
+        const chosen = d.apps.some((a) => a.appId === appId && a.platform === platform);
+        if (!chosen) {
+          setApp(d.apps.length > 0 ? JSON.stringify([d.apps[0]!.appId, d.apps[0]!.platform]) : '');
         }
       })
       .catch((e) => live && setError(e));
@@ -241,7 +243,13 @@ export function PerformanceTrend({
       title="Performance trend"
       subtitle={
         data
-          ? `${sessions.toLocaleString()} sessions with CPU and memory figures${overLimit ? `, ${overLimit} over their limits` : ''}`
+          ? `${sessions.toLocaleString()} sessions with CPU and memory figures${overLimit ? `, ${overLimit} over their limits` : ''}${
+              by === 'day' && !filter.since
+                ? ', last 30 days'
+                : by === 'build'
+                  ? ', latest 30 builds'
+                  : ''
+            }`
           : undefined
       }
       right={

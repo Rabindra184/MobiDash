@@ -120,8 +120,7 @@ export function requestedThresholds(
 
 const statValue = (s: SeriesStats, stat: PerfStat): number | null => {
   if (s.n === 0) return null;
-  const v = stat === 'max' ? s.peak : stat === 'p95' ? s.p95 : s.sum === null ? null : s.sum / s.n;
-  return v === null ? null : Math.round(v * 10) / 10;
+  return stat === 'max' ? s.peak : stat === 'p95' ? s.p95 : s.sum === null ? null : s.sum / s.n;
 };
 
 /**
@@ -140,8 +139,10 @@ export function evaluate(
     for (const stat of PERF_STATS) {
       const limit = limits[stat];
       if (limit === undefined) continue;
-      const value = statValue(stats[metric] ?? EMPTY, stat);
-      checks.push({ metric, stat, limit, value, breached: value !== null && value > limit });
+      const exact = statValue(stats[metric] ?? EMPTY, stat);
+      // Judged on the exact figure; rounded only to be shown.
+      const value = exact === null ? null : Math.round(exact * 10) / 10;
+      checks.push({ metric, stat, limit, value, breached: exact !== null && exact > limit });
     }
   }
   const verdict: Verdict = checks.some((c) => c.breached)
@@ -374,12 +375,21 @@ export class SessionPerformance {
        WHERE b.received_at > ${window}
        GROUP BY b.organization_id, b.session_id, p.summarized_at
       HAVING max(b.received_at) < ${quiet}
-         AND (p.summarized_at IS NULL OR max(b.received_at) > p.summarized_at)
+         AND (p.summarized_at IS NULL OR max(b.received_at) > p.summarized_at
+              -- A batch stored alongside the last one, after its roll-up read: more samples now.
+              OR sum(CASE WHEN jsonb_typeof(b.samples) = 'array'
+                          THEN jsonb_array_length(b.samples) ELSE 0 END) > max(p.samples))
+       ORDER BY max(b.received_at)
        LIMIT ${SWEEP_BATCH}`;
     let done = 0;
     for (const s of stale) {
-      await this.summarize(s.org, s.sid);
-      done += 1;
+      // One session that fails is logged and left for the next run, never blocking the rest.
+      try {
+        await this.summarize(s.org, s.sid);
+        done += 1;
+      } catch (err: any) {
+        log.warn(`performance of ${s.sid} not rolled up: ${err?.message ?? err}`);
+      }
     }
     const silent: { org: string; sid: string; thresholds: Thresholds }[] = await this.db.$queryRaw`
       SELECT p.organization_id AS org, p.session_id AS sid, p.thresholds
@@ -391,11 +401,15 @@ export class SessionPerformance {
        LIMIT ${SWEEP_BATCH}`;
     for (const s of silent) {
       const judged = evaluate(s.thresholds ?? {}, emptyStats());
-      await this.db.sessionPerformance.updateMany({
-        where: { sessionId: s.sid, organizationId: s.org, verdict: 'pending' },
-        data: { verdict: judged.verdict, checks: judged.checks as any, summarizedAt: new Date() },
-      });
-      done += 1;
+      try {
+        await this.db.sessionPerformance.updateMany({
+          where: { sessionId: s.sid, organizationId: s.org, verdict: 'pending' },
+          data: { verdict: judged.verdict, checks: judged.checks as any, summarizedAt: new Date() },
+        });
+        done += 1;
+      } catch (err: any) {
+        log.warn(`performance of ${s.sid} not judged: ${err?.message ?? err}`);
+      }
     }
     return done;
   }

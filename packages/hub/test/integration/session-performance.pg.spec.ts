@@ -314,6 +314,29 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     expect(await performance.sweep()).to.equal(0);
   });
 
+  it('rolls a session up again when a batch stored beside its last one was missed', async () => {
+    await start();
+    const sessionId = await run({ 'xenon:performanceThresholds': { appCpu: 50 } }, [10, 20]);
+    expect(await row(sessionId)).to.deep.include({ verdict: 'passed', samples: 2 });
+    // A batch committed after the roll-up read, stamped before the last batch.
+    const judged = await row(sessionId);
+    const device = await db.device.findFirst({ where: { udid: 'pixel' } });
+    await db.sessionMetricBatch.create({
+      data: {
+        organizationId: ORG,
+        sessionId,
+        deviceId: device.id,
+        firstAt: new Date(now),
+        lastAt: new Date(now),
+        receivedAt: new Date(judged.summarizedAt.getTime() - 1_000),
+        samples: [{ t: now, deviceCpu: 40, appCpu: 95, appMemMb: 300, app: 'com.example.app' }],
+      },
+    });
+    now += QUIET_MS + 60_000;
+    expect(await performance.sweep()).to.equal(1);
+    expect(await row(sessionId)).to.deep.include({ verdict: 'breached', samples: 3 });
+  });
+
   it('keeps a session without limits for trends, by day and by build, within the team scope', async () => {
     await start();
     const a = await run({ 'xenon:build': 'b1', 'appium:appPackage': 'com.example.app' }, [10, 30]);

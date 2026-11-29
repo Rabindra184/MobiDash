@@ -672,10 +672,13 @@ function ActiveFilter({
   label,
   value,
   onClear,
+  plain,
 }: {
   label: string;
   value: string;
   onClear: () => void;
+  /** Words, not an identifier: not in mono. */
+  plain?: boolean;
 }) {
   return (
     <span
@@ -692,7 +695,7 @@ function ActiveFilter({
       }}
     >
       <span style={{ color: 'var(--text-muted)' }}>{label}</span>
-      <span className="mono" style={{ color: 'var(--text-primary)' }}>
+      <span className={plain ? undefined : 'mono'} style={{ color: 'var(--text-primary)' }}>
         {value}
       </span>
       <Btn
@@ -836,6 +839,7 @@ export function SessionsPage({
             <ActiveFilter
               label="Performance"
               value="Over limit"
+              plain
               onClear={() => setOverLimit(false)}
             />
           )}
