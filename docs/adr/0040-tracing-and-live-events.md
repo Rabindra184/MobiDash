@@ -91,7 +91,8 @@ unreadable starts a trace of its own.
 - `xenon.node.command <route>` for each tunnelled request, under the command's span, else under the
   session's start. Named by its route without ids, as the Hub names its own. Carries method,
   status and W3C error code.
-- `xenon.node.session.stop` around a session's teardown, under its start.
+- `xenon.node.session.stop` around a session's teardown, under its start. It lasts until the
+  session's log uploads, started during the teardown, have ended.
 - `xenon.node.cleanup`, a trace of its own, since no context comes with `device.cleanup`.
 - `xenon.node.artifact.upload`, under whatever span is current: kind, size, session.
 
@@ -119,6 +120,8 @@ They never appear in the log, and `RUST_LOG` filters only the log.
 - the Tokio batch processor holds at most 2048 spans and drops more;
 - batches are 512 spans, each export at most 5 s;
 - shutdown waits at most 3 s for the last batch.
+
+A failed export is not logged: the SDK's internal logs are off.
 
 **Crates** (owner approved 2026-11-29), all `default-features = false`:
 
