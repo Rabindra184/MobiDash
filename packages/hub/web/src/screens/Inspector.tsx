@@ -327,11 +327,14 @@ export function useInspector(udid: string, platform: Platform) {
   const readWords = useCallback(async () => {
     const s = sessionRef.current;
     if (!s) return;
+    // A re-read or stop while OCR runs bumps the sequence: the words were of the screen before.
+    const seq = findSeq.current;
     setBusy('Reading the words on screen');
     try {
-      setWords(await uiInventory(s));
+      const read = await uiInventory(s);
+      if (seq === findSeq.current) setWords(read);
     } catch (err: any) {
-      setNote(`Words on screen: ${err?.message ?? 'failed'}`);
+      if (seq === findSeq.current) setNote(`Words on screen: ${err?.message ?? 'failed'}`);
     } finally {
       setBusy(null);
     }

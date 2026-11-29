@@ -65,8 +65,10 @@ describe('Live inspector: the recorder writes Python and WebdriverIO too', () =>
     { kind: 'back' },
   ];
 
-  it('writes element steps for the Appium Python client', () => {
+  it('writes element steps for the Appium Python client, with the import they need', () => {
     expect(pythonFor(steps).split('\n')).to.deep.equal([
+      'from appium.webdriver.common.appiumby import AppiumBy',
+      '',
       'driver.find_element(AppiumBy.ACCESSIBILITY_ID, "Docs").click()',
       'driver.find_element(AppiumBy.ID, "com.example:id/search").send_keys("tacos \\"al pastor\\"")',
       'driver.find_element(AppiumBy.ID, "com.example:id/search").clear()',
@@ -91,7 +93,8 @@ describe('Live inspector: the recorder writes Python and WebdriverIO too', () =>
       'await driver.$(await driver.findElement("class name", "android.widget.Button")).click();',
     );
     expect(pythonFor([{ kind: 'tap', locator: byClass }])).to.equal(
-      'driver.find_element(AppiumBy.CLASS_NAME, "android.widget.Button").click()',
+      'from appium.webdriver.common.appiumby import AppiumBy\n\n' +
+        'driver.find_element(AppiumBy.CLASS_NAME, "android.widget.Button").click()',
     );
   });
 

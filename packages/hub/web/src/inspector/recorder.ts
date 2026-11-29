@@ -30,6 +30,8 @@ interface Language {
   helpers: Record<Gesture, string>;
   /** The comment above the helpers: what they import. */
   imports: string;
+  /** The import a step that finds an element needs, where the language's own find needs one. */
+  locatorImport?: string;
 }
 
 const JAVA: Language = {
@@ -94,6 +96,7 @@ const PYTHON: Language = {
         return 'driver.back()';
     }
   },
+  locatorImport: 'from appium.webdriver.common.appiumby import AppiumBy',
   imports:
     '# Gestures: from selenium.webdriver.common.actions import interaction\n' +
     '# from selenium.webdriver.common.actions.action_builder import ActionBuilder\n' +
@@ -186,7 +189,9 @@ export function codeFor(steps: RecordedStep[], language: CodeLanguage): string {
   const lines = steps.map((s) => lang.step(s, s.kind === 'readText' ? ++reads : 0));
   const used = (['longPress', 'swipe'] as const).filter((k) => steps.some((s) => s.kind === k));
   const helpers = used.map((k) => lang.helpers[k]);
-  return [...lines, ...(helpers.length ? ['', lang.imports, ...helpers] : [])].join('\n');
+  const finds = steps.some((s) => 'locator' in s);
+  const head = finds && lang.locatorImport ? [lang.locatorImport, ''] : [];
+  return [...head, ...lines, ...(helpers.length ? ['', lang.imports, ...helpers] : [])].join('\n');
 }
 
 export const javaFor = (steps: RecordedStep[]) => codeFor(steps, 'java');
