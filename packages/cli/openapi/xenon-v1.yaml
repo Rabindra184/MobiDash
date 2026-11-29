@@ -1518,9 +1518,13 @@ paths:
         One ZIP of what the Hub holds about the run (ADR-0036): `manifest.json`, `README.md`,
         `commands.json`, `commands.txt`, `metrics.json` (when there are samples in the window),
         `ai-summary.txt` (when there is an AI analysis), screenshots (at most 50), device logs,
-        network captures and, in `full` mode, the recording; at most 512 MiB of artifacts, the
-        rest named in the manifest's `warnings`. `slice` covers the last `windowSec` seconds of
-        the session; the recording is never cut, the manifest says where the window is in it.
+        network captures and the recording; at most 512 MiB of artifacts, the rest named in the
+        manifest's `warnings`. `full` carries every recording part whole, as
+        `recording/partN.mp4` in clock order. `slice` covers the last `windowSec` seconds of the
+        session and carries each part the window touches cut to it, from the keyframe at or
+        before the window (`artifacts.recording.parts[]` gives where each cut starts and its
+        lead-in); a part the Hub cannot cut is left out with a warning, and
+        `artifacts.recording.windowOffsetSec` says where the window starts in its part.
         Network captures (HAR) are included only when the caller also holds `devices:control`;
         otherwise they are left out with a warning. No capabilities, no command bodies. Audited.
 

@@ -301,10 +301,10 @@ and wired headset-jack loopback is untested.
 | DBG-016 | Failure classification                    | P1  | 🟡     |
 | DBG-017 | Automatic failure evidence                | P0  | 🟡     | Appium sessions: timeline, failure screenshot, device log, test verdict (ADR-0026); classification (DBG-016, ADR-0036) 🟡                                 |
 | DBG-018 | Correlation ids across subsystems         | P0  | 🟡     | `X-Xenon-Command-Id` / `X-Xenon-Session-Id`, tunnel request ids in Hub and Node logs and artifact names, client `X-Request-Id` / `traceparent` (ADR-0026) |
-| DBG-019 | Shareable debug report                    | P1  | 🟡     |
+| DBG-019 | Shareable debug report                    | P1  | ✅     | a session's bug report ZIP, whole or a slice whose recording the Hub cuts to the window at a keyframe, no ffmpeg (ADR-0036)                               |
 | DBG-020 | Failure comparison across devices         | P1  | ⬜     |
 | DBG-021 | Flaky-test identification                 | P2  | ⬜     |
-| DBG-022 | AI failure diagnosis                      | P2  | 🟡     |
+| DBG-022 | AI failure diagnosis                      | P2  | ✅     | likely cause of a failed session from the organisation's provider: Anthropic, OpenAI or compatible, Gemini, Ollama (ADR-0036, ADR-0043)                   |
 | DBG-023 | Visual regression testing                 | P1  | ⬜     |
 | DBG-024 | Automated accessibility audit             | P1  | ⬜     |
 | DBG-025 | Network mocking                           | P1  | ✅     | the plugin's mocks and rewrites at start and mid-session (ADR-0034)                                                                                       |

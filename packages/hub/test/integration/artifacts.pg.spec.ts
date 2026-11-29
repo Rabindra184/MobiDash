@@ -28,6 +28,8 @@ import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { createHubServer } from '../../src/server';
 import type { ArtifactStorageConfig } from '../../src/artifacts/config';
+import { ArtifactService } from '../../src/artifacts/ArtifactService';
+import { ArtifactStore } from '../../src/artifacts/ArtifactStore';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -348,6 +350,28 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
         const refused = await request(server).get(`${V1}/artifacts/${artifact}/log`).set(who);
         expect(refused.status).to.equal(404);
         expect(refused.body).to.deep.equal(missing.body);
+      }
+    });
+
+    it('reads a range of an artifact, buffered or streamed, only in its organisation and inside it', async () => {
+      const body = Buffer.from(`ranged bytes ${randomUUID()} of a recording`);
+      const id = await upload(nodeA, body, { kind: 'video', content_type: 'video/mp4' });
+      const store = new ArtifactStore(storage);
+      const artifacts = new ArtifactService(db, store, storage);
+      try {
+        expect(await artifacts.readRange(ORG_A, id, [], 7, 10)).to.deep.equal(body.subarray(7, 17));
+        const stream = await artifacts.openRange(ORG_A, id, [], 3, body.length - 3);
+        const chunks: Buffer[] = [];
+        for await (const chunk of stream as AsyncIterable<Buffer>) chunks.push(Buffer.from(chunk));
+        expect(Buffer.concat(chunks)).to.deep.equal(body.subarray(3));
+        // Another organisation's, or a kind the caller may not read: as unknown.
+        expect(await artifacts.openRange(ORG_B, id, [], 0, 1)).to.equal(null);
+        expect(await artifacts.readRange(ORG_A, id, ['video'], 0, 1)).to.equal(null);
+        let refused: any = null;
+        await artifacts.openRange(ORG_A, id, [], body.length - 1, 2).catch((e) => (refused = e));
+        expect(refused).to.be.instanceOf(RangeError);
+      } finally {
+        store.close();
       }
     });
 

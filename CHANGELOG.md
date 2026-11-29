@@ -18,6 +18,17 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **Bug reports cut the recording** (XEN-137, ADR-0036): a `slice` report carries each recording
+  part the window touches cut to it in the Hub, from the keyframe at or before the window, without
+  ffmpeg; the manifest adds `artifacts.recording.parts[]` (where each cut starts, its lead-in and
+  duration) and the audit record `recordingCut`. A part the Hub cannot cut is named with a warning.
+
+### Fixed
+
+- A `full` bug report carried only the newest part of a recording that rotated into several; it
+  now carries every part, in clock order, as `recording/partN.mp4`.
+- A bug report's `windowOffsetSec` was measured from the session's start; it is measured from the
+  first frame of the part the window starts in (ADR-0037's clock).
 
 ## 0.2.0 (2026-11-29)
 
