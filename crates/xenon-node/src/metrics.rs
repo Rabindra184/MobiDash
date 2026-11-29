@@ -767,30 +767,48 @@ async fn ios_tap(udid: &str, bundle: Option<&str>, outbox: &mut Outbox) -> Resul
         (Some((bundle, control_code)), Some(tap_code)) => {
             // `tap` is not used again: the connection is read by channel number from here.
             let mut asked: Option<std::time::Instant> = None;
+            // Process control failing turns app figures off for this connection, never the
+            // device's CPU.
+            let mut control_ok = true;
             loop {
                 let known = rows.app.as_ref().and_then(|a| a.pid).is_some();
-                let due = asked.is_none_or(|at| {
-                    at.elapsed() >= if known { PID_REFRESH } else { SAMPLE_INTERVAL }
-                });
+                let due = control_ok
+                    && asked.is_none_or(|at| {
+                        at.elapsed() >= if known { PID_REFRESH } else { SAMPLE_INTERVAL }
+                    });
                 if due {
                     asked = Some(std::time::Instant::now());
-                    server
-                        .call_method(
-                            control_code,
-                            Some(Value::String(
-                                "processIdentifierForBundleIdentifier:".into(),
-                            )),
-                            Some(vec![AuxValue::archived_value(Value::String(bundle.into()))]),
-                            true,
-                        )
-                        .await
-                        .map_err(|e| anyhow!("process control: {e}"))?;
-                    let reply = timeout(Duration::from_secs(10), server.read_message(control_code))
-                        .await
-                        .map_err(|_| anyhow!("process control sent nothing for 10 s"))?
-                        .map_err(|e| anyhow!("process control: {e}"))?;
-                    if let Some(app) = rows.app.as_mut() {
-                        app.pid = pid_from(reply.data);
+                    let answer = async {
+                        server
+                            .call_method(
+                                control_code,
+                                Some(Value::String(
+                                    "processIdentifierForBundleIdentifier:".into(),
+                                )),
+                                Some(vec![AuxValue::archived_value(Value::String(bundle.into()))]),
+                                true,
+                            )
+                            .await
+                            .map_err(|e| anyhow!("{e}"))?;
+                        timeout(Duration::from_secs(10), server.read_message(control_code))
+                            .await
+                            .map_err(|_| anyhow!("no answer in 10 s"))?
+                            .map_err(|e| anyhow!("{e}"))
+                    }
+                    .await;
+                    match answer {
+                        Ok(reply) => {
+                            if let Some(app) = rows.app.as_mut() {
+                                app.pid = pid_from(reply.data);
+                            }
+                        }
+                        Err(e) => {
+                            warn!(device = udid, error = %e, "app figures off: process control");
+                            control_ok = false;
+                            if let Some(app) = rows.app.as_mut() {
+                                app.pid = None;
+                            }
+                        }
                     }
                 }
                 let message = timeout(Duration::from_secs(10), server.read_message(tap_code))
