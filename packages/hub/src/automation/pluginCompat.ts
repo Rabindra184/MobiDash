@@ -332,7 +332,7 @@ export function visionRoute(method: string, rest: string): VisionRoute | null {
  */
 export function xenonScript(
   body: string | undefined,
-): { kind: XenonScriptKind; args: unknown[] } | null {
+): { kind: XenonScriptKind; args: unknown[]; waitPlugin?: true } | null {
   if (!body) return null;
   let parsed: any;
   try {
@@ -343,7 +343,9 @@ export function xenonScript(
   const alias = typeof parsed?.script === 'string' ? WAIT_PLUGIN_SCRIPT.exec(parsed.script) : null;
   const kind = alias ? WAIT_PLUGIN_KINDS[alias[1]] : xenonScriptKind(parsed?.script);
   if (!kind) return null;
-  return { kind, args: Array.isArray(parsed.args) ? parsed.args : [] };
+  const args = Array.isArray(parsed.args) ? parsed.args : [];
+  // The appium-wait-plugin waits whenever it is loaded: its set turns autowait on (AutomationService).
+  return alias ? { kind, args, waitPlugin: true } : { kind, args };
 }
 
 /**

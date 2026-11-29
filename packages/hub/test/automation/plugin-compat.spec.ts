@@ -300,9 +300,13 @@ describe('Execute commands written for the Xenon plugin', () => {
     expect(xenonScript(script('xenon: getAutowaitProperties'))?.kind).to.equal(
       'getAutowaitProperties',
     );
-    expect(xenonScript(script('plugin: setWaitPluginProperties'))?.kind).to.equal(
-      'setAutowaitProperties',
-    );
+    // Marked as the wait plugin's: its set turns autowait on, as loading that plugin did.
+    expect(xenonScript(script('plugin: setWaitPluginProperties'))).to.deep.equal({
+      kind: 'setAutowaitProperties',
+      args: [{ enabled: true }],
+      waitPlugin: true,
+    });
+    expect(xenonScript(script('xe:setAutowaitProperties'))).to.not.have.property('waitPlugin');
     expect(xenonScript(script('plugin:getWaitPluginProperties'))?.kind).to.equal(
       'getAutowaitProperties',
     );

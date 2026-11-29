@@ -825,16 +825,17 @@ are WebDriver-shaped (`{ value: { error, message } }`); cookie callers need `X-X
   `400 invalid argument` and leases nothing. The scripts `xenon: setSessionStatus`, `setSessionName`, `addTag`, `debug` and
   `captureEvidence` (also as `xe:`) answer `{ value: { recorded: true } }` or
   `{ recorded: false, message }` and never fail.
-- Autowait (AUT-013, ADR-0027): `xenon:autowait: { enabled, timeoutMs, intervalMs,
-excludeEnabledCheck }` (off, 10000, 500, `[]` by default; `timeoutMs` at most 60000,
-  `intervalMs` at least 50; a malformed value is `400 invalid argument` and leases nothing). When
-  on, a root `POST /element` is asked again until it finds the element or the timeout passes,
-  then answers as Appium did (self-healing after that); `POST /elements` answers `[]` after the
-  timeout; a click, value or clear (unless its plugin name `click`, `setValue` or `clear` is in
-  `excludeEnabledCheck`) first waits for `GET /element/:id/enabled`, and one never enabled is
-  `400 element not interactable` with `Autowait timed out after <n> ms waiting for element <id>
-to be enabled`. One timeline entry per client command. `xenon: setAutowaitProperties` (or
-  `plugin: setWaitPluginProperties`; the legacy `timeout`, `intervalBetweenAttempts` and
+- Autowait (AUT-013, ADR-0027): the capability `xenon:autowait` takes `enabled`, `timeoutMs`,
+  `intervalMs` and `excludeEnabledCheck` (off, 10000, 500 and `[]` by default; `timeoutMs` at
+  most 60000, `intervalMs` at least 50; a malformed value is `400 invalid argument` and leases
+  nothing). When on, a root `POST /element` is asked again until it finds the element or the
+  timeout passes, then answers as Appium did (self-healing after that); `POST /elements` answers
+  `[]` after the timeout; a click, value or clear (unless its plugin name `click`, `setValue` or
+  `clear` is in `excludeEnabledCheck`) first waits while `GET /element/:id/enabled` is `false`,
+  and one still disabled is `400 element not interactable` with the message "Autowait timed out
+  after n ms waiting for element id to be enabled". One timeline entry per client command.
+  `xenon: setAutowaitProperties` (or `plugin: setWaitPluginProperties`, which also turns it on
+  unless it sends `enabled: false`; the legacy `timeout`, `intervalBetweenAttempts` and
   `intervalBetweenAttemptsMs` are read) changes the fields it names, and
   `xenon: getAutowaitProperties` (or `plugin: getWaitPluginProperties`) reads them; both answer
   `{ enabled, timeoutMs, intervalMs, intervalBetweenAttemptsMs, excludeEnabledCheck }`.

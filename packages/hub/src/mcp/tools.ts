@@ -559,6 +559,7 @@ const EXECUTE_DESCRIPTION =
   '  Network (the session must have asked for capture, xe:interceptor): ' +
   'xe:addMock {match:{url,method?},respondWith?...}; xe:removeMock {id}; xe:clearMocks; ' +
   'xe:getMocks; xe:getRequests; xe:exportHar.\n' +
+  '  Autowait: xe:setAutowaitProperties {enabled?,timeoutMs?,intervalMs?,excludeEnabledCheck?}; xe:getAutowaitProperties.\n' +
   'Errors: bad_request (not one of these commands); not_found (no such session of yours); ' +
   "otherwise the command's own WebDriver error.";
 

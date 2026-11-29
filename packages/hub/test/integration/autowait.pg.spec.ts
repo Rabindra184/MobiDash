@@ -98,6 +98,9 @@ const fast = (extra: Record<string, unknown> = {}) => ({
       enabledChecks += 1;
       return { status: 200, value: enabledChecks >= enabledAt };
     }
+    if (r.method === 'GET' && /\/element\/el-odd\/enabled$/.test(r.path)) {
+      return { status: 200, value: null };
+    }
     if (r.method === 'GET' && /\/element\/el-gone\/enabled$/.test(r.path)) {
       return { status: 404, value: { error: 'stale element reference', message: 'gone' } };
     }
@@ -254,7 +257,8 @@ const fast = (extra: Record<string, unknown> = {}) => ({
     const began = Date.now();
     const none = await find(id, LATE_ID, true).expect(200);
     expect(none.body.value).to.deep.equal([]);
-    expect(Date.now() - began).to.be.at.least(280);
+    // The last look is sent once no other fits before the deadline: the timeout less one interval.
+    expect(Date.now() - began).to.be.at.least(200);
     const looks = sent(/^\/elements$/);
     expect(looks.length).to.be.greaterThan(2);
     // Every look but the last is the Hub's; the last is the client's own request.
@@ -267,11 +271,41 @@ const fast = (extra: Record<string, unknown> = {}) => ({
   it("answers a missing element with Appium's own error after the timeout, with its evidence", async () => {
     const id = await newSession(fast({ timeoutMs: 200 }));
     lateFoundAt = 1_000;
+    const began = Date.now();
     const missing = await find(id, LATE_ID).expect(404);
+    const took = Date.now() - began;
     expect(missing.body.value.error).to.equal('no such element');
     const looks = sent(/^\/element$/);
     expect(looks[looks.length - 1].evidence).to.equal(undefined);
     expect(looks.slice(0, -1).every((r) => r.evidence === false)).to.equal(true);
+    // The client's look is the last one, not one more after the deadline: about the timeout.
+    expect(looks.filter((r) => r.evidence === undefined)).to.have.length(1);
+    expect(took).to.be.at.least(150);
+    expect(took).to.be.below(400);
+    await quit(id);
+  });
+
+  it('stops asking once the client hangs up, and sends no last look', async () => {
+    const id = await newSession(fast({ timeoutMs: 5_000 }));
+    lateFoundAt = 1_000;
+    const port = (server.address() as AddressInfo).port;
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'POST',
+      path: `/wd/hub/session/${id}/element`,
+      headers: { Authorization: BASIC, 'Content-Type': 'application/json' },
+    });
+    req.on('error', () => undefined);
+    req.end(JSON.stringify({ using: 'id', value: LATE_ID }));
+    await sleep(250);
+    req.destroy();
+    await sleep(200);
+    const asked = sent(/^\/element$/).length;
+    expect(asked).to.be.greaterThan(0);
+    await sleep(300);
+    expect(sent(/^\/element$/)).to.have.length(asked);
+    expect(sent(/^\/element$/).every((r) => r.evidence === false)).to.equal(true);
     await quit(id);
   });
 
@@ -292,6 +326,16 @@ const fast = (extra: Record<string, unknown> = {}) => ({
   });
 
   it('never clicks or types into an element that stayed disabled, and says it timed out', async () => {
+    // The Node's screenshot, stubbed: the refused action never reached it.
+    let shots = 0;
+    const sendCommand = gateway.sendCommand.bind(gateway);
+    const supports = gateway.supports.bind(gateway);
+    (gateway as any).supports = (nodeId: string, command: string) =>
+      command === 'device.screenshot' || supports(nodeId, command as any);
+    (gateway as any).sendCommand = (nodeId: string, command: any) =>
+      command.commandType === 'device.screenshot'
+        ? Promise.resolve({ artifact_id: `refusal-${++shots}` })
+        : sendCommand(nodeId, command);
     const id = await newSession(fast({ timeoutMs: 200 }));
     enabledAt = 1_000;
     const message = 'Autowait timed out after 200 ms waiting for element el-late to be enabled';
@@ -310,7 +354,9 @@ const fast = (extra: Record<string, unknown> = {}) => ({
       const rows = await commandRows(name);
       expect(rows, name).to.have.length(1);
       expect(rows[0]).to.include({ status: 400, error: 'element not interactable', message });
+      expect(rows[0].screenshotArtifactId, name).to.match(/^refusal-\d$/);
     }
+    expect(shots).to.equal(2);
     const all = JSON.stringify(await db.sessionCommand.findMany());
     expect(all).to.not.contain('secret words');
   });
@@ -327,6 +373,14 @@ const fast = (extra: Record<string, unknown> = {}) => ({
       .send({})
       .expect(200);
     expect(sent(/el-gone\/enabled$/)).to.have.length(1);
+    // Only `false` is waited on: any other answer lets the action go on to Appium at once.
+    await wd()
+      .post(`/wd/hub/session/${id}/element/el-odd/clear`)
+      .set('Authorization', BASIC)
+      .send({})
+      .expect(200);
+    expect(sent(/el-odd\/enabled$/)).to.have.length(1);
+    expect(sent(/el-odd\/clear$/)).to.have.length(1);
     await quit(id);
   });
 
@@ -372,11 +426,36 @@ const fast = (extra: Record<string, unknown> = {}) => ({
     const bad = await execute(id, 'xe:setAutowaitProperties', [{ timeoutMs: 'soon' }]).expect(400);
     expect(bad.body.value.error).to.equal('invalid argument');
     expect((await execute(id, 'xe:getAutowaitProperties')).body.value.timeoutMs).to.equal(1234);
+    const refusedId = bad.headers['x-xenon-command-id'];
+    expect(refusedId).to.be.a('string');
     // None of them reached Appium; another plugin: script still does.
     expect(sent(/\/execute\/sync$/)).to.have.length(0);
     const other = await execute(id, 'plugin: somethingElse').expect(200);
     expect(other.body.value).to.equal('appium ran it');
     expect(sent(/\/execute\/sync$/)).to.have.length(1);
+    await quit(id);
+    // The refused set is on the timeline, as a note that says nothing changed.
+    const note = await db.sessionCommand.findUnique({ where: { id: refusedId } });
+    expect(note).to.include({ kind: 'note', name: 'autowait', status: 400 });
+    expect(note.message).to.contain('nothing changed');
+  });
+
+  it("turns autowait on with the wait plugin's set, unless it says enabled: false", async () => {
+    const id = await newSession();
+    const on = await execute(id, 'plugin: setWaitPluginProperties', [{ timeout: 500 }]).expect(200);
+    expect(on.body.value).to.include({ enabled: true, timeoutMs: 500 });
+    // Our own name changes only what it names.
+    await execute(id, 'xe:setAutowaitProperties', [{ enabled: false }]).expect(200);
+    const still = await execute(id, 'xe:setAutowaitProperties', [{ timeoutMs: 700 }]).expect(200);
+    expect(still.body.value).to.include({ enabled: false, timeoutMs: 700 });
+    const off = await execute(id, 'plugin: setWaitPluginProperties', [
+      { enabled: false, timeout: 900 },
+    ]).expect(200);
+    expect(off.body.value).to.include({ enabled: false, timeoutMs: 900 });
+    await execute(id, 'plugin: setWaitPluginProperties', [{}]).expect(200);
+    lateFoundAt = 2;
+    await find(id, LATE_ID).expect(200);
+    expect(sent(/^\/element$/)).to.have.length(2);
     await quit(id);
   });
 
