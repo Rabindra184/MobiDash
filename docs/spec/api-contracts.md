@@ -530,7 +530,11 @@ Hotspots, the CI gate and the digest, at both paths. Heals on devices hidden fro
 
 A hotspot is `{ appId, originalStrategy, originalSelector, healCount, sessionCount, topTier,
 suggestedRewrite, suggestedStrategy, suggestedRewriteShare, averageConfidence, firstHealedAt,
-lastHealedAt, state }`.
+lastHealedAt, state }`. Its `state` is null or the plugin's snake_case `SelectorState` fields
+(`id, original_strategy, original_selector, status, fixed_at, fixed_by_api_key, resolved_at,
+muted_at, muted_by_api_key, regression_count, clean_builds_count, last_event_at`) beside the
+camelCase `state` above. Only the window's 5000 most recent heals are read. The digest's `sent`
+is 0 when no webhook subscribes or every subscriber's backlog is full.
 
 The plugin's older reads, at `/xenon/api/healing` only (`devices:read`), in its shapes:
 `GET /selector?value&windowDays` → `{ originalSelector, windowDays, healCount, sessionCount,

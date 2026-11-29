@@ -281,6 +281,17 @@ const GREY = '#6b7280';
 
 const str = (value: unknown) => (value === undefined || value === null ? '' : String(value));
 
+/**
+ * Selector text as Slack shows it: `&`, `<` and `>` escaped as Slack asks (else `<...>` is read as
+ * a link or mention), and a backtick, which would end the code span it sits in, replaced by `ˋ`.
+ */
+export const slackCode = (value: unknown) =>
+  str(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/`/g, '\u02cb');
+
 /** A Slack incoming-webhook message: one attachment, headline first, every field listed. */
 export function slackMessage(event: string, payload: Record<string, unknown>): unknown {
   const device = str(payload.deviceName) || str(payload.name) || str(payload.udid);
@@ -332,8 +343,9 @@ export function slackMessage(event: string, payload: Record<string, unknown>): u
     }
     case 'healing_event':
       text =
-        `*Locator healed*: ${str(payload.originalStrategy)} ${str(payload.originalSelector)}` +
-        `\nUsed: ${str(payload.healedSelector)}\nDevice: ${device} (${str(payload.udid)})`;
+        `*Locator healed*: ${slackCode(payload.originalStrategy)} ` +
+        `${slackCode(payload.originalSelector)}` +
+        `\nUsed: ${slackCode(payload.healedSelector)}\nDevice: ${device} (${str(payload.udid)})`;
       break;
     case 'selector_health_digest':
       return slackDigest(payload);
@@ -368,8 +380,8 @@ function slackDigest(payload: Record<string, unknown>): unknown {
     .slice(0, 5)
     .map(
       (h, i) =>
-        `${i + 1}. *${str(h?.healCount)} heals*: \`${str(h?.originalSelector)}\`` +
-        (h?.suggestedRewrite ? `\n   Rewrite: \`${str(h.suggestedRewrite)}\`` : ''),
+        `${i + 1}. *${str(h?.healCount)} heals*: \`${slackCode(h?.originalSelector)}\`` +
+        (h?.suggestedRewrite ? `\n   Rewrite: \`${slackCode(h.suggestedRewrite)}\`` : ''),
     );
   const headline =
     `Selector Health digest, last ${str(payload.windowDays) || '7'} days: ` +

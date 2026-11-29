@@ -48,15 +48,7 @@ export function makeHealingRouter(
   options: { pluginAliases?: boolean } = {},
 ): Router {
   const router = Router();
-  // Heals on devices hidden from the caller (team pools, ADR-0038) are left out, unless they
-  // asked for one session they may see.
-  const unhidden = async <T extends { deviceUdid?: string | null }>(
-    req: Request,
-    rows: T[],
-  ): Promise<T[]> => {
-    const hidden = (await visibility?.hiddenUdids(req.principal!)) ?? new Set<string>();
-    return hidden.size ? rows.filter((r) => !r.deviceUdid || !hidden.has(r.deviceUdid)) : rows;
-  };
+  /** Udids hidden from the caller (team pools, ADR-0038): each read leaves them out in SQL. */
   const hiddenOf = async (req: Request): Promise<Set<string>> =>
     (await visibility?.hiddenUdids(req.principal!)) ?? new Set<string>();
   const read = requirePermission('devices:read');
@@ -98,11 +90,14 @@ export function makeHealingRouter(
       if (visibility && sessionId && (await visibility.sessionHidden(req.principal!, sessionId))) {
         return res.json({ events: [] });
       }
-      const page = await health.events(req.principal!.orgId, {
-        sessionId,
-        limit: req.query.limit,
-      });
-      res.json(sessionId ? page : { ...page, events: await unhidden(req, page.events) });
+      // One session they may see (their own included, on any device) is shown whole.
+      res.json(
+        await health.events(
+          req.principal!.orgId,
+          { sessionId, limit: req.query.limit },
+          sessionId ? [] : await hiddenOf(req),
+        ),
+      );
     } catch (err) {
       fail(res, err, 'events');
     }
@@ -111,11 +106,15 @@ export function makeHealingRouter(
   router.get('/selector-health', read, async (req, res) => {
     try {
       res.json(
-        await health.selectorHealth(req.principal!.orgId, {
-          selector: str(req.query.selector),
-          appId: str(req.query.appId),
-          limit: req.query.limit,
-        }),
+        await health.selectorHealth(
+          req.principal!.orgId,
+          {
+            selector: str(req.query.selector),
+            appId: str(req.query.appId),
+            limit: req.query.limit,
+          },
+          await hiddenOf(req),
+        ),
       );
     } catch (err) {
       fail(res, err, 'selector health');
@@ -124,7 +123,13 @@ export function makeHealingRouter(
 
   router.get('/summary', read, async (req, res) => {
     try {
-      res.json(await health.summary(req.principal!.orgId, { windowDays: req.query.windowDays }));
+      res.json(
+        await health.summary(
+          req.principal!.orgId,
+          { windowDays: req.query.windowDays },
+          await hiddenOf(req),
+        ),
+      );
     } catch (err) {
       fail(res, err, 'summary');
     }
@@ -132,7 +137,7 @@ export function makeHealingRouter(
 
   router.get('/selectors', read, async (req, res) => {
     try {
-      const list = await health.selectors(req.principal!.orgId, req.query);
+      const list = await health.selectors(req.principal!.orgId, req.query, await hiddenOf(req));
       res.json({ ...list, canAct: can(req.principal!, 'sessions:create') });
     } catch (err) {
       fail(res, err, 'selectors');
@@ -144,12 +149,16 @@ export function makeHealingRouter(
     if (!key)
       return res.status(400).json({ error: 'bad_request', message: 'selector is required' });
     try {
-      const detail = await health.detail(req.principal!.orgId, key, { days: req.query.days });
+      const detail = await health.detail(
+        req.principal!.orgId,
+        key,
+        { days: req.query.days },
+        await hiddenOf(req),
+      );
       if (!detail)
         return res.status(404).json({ error: 'not_found', message: 'Selector not found' });
       res.json({
         ...detail,
-        recent: await unhidden(req, detail.recent),
         canAct: can(req.principal!, 'sessions:create'),
       });
     } catch (err) {

@@ -122,6 +122,30 @@ describe('v1 webhook bodies', () => {
     ).to.deep.equal({ text: 'Fix com.example:id/login (7)' });
   });
 
+  it('escapes selector text in Slack messages, so it cannot open a link or end a code span', () => {
+    const selector = '//a[@text="<!channel> & `x`"]';
+    const heal: any = slackMessage('healing_event', {
+      ...WEBHOOK_EVENTS.healing_event.sample(),
+      originalSelector: selector,
+      healedSelector: '<https://evil.example|click>',
+    });
+    const text: string = heal.attachments[0].text;
+    expect(text).to.contain('//a[@text="&lt;!channel&gt; &amp; \u02cbx\u02cb"]');
+    expect(text).to.contain('&lt;https://evil.example|click&gt;');
+    expect(text).to.not.contain('<!channel>');
+    const digest: any = slackMessage('selector_health_digest', {
+      windowDays: 7,
+      totalHeals: 1,
+      distinctSelectors: 1,
+      hotspots: [{ healCount: 1, originalSelector: selector, suggestedRewrite: '`<b>`' }],
+    });
+    const lines: string = digest.attachments[0].text;
+    // Only the code-span backticks the message itself writes are left.
+    expect(lines.match(/`/g)).to.have.length(4);
+    expect(lines).to.contain('&lt;!channel&gt;');
+    expect(lines).to.contain('\u02cb&lt;b&gt;\u02cb');
+  });
+
   it('writes the digest to Slack as a list of selectors to fix, not a dump of fields', () => {
     const sample = WEBHOOK_EVENTS.selector_health_digest.sample();
     const message: any = slackMessage('selector_health_digest', sample);

@@ -150,7 +150,8 @@ never their values.
   session.
 - One SQL query over `healing_events`, grouped by app, strategy and selector, joined to
   `selector_states`. Unlike the plugin, the state filter applies before the limit, so a muted
-  selector never takes a place. Heals on devices hidden from the caller (team pools, ADR-0038)
+  selector never takes a place. As in the plugin, only the window's 5000 most recent heals are
+  read, and every count covers those. Heals on devices hidden from the caller (team pools, ADR-0038)
   are excluded inside the query, so they are in no count either.
 
 **The digest.** `POST /healing/digest/send { windowDays, limit, minHealCount }` needs
@@ -158,8 +159,10 @@ never their values.
 digest goes to the organisation's webhooks and not back to the caller. It queues one
 `selector_health_digest` event (ADR-0028) through `xenon_webhook_enqueue` in one transaction, is
 audited as `selector.digest_sent`, and answers `{ sent, windowDays, hotspotsIncluded }`. `sent`
-counts the deliveries queued, one per active webhook that subscribes. The payload is the plugin's:
-`windowDays`, `totalHeals`, `distinctSelectors`, `hotspots`. Defaults are 7 days, 5 selectors and
+counts the deliveries queued, one per active webhook that subscribes and whose backlog is not
+full (1000 waiting). The payload is the plugin's: `windowDays`, `totalHeals`, `distinctSelectors`,
+`hotspots`, each hotspot's `state` in the plugin's snake_case fields with the Hub's camelCase
+ones beside them. Defaults are 7 days, 5 selectors and
 2 heals. The dashboard's Selector Health page has a "Send digest now" button for whoever may
 manage webhooks. Nothing sends it on a schedule; a CI job or cron calls the route.
 

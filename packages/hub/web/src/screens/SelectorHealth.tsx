@@ -129,7 +129,7 @@ function SendDigest({ days, onError }: { days: number; onError: (e: string | nul
       const r = await sendSelectorDigest(days);
       toast(
         r.sent === 0
-          ? 'No webhook subscribes to the Selector Health digest'
+          ? 'Nothing was queued: no webhook subscribes to the digest, or its backlog is full.'
           : `Digest of ${r.hotspotsIncluded} ${r.hotspotsIncluded === 1 ? 'selector' : 'selectors'} sent to ${r.sent} ${r.sent === 1 ? 'webhook' : 'webhooks'}`,
       );
     } catch (err) {

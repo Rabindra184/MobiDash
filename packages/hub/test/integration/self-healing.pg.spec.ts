@@ -667,6 +667,24 @@ function page(release: 1 | 2 | 'empty'): string {
     expect(muted.hotspots.map((h) => [h.originalSelector, h.state?.status])).to.deep.equal([
       ['c', 'muted'],
     ]);
+    // The plugin's SelectorState field names are a contract; the Hub's camelCase ones sit beside.
+    const cState: any = muted.hotspots[0].state;
+    expect(cState).to.include({
+      original_strategy: 'id',
+      original_selector: 'c',
+      status: 'muted',
+      regression_count: 0,
+      clean_builds_count: 0,
+      fixed_at: null,
+      fixed_by_api_key: null,
+      muted_by_api_key: null,
+      appId: 'com.app',
+      mute_reason: 'noise',
+      brokeAgain: 0,
+    });
+    expect(cState.muted_at).to.be.a('string');
+    expect(cState.last_event_at).to.be.a('string');
+    expect(cState.muted_by).to.deep.equal({ type: 'bootstrap', id: 'bootstrap' });
     const all = await health.hotspots('org_default', { windowDays: 30, limit: 20, status: 'all' });
     expect(all.hotspots.map((h) => h.originalSelector)).to.deep.equal(['a', 'c', 'b']);
     // The state filter comes before the limit: a muted selector never takes a place.
@@ -755,6 +773,63 @@ function page(release: 1 | 2 | 'empty'): string {
       expect(one).to.include({ healCount: 0, sessionCount: 0 });
       who = BOOTSTRAP_PRINCIPAL;
       expect((await api.get('/plugin/selector?value=t').expect(200)).body.healCount).to.equal(3);
+    } finally {
+      await dropPool();
+    }
+  });
+
+  it("Selector Health's other reads leave a team pool's heals out for an outsider, not for an org admin", async () => {
+    await start(false);
+    await heal('a', { sessionId: 's1' });
+    await heal('a', { sessionId: 's1' });
+    for (let i = 0; i < 3; i++) await heal('t', { sessionId: 's-team', deviceUdid: HIDDEN_UDID });
+    const dropPool = await teamPool();
+    const admin: Principal = {
+      ...BOOTSTRAP_PRINCIPAL,
+      role: 'org_admin',
+      platformAdmin: false,
+      actor: { type: 'user', id: 'admin-1' },
+      via: 'key',
+    };
+    try {
+      let who = viewer;
+      const api = healingApi(() => who);
+      const read = async (path: string) => (await api.get(path).expect(200)).body;
+      const q = (selector: string) => `strategy=id&appId=com.app&selector=${selector}`;
+      const seen = async () => ({
+        summary: (await read('/v1/summary?windowDays=7')).current,
+        trend: (await read('/v1/summary?windowDays=7')).trend.reduce(
+          (n: number, d: any) => n + d.heals,
+          0,
+        ),
+        fix: (await read('/v1/selectors?tab=fix')).total,
+        health: (await read('/v1/selector-health')).map((r: any) => r.selector).sort(),
+        events: await read('/v1/events'),
+        pluginHealth: (await read('/plugin/selector-health')).map((r: any) => r.selector).sort(),
+      });
+
+      const outsider = await seen();
+      expect(outsider.summary).to.include({ totalHeals: 2, distinctSelectors: 1 });
+      expect(outsider.trend).to.equal(2);
+      expect(outsider.fix).to.equal(1);
+      expect(outsider.health).to.deep.equal(['a']);
+      expect(outsider.pluginHealth).to.deep.equal(['a']);
+      expect(outsider.events.todayCount).to.equal(2);
+      expect(outsider.events.events.map((e: any) => e.originalSelector)).to.not.include('t');
+      // A selector healed only on the hidden phone is as unknown as one never healed.
+      await api.get(`/v1/selectors/detail?${q('t')}`).expect(404);
+      expect((await read(`/v1/selectors/detail?${q('a')}`)).heals).to.equal(2);
+
+      who = admin;
+      const inside = await seen();
+      expect(inside.summary).to.include({ totalHeals: 5, distinctSelectors: 2 });
+      expect(inside.trend).to.equal(5);
+      expect(inside.fix).to.equal(2);
+      expect(inside.health).to.deep.equal(['a', 't']);
+      expect(inside.events.todayCount).to.equal(5);
+      const t = await read(`/v1/selectors/detail?${q('t')}`);
+      expect(t).to.include({ heals: 3, sessions: 1 });
+      expect(t.recent).to.have.length(3);
     } finally {
       await dropPool();
     }

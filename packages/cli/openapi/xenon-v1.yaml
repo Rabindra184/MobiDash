@@ -3017,9 +3017,24 @@ paths:
       summary: Send the Selector Health digest to the webhooks that subscribe to it
       description: |
         The organisation's `active` hotspots, every team's, queued as one
-        `selector_health_digest` event: one delivery per active webhook that subscribes to it.
-        Audited as `selector.digest_sent`. The fields may also be sent as query parameters.
+        `selector_health_digest` event: one delivery per active webhook that subscribes to it
+        and whose backlog is not full, so `sent` is 0 when none subscribes or every backlog is
+        full. Audited as `selector.digest_sent`. Each field may instead be a query parameter; the
+        body wins.
       x-xenon-permissions: ['webhooks:manage']
+      parameters:
+        - name: windowDays
+          in: query
+          description: As in the body (default 7; clamped to 1..365).
+          schema: { type: integer, minimum: 1, maximum: 365 }
+        - name: limit
+          in: query
+          description: As in the body (default 5; clamped to 1..20).
+          schema: { type: integer, minimum: 1, maximum: 20 }
+        - name: minHealCount
+          in: query
+          description: As in the body (default 2; clamped to 1..1000).
+          schema: { type: integer, minimum: 1, maximum: 1000 }
       requestBody:
         required: false
         content:
@@ -6980,7 +6995,50 @@ components:
         averageConfidence: { type: [number, 'null'] }
         firstHealedAt: { type: string, format: date-time }
         lastHealedAt: { type: string, format: date-time }
-        state: { $ref: '#/components/schemas/HealingSelectorStateOrNull' }
+        state:
+          oneOf:
+            - { $ref: '#/components/schemas/HealingPluginSelectorState' }
+            - { type: 'null' }
+    HealingPluginSelectorState:
+      description: |
+        A selector's state in the plugin's `SelectorState` field names (snake_case), with the
+        Hub's camelCase view (`HealingSelectorState`) and `appId`, `fixed_by`, `muted_by` and
+        `mute_reason` added. `*_by_api_key` is always null: the Hub records who acted, not with
+        which key.
+      allOf:
+        - { $ref: '#/components/schemas/HealingSelectorState' }
+        - type: object
+          required:
+            - id
+            - original_strategy
+            - original_selector
+            - status
+            - fixed_at
+            - fixed_by_api_key
+            - resolved_at
+            - muted_at
+            - muted_by_api_key
+            - regression_count
+            - clean_builds_count
+            - last_event_at
+            - appId
+          properties:
+            id: { type: string }
+            original_strategy: { type: string }
+            original_selector: { type: string }
+            status: { type: string, enum: [active, pending, resolved, muted] }
+            fixed_at: { type: [string, 'null'], format: date-time }
+            fixed_by_api_key: { type: 'null' }
+            resolved_at: { type: [string, 'null'], format: date-time }
+            muted_at: { type: [string, 'null'], format: date-time }
+            muted_by_api_key: { type: 'null' }
+            regression_count: { type: integer }
+            clean_builds_count: { type: integer }
+            last_event_at: { type: [string, 'null'], format: date-time }
+            appId: { type: string }
+            fixed_by: { oneOf: [{ $ref: '#/components/schemas/HealingActor' }, { type: 'null' }] }
+            muted_by: { oneOf: [{ $ref: '#/components/schemas/HealingActor' }, { type: 'null' }] }
+            mute_reason: { type: [string, 'null'] }
     HealingHotspotList:
       type: object
       required: [windowDays, totalScanned, filters, hotspots]
@@ -7045,7 +7103,9 @@ components:
       type: object
       required: [sent, windowDays, hotspotsIncluded]
       properties:
-        sent: { type: integer, description: Deliveries queued, one per subscribed webhook }
+        sent:
+          type: integer
+          description: Deliveries queued, one per subscribed webhook whose backlog is not full
         windowDays: { type: integer }
         hotspotsIncluded: { type: integer }
 

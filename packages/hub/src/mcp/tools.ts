@@ -536,11 +536,13 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     }),
     annotations: { readOnlyHint: true, destructiveHint: false },
     async run(args, { principal }) {
-      return healing.selectorHealth(principal.orgId, {
-        appId: args.appId,
-        selector: args.selector,
-        limit: args.limit,
-      });
+      // Heals on devices hidden from the caller (team pools, ADR-0038) are left out.
+      const hidden = db ? await new TeamVisibility(db).hiddenUdids(principal) : [];
+      return healing.selectorHealth(
+        principal.orgId,
+        { appId: args.appId, selector: args.selector, limit: args.limit },
+        hidden,
+      );
     },
   };
 
