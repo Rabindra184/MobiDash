@@ -3,12 +3,11 @@
  * client leases its device through REST. Skipped unless XENON_TEST_DATABASE_URL is set.
  */
 import { expect } from 'chai';
-import type http from 'http';
 import net from 'net';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { WebSocket } from 'ws';
-import { createHubServer } from '../../src/server';
+import { createHubServer, type HubServer } from '../../src/server';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -17,7 +16,7 @@ import type { TestDb } from '../support/testDb';
   this.timeout(120_000);
 
   let testDb: TestDb;
-  let server: http.Server;
+  let server: HubServer;
   let node: FakeNode;
   const API_KEY = 'test-api-key';
 
@@ -160,5 +159,64 @@ import type { TestDb } from '../support/testDb';
     await raw('/ws/nodes/media/%E0%A4%A');
     await new Promise((resolve) => setTimeout(resolve, 50));
     await request(server).get('/xenon/health').expect(200);
+  });
+  it('fails orphaned running sessions at startup and files them, keeping a live lease running', async () => {
+    const db = testDb.db;
+    const device = await db.device.create({
+      data: {
+        udid: 'recovery-phone',
+        host: 'mac-9',
+        nodeId: 'node-gone',
+        platform: 'android',
+        sdk: '15',
+        lifecycleState: 'LEASED',
+        connectionState: 'DISCONNECTED',
+      },
+    });
+    await db.deviceLease.create({
+      data: {
+        deviceId: device.id,
+        kind: 'OWNERSHIP',
+        ownerType: 'session',
+        ownerId: 'recovery-live',
+        organizationId: 'org_default',
+        expiresAt: new Date(Date.now() + 10 * 60_000),
+      },
+    });
+    const row = (id: string) => ({
+      id,
+      status: 'running',
+      desiredCapabilities: '{}',
+      sessionCapabilities: '{}',
+      nodeId: 'node-gone',
+      hasLiveVideo: false,
+      deviceUdid: 'recovery-phone',
+      devicePlatform: 'android',
+      deviceVersion: '15',
+      startTime: new Date(),
+    });
+    await db.session.createMany({ data: [row('recovery-orphan'), row('recovery-live')] });
+
+    expect(await server.recoverOrphanedSessions()).to.equal(1);
+
+    expect(await db.session.findUnique({ where: { id: 'recovery-live' } })).to.include({
+      status: 'running',
+    });
+    // Filed by the v1 path's failure analysis, after the end commits.
+    let orphan: any = null;
+    for (let i = 0; i < 100; i++) {
+      orphan = await db.session.findUnique({ where: { id: 'recovery-orphan' } });
+      if (orphan.failureCategory) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(orphan).to.include({
+      status: 'failed',
+      failureReason: 'hub_restart',
+      failureCategory: 'HUB_RESTART',
+    });
+
+    await db.deviceLease.deleteMany({ where: { deviceId: device.id } });
+    await db.session.deleteMany({ where: { id: { in: ['recovery-orphan', 'recovery-live'] } } });
+    await db.device.delete({ where: { id: device.id } });
   });
 });

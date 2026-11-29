@@ -8,6 +8,8 @@
  * (`phrases`), ignoring case. Rules are tried in this order.
  */
 
+import { HUB_RESTART } from '../session/SessionHistory';
+
 /** A session the server's restart or shutdown ended. SessionManager also writes it at boot. */
 export const HUB_RESTART_CATEGORY = 'HUB_RESTART';
 
@@ -34,6 +36,8 @@ export const NOT_STARTED_CATEGORY = 'SESSION_NOT_STARTED';
  */
 export const HUB_REASONS: Readonly<Record<string, string>> = {
   'hub shutting down': HUB_RESTART_CATEGORY,
+  // Found running at startup without a live lease (`SessionHistory.recoverOrphans`).
+  [HUB_RESTART]: HUB_RESTART_CATEGORY,
   // The Node or the phone went away mid-session, or another grant took the device.
   'device connection lost': 'SESSION_LOST',
   'lease lost': 'SESSION_LOST',

@@ -96,13 +96,29 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       await sleep(350);
 
       let failed: string[] = [];
+      const audited: any[] = [];
       const history = new SessionHistory(db);
       history.onFailed = (id) => failed.push(id);
+      history.audit = { record: async (event: any) => void audited.push(event) };
       expect(await history.recoverOrphans()).to.equal(1);
       const row = await db.session.findUnique({ where: { id: created.sessionId } });
       expect(row).to.include({ status: 'failed', failureReason: 'hub_restart' });
       expect(row.endTime).to.be.instanceOf(Date);
+      // Written on the database clock in UTC, like every other stored time.
+      expect(Math.abs(row.endTime.getTime() - Date.now())).to.be.below(60_000);
       expect(failed).to.deep.equal([created.sessionId]);
+
+      // Its v1 request is over too, and the end is the Hub's in the audit trail.
+      const request = await db.sessionRequest.findUnique({ where: { id: created.sessionId } });
+      expect(request).to.include({ state: 'EXPIRED', failureReason: 'hub_restart' });
+      expect(audited).to.have.length(1);
+      expect(audited[0]).to.deep.include({
+        orgId: ORG,
+        action: 'session.end',
+        actor: { type: 'system', id: 'hub' },
+        target: { type: 'session', id: created.sessionId },
+        detail: { reason: 'hub_restart', result: 'failed' },
+      });
 
       // Announced like any failed end, in the organisation's outbox, once each.
       const sent = await db.webhookEndpointDelivery.findMany({ orderBy: { createdAt: 'asc' } });
@@ -128,6 +144,39 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(await history.recoverOrphans()).to.equal(0);
       expect(failed).to.deep.equal([]);
       expect(await db.webhookEndpointDelivery.count()).to.equal(2);
+    });
+
+    it('closes a session whose lease ran out with nobody polling it, on a dispatch pass', async () => {
+      const lapsed = await sessions.create(ME, { platformName: 'Android' }, { ttlMs: 150 });
+      await sleep(350);
+      await db.device.create({
+        data: {
+          udid: 'pixel-8',
+          host: 'mac-1',
+          nodeId: 'node-1',
+          name: 'Pixel 8',
+          platform: 'android',
+          sdk: '16',
+          lifecycleState: DeviceState.AVAILABLE,
+          connectionState: 'CONNECTED',
+        },
+      });
+      // The first device is in cleanup with its lease gone, so this one takes the other.
+      const live = await sessions.create(ME, { platformName: 'Android' });
+      expect(live.status).to.equal('ALLOCATED');
+
+      // No get(), no sweep of leases: only the periodic pass.
+      await sessions.dispatch();
+
+      const row = await db.session.findUnique({ where: { id: lapsed.sessionId } });
+      expect(row).to.include({ status: 'failed', failureReason: 'lease expired' });
+      const request = await db.sessionRequest.findUnique({ where: { id: lapsed.sessionId } });
+      expect(request).to.include({ state: 'EXPIRED', failureReason: 'lease expired' });
+
+      const kept = await db.session.findUnique({ where: { id: live.sessionId } });
+      expect(kept).to.include({ status: 'running', endTime: null });
+      const keptRequest = await db.sessionRequest.findUnique({ where: { id: live.sessionId } });
+      expect(keptRequest.state).to.equal('ALLOCATED');
     });
 
     it('fails legacy rows with no lease and no v1 request', async () => {

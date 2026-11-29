@@ -10,6 +10,8 @@
  * one member applies to its whole group, so no member is ever queued, allocated or settled alone.
  */
 
+import { liveOwnershipLeaseSql } from '../lease/LeaseService';
+
 const NOW = `(now() AT TIME ZONE 'utc')`;
 
 export type SessionRequestState =
@@ -331,6 +333,30 @@ export class SessionQueue {
       maxAttempts,
     );
     return rows[0]?.state ?? 'FAILED';
+  }
+
+  /**
+   * Allocated session requests (never an SDK lease's) that no longer hold a live ownership
+   * lease, read as LeaseService reads one: their lease ran out or was ended and nobody has
+   * closed them yet. At most `limit`, oldest first; one row per request, so a group shows each
+   * member whose lease is gone.
+   */
+  async allocatedWithoutLease(
+    limit: number,
+  ): Promise<{ id: string; organizationId: string; groupId: string | null }[]> {
+    return this.db.$queryRawUnsafe(
+      `SELECT r.id, r.organization_id AS "organizationId", r.group_id AS "groupId"
+         FROM session_requests r
+        WHERE r.state = 'ALLOCATED' AND r.kind = 'session'
+          AND NOT EXISTS (
+            SELECT 1 FROM device_leases l
+             WHERE l.owner_type = 'session' AND l.owner_id = r.id
+               AND l.organization_id = r.organization_id
+               AND ${liveOwnershipLeaseSql('l')})
+        ORDER BY r.queued_at, r.id
+        LIMIT $1`,
+      limit,
+    );
   }
 
   /**

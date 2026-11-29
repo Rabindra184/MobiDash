@@ -707,6 +707,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
         log.error(`Session recording is off: ${(err as Error).message}`);
       }
       const sessionHistory = new SessionHistory(db);
+      sessionHistory.audit = audit;
       sessionHistoryForRecovery = sessionHistory;
       // Heals, fingerprints and selector states (ADR-0031), read by its routes and MCP tools.
       let selectorHealth: import('./healing/SelectorHealthService').SelectorHealthService | null =
@@ -1423,7 +1424,12 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   return Object.assign(server, {
     recoverOrphanedSessions: async (): Promise<number> => {
       const { SessionHistory } = await import('./session/SessionHistory');
-      return (sessionHistoryForRecovery ?? new SessionHistory(getDbClient())).recoverOrphans();
+      let history = sessionHistoryForRecovery;
+      if (!history) {
+        history = new SessionHistory(getDbClient());
+        history.audit = audit;
+      }
+      return history.recoverOrphans();
     },
   });
 }
