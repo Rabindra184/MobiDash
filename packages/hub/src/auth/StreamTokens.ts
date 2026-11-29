@@ -38,7 +38,6 @@ export interface StreamTokenClaims {
   tgt: StreamGrant['target'];
   dev?: string;
   udid?: string;
-  ses?: string;
   use: StreamGrant['use'];
   iat: number;
   exp: number;
@@ -48,7 +47,7 @@ export interface StreamTokenClaims {
 /** The path a token is presented on, read from the request (see `credentials.ts`). */
 export interface StreamTarget {
   target: StreamGrant['target'];
-  /** The udid (`screen`, `control`) or session id (`video`) in the path. */
+  /** The udid in the path. */
   id: string;
 }
 
@@ -169,7 +168,6 @@ export class StreamTokens {
       tgt: grant.target,
       ...(grant.deviceId ? { dev: grant.deviceId } : {}),
       ...(grant.udid ? { udid: grant.udid } : {}),
-      ...(grant.sessionId ? { ses: grant.sessionId } : {}),
       use: grant.use,
       iat,
       exp: iat + ttlMs,
@@ -214,9 +212,8 @@ export class StreamTokens {
     if (claims.iat > now + MAX_FUTURE_SKEW_MS) return null;
     if (!opts.ignoreExpiry && now >= claims.exp) return null;
     if (claims.tgt !== target.target) return null;
-    const bound = claims.tgt === 'video' ? claims.ses : claims.udid;
-    if (typeof bound !== 'string' || bound !== target.id) return null;
-    if (claims.tgt === 'screen' && typeof claims.dev !== 'string') return null;
+    if (typeof claims.udid !== 'string' || claims.udid !== target.id) return null;
+    if (typeof claims.dev !== 'string') return null;
     return claims;
   }
 

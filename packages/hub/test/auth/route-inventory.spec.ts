@@ -356,6 +356,7 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         '/xenon/api/v1/artifacts/some-id/har',
         '/xenon/api/v1/artifacts/some-id/log',
         '/xenon/api/v1/apps/some-id/download',
+        '/xenon/api/v1/devices/u1/screen',
         '/xenon/api/control/u1/stream',
         '/xenon/api/dashboard/session/s1/video',
       ]) {
@@ -367,45 +368,24 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         .expect(401);
     });
 
-    it('takes a stream token only on the one media path it was minted for', async () => {
-      const mint = async (body: object) =>
-        (
-          await request(base)
-            .post('/xenon/api/v1/stream-tokens')
-            .set('X-Xenon-API-Key', KEY)
-            .send(body)
-            .expect(201)
-        ).body.token as string;
-      const control = await mint({ target: 'control', udid: 'u1' });
-      const video = await mint({ target: 'video', sessionId: 's1' });
-      // Authenticated on its own path (whatever the route then answers, it is not 401).
-      const onControl = await request(base).get(`/xenon/api/control/u1/stream?token=${control}`);
-      expect(onControl.status).to.not.equal(401);
-      const onVideo = await request(base).get(
-        `/xenon/api/dashboard/session/s1/video?token=${video}`,
-      );
-      expect(onVideo.status).to.not.equal(401);
-      // Nowhere else: another device, another target, another method, another route.
+    it('mints no token for the retired legacy media targets and takes none on their paths', async () => {
+      for (const body of [
+        { target: 'control', udid: 'u1' },
+        { target: 'video', sessionId: 's1' },
+      ]) {
+        await request(base)
+          .post('/xenon/api/v1/stream-tokens')
+          .set('X-Xenon-API-Key', KEY)
+          .send(body)
+          .expect(400);
+      }
       for (const url of [
-        `/xenon/api/control/u2/stream?token=${control}`,
-        `/xenon/api/dashboard/session/s1/video?token=${control}`,
-        `/xenon/api/control/u1/stream?token=${video}`,
-        `/xenon/api/control/u1/stream/status?token=${control}`,
-        `/xenon/api/nodes?token=${control}`,
-        `/xenon/api/v1/me?token=${control}`,
-        `/xenon/api/dashboard/session/s2/video?token=${video}`,
+        '/xenon/api/v1/devices/u1/screen?token=xst1.bogus.sig',
+        '/xenon/api/control/u1/stream?token=xst1.bogus.sig',
+        '/xenon/api/dashboard/session/s1/video?token=xst1.bogus.sig',
       ]) {
         await request(base).get(url).expect(401);
       }
-      await request(base)
-        .post(`/xenon/api/control/u1/stream?token=${control}`)
-        .send({})
-        .expect(401);
-      // A token cannot mint another.
-      await request(base)
-        .post(`/xenon/api/v1/stream-tokens?token=${control}`)
-        .send({ target: 'control', udid: 'u1' })
-        .expect(401);
     });
 
     it('leaves /xenon/health open', async () => {

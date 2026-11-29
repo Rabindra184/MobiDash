@@ -53,17 +53,14 @@ function cookieValue(header: string | undefined, name: string): string | undefin
 
 /**
  * The only paths where a signed stream token (`?token=`, ADR-0015) is a credential: what a
- * browser loads by itself and so cannot give a header (the stream viewer WebSocket, the control
- * MJPEG stream an `<img>` shows, a session recording a `<video>` plays), each with the target a
- * token must name to count there. Anchored at both ends and matched on the full raw path (before
+ * browser loads by itself and so cannot give a header (the stream viewer WebSocket), each with
+ * the target a token must name to count there. Anchored at both ends and matched on the full raw path (before
  * any dot-segment or percent decoding), method GET only; anywhere else `?token=` is ignored. No
  * API key is ever read from a URL. Keep it in step with the dashboard's `streamTokenUrl`
  * (web/src/api.ts) and docs/spec/api-contracts.md.
  */
 export const STREAM_TOKEN_PATHS: readonly { re: RegExp; target: StreamTarget['target'] }[] = [
   { re: /^\/xenon\/api\/v1\/devices\/([^/]+)\/screen$/, target: 'screen' },
-  { re: /^\/xenon\/api\/control\/([^/]+)\/stream$/, target: 'control' },
-  { re: /^\/xenon\/api\/dashboard\/session\/([^/]+)\/video$/, target: 'video' },
 ];
 
 // GET only: a HEAD goes through the same handlers, and the media paths need nothing else.

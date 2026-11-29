@@ -3,7 +3,7 @@ import { createLogger } from '@xenon/core';
 import type { AuditSink } from '../audit/AuditService';
 import type { TeamVisibility } from '../teams/TeamVisibility';
 import { describeFailedRequest, requirePermission } from '../auth/middleware';
-import { can, type Permission, type Principal, type StreamGrant } from '../auth/principal';
+import { can, type Principal, type StreamGrant } from '../auth/principal';
 import {
   OWN_TOKEN_TTL_MS,
   SHARE_TTL_DEFAULT_MS,
@@ -15,7 +15,6 @@ import {
 
 const log = createLogger('StreamTokenRouter');
 
-const TARGETS = new Set<StreamGrant['target']>(['screen', 'control', 'video']);
 const MAX_ID_LENGTH = 256;
 
 export interface StreamTokenRouterDeps {
@@ -50,10 +49,9 @@ const isId = (v: unknown): v is string =>
 
 /**
  * `POST /xenon/api/v1/stream-tokens`: mints a view-only stream token (ADR-0015). Body:
- * `{target: 'screen', udid}` (a v1 device of the caller's organisation), `{target: 'control',
- * udid}` or `{target: 'video', sessionId}` (legacy, `legacy:access` only), and `share: true` with
- * an optional `ttlSeconds` for a share link (screen only, `streams:share`). The token is in the
- * body only, and never logged.
+ * `{target: 'screen', udid}` (a v1 device of the caller's organisation), and `share: true` with
+ * an optional `ttlSeconds` for a share link (`streams:share`). The token is in the body only, and
+ * never logged.
  */
 export function makeStreamTokenRouter(deps: StreamTokenRouterDeps): Router {
   const router = Router();
@@ -63,24 +61,16 @@ export function makeStreamTokenRouter(deps: StreamTokenRouterDeps): Router {
     try {
       const principal = req.principal!;
       const body = req.body ?? {};
-      const target = body.target as StreamGrant['target'];
-      if (!TARGETS.has(target)) {
-        return res.status(400).json({ error: "target must be 'screen', 'control' or 'video'" });
+      if (body.target !== 'screen') {
+        return res.status(400).json({ error: "target must be 'screen'" });
       }
+      const target: StreamGrant['target'] = 'screen';
       if (body.share !== undefined && typeof body.share !== 'boolean') {
         return res.status(400).json({ error: 'share must be a boolean' });
       }
       const share = body.share === true;
-      if (share && target !== 'screen') {
-        return res.status(400).json({ error: "share links are for target 'screen' only" });
-      }
-      const needs: Permission[] = [];
-      if (share) needs.push('streams:share');
-      if (target !== 'screen') needs.push('legacy:access');
-      for (const perm of needs) {
-        if (!can(principal, perm)) {
-          return res.status(403).json({ error: 'Forbidden', permission: perm });
-        }
+      if (share && !can(principal, 'streams:share')) {
+        return res.status(403).json({ error: 'Forbidden', permission: 'streams:share' });
       }
 
       let ttlMs = OWN_TOKEN_TTL_MS;
@@ -100,28 +90,23 @@ export function makeStreamTokenRouter(deps: StreamTokenRouterDeps): Router {
         return res.status(400).json({ error: 'ttlSeconds is for share links only' });
       }
 
-      let grant: Omit<StreamGrant, 'expiresAt'>;
-      if (target === 'video') {
-        if (!isId(body.sessionId)) return res.status(400).json({ error: 'sessionId is required' });
-        grant = { target, sessionId: body.sessionId, use: 'own' };
-      } else {
-        if (!isId(body.udid)) return res.status(400).json({ error: 'udid is required' });
-        if (target === 'control') {
-          grant = { target, udid: body.udid, use: 'own' };
-        } else {
-          // The same lookup the stream relay makes, in the caller's organisation only: another
-          // organisation's device is unknown here.
-          const device = await deps.db.device.findFirst({
-            where: { udid: body.udid, nodeId: { not: null }, organizationId: principal.orgId },
-            orderBy: { updatedAt: 'desc' },
-            select: { id: true, udid: true },
-          });
-          if (!device || (await deps.visibility?.deviceHidden(principal, device.udid))) {
-            return res.status(404).json({ error: 'Unknown device' });
-          }
-          grant = { target, deviceId: device.id, udid: device.udid, use: share ? 'share' : 'own' };
-        }
+      if (!isId(body.udid)) return res.status(400).json({ error: 'udid is required' });
+      // The same lookup the stream relay makes, in the caller's organisation only: another
+      // organisation's device is unknown here.
+      const device = await deps.db.device.findFirst({
+        where: { udid: body.udid, nodeId: { not: null }, organizationId: principal.orgId },
+        orderBy: { updatedAt: 'desc' },
+        select: { id: true, udid: true },
+      });
+      if (!device || (await deps.visibility?.deviceHidden(principal, device.udid))) {
+        return res.status(404).json({ error: 'Unknown device' });
       }
+      const grant: Omit<StreamGrant, 'expiresAt'> = {
+        target,
+        deviceId: device.id,
+        udid: device.udid,
+        use: share ? 'share' : 'own',
+      };
 
       const via = mintedVia(principal, share, deps.bootstrapKeySet);
       if (!via) return res.status(403).json({ error: 'This credential cannot mint stream tokens' });

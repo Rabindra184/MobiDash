@@ -201,10 +201,7 @@ const jsonBody = (method: string, body: unknown): RequestInit => ({
 });
 
 // ───────── Stream tokens (ADR-0015) ─────────
-export type StreamTokenTarget =
-  | { target: 'screen'; udid: string }
-  | { target: 'control'; udid: string }
-  | { target: 'video'; sessionId: string };
+export type StreamTokenTarget = { target: 'screen'; udid: string };
 
 export interface StreamTokenResult {
   token: string;

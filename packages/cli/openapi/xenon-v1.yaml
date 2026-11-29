@@ -11,8 +11,9 @@ info:
 
     Not described here: the WebDriver endpoint (`/wd/hub`, the W3C protocol), the MCP endpoint
     (`/xenon/mcp`), WebSocket upgrades (device screens, the network-tunnel client, Node
-    channels), the old plugin's aliases of two v1 routers (`/xenon/api/sdk`,
-    `/xenon/api/healing`) and the legacy instance-wide routes under `/xenon/api`.
+    channels) and the old plugin's aliases of two v1 routers (`/xenon/api/sdk`,
+    `/xenon/api/healing`). Any other path under `/xenon/api` is refused without
+    `legacy:access` (platform admins) and is otherwise unknown (404).
 
     **Who may call what.** Every request resolves to one principal: an organisation, an actor
     (user or service account), a role and scopes. Each operation lists the permissions it needs
@@ -4866,8 +4867,7 @@ paths:
       description: |
         A signed token for one media path a browser loads without headers (ADR-0015).
         `screen` (a device of the caller's organisation by `udid`; 404 when unknown) needs
-        `streams:view` only; `control` (by `udid`) and `video` (by `sessionId`) are legacy targets
-        and also need `legacy:access`. `share: true` (screen only) makes a share link and also
+        `streams:view`; it is the only target. `share: true` makes a share link and also
         needs `streams:share`; it lasts `ttlSeconds` (60 to 86400, 3600 by default) and is
         recorded on the audit trail. An own token lasts 60 seconds. No token outlives the key or
         browser session that minted it; 401 when that credential has less than about two seconds
@@ -7956,26 +7956,19 @@ components:
     # ── Stream tokens ───
     StreamTokenRequest:
       type: object
-      required: [target]
+      required: [target, udid]
       properties:
         target:
           type: string
-          enum: [screen, control, video]
-          description: '`control` and `video` are legacy targets (need `legacy:access`)'
+          enum: [screen]
         udid:
           type: string
           minLength: 1
           maxLength: 256
-          description: Required for `screen` and `control`
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 256
-          description: Required for `video`
         share:
           type: boolean
           default: false
-          description: A share link (`screen` only; needs `streams:share`)
+          description: A share link (needs `streams:share`)
         ttlSeconds:
           type: integer
           minimum: 60
@@ -7988,7 +7981,7 @@ components:
       required: [token, target, share, expiresAt]
       properties:
         token: { type: string, description: 'Secret; pass as `?token=` on the media path' }
-        target: { type: string, enum: [screen, control, video] }
+        target: { type: string, enum: [screen] }
         share: { type: boolean }
         expiresAt: { type: string, format: date-time }
         url:

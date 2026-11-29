@@ -629,13 +629,13 @@ of another organisation is unknown), `409 { error: "name_taken" }`, `409 { error
 Mints a view-only token for one media path, in the caller's organisation. The token is in the body
 only (`Cache-Control: no-store`) and never logged.
 
-| Body                                                            | Needs                           | Result                                                                                      |
-| --------------------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------- |
-| `{ target: "screen", udid }`                                    | `streams:view`                  | `201 { token, target, share: false, expiresAt }`: 60 s to open one viewer, once             |
-| `{ target: "screen", udid, share: true, ttlSeconds? }`          | `streams:view`, `streams:share` | `201 { …, share: true, url }`: a link `/xenon/#/watch/<token>`, 60–86 400 s (default 3 600) |
-| `{ target: "control", udid }`, `{ target: "video", sessionId }` | `streams:view`, `legacy:access` | `201`; own tokens only (`share` is `400`)                                                   |
+| Body                                                   | Needs                           | Result                                                                                      |
+| ------------------------------------------------------ | ------------------------------- | ------------------------------------------------------------------------------------------- |
+| `{ target: "screen", udid }`                           | `streams:view`                  | `201 { token, target, share: false, expiresAt }`: 60 s to open one viewer, once             |
+| `{ target: "screen", udid, share: true, ttlSeconds? }` | `streams:view`, `streams:share` | `201 { …, share: true, url }`: a link `/xenon/#/watch/<token>`, 60–86 400 s (default 3 600) |
 
-`404` for a `screen` device that is unknown or another organisation's; `400` bad body; `403` a
+`404` for a `screen` device that is unknown or another organisation's; `400` bad body (the legacy
+`control` and `video` targets are retired: `400`); `403` a
 missing permission (`{ error, permission }`). An own token is checked, and spent, when the viewer opens; a share
 link also while it is open, and may be opened again. No token outlives the key or browser session
 that minted it. Either stops resolving when what it was minted with does: the key

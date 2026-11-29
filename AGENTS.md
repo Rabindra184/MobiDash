@@ -549,10 +549,10 @@ real device; say so if you could not do one.
 - **Dashboard caching**: the Hub serves `/xenon/` HTML with `Cache-Control: no-store` and no ETag;
   otherwise browsers keep HTML pointing at bundle hashes that no longer exist.
 - **Auth** is mounted once on `/xenon/api` in `createHubServer`, before and outside the lazy-import
-  try blocks; don't add per-router key checks. An explicit credential (key header, Bearer, Basic,
-  Socket.io `auth.key`) wins over the session cookie everywhere, and a failing one is 401 with no
+  try blocks; don't add per-router key checks. An explicit credential (key header, Bearer, Basic)
+  wins over the session cookie everywhere, and a failing one is 401 with no
   cookie fallback. No API key is ever read from a URL: the media paths in `STREAM_TOKEN_PATHS`
-  (`auth/credentials.ts`: stream WebSocket, control MJPEG stream, session video) take a signed
+  (`auth/credentials.ts`: the device screen WebSocket only) take a signed
   view-only `?token=` bound to that exact path (ADR-0015); never log tokens. A token principal
   (`via: 'stream_token'`) holds `streams:view` only and the relay never gives it input. Session
   renew/end, `/wd/hub` commands and stream input are

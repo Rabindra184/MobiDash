@@ -47,14 +47,12 @@ export interface Principal {
   stream?: StreamGrant;
 }
 
-/** What a stream token grants: viewing one device's screen, one legacy MJPEG stream or one recording. */
+/** What a stream token grants: viewing one device's screen. */
 export interface StreamGrant {
-  target: 'screen' | 'control' | 'video';
-  /** `screen`: the device id the token was minted for (the udid alone may name several). */
+  target: 'screen';
+  /** The device id the token was minted for (the udid alone may name several). */
   deviceId?: string;
   udid?: string;
-  /** `video`: the session whose recording it plays. */
-  sessionId?: string;
   use: 'own' | 'share';
   /** Milliseconds since the epoch. */
   expiresAt: number;

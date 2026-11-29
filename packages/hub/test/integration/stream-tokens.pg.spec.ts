@@ -254,19 +254,16 @@ class Viewer {
         ).to.not.include(link.token);
         const ttl = Date.parse(link.expiresAt) - Date.now();
         expect(ttl).to.be.within(3_590_000, 3_601_000);
-        for (const body of [
-          { target: 'control', udid: 'pixel' },
-          { target: 'video', sessionId: 's1' },
-        ]) {
-          const res = await mintToken(header(engineer.key), body).expect(403);
-          expect(res.body.permission).to.equal('legacy:access');
+        // The legacy targets are retired: refused for everyone, platform admins included.
+        for (const key of [engineer.key, BOOTSTRAP_KEY]) {
+          for (const body of [
+            { target: 'control', udid: 'pixel' },
+            { target: 'video', sessionId: 's1' },
+          ]) {
+            const res = await mintToken(header(key), body).expect(400);
+            expect(res.body.error).to.equal("target must be 'screen'");
+          }
         }
-        await mintToken(header(BOOTSTRAP_KEY), { target: 'control', udid: 'pixel' }).expect(201);
-        await mintToken(header(BOOTSTRAP_KEY), {
-          target: 'control',
-          udid: 'p',
-          share: true,
-        }).expect(400);
       });
 
       it('never mints a token that outlives the key minting it', async () => {

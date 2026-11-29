@@ -200,8 +200,7 @@ export class PrincipalResolver {
    * A stream token's principal (ADR-0015): view only, for its one target, in its minter's
    * organisation. The signature is not enough: what the token stands on (a key, a browser session,
    * the user, the bootstrap key, open dev mode) is resolved again on every use and must still be
-   * the same organisation and actor, holding `streams:view`, `streams:share` for a share link and
-   * `legacy:access` for a legacy target.
+   * the same organisation and actor, holding `streams:view`, and `streams:share` for a share link.
    */
   private async resolveStreamToken(
     token: string,
@@ -250,7 +249,7 @@ export class PrincipalResolver {
       role: minter.role,
       platformAdmin: minter.platformAdmin,
       // View only: the narrowing every downstream check (`can`) applies.
-      scopes: claims.tgt === 'screen' ? ['streams:view'] : ['streams:view', 'legacy:access'],
+      scopes: ['streams:view'],
       ...(minter.keyId ? { keyId: minter.keyId } : {}),
       // A key limited to a team stays limited through what it mints (ADR-0038).
       ...(minter.teamId ? { teamId: minter.teamId } : {}),
@@ -260,7 +259,6 @@ export class PrincipalResolver {
         target: claims.tgt,
         ...(claims.dev ? { deviceId: claims.dev } : {}),
         ...(claims.udid ? { udid: claims.udid } : {}),
-        ...(claims.ses ? { sessionId: claims.ses } : {}),
         use: claims.use,
         expiresAt: claims.exp,
       },
@@ -273,9 +271,8 @@ export class PrincipalResolver {
 }
 
 /** What the minter must still hold for a token to resolve. */
-export function streamTokenNeeds(claims: Pick<StreamTokenClaims, 'tgt' | 'use'>): Permission[] {
+export function streamTokenNeeds(claims: Pick<StreamTokenClaims, 'use'>): Permission[] {
   const needs: Permission[] = ['streams:view'];
   if (claims.use === 'share') needs.push('streams:share');
-  if (claims.tgt !== 'screen') needs.push('legacy:access');
   return needs;
 }
