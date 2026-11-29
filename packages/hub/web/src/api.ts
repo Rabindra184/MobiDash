@@ -1373,25 +1373,25 @@ export const releaseReservation = (udid: string): Promise<void> =>
     method: 'POST',
   }).then(() => undefined);
 
-/** Maintenance (legacy device routes). 409 while the device is leased or reserved. */
-export const blockDevice = (udid: string, reason?: string): Promise<void> =>
-  apiFetch(`/devices/${encodeURIComponent(udid)}/block`, jsonBody('POST', { reason })).then(
+/** Maintenance by `Device.id`. 409 while the device is leased or reserved. */
+export const blockDevice = (id: string, reason?: string): Promise<void> =>
+  apiFetch(`/v1/devices/${encodeURIComponent(id)}/block`, jsonBody('POST', { reason })).then(
     () => undefined,
   );
 
-export const unblockDevice = (udid: string): Promise<void> =>
-  apiFetch(`/devices/${encodeURIComponent(udid)}/unblock`, jsonBody('POST', {})).then(
+export const unblockDevice = (id: string): Promise<void> =>
+  apiFetch(`/v1/devices/${encodeURIComponent(id)}/unblock`, jsonBody('POST', {})).then(
     () => undefined,
   );
 
-export const fetchDeviceTags = (udid: string): Promise<string[]> =>
-  apiFetch<{ tags: string[] }>(`/devices/${encodeURIComponent(udid)}/tags`).then(
+export const fetchDeviceTags = (id: string): Promise<string[]> =>
+  apiFetch<{ tags: string[] }>(`/v1/devices/${encodeURIComponent(id)}/tags`).then(
     (r) => r.tags ?? [],
   );
 
 /** Replaces the device's tags with `tags` (the route does not merge). */
-export const setDeviceTags = (udid: string, tags: string[]): Promise<void> =>
-  apiFetch(`/devices/${encodeURIComponent(udid)}/tags`, jsonBody('POST', { tags })).then(
+export const setDeviceTags = (id: string, tags: string[]): Promise<void> =>
+  apiFetch(`/v1/devices/${encodeURIComponent(id)}/tags`, jsonBody('PUT', { tags })).then(
     () => undefined,
   );
 

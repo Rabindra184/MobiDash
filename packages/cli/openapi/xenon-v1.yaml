@@ -170,6 +170,230 @@ paths:
         - { ApiKey: [] }
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/block:
+    post:
+      operationId: blockDevice
+      tags: [Devices]
+      summary: Take a device out of service (maintenance); 409 while it is leased, executing or reserved
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: The device and its new lifecycle state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, udid, state]
+                properties:
+                  id: { type: string }
+                  udid: { type: string }
+                  state: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/unblock:
+    post:
+      operationId: unblockDevice
+      tags: [Devices]
+      summary: Put a device in maintenance back in service
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      responses:
+        '200':
+          description: The device and its new lifecycle state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, udid, state]
+                properties:
+                  id: { type: string }
+                  udid: { type: string }
+                  state: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/quarantine:
+    post:
+      operationId: quarantineDevice
+      tags: [Devices]
+      summary: Mark a device as faulty; 409 while it is leased, executing or reserved
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: The device and its new lifecycle state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, udid, state]
+                properties:
+                  id: { type: string }
+                  udid: { type: string }
+                  state: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/unquarantine:
+    post:
+      operationId: unquarantineDevice
+      tags: [Devices]
+      summary: Clear a quarantine and its failure count
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      responses:
+        '200':
+          description: The device and its new lifecycle state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, udid, state]
+                properties:
+                  id: { type: string }
+                  udid: { type: string }
+                  state: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/tags:
+    get:
+      operationId: getDeviceTags
+      tags: [Devices]
+      summary: Read the tags on a device
+      x-xenon-permissions: ['devices:read']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      responses:
+        '200':
+          description: The device's tags
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tags]
+                properties:
+                  tags: { type: array, items: { type: string } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: replaceDeviceTags
+      tags: [Devices]
+      summary: Replace the tags on a device (the route does not merge)
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tags]
+              properties:
+                tags: { type: array, items: { type: string } }
+      responses:
+        '200':
+          description: The tags now stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tags]
+                properties:
+                  tags: { type: array, items: { type: string } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
   /xenon/api/v1/devices/{id}/history:
     get:
       operationId: getDeviceHistory

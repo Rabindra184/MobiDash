@@ -177,7 +177,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   key limited to a team (`api_keys.team_id`, `Principal.teamId`) make only that team count; the
   request is stored with the team's id. Library apps may belong to a team. A new surface that
   names a device must ask `TeamVisibility` too.
-- **Maintenance**: `POST /xenon/api/devices/:udid/block` → `MAINTENANCE` (`DeviceAdminService`), 409
+- **Maintenance**: `POST /xenon/api/v1/devices/:id/block` (by `Device.id`; also `unblock`, `quarantine`,
+  `unquarantine`, `GET|PUT .../tags`; `devices:maintain`) → `MAINTENANCE` (`DeviceAdminService`), 409
   while leased or reserved. Three failed grants in a row → `QUARANTINED`; Node failures don't count
   against the device.
 - **Cleanup** (ADR-0013): every ended ownership lease leaves the device in `CLEANUP` with

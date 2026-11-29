@@ -907,7 +907,12 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
       }
       app.use(
         '/xenon/api/v1/devices',
-        makeV1DeviceRouter(db, gateway, relay, { sets: deviceSets, audit, visibility }),
+        makeV1DeviceRouter(db, gateway, relay, {
+          sets: deviceSets,
+          audit,
+          visibility,
+          admin: new DeviceAdminService(db as any, { audit }),
+        }),
       );
       app.use('/xenon/api/v1/pools', makeV1DeviceSetRouter(deviceSets, 'pool'));
       app.use('/xenon/api/v1/groups', makeV1DeviceSetRouter(deviceSets, 'group'));

@@ -89,7 +89,7 @@ export const TagDialog = ({
   onClose,
   onDone,
 }: {
-  devices: { udid: string; name: string; tags: string[] }[];
+  devices: { id: string; name: string; tags: string[] }[];
   onClose: () => void;
   onDone: (results: BulkResult[]) => void;
 }) => {
@@ -116,10 +116,8 @@ export const TagDialog = ({
       devices,
       (d) => d.name,
       async (d) => {
-        const current = await fetchDeviceTags(d.udid);
-        await setDeviceTags(d.udid, [
-          ...new Set([...current.filter((t) => !remove.has(t)), ...add]),
-        ]);
+        const current = await fetchDeviceTags(d.id);
+        await setDeviceTags(d.id, [...new Set([...current.filter((t) => !remove.has(t)), ...add])]);
       },
     );
     onDone(results);

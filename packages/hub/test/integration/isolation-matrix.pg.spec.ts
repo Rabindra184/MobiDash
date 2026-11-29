@@ -759,6 +759,69 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(await metadata(asB)).to.deep.equal({});
         },
       },
+      // Operator maintenance by Device.id: B can neither change nor read A's device, and the
+      // same udid in each organisation is its own device.
+      ...(['block', 'unblock', 'quarantine', 'unquarantine'] as const).map((action) => ({
+        method: 'post' as const,
+        path: `${V1}/devices/:id/${action}`,
+        kind: 'by-id' as const,
+        check: async () => {
+          const idOf = async (orgId: string) =>
+            (await db.device.findFirst({ where: { udid: 'shared', organizationId: orgId } })).id;
+          const ofA = await idOf(ORG_A);
+          const body = { reason: 'matrix' };
+          await expectHiddenFromB('post', (x) => `${V1}/devices/${x}/${action}`, ofA, body);
+          const stateOf = async (orgId: string) =>
+            (await db.device.findFirst({ where: { udid: 'shared', organizationId: orgId } }))
+              .lifecycleState;
+          const before = await stateOf(ORG_B);
+          // Undo each change so later rows see the fixture as it was.
+          const undo = { block: 'unblock', quarantine: 'unquarantine' } as Record<string, string>;
+          const forward = { unblock: 'block', unquarantine: 'quarantine' } as Record<
+            string,
+            string
+          >;
+          if (forward[action]) {
+            await call('post', `${V1}/devices/${ofA}/${forward[action]}`, asA, body).expect(200);
+          }
+          await call('post', `${V1}/devices/${ofA}/${action}`, asA, body).expect(200);
+          if (undo[action])
+            await call('post', `${V1}/devices/${ofA}/${undo[action]}`, asA).expect(200);
+          expect(await stateOf(ORG_B), "B's device with the same udid is untouched").to.equal(
+            before,
+          );
+        },
+      })),
+      {
+        method: 'get',
+        path: `${V1}/devices/:id/tags`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = (
+            await db.device.findFirst({ where: { udid: 'shared', organizationId: ORG_A } })
+          ).id;
+          await expectHiddenFromB('get', (x) => `${V1}/devices/${x}/tags`, ofA);
+          await call('get', `${V1}/devices/${ofA}/tags`, asA).expect(200);
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/devices/:id/tags`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = (
+            await db.device.findFirst({ where: { udid: 'shared', organizationId: ORG_A } })
+          ).id;
+          await expectHiddenFromB('put', (x) => `${V1}/devices/${x}/tags`, ofA, { tags: ['b'] });
+          await call('put', `${V1}/devices/${ofA}/tags`, asA, { tags: ['a'] }).expect(200);
+          const tags = async (h: Headers) =>
+            (await call('get', `${V1}/devices`, h).expect(200)).body.find(
+              (d: any) => d.udid === 'shared',
+            ).tags;
+          expect(await tags(asA)).to.deep.equal(['a']);
+          expect(await tags(asB)).to.deep.equal([]);
+        },
+      },
       // ── pools and groups (ADR-0020) ───
       ...deviceSetRows('pools'),
       // ── teams (ADR-0038) ───

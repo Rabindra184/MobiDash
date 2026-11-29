@@ -35,6 +35,12 @@ interface DeviceRow {
   cleanupId: string | null;
 }
 
+/**
+ * The device an operator change names: a udid (the legacy routes; the organisation's newest row
+ * with it) or one `Device.id` (v1; a udid is unique only per host).
+ */
+export type DeviceTarget = string | { deviceId: string; udid: string };
+
 export class DeviceNotFoundError extends Error {
   constructor(udid: string) {
     super(`Device not found: ${udid}`);
@@ -81,14 +87,14 @@ export class DeviceAdminService {
   /** Runs an operator change and audits it, refused or not. */
   private audited(
     orgId: string,
-    udid: string,
+    target: DeviceTarget,
     action: AuditAction,
     reason: string | null,
     run: () => Promise<DeviceState>,
   ): Promise<DeviceState> {
     return audited(
       this.audit,
-      { orgId, action, target: { type: 'device', id: udid }, detail: { note: reason } },
+      { orgId, action, target: { type: 'device', id: udidOf(target) }, detail: { note: reason } },
       run,
       (state) => ({ detail: { note: reason, state } }),
     );
@@ -100,11 +106,11 @@ export class DeviceAdminService {
    */
   enterMaintenance(
     orgId: string,
-    udid: string,
+    target: DeviceTarget,
     reason = 'blocked by operator',
   ): Promise<DeviceState> {
-    return this.audited(orgId, udid, 'device.maintenance_enter', reason, () =>
-      this.change(orgId, udid, 'enter maintenance', 'device.maintenance_enter', (device) => ({
+    return this.audited(orgId, target, 'device.maintenance_enter', reason, () =>
+      this.change(orgId, target, 'enter maintenance', 'device.maintenance_enter', (device) => ({
         state: transition(device.state, E.ENTER_MAINTENANCE),
         event: E.ENTER_MAINTENANCE,
         reason,
@@ -117,9 +123,9 @@ export class DeviceAdminService {
    * Put a device back in service: AVAILABLE, or CLEANUP while a wipe is owed. It is only handed
    * out once its Node also reports it connected and ready.
    */
-  exitMaintenance(orgId: string, udid: string): Promise<DeviceState> {
-    return this.audited(orgId, udid, 'device.maintenance_exit', null, () =>
-      this.change(orgId, udid, 'exit maintenance', 'device.maintenance_exit', (device) => ({
+  exitMaintenance(orgId: string, target: DeviceTarget): Promise<DeviceState> {
+    return this.audited(orgId, target, 'device.maintenance_exit', null, () =>
+      this.change(orgId, target, 'exit maintenance', 'device.maintenance_exit', (device) => ({
         ...recover(device, E.EXIT_MAINTENANCE),
         reason: null,
         userBlocked: false,
@@ -128,9 +134,9 @@ export class DeviceAdminService {
   }
 
   /** Mark a device as faulty. Refused while it is leased, executing or reserved. */
-  quarantine(orgId: string, udid: string, reason: string): Promise<DeviceState> {
-    return this.audited(orgId, udid, 'device.quarantine', reason, () =>
-      this.change(orgId, udid, 'quarantine', 'device.quarantine', (device) => ({
+  quarantine(orgId: string, target: DeviceTarget, reason: string): Promise<DeviceState> {
+    return this.audited(orgId, target, 'device.quarantine', reason, () =>
+      this.change(orgId, target, 'quarantine', 'device.quarantine', (device) => ({
         state: transition(device.state, E.QUARANTINE),
         event: E.QUARANTINE,
         reason,
@@ -139,9 +145,9 @@ export class DeviceAdminService {
   }
 
   /** Clear a quarantine and its failure count. */
-  unquarantine(orgId: string, udid: string): Promise<DeviceState> {
-    return this.audited(orgId, udid, 'device.unquarantine', null, () =>
-      this.change(orgId, udid, 'leave quarantine', 'device.unquarantine', (device) => ({
+  unquarantine(orgId: string, target: DeviceTarget): Promise<DeviceState> {
+    return this.audited(orgId, target, 'device.unquarantine', null, () =>
+      this.change(orgId, target, 'leave quarantine', 'device.unquarantine', (device) => ({
         ...recover(device, E.UNQUARANTINE),
         reason: null,
         grantFailures: 0,
@@ -207,7 +213,7 @@ export class DeviceAdminService {
 
   private async change(
     orgId: string,
-    udid: string,
+    target: DeviceTarget,
     action: string,
     cause: AuditAction,
     next: (device: DeviceRow) => {
@@ -219,7 +225,11 @@ export class DeviceAdminService {
     },
   ): Promise<DeviceState> {
     return this.db.$transaction(async (tx) => {
-      const device = await this.lockInOrg(tx, orgId, udid);
+      const udid = udidOf(target);
+      const device =
+        typeof target === 'string'
+          ? await this.lockInOrg(tx, orgId, target)
+          : await this.lockIdInOrg(tx, orgId, target.deviceId);
       if (!device) throw new DeviceNotFoundError(udid);
       let update;
       try {
@@ -271,6 +281,15 @@ export class DeviceAdminService {
     return rows[0] ?? null;
   }
 
+  private async lockIdInOrg(tx: AdminTx, orgId: string, id: string): Promise<DeviceRow | null> {
+    const rows = await tx.$queryRawUnsafe<DeviceRow[]>(
+      `SELECT ${COLUMNS} FROM "Device" WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+      id,
+      orgId,
+    );
+    return rows[0] ?? null;
+  }
+
   /** A udid is unique per host only: the organisation is part of the lookup, not a later check. */
   private async lockInOrg(tx: AdminTx, orgId: string, udid: string): Promise<DeviceRow | null> {
     const rows = await tx.$queryRawUnsafe<DeviceRow[]>(
@@ -286,6 +305,9 @@ export class DeviceAdminService {
     return rows[0] ?? null;
   }
 }
+
+const udidOf = (target: DeviceTarget): string =>
+  typeof target === 'string' ? target : target.udid;
 
 /**
  * A device coming back into service is AVAILABLE, or CLEANUP while an earlier session's data is
