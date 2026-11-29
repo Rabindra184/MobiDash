@@ -306,7 +306,10 @@ describe('Execute commands written for the Xenon plugin', () => {
     );
     expect(airplaneArgument([{ enabled: false }])).to.equal(false);
     expect(airplaneArgument([true])).to.equal(true);
-    expect(airplaneArgument([{ enabled: 'true' }])).to.equal(null);
+    expect(airplaneArgument([{ enabled: 'true' }])).to.equal(true);
+    expect(airplaneArgument(['false'])).to.equal(false);
+    expect(airplaneArgument([{ enabled: 'yes' }])).to.equal(null);
+    expect(airplaneArgument([1])).to.equal(null);
     expect(airplaneArgument([])).to.equal(null);
     expect(requestedAirplane({ 'xenon:airplaneMode': 'true' })).to.equal(true);
     expect(requestedAirplane({})).to.equal(false);

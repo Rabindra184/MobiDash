@@ -116,9 +116,14 @@ export function airplaneRefusal(platformName: unknown, networkTunnel: unknown): 
   return null;
 }
 
-/** `xenon: setAirplaneMode`'s argument: `{ enabled }` or a bare boolean; null for anything else. */
+/**
+ * `xenon: setAirplaneMode`'s argument: `{ enabled }` or a bare value, a boolean or `'true'` /
+ * `'false'` as the capability takes; null for anything else.
+ */
 export function airplaneArgument(args: unknown[]): boolean | null {
   const first: any = args[0];
   const value = first !== null && typeof first === 'object' ? first.enabled : first;
-  return typeof value === 'boolean' ? value : null;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return null;
 }

@@ -1725,13 +1725,16 @@ export class AutomationService {
           );
       if (why) return webdriverError(400, 'invalid argument', why);
     }
-    if (session.airplane && session.network.profile === 'Offline' && asked !== 'Offline') {
-      // Under airplane mode the Node leaves the radios alone, so Offline's would stay off once
-      // airplane mode ends while the session was told it is back online (docs/adr/0032).
+    // Under airplane mode the session turned on, the Node leaves the radios alone (it refuses
+    // these too, `airplane_on`): Offline would change nothing now, and leaving it would answer
+    // online while its radios stay off once airplane mode ends (docs/adr/0032). Airplane mode
+    // that was on at the grant is the device's own, not `session.airplane`, and the Node puts
+    // the radios back under it as usual.
+    if (session.airplane && (asked === 'Offline') !== (session.network.profile === 'Offline')) {
       return webdriverError(
         400,
         'invalid argument',
-        'xenon: setNetworkProfile cannot leave Offline in airplane mode: turn airplane mode off first',
+        `xenon: setNetworkProfile cannot ${asked === 'Offline' ? 'enter' : 'leave'} Offline in airplane mode: turn airplane mode off first`,
       );
     }
     try {
@@ -1803,6 +1806,7 @@ export class AutomationService {
         commandType: NETWORK_COMMAND,
         deviceUdid: device.udid,
         fencingToken: BigInt(fencingToken),
+        // The Node bounds the whole switch, rollback included, at 40 s (AIRPLANE_BUDGET).
         timeoutMs: 60_000,
         params: { airplane: enabled },
       });

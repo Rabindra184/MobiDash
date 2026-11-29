@@ -226,17 +226,31 @@ const WITH_NETWORK = [...BASE, 'device.network'];
     const on = await script(id, 'setAirplaneMode', [true]).expect(200);
     expect(on.body.value).to.deep.equal({ enabled: true });
     await script(id, 'setAirplaneMode', [{ enabled: 'yes' }]).expect(400);
+    // The capability's string spellings are taken here too.
+    expect((await script(id, 'setAirplaneMode', ['false']).expect(200)).body.value).to.deep.equal({
+      enabled: false,
+    });
+    await script(id, 'setAirplaneMode', [{ enabled: 'true' }]).expect(200);
     await script(id, 'setAirplaneMode').expect(400);
-    expect(networkCommands().map((c) => c.params.airplane)).to.deep.equal([true, false, true]);
-    // Profiles are their own command, never mixed with airplane mode.
+    expect(networkCommands().map((c) => c.params.airplane)).to.deep.equal([
+      true,
+      false,
+      true,
+      false,
+      true,
+    ]);
+    // Profiles are their own command, never mixed with airplane mode; under airplane mode the
+    // session turned on, Offline is refused (the Node refuses it too).
+    const offline = await script(id, 'setNetworkProfile', ['Offline']).expect(400);
+    expect(offline.body.value.message).to.contain('cannot enter Offline in airplane mode');
     await script(id, 'setNetworkProfile', ['Normal']).expect(200);
-    expect(networkCommands()[3].params).to.deep.equal({ profile: 'Normal' });
+    expect(networkCommands()[5].params).to.deep.equal({ profile: 'Normal' });
     await quit(id).expect(200);
     const notes = await db.sessionCommand.findMany({
       where: { name: 'airplane mode' },
       orderBy: { seq: 'asc' },
     });
-    expect(notes.map((n: any) => n.detail)).to.deep.equal(['on', 'off', 'on']);
+    expect(notes.map((n: any) => n.detail)).to.deep.equal(['on', 'off', 'on', 'off', 'on']);
   });
 
   it('does not leave Offline under airplane mode, where the radios would stay off', async () => {
