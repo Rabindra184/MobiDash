@@ -354,10 +354,64 @@ pub struct Failure {
     pub reason: String,
 }
 
+/// Where an exchange's time went (DBG-011), in milliseconds, as HAR 1.2 `timings` holds it.
+/// `None` is HAR's -1: the phase did not happen here (no DNS through a tunnel, no TLS for plain
+/// HTTP, no connection at all for a mock). `connect` includes `ssl`, as HAR says.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Timings {
+    pub dns: Option<f64>,
+    pub connect: Option<f64>,
+    pub ssl: Option<f64>,
+    pub send: f64,
+    pub wait: f64,
+    pub receive: f64,
+}
+
+impl Timings {
+    /// An exchange answered without an upstream (a mock), or one that failed before an answer:
+    /// all of its time as waiting.
+    fn waited(ms: f64) -> Self {
+        Timings {
+            wait: ms,
+            ..Timings::default()
+        }
+    }
+
+    /// HAR `time`: the sum of the phases that happened, `ssl` excepted (it is inside `connect`).
+    pub fn total(&self) -> f64 {
+        self.dns.unwrap_or(0.0) + self.connect.unwrap_or(0.0) + self.send + self.wait + self.receive
+    }
+
+    fn har(&self) -> Value {
+        let or_none = |v: Option<f64>| v.map_or(json!(-1), |ms| json!(ms));
+        json!({
+            "blocked": -1,
+            "dns": or_none(self.dns),
+            "connect": or_none(self.connect),
+            "ssl": or_none(self.ssl),
+            "send": self.send,
+            "wait": self.wait,
+            "receive": self.receive,
+        })
+    }
+}
+
+/// Milliseconds, to the microsecond.
+fn ms(d: Duration) -> f64 {
+    (d.as_secs_f64() * 1_000_000.0).round() / 1_000.0
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
     pub id: String,
+    /// The capture's change sequence when this entry was recorded or last changed: a live reader
+    /// asks for everything after the last one it saw (`list_since`).
+    #[serde(skip)]
+    pub changed: u64,
+    /// Not in the plugin's `getRequests` shape; in the HAR.
+    #[serde(skip)]
+    pub timings: Option<Timings>,
     pub started_at: DateTime<Utc>,
     pub method: String,
     pub url: String,
@@ -420,6 +474,11 @@ impl Entry {
     }
 
     fn har(&self) -> Value {
+        self.har_with(true)
+    }
+
+    /// The HAR entry with the capture's `_id` and `_open`; without bodies for a live list.
+    fn har_with(&self, bodies: bool) -> Value {
         let headers = |h: &[(String, String)]| -> Vec<Value> {
             h.iter()
                 .map(|(n, v)| json!({ "name": n, "value": v }))
@@ -444,7 +503,8 @@ impl Entry {
                     .collect()
             })
             .unwrap_or_default();
-        let content = match &self.response_body {
+        let response_body = if bodies { &self.response_body } else { &None };
+        let content = match response_body {
             Some(bytes) => match std::str::from_utf8(bytes) {
                 Ok(text) => {
                     json!({ "size": self.response_size, "mimeType": mime(&self.response_headers), "text": text })
@@ -468,7 +528,7 @@ impl Entry {
             "headersSize": -1,
             "bodySize": self.request_size,
         });
-        if let Some(body) = &self.request_body {
+        if let Some(body) = self.request_body.as_ref().filter(|_| bodies) {
             request["postData"] = json!({
                 "mimeType": mime(&self.request_headers),
                 "text": String::from_utf8_lossy(body),
@@ -485,7 +545,7 @@ impl Entry {
         };
         json!({
             "startedDateTime": self.started_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "time": self.duration_ms,
+            "time": self.timings.as_ref().map_or(self.duration_ms as f64, Timings::total),
             "comment": comment,
             "request": request,
             "response": {
@@ -500,7 +560,14 @@ impl Entry {
                 "bodySize": self.response_size,
             },
             "cache": {},
-            "timings": { "send": 0, "wait": self.duration_ms, "receive": 0 },
+            // An exchange that failed before an answer has no phases: its time as waiting.
+            "timings": self
+                .timings
+                .clone()
+                .unwrap_or_else(|| Timings::waited(self.duration_ms as f64))
+                .har(),
+            "_id": self.id,
+            "_open": self.open,
             "_mocked": self.mocked,
             "_modified": self.modified,
             "_mockId": self.mock_id,
@@ -603,19 +670,25 @@ enum Upstream {
 }
 
 impl Upstream {
-    /// A byte stream to `host:port`, or why not. Direct: the address connected to is the one
+    /// A byte stream to `host:port` with the time its name lookup took (none through a tunnel,
+    /// whose far end looks it up), or why not. Direct: the address connected to is the one
     /// checked, never a second lookup.
-    async fn dial(&self, host: &str, port: u16) -> std::result::Result<Box<dyn Io>, Failure> {
+    async fn dial(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> std::result::Result<(Box<dyn Io>, Option<f64>), Failure> {
         match self {
             Upstream::Tunnel(dialer) => dialer
                 .dial(host, port)
                 .await
-                .map(|s| Box::new(s) as Box<dyn Io>)
+                .map(|s| (Box::new(s) as Box<dyn Io>, None))
                 .map_err(|reason| Failure {
                     kind: "tunnel",
                     reason,
                 }),
             Upstream::Direct { allow_private } => {
+                let looking = Instant::now();
                 let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
                     .await
                     .map_err(|e| Failure {
@@ -623,6 +696,7 @@ impl Upstream {
                         reason: e.to_string(),
                     })?
                     .collect();
+                let dns = ms(looking.elapsed());
                 let allowed: Vec<SocketAddr> = addrs
                     .iter()
                     .copied()
@@ -639,7 +713,7 @@ impl Upstream {
                 let mut last = String::new();
                 for addr in allowed {
                     match timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
-                        Ok(Ok(s)) => return Ok(Box::new(s)),
+                        Ok(Ok(s)) => return Ok((Box::new(s), Some(dns))),
                         Ok(Err(e)) => last = e.to_string(),
                         Err(_) => last = "timed out".into(),
                     }
@@ -661,9 +735,43 @@ pub struct Capture {
     ca: Arc<CaptureCa>,
     tls_client: Arc<rustls::ClientConfig>,
     rules: Mutex<Vec<Rule>>,
-    entries: Mutex<VecDeque<Entry>>,
+    log: Mutex<Log>,
     passthrough: Mutex<HashSet<String>>,
     counter: AtomicU64,
+}
+
+/// How many evicted entries' sequences are remembered, to tell a live reader what it missed.
+const EVICTED_KEPT: usize = 5000;
+
+/// The recorded entries and the change sequence, under one lock: an entry's `changed` and the
+/// sequence a reader is answered with can never pass each other.
+#[derive(Default)]
+struct Log {
+    entries: VecDeque<Entry>,
+    /// The newest `changed` handed out.
+    seq: u64,
+    /// The `changed` of entries pushed out of the buffer, newest last, at most `EVICTED_KEPT`.
+    evicted: VecDeque<u64>,
+}
+
+impl Log {
+    fn next(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+}
+
+/// A live read (`list_since`): the entries changed after `since`, oldest change first.
+#[derive(Debug)]
+pub struct LivePage {
+    /// The cursor for the next read: the last entry returned, or the capture's newest change.
+    pub seq: u64,
+    /// Entries changed after `since` that are gone: pushed out of the buffer (as far as the
+    /// capture remembers) or, alone, larger than an answer may be.
+    pub dropped: u64,
+    /// More changes wait after `seq`.
+    pub more: bool,
+    pub entries: Vec<Value>,
 }
 
 /// The OS roots, for verifying real upstream certificates; `extra` too (tests).
@@ -714,7 +822,7 @@ impl Capture {
             ca,
             tls_client,
             rules: Mutex::new(Vec::new()),
-            entries: Mutex::new(VecDeque::new()),
+            log: Mutex::new(Log::default()),
             passthrough: Mutex::new(HashSet::new()),
             counter: AtomicU64::new(0),
         };
@@ -757,7 +865,73 @@ impl Capture {
     }
 
     pub fn entries(&self) -> Vec<Entry> {
-        self.entries.lock().unwrap().iter().cloned().collect()
+        self.log.lock().unwrap().entries.iter().cloned().collect()
+    }
+
+    /// The entries recorded or changed after `since` (DBG-009), as HAR entries without bodies,
+    /// oldest change first: at most `limit`, within `budget` bytes. A pass-through tunnel is
+    /// recorded open and changed at its close, so a reader sees both.
+    pub fn list_since(&self, since: u64, limit: usize, budget: usize) -> LivePage {
+        let (changed, head, mut dropped) = {
+            let log = self.log.lock().unwrap();
+            let mut changed: Vec<Entry> = log
+                .entries
+                .iter()
+                .filter(|e| e.changed > since)
+                .cloned()
+                .collect();
+            changed.sort_by_key(|e| e.changed);
+            let dropped = log.evicted.iter().filter(|&&c| c > since).count() as u64;
+            (changed, log.seq, dropped)
+        };
+        let mut entries = Vec::new();
+        let mut used = 0;
+        let mut last = since;
+        let mut more = false;
+        for e in &changed {
+            if entries.len() >= limit {
+                more = true;
+                break;
+            }
+            let value = e.har_with(false);
+            let size = value.to_string().len() + 1;
+            if used + size > budget {
+                if entries.is_empty() {
+                    // Alone too large to send (headers of megabytes): skipped, said so.
+                    dropped += 1;
+                    last = e.changed;
+                    continue;
+                }
+                more = true;
+                break;
+            }
+            used += size;
+            last = e.changed;
+            entries.push(value);
+        }
+        LivePage {
+            seq: if more { last } else { head.max(last) },
+            dropped,
+            more,
+            entries,
+        }
+    }
+
+    /// One recorded entry by id, as a HAR entry with its bodies; without them (and
+    /// `_bodiesOmitted`) when they would not fit in `budget`. None when it is not (or no longer)
+    /// in the buffer.
+    pub fn entry(&self, id: &str, budget: usize) -> Option<Value> {
+        let entry = {
+            let log = self.log.lock().unwrap();
+            log.entries.iter().rev().find(|e| e.id == id).cloned()
+        }?;
+        let whole = entry.har_with(true);
+        if whole.to_string().len() <= budget {
+            return Some(whole);
+        }
+        let mut bare = entry.har_with(false);
+        bare["_bodiesOmitted"] = json!(true);
+        Some(bare)
     }
 
     pub fn har(&self) -> Value {
@@ -793,22 +967,31 @@ impl Capture {
                 .contains(&host.to_ascii_lowercase())
     }
 
-    fn push(&self, entry: Entry) {
+    fn push(&self, mut entry: Entry) {
         if !self.recorded(&entry.host) {
             return;
         }
-        let mut entries = self.entries.lock().unwrap();
-        while entries.len() >= self.config.buffer {
-            entries.pop_front();
+        let mut log = self.log.lock().unwrap();
+        while log.entries.len() >= self.config.buffer {
+            if let Some(gone) = log.entries.pop_front() {
+                if log.evicted.len() >= EVICTED_KEPT {
+                    log.evicted.pop_front();
+                }
+                log.evicted.push_back(gone.changed);
+            }
         }
-        entries.push_back(entry);
+        entry.changed = log.next();
+        log.entries.push_back(entry);
     }
 
     /// Changes a recorded entry in place; nothing when it has been dropped from the buffer.
     fn update(&self, id: &str, change: impl FnOnce(&mut Entry)) {
-        let mut entries = self.entries.lock().unwrap();
-        if let Some(e) = entries.iter_mut().rev().find(|e| e.id == id) {
+        let mut log = self.log.lock().unwrap();
+        let seq = log.seq + 1;
+        if let Some(e) = log.entries.iter_mut().rev().find(|e| e.id == id) {
             change(e);
+            e.changed = seq;
+            log.seq = seq;
         }
     }
 
@@ -819,6 +1002,8 @@ impl Capture {
                 self.session_id,
                 self.counter.fetch_add(1, Ordering::SeqCst)
             ),
+            changed: 0,
+            timings: None,
             started_at: Utc::now(),
             method: method.to_string(),
             url: url.to_string(),
@@ -1009,6 +1194,7 @@ impl Capture {
             entry.mocked = true;
             entry.mock_id = Some(rule.id.clone());
             entry.duration_ms = started.elapsed().as_millis() as u64;
+            entry.timings = Some(Timings::waited(ms(started.elapsed())));
             self.push(entry);
             return res;
         }
@@ -1045,7 +1231,8 @@ impl Capture {
         entry.request_headers = redacted(&parts.headers);
 
         // Upstream: a fresh connection, TLS verified against the real certificate.
-        let stream = match upstream.dial(&host, port).await {
+        let dialing = Instant::now();
+        let (stream, dns) = match upstream.dial(&host, port).await {
             Ok(s) => s,
             Err(f) => {
                 let res = plain(StatusCode::BAD_GATEWAY, &f.reason);
@@ -1053,6 +1240,8 @@ impl Capture {
                 return res;
             }
         };
+        let tcp = (ms(dialing.elapsed()) - dns.unwrap_or(0.0)).max(0.0);
+        let handshaking = Instant::now();
         let stream: Box<dyn Io> = if scheme == "https" {
             let name = match ServerName::try_from(host.clone()) {
                 Ok(n) => n,
@@ -1086,6 +1275,14 @@ impl Capture {
         } else {
             stream
         };
+        let ssl = (scheme == "https").then(|| ms(handshaking.elapsed()));
+        let mut timings = Timings {
+            dns,
+            // HAR's connect includes the TLS handshake.
+            connect: Some(tcp + ssl.unwrap_or(0.0)),
+            ssl,
+            ..Timings::default()
+        };
         let (mut sender, conn) = match hyper::client::conn::http1::Builder::new()
             .preserve_header_case(true)
             .handshake::<_, ProxyBody>(TokioIo::new(stream))
@@ -1106,8 +1303,14 @@ impl Capture {
         } else {
             None
         };
-        let mut out =
-            Request::from_parts(parts, BodyExt::boxed(TeeBody::new(outgoing_body, limit)));
+        // When the request's body was all handed to the connection: the end of `send`. A body
+        // hyper never polls (none) ends when it is dropped, once the head is written.
+        let sent_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+        let mark_sent = sent_at.clone();
+        let request_body = TeeBody::new(outgoing_body, limit).on_end(move |_, _| {
+            *mark_sent.lock().unwrap() = Some(Instant::now());
+        });
+        let mut out = Request::from_parts(parts, BodyExt::boxed(request_body));
         *out.uri_mut() = path
             .parse::<Uri>()
             .unwrap_or_else(|_| Uri::from_static("/"));
@@ -1122,6 +1325,7 @@ impl Capture {
                 out.headers_mut().insert(header::HOST, v);
             }
         }
+        let sending = Instant::now();
         let mut res = match sender.send_request(out).await {
             Ok(res) => res,
             Err(e) => {
@@ -1129,6 +1333,16 @@ impl Capture {
                 return plain(StatusCode::BAD_GATEWAY, "the upstream did not answer");
             }
         };
+        let answered = Instant::now();
+        // A body still streaming when the answer came (an early reply) counts as sent then.
+        let sent = sent_at
+            .lock()
+            .unwrap()
+            .map_or(sending, |at| at.min(answered))
+            .max(sending);
+        timings.send = ms(sent - sending);
+        timings.wait = ms(answered - sent);
+        entry.timings = Some(timings.clone());
         entry.status = Some(res.status().as_u16());
         entry.response_headers = redacted(res.headers());
 
@@ -1194,6 +1408,9 @@ impl Capture {
             entry.modified = true;
             entry.mock_id = rule.as_ref().map(|r| r.id.clone());
             entry.duration_ms = started.elapsed().as_millis() as u64;
+            // Receiving the original whole, before the rewrite is sent on.
+            timings.receive = ms(answered.elapsed());
+            entry.timings = Some(timings);
             self.push(entry);
             return Response::from_parts(rparts, full(bytes));
         }
@@ -1207,6 +1424,8 @@ impl Capture {
                 entry.response_body = Some(bytes);
             }
             entry.duration_ms = started.elapsed().as_millis() as u64;
+            timings.receive = ms(answered.elapsed());
+            entry.timings = Some(timings);
             me.push(entry);
         });
         Response::from_parts(rparts, tee.boxed())
@@ -1280,20 +1499,31 @@ impl Capture {
         let mut entry = self.new_entry("CONNECT", &format!("https://{host}:{port}"), host);
         entry.passthrough = true;
         match upstream.dial(host, port).await {
-            Ok(mut remote) => {
+            Ok((mut remote, dns)) => {
                 // Recorded now, completed at the close: a connection still open when the session
-                // ends (a browser's keep-alive) would otherwise never appear.
+                // ends (a browser's keep-alive) would otherwise never appear. Its TLS is the
+                // phone's own, never seen, so the tunnel's life after the connection is all
+                // `receive`.
+                let connected = Instant::now();
+                let mut timings = Timings {
+                    dns,
+                    connect: Some((ms(started.elapsed()) - dns.unwrap_or(0.0)).max(0.0)),
+                    ..Timings::default()
+                };
                 let id = entry.id.clone();
                 entry.open = true;
+                entry.timings = Some(timings.clone());
                 self.push(entry);
                 let (up, down) = tokio::io::copy_bidirectional(&mut phone, &mut remote)
                     .await
                     .unwrap_or((0, 0));
-                let ms = started.elapsed().as_millis() as u64;
+                let elapsed = started.elapsed().as_millis() as u64;
+                timings.receive = ms(connected.elapsed());
                 self.update(&id, |e| {
                     e.request_size = up;
                     e.response_size = down;
-                    e.duration_ms = ms;
+                    e.duration_ms = elapsed;
+                    e.timings = Some(timings);
                     e.open = false;
                 });
             }
@@ -1425,6 +1655,32 @@ pub fn run_action(capture: &Capture, params: &Map<String, Value>, budget: usize)
             }
             har_of(&kept, &capture.session_id)
         }),
+        // The dashboard's live view (DBG-009): changes after a cursor, then one entry's bodies.
+        "list_since" => {
+            let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
+            let limit = params
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(200)
+                .clamp(1, 1000) as usize;
+            // Room for the envelope around the entries.
+            let page = capture.list_since(since, limit, budget.saturating_sub(1024));
+            json!({
+                "seq": page.seq,
+                "dropped": page.dropped,
+                "more": page.more,
+                "log": {
+                    "version": "1.2",
+                    "creator": { "name": "Xenon", "version": env!("CARGO_PKG_VERSION") },
+                    "entries": page.entries,
+                },
+            })
+        }
+        // An id no longer in the buffer answers null, not an error: an error is an older Node's.
+        "get_entry" => {
+            let id = params.get("id").and_then(Value::as_str).unwrap_or("");
+            json!({ "entry": capture.entry(id, budget) })
+        }
         other => bail!("unknown capture action {other:?}"),
     })
 }
@@ -1547,6 +1803,8 @@ mod tests {
     fn empty(method: &str, url: &str) -> Entry {
         Entry {
             id: "e".into(),
+            changed: 0,
+            timings: None,
             started_at: Utc::now(),
             method: method.into(),
             url: url.into(),
@@ -1612,6 +1870,164 @@ mod tests {
         });
         assert!(v.to_string().len() <= 100_000);
         assert!(!v.as_array().unwrap().is_empty());
+    }
+
+    fn bare_capture(buffer: usize) -> Arc<Capture> {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = CaptureCa::load_or_create(&dir.path().join("node.json")).unwrap();
+        let config = CaptureConfig {
+            capture_bodies: true,
+            body_limit: 4096,
+            buffer,
+            include: vec![],
+            exclude: vec![],
+            mocks: vec![],
+            allow_private: true,
+        };
+        Capture::new("s1", config, ca, client_config(&[]).unwrap()).unwrap()
+    }
+
+    fn ids(page: &LivePage) -> Vec<String> {
+        page.entries
+            .iter()
+            .map(|e| e["_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn lists_changes_after_a_cursor_with_updates_in_change_order() {
+        let capture = bare_capture(100);
+        let mut ids_made = Vec::new();
+        for i in 0..3 {
+            let e = capture.new_entry("GET", &format!("http://x.test/{i}"), "x.test");
+            ids_made.push(e.id.clone());
+            capture.push(e);
+        }
+        let first = capture.list_since(0, 100, 1 << 20);
+        assert_eq!(ids(&first), ids_made);
+        assert_eq!((first.seq, first.dropped, first.more), (3, 0, false));
+        assert!(first.entries[0].get("_open").is_some());
+
+        // Nothing new: an empty page at the same cursor.
+        let idle = capture.list_since(first.seq, 100, 1 << 20);
+        assert!(idle.entries.is_empty());
+        assert_eq!(idle.seq, first.seq);
+
+        // An old entry completed in place comes back after the cursor, after a newer push.
+        capture.update(&ids_made[0], |e| e.status = Some(204));
+        let late = capture.new_entry("GET", "http://x.test/late", "x.test");
+        let late_id = late.id.clone();
+        capture.push(late);
+        let next = capture.list_since(first.seq, 100, 1 << 20);
+        assert_eq!(ids(&next), vec![ids_made[0].clone(), late_id.clone()]);
+        assert_eq!(next.entries[0]["response"]["status"], 204);
+
+        // Paged one at a time, the cursor is the last entry returned, never the newest change.
+        let one = capture.list_since(first.seq, 1, 1 << 20);
+        assert_eq!(ids(&one), vec![ids_made[0].clone()]);
+        assert!(one.more);
+        assert_eq!(one.seq, 4);
+        let two = capture.list_since(one.seq, 1, 1 << 20);
+        assert_eq!(ids(&two), vec![late_id]);
+        assert!(!two.more);
+        assert_eq!(two.seq, 5);
+        // An update of an id gone from the buffer changes nothing, the sequence included.
+        capture.update("gone", |e| e.status = Some(500));
+        assert_eq!(capture.list_since(two.seq, 10, 1 << 20).seq, 5);
+    }
+
+    #[test]
+    fn says_how_many_changes_a_reader_missed_to_the_buffer() {
+        let capture = bare_capture(2);
+        for i in 0..5 {
+            capture.push(capture.new_entry("GET", &format!("http://x.test/{i}"), "x.test"));
+        }
+        // Three were pushed out before the reader ever looked; two after its cursor at 2.
+        assert_eq!(capture.list_since(0, 100, 1 << 20).dropped, 3);
+        assert_eq!(capture.list_since(2, 100, 1 << 20).dropped, 1);
+        assert_eq!(capture.list_since(3, 100, 1 << 20).dropped, 0);
+    }
+
+    #[test]
+    fn keeps_a_live_page_and_an_entry_inside_the_budget() {
+        let capture = bare_capture(100);
+        for i in 0..20 {
+            let mut e = capture.new_entry("GET", &format!("http://x.test/{i}"), "x.test");
+            e.response_body = Some(vec![b'x'; 3000]);
+            capture.push(e);
+        }
+        // Pages never carry bodies.
+        let page = capture.list_since(0, 100, 1 << 20);
+        assert!(page.entries[0]["response"]["content"].get("text").is_none());
+        // A small budget cuts the page; the cursor lets the next read carry on.
+        let small = capture.list_since(0, 100, 3000);
+        assert!(small.more && !small.entries.is_empty() && small.entries.len() < 20);
+        let rest = capture.list_since(small.seq, 100, 1 << 20);
+        assert_eq!(small.entries.len() + rest.entries.len(), 20);
+
+        let id = ids(&page)[0].clone();
+        let whole = capture.entry(&id, 1 << 20).unwrap();
+        assert_eq!(
+            whole["response"]["content"]["text"].as_str().unwrap().len(),
+            3000
+        );
+        let cut = capture.entry(&id, 2000).unwrap();
+        assert_eq!(cut["_bodiesOmitted"], true);
+        assert!(cut["response"]["content"].get("text").is_none());
+        assert!(capture.entry("nope", 1 << 20).is_none());
+
+        let params = |v: Value| v.as_object().unwrap().clone();
+        let none = run_action(
+            &capture,
+            &params(json!({"action": "get_entry", "id": "nope"})),
+            1 << 20,
+        )
+        .unwrap();
+        assert_eq!(none, json!({ "entry": null }));
+        let listed = run_action(
+            &capture,
+            &params(json!({"action": "list_since", "since": 19})),
+            1 << 20,
+        )
+        .unwrap();
+        assert_eq!(listed["seq"], 20);
+        assert_eq!(listed["log"]["entries"].as_array().unwrap().len(), 1);
+        assert!(
+            run_action(&capture, &params(json!({"action": "nope"})), 1 << 20)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown capture action")
+        );
+    }
+
+    #[test]
+    fn fills_har_timings_with_minus_one_for_phases_that_did_not_happen() {
+        let timed = Entry {
+            timings: Some(Timings {
+                dns: None,
+                connect: Some(12.5),
+                ssl: Some(8.0),
+                send: 1.0,
+                wait: 30.0,
+                receive: 4.5,
+            }),
+            ..empty("GET", "https://x.test/")
+        };
+        let har = timed.har();
+        assert_eq!(har["timings"]["dns"], -1);
+        assert_eq!(har["timings"]["blocked"], -1);
+        assert_eq!(har["timings"]["ssl"], 8.0);
+        // `time` sums the phases, `ssl` being inside `connect`.
+        assert_eq!(har["time"], 48.0);
+        // No timings (an exchange that failed first): its time as waiting, phases absent.
+        let failed = Entry {
+            duration_ms: 7,
+            ..empty("GET", "http://x.test/")
+        };
+        let har = failed.har();
+        assert_eq!(har["timings"]["wait"], 7.0);
+        assert_eq!(har["timings"]["connect"], -1);
+        assert_eq!(har["time"], 7.0);
     }
 }
 
@@ -1757,6 +2173,19 @@ mod proxy_tests {
             all.contains("[redacted]") && !all.contains("secret"),
             "{all}"
         );
+        // Plain HTTP: a lookup and a connection, no TLS; the HAR's time is its phases' sum.
+        let t = e.timings.clone().expect("a forwarded exchange is timed");
+        assert!(t.dns.is_some() && t.connect.is_some() && t.ssl.is_none());
+        assert!(t.send >= 0.0 && t.wait >= 0.0 && t.receive >= 0.0);
+        let har = capture.har();
+        let timings = &har["log"]["entries"][0]["timings"];
+        assert_eq!(timings["ssl"], -1);
+        let sum: f64 = ["dns", "connect", "send", "wait", "receive"]
+            .iter()
+            .map(|k| timings[k].as_f64().unwrap().max(0.0))
+            .sum();
+        let time = har["log"]["entries"][0]["time"].as_f64().unwrap();
+        assert!((time - sum).abs() < 1e-6, "{time} != {sum}");
     }
 
     #[tokio::test]
@@ -1809,6 +2238,9 @@ mod proxy_tests {
         let e = &capture.entries()[0];
         assert_eq!(e.url, format!("https://localhost:{up}/secure"));
         assert_eq!(e.status, Some(200));
+        // The upstream TLS handshake is timed, and inside `connect`.
+        let t = e.timings.clone().unwrap();
+        assert!(t.ssl.unwrap() >= 0.0 && t.connect.unwrap() >= t.ssl.unwrap());
 
         // An upstream whose certificate does not verify is never re-signed for the phone.
         let (_, strict_port, strict_pem) = proxy(true, None).await;
@@ -1897,6 +2329,7 @@ mod proxy_tests {
             .unwrap()
             .clone();
         assert!(last["comment"].as_str().unwrap().contains("still open"));
+        let cursor = capture.list_since(0, 1000, 1 << 20).seq;
         drop(tunnel);
         tokio::time::sleep(Duration::from_millis(200)).await;
         let closed = capture
@@ -1906,6 +2339,16 @@ mod proxy_tests {
             .unwrap();
         assert!(!closed.open);
         assert!(closed.duration_ms >= 150);
+        // A live reader past its open record sees the close as a change of the same id.
+        let page = capture.list_since(cursor, 1000, 1 << 20);
+        let reread = page
+            .entries
+            .iter()
+            .find(|e| e["_id"] == json!(open.id))
+            .expect("the closed tunnel comes back after the cursor");
+        assert_eq!(reread["_open"], false);
+        assert!(reread["timings"]["receive"].as_f64().unwrap() >= 150.0);
+        assert_eq!(reread["timings"]["ssl"], -1);
     }
 
     #[tokio::test]

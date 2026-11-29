@@ -84,7 +84,10 @@ export class FakeNode {
    * What device.network answers (docs/adr/0032): by default Offline takes the radios off, an
    * `emulator-` device is shaped, anything else delays only; or an error code to refuse with.
    */
-  /** What network.capture answers as `value` (docs/adr/0034), or an error code to refuse with. */
+  /**
+   * What network.capture answers as `value` (docs/adr/0034), or `error:<code>[:<message>]` to
+   * refuse with.
+   */
   captureAnswer: (params: Record<string, unknown>) => unknown = (params) =>
     params.action === 'add_mock' ? 'mock-1' : params.action === 'get_requests' ? [] : { ok: true };
   networkAnswer: (profile: string, udid: string) => Record<string, unknown> | string = (
@@ -346,13 +349,16 @@ export class FakeNode {
     if (command.command_type === 'network.capture') {
       this.send('command.ack', { command_id: command.command_id, accepted: true });
       const value = this.captureAnswer(command.params ?? {});
+      // `error:<code>` or `error:<code>:<message>`, the message as the Rust Node words it.
+      const [code, ...words] =
+        typeof value === 'string' && value.startsWith('error:') ? value.slice(6).split(':') : [];
       this.send(
         'command.result',
-        typeof value === 'string' && value.startsWith('error:')
+        code !== undefined
           ? {
               command_id: command.command_id,
               status: 'error',
-              error: { code: value.slice(6), message: `simulated: ${value.slice(6)}` },
+              error: { code, message: words.length ? words.join(':') : `simulated: ${code}` },
             }
           : { command_id: command.command_id, status: 'ok', result: { value } },
       );
