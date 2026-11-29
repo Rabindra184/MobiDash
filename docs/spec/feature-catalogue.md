@@ -177,26 +177,26 @@ engine or WDA screenshots.
 
 ## 7. App management
 
-| Id      | Feature                             | Pri | Status | Notes                                                                                                                  |
-| ------- | ----------------------------------- | --- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
-| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest                                                |
-| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                                                                        |
-| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist                                                          |
-| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111); also via Appium                                                       |
-| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                         |
-| APP-006 | Launch and terminate                | P0  | ✅     | Node `app.launch` / `app.terminate`; iOS through instruments where a runner is configured (ADR-0019)                   |
-| APP-007 | Version management                  | P1  | ⬜     |                                                                                                                        |
-| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                    |
-| APP-009 | Installation history                | P1  | ⬜     |                                                                                                                        |
-| APP-010 | Install several apps                | P1  | ⬜     |                                                                                                                        |
-| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                                                                        |
-| APP-012 | Clear app data                      | P1  | ⬜     |                                                                                                                        |
-| APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                        |
-| APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices |
-| APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                        |
-| APP-016 | Build metadata and SHA verification | P1  | 🟡     | v1 library: SHA-256 of the stored file, version read from the file (XEN-111); the legacy md5 library is gone (XEN-070) |
-| APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                        |
-| APP-018 | List installed apps                 | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                             |
+| Id      | Feature                             | Pri | Status | Notes                                                                                                                            |
+| ------- | ----------------------------------- | --- | ------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| APP-001 | Upload APK                          | P0  | ✅     | v1 library (XEN-111): presigned upload, identity read from the manifest                                                          |
+| APP-002 | Upload AAB                          | P1  | ⬜     |                                                                                                                                  |
+| APP-003 | Upload IPA                          | P0  | ✅     | v1 library (XEN-111): identity read from the app's Info.plist; zipped simulator `.app` builds too (XEN-188, ADR-0039)            |
+| APP-004 | Install                             | P0  | ✅     | Node `app.install` on a leased device (XEN-111), iOS simulators by `simctl` with matching builds only (XEN-188); also via Appium |
+| APP-005 | Uninstall                           | P0  | ✅     | Node `app.uninstall` (XEN-111)                                                                                                   |
+| APP-006 | Launch and terminate                | P0  | ✅     | Node `app.launch` / `app.terminate`; iOS through instruments where a runner is configured (ADR-0019)                             |
+| APP-007 | Version management                  | P1  | ⬜     |                                                                                                                                  |
+| APP-008 | Application library                 | P0  | ✅     | `/xenon/api/v1/apps`, organisation-scoped (XEN-111)                                                                              |
+| APP-009 | Installation history                | P1  | ⬜     |                                                                                                                                  |
+| APP-010 | Install several apps                | P1  | ⬜     |                                                                                                                                  |
+| APP-011 | Upgrade / downgrade                 | P1  | ⬜     |                                                                                                                                  |
+| APP-012 | Clear app data                      | P1  | ⬜     |                                                                                                                                  |
+| APP-013 | App permissions                     | P1  | ⬜     |                                                                                                                                  |
+| APP-014 | Signing and provisioning validation | P0  | ✅     | XEN-112: unsigned, App Store, expired or mismatched builds refused at upload; iOS install checks the profile's devices           |
+| APP-015 | Private distribution                | P1  | ⬜     |                                                                                                                                  |
+| APP-016 | Build metadata and SHA verification | P1  | 🟡     | v1 library: SHA-256 of the stored file, version read from the file (XEN-111); the legacy md5 library is gone (XEN-070)           |
+| APP-017 | App access permissions              | P1  | ⬜     |                                                                                                                                  |
+| APP-018 | List installed apps                 | P2  | ⬜     | was on the legacy path only and went with it (XEN-070); not on the v1 path                                                       |
 
 ## 8. Device configuration and real-world conditions
 
@@ -516,36 +516,36 @@ organisation scoping and the lease model. Retiring the legacy path (XEN-070) rec
 dropped without a port as ⬜ rows above (CTRL-016, APP-018, NOD-019, NOD-020, DBG-026, EXE-021);
 everything else it removed is listed in `CHANGELOG.md`.
 
-| Catalogue ids             | In the plugin                                                                 | Plugin module (`src/…`)                          | Limits there                                   |
-| ------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------- |
-| STR-010, DBG-002, MLT-010 | Session video; several phones recorded side by side                           | `services/recording`                             |                                                |
-| STR-019                   | Marks drawn on screens while recording; downloadable proof bundle             | `services/recording`                             |                                                |
-| DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | built: ADR-0029; iOS from syslog, not os_trace |
-| DBG-009, DBG-010, DBG-025 | Network capture through a proxy, request mocks, HAR export                    | `services/interceptor`                           | Android only                                   |
-| CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | built: XEN-133 without the real-phone relay    |
-| PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: no device memory; thresholds: Xenon's own |
-| DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                |
-| DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                |
-| AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | built: XEN-186 (Fuzzy XML, learnt only)        |
-| AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           | built: XEN-186 (ADR-0041)                      |
-| AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             |                                                |
-| AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              |                                                |
-| CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         | built for Android: ADR-0029; iOS refused       |
-| STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | built: ADR-0015                                |
-| IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | built: ADR-0014                                |
-| IAM-004, SCH-012          | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          | built: ADR-0038 (teams on pools); no projects  |
-| INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | ADR-0030 (keys); no OAuth, on-demand recording |
-| INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  | built: ADR-0028; no healing events             |
-| INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027                                |
-| SCH-008, MLT-001          | SDK leases: several phones leased with a heartbeat, sessions run on a lease   | `services/lease`, `app/routers/sdk-leases.ts`    | built: ADR-0030                                |
-| SCH-003                   | Device filters `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`, `iPadOnly`   | `XenonCapabilityManager`                         | built: ADR-0020 selectors                      |
-| DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | simulators: ADR-0039; cloud: won't build       |
-| EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                 |
-| CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                      |
-| OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (spans, `/v1/events`)          |
-| SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        |                                                |
-| IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | built: SMTP, forgot-password (XEN-188)         |
-| —                         | Xenon Control, the macOS app that installs and runs a server                  | `mac-app`                                        | Node installer: ADR-0021                       |
+| Catalogue ids             | In the plugin                                                                 | Plugin module (`src/…`)                          | Limits there                                                               |
+| ------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------------------------------------------- |
+| STR-010, DBG-002, MLT-010 | Session video; several phones recorded side by side                           | `services/recording`                             |                                                                            |
+| STR-019                   | Marks drawn on screens while recording; downloadable proof bundle             | `services/recording`                             |                                                                            |
+| DBG-004, DBG-005, DBG-006 | Live, filtered device logs per session                                        | `services/logcat`                                | built: ADR-0029; iOS from syslog, not os_trace                             |
+| DBG-009, DBG-010, DBG-025 | Network capture through a proxy, request mocks, HAR export                    | `services/interceptor`                           | Android only                                                               |
+| CFG-005–CFG-009           | Network profiles from added latency to offline; airplane mode and Wi-Fi radio | `services/network`, `NetworkConditioningService` | built: XEN-133 without the real-phone relay                                |
+| PERF-004, PERF-005        | CPU and memory per session                                                    | `services/metrics`                               | iOS: no device memory; thresholds: Xenon's own                             |
+| DBG-016, DBG-022          | Failure categories with a runbook; likely cause from an AI provider           | `services/ai`, session insights                  |                                                                            |
+| DBG-019                   | One-click bug report bundling a session's evidence                            | `services/bug-report`                            |                                                                            |
+| AUT-031, AUT-034          | Six-step self-healing on a failed find; Selector health page with fixes       | `services/healing`, `services/selector-health`   | built: XEN-186 (Fuzzy XML, learnt only)                                    |
+| AUT-032                   | Locators by on-screen text (OCR) or an AI description                         | `services/omni-vision`, `services/ocr`           | built: XEN-186 (ADR-0041)                                                  |
+| AUT-005                   | Inspector: element tree, suggested locators, generated test code              | `services/inspector`                             |                                                                            |
+| AUT-013                   | Auto-wait and smart tap (`xe:smartTap`)                                       | `services/autowait`                              |                                                                            |
+| CTRL-014                  | Read the device clipboard remotely                                            | `app/routers/control.ts`                         | built for Android: ADR-0029; iOS refused                                   |
+| STR-014, STR-015          | Single-use, short-lived stream and download tickets                           | `services/token`                                 | built: ADR-0015                                                            |
+| IAM-013                   | Audit records, event and request logs                                         | `app/routers/audit.ts`, `EventLogService`        | built: ADR-0014                                                            |
+| IAM-004, SCH-012          | Teams and projects deciding who may use which device                          | `services/device-access`, `TeamService`          | built: ADR-0038 (teams on pools); no projects                              |
+| INT-018                   | MCP server for AI agents with OAuth-scoped tokens                             | `mcp`, `services/oauth`                          | ADR-0030 (keys); no OAuth, on-demand recording                             |
+| INT-002, INT-010          | Webhooks and Slack on device, session and selector events                     | `app/routers/webhook.ts`, `NotificationService`  | built: ADR-0028; no healing events                                         |
+| INT-019                   | `xe:` capabilities, `xe:options`, `xenon: setSessionStatus` and siblings      | `XenonCapabilityManager`, `commands`             | built: ADR-0027                                                            |
+| SCH-008, MLT-001          | SDK leases: several phones leased with a heartbeat, sessions run on a lease   | `services/lease`, `app/routers/sdk-leases.ts`    | built: ADR-0030                                                            |
+| SCH-003                   | Device filters `minSDK`, `maxSDK`, `filterByHost`, `iPhoneOnly`, `iPadOnly`   | `XenonCapabilityManager`                         | built: ADR-0020 selectors                                                  |
+| DEV-001, DEV-002          | iOS simulators and cloud-provider devices as lab devices                      | `device-managers`, `device-managers/cloud`       | simulators: ADR-0039 (library builds install, XEN-188); cloud: won't build |
+| EXE-019, ANA-003          | Sessions and builds pages: totals, build page, CSV export, copy failed tests  | `app/routers/build-export.ts`, `dashboard`       | built: XEN-184; no trend chart                                             |
+| CTRL                      | Shell terminal on a controlled phone                                          | `app/routers/control.ts`                         | constitution 15: no shell                                                  |
+| OPS-003                   | OpenTelemetry traces and metrics, Prometheus endpoint, real-time event stream | `services/telemetry`, `services/tracing`         | built: ADR-0040 (spans, `/v1/events`)                                      |
+| SEC-007, ART-006          | Retention of builds and recordings, with a Maintenance page                   | `services/CleanupService`                        |                                                                            |
+| IAM-012                   | Password-reset email                                                          | `services/EmailService`                          | built: SMTP, forgot-password (XEN-188)                                     |
+| —                         | Xenon Control, the macOS app that installs and runs a server                  | `mac-app`                                        | Node installer: ADR-0021                                                   |
 
 Features neither the plugin nor Xenon has today are the ⬜ rows without a plugin module above, among
 them GPS, locale and time zone, biometrics, camera and media injection, appearance and font

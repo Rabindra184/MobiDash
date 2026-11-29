@@ -723,6 +723,7 @@ interface RawAppRecord {
   sizeBytes: number;
   sha256: string;
   signing?: AppRecord['signing'];
+  buildTarget?: AppRecord['buildTarget'];
   createdAt: string;
   teamId?: string | null;
 }
@@ -741,6 +742,7 @@ function adaptApp(raw: RawAppRecord): AppRecord {
     size: raw.sizeBytes,
     sha256: raw.sha256,
     signing: raw.signing ?? null,
+    buildTarget: raw.buildTarget === 'simulator' ? 'simulator' : 'device',
     createdAt: new Date(raw.createdAt).getTime(),
     teamId: raw.teamId ?? null,
   };
@@ -1400,6 +1402,8 @@ export interface FarmDevice {
   viewers: number;
   /** What the device's Node will attempt on it (ADR-0019); null when the Node is too old to say. */
   capabilities: string[] | null;
+  /** real, emulator or simulator, as the Node reported it. */
+  deviceType?: 'real' | 'emulator' | 'simulator';
 }
 
 /**

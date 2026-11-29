@@ -269,7 +269,8 @@ Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required
 The v1 app library (XEN-111): `id`, `organization_id` (FK), `artifact_id` (FK, unique; the file),
 `platform` (`android` / `ios`), `package_id`, `version`, `build_number` (all read from the file),
 `name` (display file name), `signing` (JSONB, XEN-112: APK signature schemes or the IPA's
-provisioning profile; null for older rows), `size_bytes`, `sha256` (unique per organisation: the same bytes are
+provisioning profile; null for older rows), `build_target` (`device` / `simulator`, default
+`device`, a CHECK; XEN-188: a zipped `.app` built for the iOS simulator), `size_bytes`, `sha256` (unique per organisation: the same bytes are
 stored once), `created_by_type` / `created_by_id`, `created_at`. Replaced the legacy `App` table
 (dropped); deleting a row deletes its artifact row and object.
 
@@ -311,32 +312,33 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 
 ## Migrations
 
-| Migration                                | Adds                                                                                        |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `20260419000000_init`                    | legacy schema                                                                               |
-| `20261121000000_nodes_and_device_leases` | `nodes`, `device_leases`, Device `id` / lifecycle columns, partial unique index             |
-| `20261121010000_session_requests`        | `session_requests`                                                                          |
-| `20261121020000_lease_note`              | `device_leases.note`                                                                        |
-| `20261121030000_device_admin_state`      | `state_reason`, `reported_ready`, `grant_failures`                                          |
-| `20261122000000_identity_and_tenancy`    | identity tables, default organisation, required `organization_id` + backfill                |
-| `20261122010000_artifacts`               | `artifacts`                                                                                 |
-| `20261122100000_device_cleanup`          | Device `cleanup_*` columns, `nodes.supported_commands`                                      |
-| `20261122200000_audit_events`            | `audit_events`                                                                              |
-| `20261122300000_app_library`             | `library_apps`                                                                              |
-| `20261122310000_device_connection_state` | Device `connection_state` + backfill, `device_events` and its triggers                      |
-| `20261122400000_app_signing`             | `library_apps.signing`                                                                      |
-| `20261122500000_session_recording`       | `session_requests.recording`                                                                |
-| `20261122600000_device_capabilities`     | Device `reported_capabilities`                                                              |
-| `20261122700000_device_pools_and_groups` | Device `model`, `manufacturer`, `metadata`; pool and group tables                           |
-| `20261125100000_session_groups`          | `device_leases.group_id`; `session_requests` group and hold columns                         |
-| `20261125300000_session_commands`        | `session_commands`                                                                          |
-| `20261126200000_sdk_leases`              | `sdk_leases`; `session_requests.kind`                                                       |
-| `20261127100000_self_healing`            | fingerprints, heals, selector states, events and finds                                      |
-| `20261127200000_lab_operations`          | `lab_alert_settings`, `lab_alerts`                                                          |
-| `20261127300000_network_capture`         | `nodes.capture_ca_pem`                                                                      |
-| `20261128100000_ai_settings`             | `ai_settings`                                                                               |
-| `20261128200000_entra_sso`               | `sso_configs`, `sso_login_states`, `user_identities`; `memberships` `break_glass`, `source` |
-| `20261129093458_drop_legacy_tables`      | drops the legacy tables and columns (XEN-070, above)                                        |
+| Migration                                 | Adds                                                                                        |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `20260419000000_init`                     | legacy schema                                                                               |
+| `20261121000000_nodes_and_device_leases`  | `nodes`, `device_leases`, Device `id` / lifecycle columns, partial unique index             |
+| `20261121010000_session_requests`         | `session_requests`                                                                          |
+| `20261121020000_lease_note`               | `device_leases.note`                                                                        |
+| `20261121030000_device_admin_state`       | `state_reason`, `reported_ready`, `grant_failures`                                          |
+| `20261122000000_identity_and_tenancy`     | identity tables, default organisation, required `organization_id` + backfill                |
+| `20261122010000_artifacts`                | `artifacts`                                                                                 |
+| `20261122100000_device_cleanup`           | Device `cleanup_*` columns, `nodes.supported_commands`                                      |
+| `20261122200000_audit_events`             | `audit_events`                                                                              |
+| `20261122300000_app_library`              | `library_apps`                                                                              |
+| `20261122310000_device_connection_state`  | Device `connection_state` + backfill, `device_events` and its triggers                      |
+| `20261122400000_app_signing`              | `library_apps.signing`                                                                      |
+| `20261122500000_session_recording`        | `session_requests.recording`                                                                |
+| `20261122600000_device_capabilities`      | Device `reported_capabilities`                                                              |
+| `20261122700000_device_pools_and_groups`  | Device `model`, `manufacturer`, `metadata`; pool and group tables                           |
+| `20261125100000_session_groups`           | `device_leases.group_id`; `session_requests` group and hold columns                         |
+| `20261125300000_session_commands`         | `session_commands`                                                                          |
+| `20261126200000_sdk_leases`               | `sdk_leases`; `session_requests.kind`                                                       |
+| `20261127100000_self_healing`             | fingerprints, heals, selector states, events and finds                                      |
+| `20261127200000_lab_operations`           | `lab_alert_settings`, `lab_alerts`                                                          |
+| `20261127300000_network_capture`          | `nodes.capture_ca_pem`                                                                      |
+| `20261128100000_ai_settings`              | `ai_settings`                                                                               |
+| `20261128200000_entra_sso`                | `sso_configs`, `sso_login_states`, `user_identities`; `memberships` `break_glass`, `source` |
+| `20261129093458_drop_legacy_tables`       | drops the legacy tables and columns (XEN-070, above)                                        |
+| `20261129230000_library_app_build_target` | `library_apps.build_target` (XEN-188)                                                       |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

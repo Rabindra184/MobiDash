@@ -274,6 +274,8 @@ export interface AppRecord {
   sha256: string;
   /** How the file is signed (XEN-112); null for apps uploaded before it was recorded. */
   signing: AppSigning | null;
+  /** `simulator`: a zipped .app for iOS simulators only (ADR-0039); `device` otherwise. */
+  buildTarget: 'device' | 'simulator';
   createdAt: number;
   /** The team whose members see it (ADR-0038); null: the whole organisation. */
   teamId: string | null;
@@ -289,7 +291,8 @@ export type AppSigning =
         expiresAt: string;
         devices: string[] | 'all';
       };
-    };
+    }
+  | { platform: 'ios'; target: 'simulator'; codeSigned: boolean };
 
 export interface KpiSeries {
   active_sessions: number[];

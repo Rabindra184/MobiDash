@@ -32,6 +32,13 @@ version, set from the release tag (`.github/workflows/release.yml`).
   60 s. Before, a list taken too early could be empty, and cleanup then removed apps that had been
   there before the lease.
 - `device.locale` on a simulator also counts a session that is still starting as busy.
+- **App-library builds on iOS simulators** (XEN-188, ADR-0039): upload a simulator `.app` zipped
+  with `ditto -c -k --keepParent` (a `.zip`, also from the dashboard and `xenon apps upload`).
+  Apps now carry `buildTarget` (`device` or `simulator`), read from the file. Simulators list
+  `app.install`, and the Node checks the archive before it unpacks it and runs `simctl install`.
+  Installing a simulator build on an iPhone, or an IPA on a simulator, is refused with 409
+  `wrong_target`. The Apps page labels simulator builds and offers each build only on matching
+  devices. Migration `20261129230000_library_app_build_target` adds `library_apps.build_target`.
 
 ## 0.2.0 (2026-11-29)
 

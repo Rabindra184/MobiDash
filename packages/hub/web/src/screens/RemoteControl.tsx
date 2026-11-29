@@ -1395,6 +1395,7 @@ function DeviceViewer({
         <DeviceAppsDialog
           sessionId={control}
           platform={device.platform}
+          deviceType={device.deviceType}
           deviceName={device.name ?? device.udid}
           onClose={() => setAppsOpen(false)}
           onChanged={() => inspector.screenChanged()}

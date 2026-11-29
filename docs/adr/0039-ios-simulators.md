@@ -42,15 +42,14 @@ A simulator's capabilities come from a list of its own, whatever else the Node i
 - `stream.open` and `screen.input`
 - `session.recording`
 - `device.screenshot`
-- `app.uninstall`, `app.launch` and `app.terminate`
+- `app.install` (simulator builds from the app library, XEN-188, below), `app.uninstall`,
+  `app.launch` and `app.terminate`
 - `device.logs.open`
 - `device.cleanup`
 - `device.appearance`, `device.locale` (XEN-188, below) and `device.location`
 
 Not offered:
 
-- `app.install`: the app library holds device-signed IPAs, which a simulator cannot run. Appium
-  still installs a simulator build named in `appium:app`.
 - The clipboard.
 - Network shaping and network capture.
 - Health samples and CPU and memory metrics: a simulator has no battery or instruments service of
@@ -73,7 +72,7 @@ Measured on this Mac (Xcode 26.6, iOS 18.2): a first session took 68 s, a later 
 
 - **Screenshots:** `simctl io screenshot` to a file. This Xcode takes `-` as a file name, not as
   standard output.
-- **App uninstall, launch and terminate:** `simctl`.
+- **App install, uninstall, launch and terminate:** `simctl` (install: below).
 - **Logs:** live logs and the session's device log come from
   `simctl spawn <udid> log stream --style compact`, parsed by `parse_simlog`. The process filter is
   a predicate passed as one argument.
@@ -232,6 +231,46 @@ refusal keeps one rule for iPhones and simulators. Locale values are a parsed BC
 argument, never through a shell. Which languages a runtime offers is not checked: an unknown
 language falls back to English.
 
+### App library builds (XEN-188)
+
+A simulator runs a `.app` built for it, never a device-signed IPA. The app library now holds such
+builds as a zipped `.app` (`ditto -c -k --keepParent X.app X.zip`; the name may end in `.zip`).
+
+How the Hub tells builds apart, from the stored file only, by ranged reads:
+
+- `Payload/X.app/Info.plist`: an IPA, always a device build, with the profile checks of XEN-112.
+  An IPA without a profile is still refused (`no_profile`), its message pointing at the zipped
+  `.app`.
+- `X.app/Info.plist` at the top: a simulator build if `CFBundleSupportedPlatforms` names
+  `iPhoneSimulator`, else refused (`not_simulator_build`).
+- Refused as `invalid_app`: both layouts, two apps, one name twice, or anything beside the bundle
+  but `__MACOSX/`.
+- `library_apps.build_target` is `device` or `simulator` (a CHECK); signing is recorded as
+  `{ platform: ios, target: simulator, codeSigned }`. A simulator runs unsigned code, so
+  `_CodeSignature` is not required.
+- Install refuses a mismatch with 409 `wrong_target`, before the profile check: a simulator build
+  to a real iPhone, or an IPA to a simulator. Launch, terminate and uninstall go by bundle id and
+  are not checked. Cleanup's reinstall offers device builds only.
+
+The Node, for `app.install` on a simulator (`sim_install.rs`):
+
+1. It boots the simulator, then downloads and verifies size and SHA-256 as for phones.
+2. It reads the zip's central directory itself, without extracting. It refuses:
+   - an IPA (`wrong_target`);
+   - absolute names, `..`, `.` or empty components, backslashes;
+   - a name twice, compared case-insensitively as APFS does;
+   - an entry under a symlink entry;
+   - a local header that names another file than its central entry;
+   - encrypted entries, anything beside the bundle but `__MACOSX/`;
+   - more than 8 GiB declared.
+3. `ditto -x -k` unpacks it into a 0700 directory beside the Node's downloads.
+4. The written tree is walked without following links. A symlink that leaves it (absolute or
+   climbing out), anything but files, directories and links, or more than 8 GiB of files is
+   refused. Symlinks inside the bundle are allowed.
+5. The bundle's Info.plist must name the bundle id the Hub sent and `iPhoneSimulator`.
+6. `xcrun simctl install <udid> <X.app>`, then the zip and the directory are deleted however the
+   command ended.
+
 ### Hub
 
 - `xenon:deviceType` (`real`, `emulator`, `simulator`) selects on what the Node reported, the
@@ -264,14 +303,28 @@ language falls back to English.
   - Locale and appearance were set, then put back by a cleanup on a second `Cleaner` read from the
     same files, as after a Node restart. The cleanup took 10.2 to 37.5 s.
   - Twice, neither locale key was set at the grant, and cleanup deleted them again.
+- Verified live (XEN-188, 2026-11-29, a new iPhone 16 simulator, iOS 18.2, Xcode 26.6, deleted
+  afterwards) by the opt-in test `simulator_live_install_from_a_zipped_app`
+  (`XENON_TEST_SIMULATOR=<udid>`, `--ignored`). It builds a tiny app with `swiftc` and zips it with
+  `ditto -c -k --keepParent`. Then it drives the Node's `app.install` from a served zip, without a
+  Hub.
+  - On the shut-down simulator the install, including its boot, took 78 s; on the booted one
+    1.7 s.
+  - `simctl listapps` then listed the app.
+  - An IPA was refused `wrong_target`.
+  - `app.uninstall` removed the app.
+  - Nothing was left in the download directory.
+  - A first run used a `dev.xenon.*` bundle id, and uninstall refused it as a farm app
+    (`protected_app`), as it should.
 - Not verified live:
+  - installing a library build through the Hub, and a build made by Xcode rather than `swiftc`;
+  - launching the installed app;
   - `device.locale` through the Hub;
   - with a real Appium session on the simulator;
   - on runtimes other than iOS 18.2;
   - whether `appium:language` and `appium:locale` write the preferences the record holds;
   - an owed restart after a real Node restart. Unit tests cover it with a fake `simctl`.
 - Not built:
-  - installing app-library builds on simulators;
   - a picture without a running session;
   - erasing simulators;
   - status-bar overrides;
