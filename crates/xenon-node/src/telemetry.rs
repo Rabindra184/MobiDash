@@ -62,6 +62,54 @@ pub fn enabled(env: impl Fn(&str) -> Option<String>) -> bool {
     !disabled && (set("OTEL_EXPORTER_OTLP_ENDPOINT") || set("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"))
 }
 
+/// Where spans go: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` as it is, else
+/// `OTEL_EXPORTER_OTLP_ENDPOINT` with `/v1/traces` added. Resolved here rather than by the SDK,
+/// which falls back to `http://localhost:4318` for a value it cannot read. Err names the variable
+/// and why, never its value (it may carry credentials).
+pub fn endpoint(env: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let read = |name: &str| {
+        env(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    // The value as configured is checked, before any path is added to it.
+    let check = |name: &str, url: &str| -> Result<(), String> {
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|_| format!("{name} is not a URL; spans are not exported"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(format!(
+                "{name} must be an http:// or https:// URL; spans are not exported"
+            ));
+        }
+        if parsed.host_str().is_none_or(str::is_empty) || !url.contains("://") {
+            return Err(format!("{name} names no host; spans are not exported"));
+        }
+        Ok(())
+    };
+    if let Some(url) = read("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") {
+        check("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", &url)?;
+        return Ok(url);
+    }
+    let Some(base) = read("OTEL_EXPORTER_OTLP_ENDPOINT") else {
+        return Err("no OTLP endpoint is set".into());
+    };
+    check("OTEL_EXPORTER_OTLP_ENDPOINT", &base)?;
+    Ok(format!("{}/v1/traces", base.trim_end_matches('/')))
+}
+
+/// An endpoint as it may be logged: scheme, host and port only.
+pub fn endpoint_for_log(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) => format!(
+            "{}://{}{}",
+            u.scheme(),
+            u.host_str().unwrap_or(""),
+            u.port().map(|p| format!(":{p}")).unwrap_or_default()
+        ),
+        Err(_) => "an unreadable address".into(),
+    }
+}
+
 /// The service name: `OTEL_SERVICE_NAME`, else `service.name` in `OTEL_RESOURCE_ATTRIBUTES`,
 /// else `xenon-node`.
 pub fn service_name(otel_service_name: Option<&str>, resource_attributes: Option<&str>) -> String {
@@ -128,23 +176,23 @@ pub struct Telemetry {
 }
 
 impl Telemetry {
-    /// Export to OTLP HTTP/protobuf. The endpoint, headers and sampler come from the standard
-    /// `OTEL_*` variables; `endpoint` overrides the first (tests only). Needs a Tokio runtime.
-    pub fn start(endpoint: Option<&str>, resource: Resource) -> anyhow::Result<Self> {
+    /// Export to OTLP HTTP/protobuf at `endpoint` (from [`endpoint`]); headers and sampler come
+    /// from the standard `OTEL_*` variables. Needs a Tokio runtime.
+    pub fn start(endpoint: &str, resource: Resource) -> anyhow::Result<Self> {
         // The Node's reqwest (rustls, the OS trust store), with no redirects: spans go to the
         // address the operator configured and nowhere else.
         let client = reqwest::Client::builder()
             .timeout(EXPORT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        let mut builder = opentelemetry_otlp::SpanExporter::builder()
+        // The SDK's own error would quote the endpoint; say only that it failed.
+        let exporter = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
             .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
-            .with_http_client(client);
-        if let Some(endpoint) = endpoint {
-            builder = builder.with_endpoint(endpoint);
-        }
-        let exporter = builder.build()?;
+            .with_http_client(client)
+            .with_endpoint(endpoint)
+            .build()
+            .map_err(|_| anyhow::anyhow!("the OTLP exporter could not be built"))?;
         let config = BatchConfigBuilder::default()
             .with_max_queue_size(MAX_QUEUE)
             .with_max_export_batch_size(MAX_BATCH)
@@ -202,9 +250,11 @@ where
         .with_tracked_inactivity(false)
         .with_level(false)
         .with_target(false)
-        .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
-            meta.is_span() && meta.target() == TARGET
-        }))
+        // The hint keeps the global maximum level RUST_LOG's when nothing above INFO is traced.
+        .with_filter(
+            tracing_subscriber::filter::filter_fn(|meta| meta.is_span() && meta.target() == TARGET)
+                .with_max_level_hint(tracing::Level::INFO),
+        )
 }
 
 /// For the log output: everything but the Node's exported spans.
@@ -219,8 +269,13 @@ where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
 {
     use tracing_subscriber::filter::FilterExt;
-    tracing_subscriber::fmt::layer()
-        .with_filter(filter.and(tracing_subscriber::filter::filter_fn(not_exported)))
+    tracing_subscriber::fmt::layer().with_filter(
+        filter.and(
+            // No hint of its own would leave the global maximum level unbounded (TRACE).
+            tracing_subscriber::filter::filter_fn(not_exported)
+                .with_max_level_hint(tracing::level_filters::LevelFilter::TRACE),
+        ),
+    )
 }
 
 struct Carrier<'a> {
@@ -258,7 +313,7 @@ pub fn remote_context(traceparent: &str, tracestate: Option<&str>) -> Option<Con
         traceparent,
         tracestate,
     };
-    let cx = TraceContextPropagator::new().extract(&carrier);
+    let cx = TraceContextPropagator::new().extract_with_context(&Context::new(), &carrier);
     cx.span().span_context().is_valid().then_some(cx)
 }
 
@@ -343,6 +398,10 @@ pub fn command(parent: Option<Context>, method: &str, path: &str) -> Span {
 
 /// End a command span with Appium's status: 4xx and 5xx are errors with W3C's error code.
 pub fn command_reply(span: &Span, status: u16, body: &str) {
+    // Nothing is traced: no need to read Appium's body.
+    if span.is_disabled() {
+        return;
+    }
     span.set_attribute(attr::HTTP_STATUS, i64::from(status));
     if status >= 400 {
         // W3C's codes are short words; anything longer is not one, and is left off.
@@ -373,6 +432,14 @@ pub fn session_stop(parent: Option<Context>, udid: &str) -> Span {
     span
 }
 
+/// What a failed start still uploads (its logs): a trace of its own that follows from the start,
+/// so the start's span ends when the start does, not when the uploads do.
+pub fn after_failed_start() -> Span {
+    let span = tracing::info_span!(target: TARGET, parent: None, "xenon.node.start.evidence");
+    span.follows_from(Span::current());
+    span
+}
+
 /// One artifact upload: a child of the current span. Never the signed URL.
 pub fn artifact_upload(kind: &str, session_id: Option<&str>) -> Span {
     let span = tracing::info_span!(target: TARGET, "xenon.node.artifact.upload");
@@ -382,6 +449,9 @@ pub fn artifact_upload(kind: &str, session_id: Option<&str>) -> Span {
     }
     span
 }
+
+/// Longer path segments are not route words: they are named `:seg`.
+const MAX_SEGMENT: usize = 64;
 
 /// The WebDriver route of a tunnelled path, without ids: `/session/abc/element/def/click` is
 /// `/element/:id/click`, as the Hub names the same command (`routeOf`); `/session` (a create)
@@ -401,6 +471,10 @@ pub fn route_of(path: &str) -> String {
                 return String::new();
             }
             let before = if i > 0 { parts[i - 1] } else { "" };
+            // A cookie's, attribute's, property's or CSS property's name is the test's own.
+            if ["cookie", "attribute", "property", "css"].contains(&before) {
+                return ":name".to_string();
+            }
             let id = if ["element", "elements", "shadow", "frame", "window"].contains(&before) {
                 part.len() >= 8
                     && part
@@ -411,6 +485,8 @@ pub fn route_of(path: &str) -> String {
             };
             if id {
                 ":id".to_string()
+            } else if part.len() > MAX_SEGMENT {
+                ":seg".to_string()
             } else {
                 part.to_string()
             }
@@ -509,6 +585,69 @@ mod tests {
     }
 
     #[test]
+    fn resolves_the_endpoint_itself_and_refuses_one_it_cannot_read() {
+        let env = |pairs: Vec<(&'static str, &'static str)>| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let base = "OTEL_EXPORTER_OTLP_ENDPOINT";
+        let traces = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT";
+        assert_eq!(
+            endpoint(env(vec![(base, " http://collector:4318/ ")])).unwrap(),
+            "http://collector:4318/v1/traces"
+        );
+        assert_eq!(
+            endpoint(env(vec![
+                (base, "http://collector:4318"),
+                (traces, "https://traces.example.test/otlp")
+            ]))
+            .unwrap(),
+            "https://traces.example.test/otlp"
+        );
+        for (name, bad) in [
+            (base, "collector:4318"),
+            (base, "ftp://collector"),
+            (base, "http://"),
+            (traces, "not a url"),
+            (traces, "grpc://collector:4317"),
+        ] {
+            let err = endpoint(env(vec![(name, bad)])).unwrap_err();
+            assert!(err.starts_with(name), "{err}");
+            assert!(!err.contains(bad), "the value leaked: {err}");
+        }
+        assert!(endpoint(env(vec![])).is_err());
+        assert_eq!(
+            endpoint_for_log("https://user:secret@collector:4318/v1/traces?k=v"),
+            "https://collector:4318"
+        );
+    }
+
+    #[test]
+    fn rust_log_still_caps_the_global_max_level() {
+        use tracing::level_filters::LevelFilter;
+        let (_exporter, provider) = capture();
+        use tracing::Subscriber as _;
+        // The log's level, raised to INFO only by the exported spans: never TRACE, which would
+        // make every debug! and trace! call site evaluate its filters. The subscriber's hint is
+        // what LevelFilter::current() follows once it is the global default (main.rs); read
+        // directly, since the global maximum is shared with tests running alongside.
+        let current = |log: &str, spans: bool| {
+            tracing_subscriber::registry()
+                .with(log_layer(tracing_subscriber::EnvFilter::new(log)))
+                .with(spans.then(|| otel_layer(&provider)))
+                .max_level_hint()
+        };
+        assert_eq!(current("warn", true), Some(LevelFilter::INFO));
+        assert_eq!(current("debug", true), Some(LevelFilter::DEBUG));
+        assert_eq!(current("warn", false), Some(LevelFilter::WARN));
+        assert_eq!(current("trace", false), Some(LevelFilter::TRACE));
+    }
+
+    #[test]
     fn names_the_service_xenon_node_unless_told_otherwise() {
         assert_eq!(service_name(None, None), "xenon-node");
         assert_eq!(service_name(Some(""), None), "xenon-node");
@@ -538,6 +677,30 @@ mod tests {
         );
         assert_eq!(route_of("/session/s/execute/sync?x=1"), "/execute/sync");
         assert_eq!(route_of("/status"), "/status");
+        assert_eq!(
+            route_of("/session/s/cookie/my-session-cookie"),
+            "/cookie/:name"
+        );
+        assert_eq!(
+            route_of("/session/s/element/0D4C2B3A-ffff/attribute/content-desc"),
+            "/element/:id/attribute/:name"
+        );
+        assert_eq!(
+            route_of("/session/s/element/0D4C2B3A-ffff/property/value"),
+            "/element/:id/property/:name"
+        );
+        assert_eq!(
+            route_of("/session/s/element/0D4C2B3A-ffff/css/color"),
+            "/element/:id/css/:name"
+        );
+        assert_eq!(
+            route_of(&format!("/session/s/appium/{}", "x".repeat(65))),
+            "/appium/:seg"
+        );
+        assert_eq!(
+            route_of(&format!("/session/s/appium/{}", "x".repeat(64))),
+            format!("/appium/{}", "x".repeat(64))
+        );
     }
 
     fn capture() -> (InMemorySpanExporter, SdkTracerProvider) {
@@ -661,7 +824,7 @@ mod tests {
             String::from_utf8_lossy(&seen).to_string()
         });
         let telemetry = Telemetry::start(
-            Some(&format!("http://127.0.0.1:{port}/v1/traces")),
+            &format!("http://127.0.0.1:{port}/v1/traces"),
             Resource::builder_empty().build(),
         )
         .unwrap();

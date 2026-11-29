@@ -245,7 +245,8 @@ ignores it.
 A request may also carry `"trace": {"traceparent": "…", "tracestate": "…"}`, the W3C trace context
 of the Hub's span for that command (ADR-0040): a Node exporting spans parents its own span for the
 request to it, else to the session's start. `automation.start` carries the same object for the
-Hub's span of the session's create. Ids and sampling flags only, at most 256 and 512 characters;
+Hub's span of the session's create. Ids and sampling flags, plus the test client's own `tracestate`
+relayed as opaque vendor text; at most 256 and 512 characters;
 the Hub sends it only to Nodes, never to a client, and only when it has a valid context. Both are
 optional and an older Node ignores them.
 

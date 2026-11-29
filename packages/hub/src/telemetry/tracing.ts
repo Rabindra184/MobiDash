@@ -208,6 +208,8 @@ export function endWithReply(span: Span, status: number, error?: string | null):
  * The WebDriver route of a path, without ids: `/session/:id/element/:id/click`. Span names and
  * metrics never carry an id.
  */
+const MAX_ROUTE_SEGMENT = 64;
+
 export function routeOf(rest: string): string {
   const path = rest.split('?')[0] || '/';
   return (
@@ -215,12 +217,16 @@ export function routeOf(rest: string): string {
       .split('/')
       .map((part, i, all) => {
         if (!part) return part;
+        const before = all[i - 1] ?? '';
+        // A cookie's, attribute's, property's or CSS property's name is the test's own.
+        if (['cookie', 'attribute', 'property', 'css'].includes(before)) return ':name';
         // An id follows these words in WebDriver routes.
-        const before = all[i - 1];
-        if (['element', 'elements', 'shadow', 'frame', 'window'].includes(before ?? '')) {
-          return /^[A-Za-z0-9._-]{8,}$/.test(part) ? ':id' : part;
-        }
-        return /^[0-9a-fA-F-]{16,}$/.test(part) ? ':id' : part;
+        const id = ['element', 'elements', 'shadow', 'frame', 'window'].includes(before)
+          ? /^[A-Za-z0-9._-]{8,}$/.test(part)
+          : /^[0-9a-fA-F-]{16,}$/.test(part);
+        if (id) return ':id';
+        // Anything this long is not a route word.
+        return part.length > MAX_ROUTE_SEGMENT ? ':seg' : part;
       })
       .join('/') || '/'
   );

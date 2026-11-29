@@ -583,7 +583,10 @@ impl Automation {
             .await;
         // Still here only when the start failed: upload what the log caught.
         if let Some((logs, uploads)) = logs.take() {
-            logs.finish(uploads).await;
+            // Traced on its own, so the start's span ends with the start (docs/adr/0040).
+            logs.finish(uploads)
+                .instrument(crate::telemetry::after_failed_start())
+                .await;
         }
         started
     }
@@ -1007,10 +1010,13 @@ impl Automation {
     }
 }
 
-/// Upload Appium's log once Appium has stopped; nothing when the test did not ask for it.
+/// Upload Appium's log once Appium has stopped; nothing when the test did not ask for it. Called
+/// when a start fails: the upload is traced on its own, so the start's span ends with the start.
 async fn keep_appium_log(log: Option<(AppiumLog, Arc<Uploads>)>) {
     if let Some((log, uploads)) = log {
-        log.finish(uploads).await;
+        log.finish(uploads)
+            .instrument(crate::telemetry::after_failed_start())
+            .await;
     }
 }
 

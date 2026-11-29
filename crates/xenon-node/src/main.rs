@@ -55,24 +55,35 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
     );
     // Spans only for the agent, and only when an OTLP endpoint is configured (docs/adr/0040).
+    // Logged once the log is up. Never the endpoint itself: it may carry credentials.
     let mut spans_failed = None;
+    let mut exporting_to = None;
     let telemetry = if !run_test && telemetry::enabled(telemetry::process_env) {
-        match telemetry::Telemetry::start(None, telemetry::resource()) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                spans_failed = Some(e);
+        match telemetry::endpoint(telemetry::process_env) {
+            Err(why) => {
+                spans_failed = Some(why);
                 None
             }
+            Ok(endpoint) => match telemetry::Telemetry::start(&endpoint, telemetry::resource()) {
+                Ok(t) => {
+                    exporting_to = Some(telemetry::endpoint_for_log(&endpoint));
+                    Some(t)
+                }
+                Err(e) => {
+                    spans_failed = Some(e.to_string());
+                    None
+                }
+            },
         }
     } else {
         None
     };
     let spans = telemetry.as_ref().map(|t| t.layer());
     tracing_subscriber::registry().with(log).with(spans).init();
-    if let Some(e) = spans_failed {
-        warn!(error = %e, "OpenTelemetry export not started");
-    } else if telemetry.is_some() {
-        info!("exporting OpenTelemetry spans (OTEL_EXPORTER_OTLP_ENDPOINT)");
+    if let Some(why) = spans_failed {
+        warn!(reason = why, "OpenTelemetry export not started");
+    } else if let Some(to) = exporting_to {
+        info!(collector = to, "exporting OpenTelemetry spans");
     }
 
     if run_test {
