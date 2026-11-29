@@ -1,7 +1,6 @@
 /**
- * Note: the /dashboard row and the legacy webhook row exercise their delivery paths (broadcaster
- * rooms, EventBus → WebhookDispatcher). v1 webhooks (ADR-0028) have their own delivery row: an
- * event queued by a real device change of A reaches A's endpoint only.
+ * Note: v1 webhooks (ADR-0028) have their own delivery row: an event queued by a real device
+ * change of A reaches A's endpoint only.
  *
  * The cross-organisation isolation matrix, on the real Hub (multi-node, real Postgres, two fake
  * Nodes). Two organisations, A and B, neither of them the default one, each with an org-admin key
@@ -12,8 +11,7 @@
  * The table must name every route mounted under /xenon/api/v1: a guard walks the Express stack and
  * fails on a route the table does not list (or a listed route that no longer exists), so a new
  * route cannot ship without an isolation row. The /wd/hub endpoint, the stream WebSocket (by key
- * header; by stream token in the stream-tokens row), the
- * /dashboard Socket.io namespace and webhook delivery have their own rows.
+ * header; by stream token in the stream-tokens row) and webhook delivery have their own rows.
  *
  * Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
@@ -24,13 +22,9 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { WebSocket } from 'ws';
-import { Server as SocketIOServer } from 'socket.io';
-import { io as clientIo, type Socket as ClientSocket } from 'socket.io-client';
-import { EventBus, WebhookEventTypes } from '@xenon/core';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { UserService } from '../../src/auth/UserService';
-import { DashboardBroadcaster } from '../../src/dashboard/DashboardBroadcaster';
 import { createHubServer } from '../../src/server';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -108,14 +102,12 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
     let keys: ApiKeyService;
     let server: http.Server;
     let app: any;
-    let io: SocketIOServer;
     let port: number;
     let nodeA: FakeNode;
     let nodeB: FakeNode;
     let asA: Headers;
     let asB: Headers;
     let n = 0;
-    const sockets: ClientSocket[] = [];
 
     const until = async (what: string, check: () => Promise<boolean>, tries = 200) => {
       for (let i = 0; i < tries && !(await check()); i++) await sleep(25);
@@ -2783,18 +2775,12 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       asA = { 'X-Xenon-API-Key': (await keyOf(ORG_A)).key };
       asB = { 'X-Xenon-API-Key': (await keyOf(ORG_B)).key };
 
-      // Keep the Express app and the Socket.io server createHubServer builds, so the guard can walk
-      // the routes and the /dashboard row can broadcast through the Hub's own namespace.
+      // Keep the Express app createHubServer builds, so the guard can walk the routes.
       const createServer = http.createServer;
-      const of = SocketIOServer.prototype.of;
       (http as any).createServer = (handler: any) => {
         app = handler;
         return createServer(handler);
       };
-      SocketIOServer.prototype.of = function (this: SocketIOServer, ...args: any[]) {
-        io = this;
-        return (of as any).apply(this, args);
-      } as any;
       try {
         server = await createHubServer({
           port: 0,
@@ -2824,7 +2810,6 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         });
       } finally {
         (http as any).createServer = createServer;
-        SocketIOServer.prototype.of = of;
       }
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       port = (server.address() as AddressInfo).port;
@@ -2847,7 +2832,6 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
     });
 
     after(async () => {
-      sockets.forEach((s) => s.close());
       await nodeA?.crash();
       await nodeB?.crash();
       const settled = async () =>
@@ -3062,80 +3046,6 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         expect(await screen('shared', asB)).to.equal('open');
         await until('Node B asked to stream', async () => opened(nodeB) > beforeB);
         expect(opened(nodeA), "A's Node was asked to stream for B").to.equal(beforeA);
-      });
-    });
-
-    describe('/dashboard Socket.io', () => {
-      const connect = (h: Headers) =>
-        new Promise<ClientSocket>((resolve, reject) => {
-          const s = clientIo(`http://127.0.0.1:${port}/dashboard`, {
-            transports: ['websocket'],
-            reconnection: false,
-            auth: { key: h['X-Xenon-API-Key'] },
-          });
-          sockets.push(s);
-          s.on('connect', () => resolve(s));
-          s.on('connect_error', reject);
-        });
-
-      it("delivers an organisation's events to its own sockets only", async () => {
-        const a = await connect(asA);
-        const b = await connect(asB);
-        const got: Record<string, string[]> = { a: [], b: [] };
-        a.on('device_status_changed', (d: any) => got.a.push(d.udid));
-        b.on('device_status_changed', (d: any) => got.b.push(d.udid));
-        await sleep(100); // let both sockets join their rooms
-
-        const broadcaster = new DashboardBroadcaster(io);
-        broadcaster.emitDeviceStatusChanged(ORG_A, { udid: 'pixel-a' });
-        broadcaster.emitDeviceStatusChanged(ORG_B, { udid: 'pixel-b' });
-        broadcaster.emitDeviceStatusChanged(DEFAULT_ORG_ID, { udid: 'default-device' });
-        await until('both events arrived', async () => got.a.length > 0 && got.b.length > 0);
-        await sleep(200);
-        expect(got).to.deep.equal({ a: ['pixel-a'], b: ['pixel-b'] });
-      });
-    });
-
-    describe('webhook delivery', () => {
-      let receiver: http.Server;
-      const hits: Record<string, any[]> = { a: [], b: [] };
-
-      before(async () => {
-        const hooks = express();
-        hooks.use(express.json());
-        hooks.post('/:who', (req, res) => {
-          hits[req.params.who]?.push(req.body);
-          res.status(200).end();
-        });
-        receiver = http.createServer(hooks);
-        await new Promise<void>((resolve) => receiver.listen(0, '127.0.0.1', resolve));
-        const base = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}`;
-        const events = JSON.stringify([WebhookEventTypes.SESSION_FAIL]);
-        await db.webhookConfig.create({
-          data: { url: `${base}/a`, type: 'generic', events, organizationId: ORG_A },
-        });
-        await db.webhookConfig.create({
-          data: { url: `${base}/b`, type: 'generic', events, organizationId: ORG_B },
-        });
-      });
-
-      after(async () => {
-        if (receiver) await new Promise((resolve) => receiver.close(resolve));
-      });
-
-      it("delivers an organisation's events to its own hooks only", async () => {
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { orgId: ORG_A, sessionId: 'run-of-a' });
-        await until('A hook called', async () => hits.a.length > 0);
-        await sleep(300);
-        expect(hits.b, "B's hook heard A's event").to.deep.equal([]);
-        expect(JSON.stringify(hits.a)).to.contain('run-of-a');
-
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { orgId: ORG_B, sessionId: 'run-of-b' });
-        await until('B hook called', async () => hits.b.length > 0);
-        await sleep(300);
-        expect(JSON.stringify(hits.a)).to.not.contain('run-of-b');
-        expect(JSON.stringify(hits.b)).to.contain('run-of-b');
-        expect(JSON.stringify(hits.b)).to.not.contain('run-of-a');
       });
     });
 

@@ -13,24 +13,8 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import { Server } from 'socket.io';
-import {
-  NodeEvents,
-  HubEvents,
-  createLogger,
-  EventBus,
-  WebhookEventTypes,
-  getDbClient,
-} from '@xenon/core';
-import type {
-  RegisterPayload,
-  HeartbeatPayload,
-  DeviceUpdatePayload,
-  SessionEndedPayload,
-} from '@xenon/core';
+import { createLogger, getDbClient } from '@xenon/core';
 import type { HubConfig } from './config';
-import { NodeRegistry } from './node-registry/NodeRegistry';
-import { DeviceAllocator } from './allocation/DeviceAllocator';
-import { SessionRouter } from './session/SessionRouter';
 import { healthRouter } from './routers/health.router';
 import { ApiKeyService } from './auth/ApiKeyService';
 import { PrincipalResolver } from './auth/PrincipalResolver';
@@ -57,10 +41,8 @@ import { restrictLegacyRoutes } from './auth/legacyGuard';
 import { AuditService } from './audit/AuditService';
 import { bindAuditPrincipal, openAuditContext } from './audit/context';
 import { makeAuditRouter } from './routers/audit.router';
-import { nodeTokenAuth, socketAuth } from './auth/socketAuth';
+import { socketAuth } from './auth/socketAuth';
 import { SocketRecheck } from './auth/SocketRecheck';
-import { DEFAULT_ORG_ID } from './auth/principal';
-import { DashboardBroadcaster } from './dashboard/DashboardBroadcaster';
 
 const log = createLogger('HubServer');
 
@@ -82,7 +64,7 @@ export type HubServer = http.Server & { recoverOrphanedSessions(): Promise<numbe
 export async function createHubServer(config: HubConfig): Promise<HubServer> {
   const app = express();
   const server = http.createServer(app);
-  // Everything started below that outlives a request (intervals, sweeps, EventBus listeners) is
+  // Everything started below that outlives a request (intervals, sweeps, listeners) is
   // undone here when the server closes, so a closed Hub leaves nothing running in the process.
   const closers: Array<() => void> = [];
   server.on('close', () => {
@@ -394,139 +376,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     io,
   });
 
-  // ── Core services ───
-  const nodeRegistry = new NodeRegistry();
-
-  const allocator = new DeviceAllocator({
-    getNodes: () => nodeRegistry.getAll(),
-  });
-
-  const sessionRouter = new SessionRouter({
-    allocator,
-    emitToNode: (socketId, event, payload) => {
-      io.of('/nodes').to(socketId).emit(event, payload);
-    },
-    sessionTtlMs: 30 * 60 * 1000,
-  });
-
-  // The organisation owning a session row; undefined (the default organisation) when unknown.
-  const sessionOrgId = async (sessionId: string): Promise<string | undefined> => {
-    try {
-      const { getDbClient } = await import('@xenon/core');
-      const row = await (getDbClient() as any).session.findUnique({
-        where: { id: sessionId },
-        select: { organizationId: true },
-      });
-      return row?.organizationId;
-    } catch {
-      return undefined;
-    }
-  };
-
-  // ── /nodes namespace (Hub ↔ Node) ───
-  const nodesNs = io.of('/nodes');
-
-  if (config.isMultiNode && config.nodeToken) {
-    nodesNs.use(nodeTokenAuth(config.nodeToken));
-  }
-
-  nodesNs.on('connection', (socket) => {
-    log.info(`Node socket connected: ${socket.id}`);
-
-    socket.on(NodeEvents.REGISTER, (payload: RegisterPayload) => {
-      nodeRegistry.register(socket.id, payload);
-      socket.emit(HubEvents.NODE_ACK, { nodeId: payload.nodeId });
-    });
-
-    socket.on(NodeEvents.HEARTBEAT, (_payload: HeartbeatPayload) => {
-      nodeRegistry.heartbeat(socket.id);
-    });
-
-    socket.on(NodeEvents.DEVICE_UPDATE, (payload: DeviceUpdatePayload) => {
-      nodeRegistry.updateDevices(socket.id, payload.devices);
-    });
-
-    socket.on(
-      NodeEvents.SESSION_ENDED,
-      async (payload: SessionEndedPayload & { deviceUdid?: string }) => {
-        allocator.release(payload.deviceUdid ?? '');
-        const orgId = await sessionOrgId(payload.sessionId);
-        const eventType =
-          payload.status === 'FAILED'
-            ? WebhookEventTypes.SESSION_FAIL
-            : WebhookEventTypes.SESSION_END;
-        EventBus.emit(eventType, {
-          orgId,
-          sessionId: payload.sessionId,
-          status: payload.status,
-          failureReason: payload.reason,
-          udid: payload.deviceUdid,
-        });
-      },
-    );
-
-    // Node-originated video: persist path on Session.videoRecording.
-    socket.on(NodeEvents.VIDEO_RECORDED, async (payload: any) => {
-      if (!payload?.sessionId || !payload?.path) return;
-      try {
-        const { getDbClient } = await import('@xenon/core');
-        const prisma: any = getDbClient();
-        await prisma.session.update({
-          where: { id: String(payload.sessionId) },
-          data: { videoRecording: String(payload.path) },
-        });
-        log.info(
-          `Video recorded for session ${payload.sessionId}: ${payload.path} (${payload.sizeBytes ?? '?'} bytes)`,
-        );
-      } catch (err: any) {
-        // Session may not be persisted (manual_ prefix or never tracked); log + move on.
-        log.warn(`Video path persist failed for ${payload.sessionId}: ${err.message}`);
-      }
-    });
-
-    // Node-originated learning: persist etalon signatures centrally so other Nodes benefit.
-    socket.on(NodeEvents.LEARNING, async (payload: any) => {
-      if (!payload?.selector || !Array.isArray(payload?.attributes)) return;
-      try {
-        const { getDbClient } = await import('@xenon/core');
-        const prisma: any = getDbClient();
-        const attrs: Record<string, string> = {};
-        for (const a of payload.attributes as { name: string; value: string }[]) {
-          if (a?.name && a?.value != null) attrs[a.name] = a.value;
-        }
-        const incomingNodeName =
-          typeof payload.nodeName === 'string' && payload.nodeName.length > 0
-            ? payload.nodeName
-            : null;
-        const update: Record<string, any> = {
-          strategy: String(payload.strategy ?? ''),
-          attributes: JSON.stringify(attrs),
-          lastSeen: new Date(),
-        };
-        // Only overwrite nodeName when Node sent a real value — otherwise keep whatever is in DB.
-        if (incomingNodeName) update.nodeName = incomingNodeName;
-        await prisma.locatorEtalon.upsert({
-          where: { selector: payload.selector },
-          update,
-          create: {
-            selector: payload.selector,
-            strategy: String(payload.strategy ?? ''),
-            attributes: JSON.stringify(attrs),
-            nodeName: incomingNodeName ?? 'Unknown',
-            lastSeen: new Date(),
-          },
-        });
-      } catch (err: any) {
-        log.warn(`node:learning persist failed: ${err.message}`);
-      }
-    });
-
-    socket.on('disconnect', () => {
-      log.warn(`Node socket disconnected: ${socket.id}`);
-      nodeRegistry.remove(socket.id);
-    });
-  });
-
   // ── /dashboard namespace (Hub ↔ Browser) ───
   const dashboardNs = io.of('/dashboard');
   dashboardNs.use(socketGuard);
@@ -535,19 +384,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   const socketRecheck = new SocketRecheck(resolver, config.socketRecheckMs);
   dashboardNs.on('connection', (socket) => socketRecheck.watch(socket));
   closers.push(() => socketRecheck.stop());
-
-  // ── Node dead handler ───
-  nodeRegistry.on('node:dead', (node) => {
-    log.error(`Node declared dead: ${node.nodeId}`);
-    // Legacy NodeRegistry Nodes all belong to the default organisation.
-    new DashboardBroadcaster(io).emitNodeDead(DEFAULT_ORG_ID, {
-      nodeId: node.nodeId,
-      host: node.host,
-    });
-  });
-
-  nodeRegistry.start();
-  closers.push(() => nodeRegistry.stop());
 
   // ── Health (open, outside /xenon/api) ───
   app.use('/xenon/health', healthRouter);
@@ -1070,170 +906,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     }
   }
 
-  // ── Dashboard services + router ───
-  try {
-    const { getDbClient } = await import('@xenon/core');
-    const { joinOrgRoom } = await import('./dashboard/DashboardBroadcaster');
-    const { DashboardEventHandler } = await import('./dashboard/DashboardEventHandler');
-    const { FailureAnalysisService } = await import('./dashboard/FailureAnalysisService');
-    const { MetricsService } = await import('./dashboard/services/metrics-service');
-    const { WebConfigService } = await import('./dashboard/services/config-service');
-    const { AIService } = await import('./services/AIService');
-
-    const prisma = getDbClient();
-    const metricsService = new MetricsService(prisma);
-    const configService = new WebConfigService(prisma);
-    const aiService = new AIService({
-      aiProvider: process.env.XENON_AI_PROVIDER as any,
-      aiModel: process.env.XENON_AI_MODEL,
-      anthropicApiKey: process.env.ANTHROPIC_API_KEY,
-      geminiApiKey: process.env.GEMINI_API_KEY,
-      openaiApiKey: process.env.OPENAI_API_KEY,
-    });
-    const failureAnalysis = new FailureAnalysisService(prisma, aiService);
-
-    // Services retained for event handler + future wiring
-    void configService;
-
-    // Initialize broadcaster on the existing io instance
-    const broadcaster = new DashboardBroadcaster(io);
-    const _eventHandler = new DashboardEventHandler(
-      prisma,
-      broadcaster,
-      metricsService,
-      failureAnalysis,
-    );
-
-    // Browser clients join their own organisation's room
-    io.of('/dashboard').on('connection', (socket) => {
-      joinOrgRoom(socket);
-      log.info(`Dashboard client connected: ${socket.id}`);
-    });
-
-    log.info('Dashboard event handler started');
-  } catch (err: any) {
-    log.warn('Failed to mount dashboard services: ' + err.message);
-  }
-
-  // ── Session lifecycle monitors (stub data sources for now) ───
-  try {
-    const { SessionHeartbeatMonitor } = await import('./session/SessionHeartbeatMonitor');
-    const { QueueProcessor } = await import('./session/QueueProcessor');
-    const { getDbClient } = await import('@xenon/core');
-    const prisma: any = getDbClient();
-
-    // Startup recovery of orphaned sessions is `recoverOrphanedSessions` (below), run by the
-    // entry point: the legacy SessionRecovery failed every running row, live v1 sessions too.
-
-    // SessionHeartbeatMonitor — Prisma + NodeRegistry backed
-    const findSocketByNodeId = (nodeId: string): string | null => {
-      const node = nodeRegistry.getAll().find((n) => n.nodeId === nodeId);
-      return node ? ((node as any).socketId ?? null) : null;
-    };
-
-    const heartbeatMonitor = new SessionHeartbeatMonitor({
-      intervalMs: 5_000,
-      getActiveSessions: async () => {
-        const rows = await prisma.session.findMany({
-          where: { status: 'running' },
-          select: { id: true, nodeId: true },
-        });
-        const active: { sessionId: string; nodeSocketId: string }[] = [];
-        for (const r of rows) {
-          const socketId = findSocketByNodeId(r.nodeId);
-          if (socketId) active.push({ sessionId: r.id, nodeSocketId: socketId });
-        }
-        return active;
-      },
-      checkSessionHealth: async (session) => {
-        // Healthy = owning Node socket still registered and not dead
-        const liveSocket = nodeRegistry
-          .getAll()
-          .some((n) => (n as any).socketId === session.nodeSocketId && !(n as any).isDead);
-        return liveSocket
-          ? { isHealthy: true }
-          : { isHealthy: false, errorType: 'DEAD_DRIVER', message: 'Node socket unreachable' };
-      },
-      onSessionDead: async (sessionId, reason) => {
-        const row = await prisma.session
-          .update({
-            where: { id: sessionId },
-            data: { status: 'failed', failureReason: reason, endTime: new Date() },
-          })
-          .catch((err: any) => {
-            log.warn(`Failed to mark session ${sessionId} dead: ${err.message}`);
-            return null;
-          });
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, {
-          orgId: row?.organizationId,
-          sessionId,
-          failureReason: reason,
-        });
-      },
-      thresholdDegraded: 1,
-      thresholdSuspect: 3,
-      thresholdDead: 6,
-    });
-    heartbeatMonitor.start();
-    closers.push(() => heartbeatMonitor.stop());
-    log.info('SessionHeartbeatMonitor started (Prisma-backed)');
-
-    // QueueProcessor — Prisma-backed
-    const queueProcessor = new QueueProcessor({
-      intervalMs: 10_000,
-      findExpiredEntries: async () => {
-        const now = Date.now();
-        const rows = await prisma.pendingSession.findMany({
-          where: { timeoutAt: { not: null, lte: now } },
-        });
-        return rows as any;
-      },
-      markPendingFailed: async (id: number) => {
-        await prisma.pendingSession.delete({ where: { id } }).catch(() => {});
-      },
-      getAllPendingSessions: async () => {
-        const rows = await prisma.pendingSession.findMany({ orderBy: { createdAt: 'asc' } });
-        return rows as any;
-      },
-      getDeviceCountsByPlatform: async (platform: string) => {
-        const [matched, available] = await Promise.all([
-          prisma.device.count({ where: { platform } }),
-          prisma.device.count({
-            where: { platform, busy: false, offline: false, userBlocked: false },
-          }),
-        ]);
-        return { matched, available };
-      },
-      getAverageSessionDuration: async (platform: string) => {
-        // Average over last 50 completed sessions for this platform
-        const rows = await prisma.session.findMany({
-          where: {
-            devicePlatform: platform,
-            // codebase normalizes passed→success (see DashboardCommands.normalize)
-            status: { in: ['success', 'failed'] },
-            endTime: { not: null },
-          },
-          orderBy: { endTime: 'desc' },
-          take: 50,
-          select: { startTime: true, endTime: true },
-        });
-        if (rows.length === 0) return 60_000; // default 60s
-        const total = rows.reduce((sum: number, r: any) => {
-          const dur = r.endTime
-            ? new Date(r.endTime).getTime() - new Date(r.startTime).getTime()
-            : 0;
-          return sum + Math.max(0, dur);
-        }, 0);
-        return Math.floor(total / rows.length);
-      },
-    });
-    queueProcessor.start();
-    closers.push(() => queueProcessor.stop());
-    log.info('QueueProcessor started (Prisma-backed)');
-  } catch (err: any) {
-    log.warn('Session lifecycle wiring failed: ' + err.message);
-  }
-
   // ── Reservations (/xenon/api/reservation, plugin-compatible) and their expiry sweep ───
   try {
     const { LeaseService: ReservationLeases } = await import('./lease/LeaseService');
@@ -1251,37 +923,6 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     app.use('/xenon/api/reservation', createReservationRouter(reservationManager, visibility));
   } catch (err: any) {
     log.warn('Reservation routes not mounted: ' + err.message);
-  }
-
-  // ── Legacy webhook delivery (EventBus → WebhookConfig rows) ───
-  try {
-    const { EventBus, WebhookEventTypes } = await import('@xenon/core');
-    const { WebhookRegistry } = await import('./webhooks/WebhookRegistry');
-    const { WebhookDispatcher } = await import('./webhooks/WebhookDispatcher');
-    const { WebhookDeliveryLog } = await import('./webhooks/WebhookDeliveryLog');
-    const axios = await import('axios');
-
-    const prisma: any = getDbClient();
-    const webhookRegistry = new WebhookRegistry(prisma);
-    const deliveryLog = new WebhookDeliveryLog(prisma);
-    const httpPost = async (url: string, body: any, headers?: Record<string, string>) => {
-      const res = await axios.default.post(url, body, { headers });
-      return { status: res.status };
-    };
-    const dispatcher = new WebhookDispatcher(webhookRegistry, httpPost, deliveryLog);
-
-    const allEvents = Object.values(WebhookEventTypes);
-    for (const eventType of allEvents) {
-      const onEvent = (payload: any) => {
-        dispatcher.dispatch(eventType as string, payload).catch((err: any) => {
-          log.warn(`Webhook dispatch failed for ${eventType}: ${err.message}`);
-        });
-      };
-      EventBus.on(eventType as string, onEvent);
-      closers.push(() => EventBus.off(eventType as string, onEvent));
-    }
-  } catch (err: any) {
-    log.warn('Legacy webhook wiring failed: ' + err.message);
   }
 
   return Object.assign(server, {

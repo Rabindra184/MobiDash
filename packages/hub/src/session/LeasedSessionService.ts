@@ -26,8 +26,7 @@ const log = createLogger('LeasedSessionService');
  * Session allocation on the v1 path. Every request is stored in the session queue first and
  * served in priority then arrival order: a Postgres lease decides ownership, then the owning
  * Node is told over the Node gateway. A request that finds no device waits in the database,
- * so it survives a Hub restart. Runs beside the Socket.io SessionRouter until the Rust Node
- * replaces the TypeScript one.
+ * so it survives a Hub restart.
  */
 
 export interface AllocatedSession {
