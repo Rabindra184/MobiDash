@@ -50,7 +50,6 @@ import {
   type VisionMatch,
   type VisionStrategy,
 } from '../inspector/webdriver';
-import { DeviceAppsDialog } from './DeviceAppsDialog';
 
 export type InspectMode = 'select' | 'interact';
 
@@ -112,6 +111,8 @@ export function useInspector(udid: string, platform: Platform) {
   const [words, setWords] = useState<InventoryWord[] | null>(null);
   const sessionRef = useRef<InspectorSession | null>(null);
   sessionRef.current = session;
+  /** Bumped by each find and each re-read: only the latest find's answer is shown. */
+  const findSeq = useRef(0);
   const treeRef = useRef<InspectorNode | null>(null);
   treeRef.current = tree;
 
@@ -131,7 +132,9 @@ export function useInspector(udid: string, platform: Platform) {
       });
       setTree(root);
       // Matches and words were read from the screen before: they may no longer be where shown.
-      setVisionFind((f) => (f?.state === 'finding' ? f : null));
+      // A find still running was asked of that screen too, so its answer is dropped.
+      findSeq.current += 1;
+      setVisionFind(null);
       setWords(null);
       setWindow(size.width > 0 && size.height > 0 ? size : null);
       setError(null);
@@ -165,6 +168,7 @@ export function useInspector(udid: string, platform: Platform) {
     setHovered(null);
     setChecks({});
     setNote(null);
+    findSeq.current += 1;
     setVisionFind(null);
     setWords(null);
     // The steps stay to copy; a new session starts with the recorder off.
@@ -291,11 +295,14 @@ export function useInspector(udid: string, platform: Platform) {
     const s = sessionRef.current;
     const q = query.trim();
     if (!s || !q) return;
+    const seq = ++findSeq.current;
     setVisionFind({ state: 'finding', strategy, query: q });
     try {
       const matches = await testLocator(s, strategy, q);
+      if (seq !== findSeq.current) return;
       setVisionFind({ state: 'done', strategy, query: q, matches });
     } catch (err: any) {
+      if (seq !== findSeq.current) return;
       setVisionFind({
         state: 'refused',
         strategy,
@@ -372,7 +379,10 @@ export function useInspector(udid: string, platform: Platform) {
     setLanguage,
     visionFind,
     findOnScreen,
-    clearFind: () => setVisionFind(null),
+    clearFind: () => {
+      findSeq.current += 1;
+      setVisionFind(null);
+    },
     tapMatch,
     words,
     readWords,
@@ -411,15 +421,15 @@ type InspectorTab = 'details' | 'locators' | 'actions' | 'recorder';
  */
 export function InspectorPanel({
   inspector,
-  deviceName,
+  onOpenApps,
 }: {
   inspector: Inspector;
-  deviceName: string;
+  /** Opens the app library's dialog, under the inspector's Xenon session. */
+  onOpenApps: () => void;
 }) {
   const { tree, selected, locators, checks, unique, busy, mode, setMode, session } = inspector;
   const [text, setText] = useState('');
   const [tab, setTab] = useState<InspectorTab>('details');
-  const [appsOpen, setAppsOpen] = useState(false);
   const langName = languageName(inspector.language);
   const platform = session?.platform ?? 'android';
   const disabled = !!busy || !selected;
@@ -520,20 +530,11 @@ export function InspectorPanel({
           icon={<IconApps size={16} />}
           disabled={!session}
           title="Install or open a build from the app library"
-          onClick={() => setAppsOpen(true)}
+          onClick={onOpenApps}
         >
           Apps
         </Btn>
       </div>
-      {appsOpen && session && (
-        <DeviceAppsDialog
-          sessionId={session.sessionId}
-          platform={session.platform}
-          deviceName={deviceName}
-          onClose={() => setAppsOpen(false)}
-          onChanged={() => inspector.screenChanged()}
-        />
-      )}
 
       <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:overflow-hidden xl:grid-cols-2 xl:grid-rows-1">
         {/* The tree */}
@@ -929,11 +930,12 @@ function FindOnScreen({ inspector }: { inspector: Inspector }) {
                 key={w.text}
                 type="button"
                 title={`Find "${w.text}"`}
+                disabled={finding}
                 onClick={() => {
                   setQuery(w.text);
                   void inspector.findOnScreen('-custom:ai-text', w.text);
                 }}
-                className="h-6 max-w-[12rem] truncate rounded-control border border-line px-1.5 text-xs text-text-secondary hover:bg-inset hover:text-ink"
+                className="h-6 max-w-[12rem] truncate rounded-control border border-line px-1.5 text-xs text-text-secondary hover:bg-inset hover:text-ink disabled:opacity-50"
               >
                 {w.text}
               </button>

@@ -114,7 +114,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   the organisation's "send screenshots" (or `XENON_AI_SCREENSHOTS=send`); `xenon:aiVision: false` withholds a session. Each AI call is
   audited (`session.ai_vision`). The dashboard's live inspector (ADR-0042, Remote control,
   `web/src/screens/Inspector.tsx`) starts its own Appium session through `/wd/hub` with the
-  viewer's sign-in and checks locators with `verify-locator`.
+  viewer's sign-in, checks locators with `verify-locator`, finds by text or description with
+  `test-locator`, and installs library apps under that session's Xenon id.
 - **Network profiles** (ADR-0032, `automation/networkProfiles.ts`,
   `crates/xenon-node/src/network_profile.rs`): `xenon:networkProfile` (the plugin's
   `xe:networkProfile`) delays every forwarded `/wd/hub` command by the profile's latency;
