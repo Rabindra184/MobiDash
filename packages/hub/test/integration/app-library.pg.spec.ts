@@ -17,7 +17,7 @@ import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { createHubServer } from '../../src/server';
 import type { ArtifactStorageConfig } from '../../src/artifacts/config';
 import { ALL_COMMANDS, FakeNode } from '../support/FakeNode';
-import { apk, ipa, zip } from '../support/appFixtures';
+import { apk, ipa, simulatorApp, zip } from '../support/appFixtures';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -158,10 +158,11 @@ type Headers = Record<string, string>;
         { udid: 'pixel-a', platform: 'android' },
         { udid: 'pixel-a2', platform: 'android' },
         { udid: 'iphone-a', platform: 'ios' },
+        { udid: 'sim-a', platform: 'ios', device_type: 'simulator' },
       ]);
       nodeB.inventory([{ udid: 'old-node-pixel', platform: 'android' }]);
       await until('devices in org A', async () => {
-        return (await db.device.count({ where: { organizationId: ORG_A } })) === 4;
+        return (await db.device.count({ where: { organizationId: ORG_A } })) === 5;
       });
       await until('bucket created', async () => {
         try {
@@ -294,7 +295,7 @@ type Headers = Record<string, string>;
       const bad = [
         { ...body, sha256: 'xyz' },
         { ...body, sizeBytes: 0 },
-        { ...body, fileName: 'a.zip' },
+        { ...body, fileName: 'a.tar' },
       ];
       for (const b of bad) {
         expect(
@@ -478,6 +479,90 @@ type Headers = Record<string, string>;
         platform: 'ios',
       });
       await end(sessionId);
+    });
+
+    it('takes a zipped simulator .app and installs each build only on its own kind of device (XEN-188)', async () => {
+      const sim = await upload(simulatorApp('com.example.SimOnly'), 'SimOnly.zip');
+      expect(sim.status, JSON.stringify(sim.body)).to.equal(201);
+      expect(sim.body.app).to.include({ platform: 'ios', buildTarget: 'simulator' });
+      expect(sim.body.app.signing).to.deep.equal({
+        platform: 'ios',
+        target: 'simulator',
+        codeSigned: true,
+      });
+      const row = await db.libraryApp.findUnique({ where: { id: sim.body.app.id } });
+      expect(row.buildTarget).to.equal('simulator');
+      const device = await upload(
+        ipa('com.example.DeviceOnly', '1', '1', false, { devices: ['iphone-a', 'sim-a'] }),
+        'DeviceOnly.ipa',
+      );
+      expect(device.body.app.buildTarget).to.equal('device');
+      // A zipped .app built for iPhones is refused at upload, and its bytes go.
+      const notSim = await upload(
+        simulatorApp('com.example.NotSim', { platforms: ['iPhoneOS'] }),
+        'NotSim.zip',
+      );
+      expect(notSim.status).to.equal(422);
+      expect(notSim.body.error).to.equal('not_simulator_build');
+      // The column allows only the two targets.
+      let refusedByDb = false;
+      try {
+        await db.$executeRawUnsafe(
+          `UPDATE library_apps SET build_target = 'watch' WHERE id = $1`,
+          sim.body.app.id,
+        );
+      } catch {
+        refusedByDb = true;
+      }
+      expect(refusedByDb, 'CHECK constraint').to.equal(true);
+
+      const onIphone = await session('iphone-a', asA, 'iOS');
+      const before = nodeA.appCommands.length;
+      const simToIphone = await call('post', `${V1}/apps/${sim.body.app.id}/install`, asA, {
+        sessionId: onIphone,
+      });
+      expect(simToIphone.status).to.equal(409);
+      expect(simToIphone.body).to.include({
+        error: 'wrong_target',
+        buildTarget: 'simulator',
+        deviceType: 'real',
+      });
+      // Launch goes by bundle id: not a build matter.
+      const launch = await call('post', `${V1}/apps/${sim.body.app.id}/launch`, asA, {
+        sessionId: onIphone,
+      });
+      expect(launch.status, JSON.stringify(launch.body)).to.equal(200);
+      await end(onIphone);
+
+      const onSim = await session('sim-a', asA, 'iOS');
+      const ipaToSim = await call('post', `${V1}/apps/${device.body.app.id}/install`, asA, {
+        sessionId: onSim,
+      });
+      // Before the profile, which names the simulator and would let it through.
+      expect(ipaToSim.status).to.equal(409);
+      expect(ipaToSim.body).to.include({
+        error: 'wrong_target',
+        buildTarget: 'device',
+        deviceType: 'simulator',
+      });
+      expect(
+        nodeA.appCommands.slice(before).map((c) => c.command_type),
+        'no install reached the Node',
+      ).to.not.include('app.install');
+      const ok = await call('post', `${V1}/apps/${sim.body.app.id}/install`, asA, {
+        sessionId: onSim,
+      });
+      expect(ok.status, JSON.stringify(ok.body)).to.equal(200);
+      expect(nodeA.appCommands[nodeA.appCommands.length - 1].params).to.include({
+        platform: 'ios',
+        package_id: 'com.example.SimOnly',
+      });
+      const audited = await db.auditEvent.findFirst({
+        where: { organizationId: ORG_A, action: 'app.install', outcome: 'failure' },
+        orderBy: { occurredAt: 'desc' },
+      });
+      expect(audited?.reason).to.match(/simulator|IPA/);
+      await end(onSim);
     });
 
     it('deletes an app and its file; the artifact is gone too', async () => {

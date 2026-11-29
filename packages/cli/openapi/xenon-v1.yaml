@@ -877,9 +877,10 @@ paths:
     post:
       operationId: startAppUpload
       tags: [Apps]
-      summary: Start uploading an APK or IPA
+      summary: Start uploading an APK, IPA or zipped simulator .app
       description: |
-        Answers `200` with the app when these exact bytes are already in the library (nothing to
+        `fileName` ends in `.apk`, `.ipa` or `.zip` (a simulator `.app` zipped with
+        `ditto -c -k --keepParent`); what the file is comes from its bytes. Answers `200` with the app when these exact bytes are already in the library (nothing to
         upload), else `201` with a presigned PUT. Send the file to `upload.url` with exactly
         `upload.headers` and a `Content-Length` of `sizeBytes`, and no Xenon credential; then
         call complete. 413 `too_large` above the Hub's artifact limit; 503 when object storage
@@ -942,9 +943,12 @@ paths:
       summary: Verify an uploaded file and add it to the library
       description: |
         The Hub checks the stored object and reads the package or bundle id and version from the
-        file itself. 409 `not_uploaded` when the file is not there yet; 422
-        `verification_failed` when it is not an app the Hub can read or no test device could
-        install it (unsigned, expired profile, a simulator build).
+        file itself, and whether it is a device or a simulator build (`buildTarget`): a zipped
+        `X.app/` whose `CFBundleSupportedPlatforms` names `iPhoneSimulator` is a simulator build,
+        an APK or IPA a device build. 409 `not_uploaded` when the file is not there yet; 422
+        `verification_failed` when it is not an app the Hub can read, or a code naming why no
+        test device could install it (`unsigned`, `no_profile`, `profile_expired`,
+        `not_simulator_build` for a zipped `.app` not built for the simulator, ...).
       x-xenon-permissions: ['apps:manage']
       parameters:
         - { name: uploadId, in: path, required: true, schema: { type: string } }
@@ -1034,7 +1038,9 @@ paths:
         Runs on the device the session holds, fenced on its lease, and is bound to the session's
         creator (403 `forbidden` otherwise). 404 `not_found` (app) or `unknown_session`; 409
         `lease_not_held`, `app_unavailable`, `rejected_by_node`, `not_installed`,
-        `not_launchable` or `lease_not_current`; 422 `platform_mismatch`; 501 `unsupported` when
+        `not_launchable`, `lease_not_current` or, on install, `wrong_target` (an iOS simulator
+        build to an iPhone or a device IPA to a simulator; with `buildTarget` and
+        `deviceType`); 422 `platform_mismatch`; 501 `unsupported` when
         the device's Node cannot do it; 503 `devices_unavailable`, `node_offline` or
         `artifact_storage_unavailable`. Installing a large app can take minutes.
       x-xenon-permissions: ['devices:control']
@@ -5415,7 +5421,19 @@ components:
         expiresAt: { type: string, format: date-time }
     App:
       type: object
-      required: [id, platform, packageId, name, sizeBytes, sha256, artifactId, createdBy, createdAt]
+      required:
+        [
+          id,
+          platform,
+          packageId,
+          name,
+          sizeBytes,
+          sha256,
+          artifactId,
+          buildTarget,
+          createdBy,
+          createdAt,
+        ]
       properties:
         id: { type: string }
         platform: { type: string, enum: [android, ios] }
@@ -5430,9 +5448,16 @@ components:
           type: [object, 'null']
           description: |
             How the file is signed: `{ platform: android, schemes }` or
-            `{ platform: ios, profile: { name, uuid, teamId, kind, expiresAt, ... } }` (the
+            `{ platform: ios, profile: { name, uuid, teamId, kind, expiresAt, ... } }` or, for a
+            simulator build, `{ platform: ios, target: simulator, codeSigned }` (the
             `AppSigning` type); null for apps uploaded before it was recorded
           additionalProperties: true
+        buildTarget:
+          type: string
+          enum: [device, simulator]
+          description: >-
+            `simulator`: a zipped `.app` built for the iOS simulator, installed only on
+            simulators; `device`: an APK or an IPA for iPhones (docs/adr/0039)
         createdBy:
           type: object
           required: [type, id]

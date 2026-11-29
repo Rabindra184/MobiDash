@@ -67,6 +67,8 @@ export class CleanupReinstallService {
       where: {
         organizationId: device.organizationId,
         platform: 'ios',
+        // Only iPhones ask: a simulator build never installs on one (ADR-0039).
+        buildTarget: 'device',
         packageId: req.package_id,
         version: req.version ?? null,
         buildNumber: req.build_number ?? null,
