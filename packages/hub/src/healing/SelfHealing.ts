@@ -102,7 +102,10 @@ export interface HealingSession {
   platform: Platform;
   appId: string;
   deviceUdid: string;
-  /** `xenon:selfHealing` if the session sent it (or the plugin's `healingTiers`), else the Hub's default. */
+  /**
+   * `xenon:selfHealing` if the session sent it (or the plugin's `healingTiers`), else the
+   * organisation's default (`healing_settings`), else the Hub's (`XENON_SELF_HEALING`).
+   */
   enabled: boolean;
   /** `xenon:healingTiers`, else 1 to 4: the LLM runs only for a session that names tier 5. */
   tiers: ReadonlySet<TierNumber>;
@@ -362,10 +365,11 @@ export class SelfHealing {
     key: SelectorKey,
     signal?: AbortSignal,
     /**
-     * Told once when the tiers ran (not for a find they never reached: nothing learnt, a
-     * cooldown, nothing allowed), with what they found and how long it took.
+     * Told once when a tier ran (not for a find no tier reached: nothing learnt, a cooldown,
+     * nothing allowed, an unchanged page), or when the heal broke: what was found, how long it
+     * took, and whether it failed by an error, its time running out or the client leaving.
      */
-    onTried?: (healed: Healed | null, ms: number) => void,
+    onTried?: (healed: Healed | null, ms: number, failed: boolean) => void,
   ): Promise<Healed | null> {
     if (!this.applies(s, key)) return null;
     const started = Date.now();
@@ -374,7 +378,19 @@ export class SelfHealing {
     const cooling = s.cooldown.get(cooldownKey);
     if (cooling && cooling.until > started) return null;
     let tried = false;
+    let errored = false;
     let found: Healed | null = null;
+    /** A tier that runs: its fault is logged and counted, and the next tier still runs. */
+    const tier = async (name: HealTier, run: () => Promise<Found | null>) => {
+      tried = true;
+      try {
+        return await run();
+      } catch (err) {
+        errored = true;
+        log.info(`Session ${s.sessionId}: ${name} healed nothing: ${(err as Error).message}`);
+        return null;
+      }
+    };
     try {
       const fp = await this.fingerprintFor(s, key);
       const hints = hintsFor(fp, key.strategy, key.selector, s.platform);
@@ -401,7 +417,6 @@ export class SelfHealing {
         }
         return null;
       }
-      tried = true;
 
       // Every request of the heal, the Hub's own, is held to its budget: the tunnel's own limit
       // is minutes. An abandoned request still runs on the device, but nobody waits for it.
@@ -444,9 +459,7 @@ export class SelfHealing {
       };
 
       if (fuzzy && !samePage && nodes && go()) {
-        const healed = await this.tier('Fuzzy XML', s, () =>
-          this.fuzzy(s, timed, key, fp!, nodes, more),
-        );
+        const healed = await tier('Fuzzy XML', () => this.fuzzy(s, timed, key, fp!, nodes, more));
         if (healed) return done(healed);
       }
 
@@ -464,43 +477,32 @@ export class SelfHealing {
       };
 
       if (byOcr && go()) {
-        const healed = await this.tier('OCR', s, () =>
+        const healed = await tier('OCR', () =>
           this.byOcr(s, timed, hints.text!, nodes, newScreen, left, more),
         );
         if (healed) return done(healed);
       }
       if (visual && go()) {
-        const healed = await this.tier('Visual AI', s, () =>
+        const healed = await tier('Visual AI', () =>
           this.byVisualAi(s, timed, ai!, hints.description!, nodes, newScreen, left, more),
         );
         if (healed) return done(healed);
       }
       if (llm && !samePage && typeof source === 'string' && go()) {
-        const healed = await this.tier('LLM', s, () =>
+        const healed = await tier('LLM', () =>
           this.byLlm(s, timed, key, fp, ai!, source, screenshot, left),
         );
         if (healed) return done(healed);
       }
       return fail();
     } catch (err) {
+      errored = true;
       log.warn(`Session ${s.sessionId}: healing failed: ${(err as Error).message}`);
       return null;
     } finally {
-      if (tried) onTried?.(found, Date.now() - started);
-    }
-  }
-
-  /** One tier after Fuzzy XML: its fault is logged, and the next tier still runs. */
-  private async tier(
-    name: HealTier,
-    s: HealingSession,
-    run: () => Promise<Found | null>,
-  ): Promise<Found | null> {
-    try {
-      return await run();
-    } catch (err) {
-      log.info(`Session ${s.sessionId}: ${name} healed nothing: ${(err as Error).message}`);
-      return null;
+      const outOfTime = !found && (signal?.aborted === true || Date.now() >= deadline);
+      if (tried || errored)
+        onTried?.(found, Date.now() - started, !found && (errored || outOfTime));
     }
   }
 

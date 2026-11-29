@@ -167,7 +167,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   refuses a request); the session's trace id goes to `Session.trace_id`. Span and metric names are
   in `ATTR`/`METRIC` only; metrics never carry an id. Heals the tiers ran
   (`xenon.healing.attempts`, `.duration_ms`, by outcome and tier) and recording parts a Node
-  completed (`xenon.recordings.parts`, `xenon.recording.bytes`, by outcome and exact or
+  completed (`xenon.recordings.parts`, `xenon.recordings.bytes`, by outcome and exact or
   approximate timing) are OTLP metrics only, not on Prometheus. `GET /xenon/api/v1/events`
   streams NDJSON
   device-state, session and Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's

@@ -1839,9 +1839,9 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
             (await db.healingSettings.findUnique({ where: { organizationId: ORG_B } })).enabled,
           ).to.equal(false);
           // B's choice is B's alone, and audited in B with what it was and is.
-          expect(await db.healingSettings.findUnique({ where: { organizationId: ORG_A } })).to.equal(
-            null,
-          );
+          expect(
+            await db.healingSettings.findUnique({ where: { organizationId: ORG_A } }),
+          ).to.equal(null);
           const audited = await db.auditEvent.findFirst({
             where: { organizationId: ORG_B, action: 'healing.settings_update' },
             orderBy: { id: 'desc' },

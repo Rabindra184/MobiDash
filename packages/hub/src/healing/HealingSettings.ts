@@ -48,6 +48,12 @@ export class HealingSettingsService implements HealingDefaults {
   private readonly hubDefault: boolean;
   private readonly now: () => number;
   private readonly cache = new Map<string, { at: number; enabled: boolean | null }>();
+  /**
+   * Bumped by every change through this Hub: a read that started before one does not cache what
+   * it found, which may be the value from before the change. One counter for all organisations,
+   * so it stays bounded; a change only costs other reads in flight their cache fill.
+   */
+  private epoch = 0;
 
   constructor(opts: {
     db: any;
@@ -63,20 +69,22 @@ export class HealingSettingsService implements HealingDefaults {
   }
 
   /**
-   * The organisation's own choice, or null. Never throws: a row that cannot be read is the Hub's
-   * default, so a session start never fails on it.
+   * The organisation's own choice, or null. Never throws: a row that cannot be read is the last
+   * value this Hub knew, else the Hub's default, so a session start never fails on it.
    */
   async enabledFor(orgId: string): Promise<boolean | null> {
     const hit = this.cache.get(orgId);
     if (hit && this.now() - hit.at < HEALING_SETTINGS_TTL_MS) return hit.enabled;
+    const epoch = this.epoch;
     try {
       const row = await this.db.healingSettings.findUnique({ where: { organizationId: orgId } });
       const enabled = typeof row?.enabled === 'boolean' ? row.enabled : null;
-      this.remember(orgId, enabled);
+      if (epoch === this.epoch) this.remember(orgId, enabled);
       return enabled;
     } catch (err) {
       log.warn(`Healing settings of ${orgId} not read: ${(err as Error).message}`);
-      return null;
+      // A stale value is closer to what the organisation chose than the Hub's default.
+      return this.cache.get(orgId)?.enabled ?? null;
     }
   }
 
@@ -129,7 +137,8 @@ export class HealingSettingsService implements HealingDefaults {
               update: { enabled: next, updatedBy: principal.actor.id },
             }),
     );
-    this.cache.delete(orgId);
+    this.epoch++;
+    this.remember(orgId, next);
     return this.view(orgId);
   }
 

@@ -51,11 +51,12 @@ describe('heal and recording metrics', () => {
     return found.length ? found[found.length - 1].dataPoints : [];
   }
 
-  it('counts the heals the tiers ran by outcome and tier, and times them', async () => {
+  it('counts the heals a tier ran by outcome (healed, none, error) and tier, and times them', async () => {
     recordHealAttempt('healed', 'Fuzzy XML', 120);
     recordHealAttempt('healed', 'OCR', 900);
     recordHealAttempt('none', 'none', 400);
     recordHealAttempt('none', 'none', 600);
+    recordHealAttempt('error', 'none', 40_000);
 
     const attempts = await points(METRIC.HEAL_ATTEMPTS);
     const count = (outcome: string, tier: string) =>
@@ -63,6 +64,7 @@ describe('heal and recording metrics', () => {
     expect(count('healed', 'Fuzzy XML')).to.equal(1);
     expect(count('healed', 'OCR')).to.equal(1);
     expect(count('none', 'none')).to.equal(2);
+    expect(count('error', 'none')).to.equal(1);
 
     const durations = await points(METRIC.HEAL_MS);
     const none = durations.find((p) => p.attributes.outcome === 'none')!.value as Histogram;
@@ -81,8 +83,7 @@ describe('heal and recording metrics', () => {
 
     const parts = await points(METRIC.RECORDING_PARTS);
     const count = (outcome: string, timing: string) =>
-      parts.find((p) => p.attributes.outcome === outcome && p.attributes.timing === timing)
-        ?.value;
+      parts.find((p) => p.attributes.outcome === outcome && p.attributes.timing === timing)?.value;
     expect(count('stored', 'exact')).to.equal(2);
     expect(count('stored', 'approximate')).to.equal(1);
     expect(count('rejected', 'exact')).to.equal(1);
@@ -99,7 +100,7 @@ describe('heal and recording metrics', () => {
       HEAL_ATTEMPTS: 'xenon.healing.attempts',
       HEAL_MS: 'xenon.healing.duration_ms',
       RECORDING_PARTS: 'xenon.recordings.parts',
-      RECORDING_BYTES: 'xenon.recording.bytes',
+      RECORDING_BYTES: 'xenon.recordings.bytes',
     });
   });
 });

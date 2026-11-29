@@ -48,7 +48,7 @@ export const METRIC = {
   HEAL_ATTEMPTS: 'xenon.healing.attempts',
   HEAL_MS: 'xenon.healing.duration_ms',
   RECORDING_PARTS: 'xenon.recordings.parts',
-  RECORDING_BYTES: 'xenon.recording.bytes',
+  RECORDING_BYTES: 'xenon.recordings.bytes',
   STREAM_STARTS: 'xenon.streams.starts',
   STREAM_START_MS: 'xenon.stream.start_ms',
   STREAMS_DROPPED: 'xenon.streams.dropped',
@@ -82,7 +82,7 @@ function makeInstruments() {
     }),
     heals: m.createCounter(METRIC.HEALS, { description: 'Finds answered by self-healing' }),
     healAttempts: m.createCounter(METRIC.HEAL_ATTEMPTS, {
-      description: 'Heals the tiers ran, by outcome and the tier that healed (none when none did)',
+      description: 'Heals a tier ran, by outcome and the tier that healed (none when none did)',
     }),
     healMs: m.createHistogram(METRIC.HEAL_MS, {
       description: 'Time a heal took, all its tiers together',
@@ -236,10 +236,11 @@ export function countHeal(strategy: string) {
 }
 
 /**
- * A heal the tiers ran: `healed` with the tier that found it, or `none` (tier `none`). A find that
- * did not reach the tiers (a locator never learnt, a cooldown, nothing allowed) is not counted.
+ * A heal a tier ran: `healed` with the tier that found it; `none` when the tiers found nothing;
+ * `error` when it broke, ran out of time or the client left (tier `none` for both). A find no
+ * tier reached (a locator never learnt, a cooldown, nothing allowed) is not counted.
  */
-export function recordHealAttempt(outcome: 'healed' | 'none', tier: string, ms: number) {
+export function recordHealAttempt(outcome: 'healed' | 'none' | 'error', tier: string, ms: number) {
   meters().healAttempts.add(1, { outcome, tier });
   meters().healMs.record(ms, { outcome, tier });
 }

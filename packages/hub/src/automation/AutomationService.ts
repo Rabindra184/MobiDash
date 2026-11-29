@@ -972,6 +972,13 @@ export class AutomationService {
       await this.timeline?.flush();
       return reply;
     }
+    // The organisation's healing default is read while Appium starts, so keeping the session
+    // below waits on nothing new (a tunnel close or shutdown in between would race it). Never
+    // rejects.
+    const orgHealingRead: Promise<boolean | null> =
+      this.healing?.settings && selfHealingWanted(requested) === undefined
+        ? this.healing.settings.enabledFor(orgId).catch(() => null)
+        : Promise.resolve(null);
     const appToStop = sessionAppPackage(requested, outcome.device.platform ?? '');
     const appiumTunnel = this.openTunnel(outcome.device.nodeId);
     const device = { detail: outcome.device.udid, tunnelId: appiumTunnel.id };
@@ -1074,11 +1081,8 @@ export class AutomationService {
       outcome.device.platform ?? '',
       requested['xenon:aiVision'] === false || requested['xenon:aiVision'] === 'false',
     );
-    // Asked before the session is kept: healingFor is not async. Never throws.
-    const orgHealing =
-      this.healing?.settings && selfHealingWanted(requested) === undefined
-        ? await this.healing.settings.enabledFor(orgId)
-        : null;
+    // Started before automation.start and long settled by now; healingFor is not async.
+    const orgHealing = await orgHealingRead;
     this.active.set(appiumId, {
       appiumId,
       leaseSession: outcome,
@@ -1310,8 +1314,12 @@ export class AutomationService {
         locator,
         context.signal,
         // Counted only when the tiers ran: a wait polling a locator never learnt is not a heal.
-        (found, ms) =>
-          recordHealAttempt(found ? 'healed' : 'none', found ? found.tier : 'none', ms),
+        (found, ms, failed) =>
+          recordHealAttempt(
+            found ? 'healed' : failed ? 'error' : 'none',
+            found ? found.tier : 'none',
+            ms,
+          ),
       );
       if (healed)
         ({ reply, requestId } = {

@@ -5,7 +5,15 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronRight, Copy, Search, X } from 'lucide-react';
-import { Btn, EmptyState, FieldError, Skeleton, Status, useEscapeToClose } from '../primitives';
+import {
+  Btn,
+  EmptyState,
+  FieldError,
+  Skeleton,
+  Status,
+  Switch,
+  useEscapeToClose,
+} from '../primitives';
 import { locatorCode } from '../inspector/source';
 import type { CodeLanguage } from '../inspector/source';
 import { copyWithToast } from '../toast';
@@ -190,25 +198,12 @@ function HealingDefault() {
               Use Hub default
             </Btn>
           )}
-          <button
-            type="button"
-            role="switch"
-            aria-checked={view.effective}
-            aria-label="Self-healing for new sessions"
+          <Switch
+            on={view.effective}
+            onChange={(v) => void save(v)}
+            label="Self-healing for new sessions"
             disabled={busy}
-            onClick={() => void save(!view.effective)}
-            className="relative h-5 w-9 flex-none rounded-full transition-colors duration-150 disabled:opacity-40"
-            style={{ background: view.effective ? 'var(--text-primary)' : 'var(--line-strong)' }}
-          >
-            {/* Off, a raised knob would vanish on the dark theme's track: grey text instead. */}
-            <span
-              className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full transition-transform duration-150"
-              style={{
-                transform: view.effective ? 'translateX(16px)' : undefined,
-                background: view.effective ? 'var(--surface-raised)' : 'var(--text-secondary)',
-              }}
-            />
-          </button>
+          />
         </div>
       )}
     </section>

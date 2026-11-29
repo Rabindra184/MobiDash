@@ -25,7 +25,15 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { metrics } from '@opentelemetry/api';
+import {
+  AggregationTemporality,
+  InMemoryMetricExporter,
+  MeterProvider,
+  PeriodicExportingMetricReader,
+} from '@opentelemetry/sdk-metrics';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
+import { METRIC, resetInstrumentsForTest } from '../../src/telemetry/tracing';
 import { createHubServer } from '../../src/server';
 import type { ArtifactStorageConfig } from '../../src/artifacts/config';
 import { FakeNode } from '../support/FakeNode';
@@ -449,6 +457,55 @@ const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex');
       expect(again.upload?.url).to.be.a('string');
       const changed = await nodeA.requestUpload({ ...req, sha256: sha256(Buffer.from('other')) });
       expect(changed.error?.code).to.equal('invalid_request');
+    });
+
+    it('counts a recording part once when its completion arrives twice at the same time', async () => {
+      const exporter = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
+      const reader = new PeriodicExportingMetricReader({ exporter, exportIntervalMillis: 60_000 });
+      const provider = new MeterProvider({ readers: [reader] });
+      metrics.disable();
+      metrics.setGlobalMeterProvider(provider);
+      resetInstrumentsForTest();
+      try {
+        const body = Buffer.from(`video part ${randomUUID()}`);
+        const now = Date.now();
+        const granted = await nodeA.requestUpload({
+          request_id: `req-${++n}`,
+          device_udid: 'pixel-a',
+          session_id: sessionA,
+          kind: 'video',
+          content_type: 'video/mp4',
+          size_bytes: body.length,
+          sha256: sha256(body),
+          media_started_at: now - 1_000,
+          sent_at: now,
+        } as any);
+        expect(granted.status, JSON.stringify(granted.error)).to.equal('ok');
+        await FakeNode.putUpload(granted.upload!, body);
+        const done = { request_id: granted.request_id, artifact_id: granted.artifact_id! };
+        // Two completions at once: the second goes out raw, its answer is dropped.
+        const answered = nodeA.completeUpload(done);
+        (nodeA as any).send('artifact.upload_complete', done);
+        expect(await answered).to.include({ status: 'ok', state: 'available' });
+        await sleep(500);
+        await reader.forceFlush();
+        const points = (name: string) =>
+          exporter
+            .getMetrics()
+            .flatMap((r) => r.scopeMetrics)
+            .flatMap((sm) => sm.metrics)
+            .filter((m) => m.descriptor.name === name)
+            .flatMap((m) => m.dataPoints as any[])
+            .slice(-1)[0];
+        const parts = points(METRIC.RECORDING_PARTS);
+        expect(parts?.attributes).to.deep.equal({ outcome: 'stored', timing: 'exact' });
+        expect(parts?.value).to.equal(1);
+        expect(points(METRIC.RECORDING_BYTES)?.value).to.equal(body.length);
+      } finally {
+        await provider.shutdown();
+        metrics.disable();
+        resetInstrumentsForTest();
+      }
     });
 
     it('a Node cannot complete another Node’s upload', async () => {

@@ -13,11 +13,8 @@ import { AutomationService } from '../../src/automation/AutomationService';
 import { LeaseService } from '../../src/lease/LeaseService';
 import { NodeGateway } from '../../src/node-gateway/NodeGateway';
 import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
-import {
-  makeHealingRouter,
-  makeHealingSettingsRouter,
-} from '../../src/routers/v1-healing.router';
-import { HealingSettingsService } from '../../src/healing/HealingSettings';
+import { makeHealingRouter, makeHealingSettingsRouter } from '../../src/routers/v1-healing.router';
+import { HealingSettingsService, type HealingDefaults } from '../../src/healing/HealingSettings';
 import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
 import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
@@ -139,11 +136,7 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     return undefined;
   }
 
-  async function start(
-    selfHealing = true,
-    tiers?: HealingTierDeps,
-    settings?: HealingSettingsService,
-  ) {
+  async function start(selfHealing = true, tiers?: HealingTierDeps, settings?: HealingDefaults) {
     const app = express();
     app.use(express.json());
     server = http.createServer(app);
@@ -475,6 +468,30 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     await quit(byOrg);
   });
 
+  it("reads the organisation's default while Appium starts, so a slow read delays nothing after it", async () => {
+    const asked: boolean[] = [];
+    const slow: HealingDefaults = {
+      enabledFor: async () => {
+        // Whether the Node had been told to start Appium when the read began.
+        asked.push(node.commands.some((c) => c.command_type === 'automation.start'));
+        await sleep(400);
+        return false;
+      },
+    };
+    await start(true, undefined, slow);
+    const id = await newSession();
+    expect(asked).to.deep.equal([false]);
+    // The organisation's "off" still applies to the session.
+    await find(id, 'id', LOGIN_ID).expect(200);
+    await sleep(300);
+    expect(own()).to.have.length(0);
+    await quit(id);
+    // A session that says what it wants is not held up by a read at all.
+    const said = await newSession({ 'xenon:selfHealing': true });
+    expect(asked).to.have.length(1);
+    await quit(said);
+  });
+
   it('serves the settings to members, changes them for org admins only, per organisation', async () => {
     await db.organization.upsert({
       where: { id: 'org_other' },
@@ -533,10 +550,12 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
 
     // null goes back to the Hub's default.
     principal = as('org_admin');
-    expect((await api.put('/healing/settings').send({ enabled: null }).expect(200)).body).to.include(
-      { enabled: null, effective: true },
+    expect(
+      (await api.put('/healing/settings').send({ enabled: null }).expect(200)).body,
+    ).to.include({ enabled: null, effective: true });
+    expect(await db.healingSettings.count({ where: { organizationId: 'org_default' } })).to.equal(
+      0,
     );
-    expect(await db.healingSettings.count({ where: { organizationId: 'org_default' } })).to.equal(0);
     expect(audits.map((a) => [a.orgId, a.action, a.actor.id])).to.deep.equal([
       ['org_default', 'healing.settings_update', 'org_admin-org_default'],
       ['org_other', 'healing.settings_update', 'org_admin-org_other'],
