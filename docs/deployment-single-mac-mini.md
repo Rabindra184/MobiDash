@@ -1,0 +1,142 @@
+# Deploy Xenon on one Mac mini
+
+The simple setup: **one Mac mini runs the Hub and the Node, and the phones plug into it.** Add more
+Mac minis (Nodes) later without changing the Hub. For hardening, SSO and an enterprise network, read
+`docs/deployment-enterprise-mac-mini.md` after this.
+
+> **Status.** Written from the repository's code and compose files; the steps have not been run end
+> to end on a fresh Mac mini. If a step differs from what you see, fix this page.
+
+## What you end up with
+
+```
+Mac mini
+├── Hub + Postgres + MinIO   in containers (Colima + Docker Compose)   port 4723
+└── Node                     native, started at login (launchd)       talks to the Hub on localhost
+    └── phones on USB
+```
+
+The Node must run natively (a container cannot see USB phones). Everything else is containers.
+
+## 1. Prepare the Mac (10 minutes)
+
+1. Create a standard (non-admin) user, for example `xenon`. It runs everything below.
+2. System Settings, Users & Groups: turn on **automatic login** for `xenon`. The Node is that user's
+   login agent and the iOS capture helper needs a logged-in session, so the Mac must log in by
+   itself after a restart. (macOS does not allow automatic login together with FileVault; keep the
+   Mac in a locked room. See the enterprise guide, section 2.2.)
+3. Keep it awake and bring it back after a power cut:
+
+   ```bash
+   sudo pmset -a sleep 0 disksleep 0 displaysleep 10 womp 1 autorestart 1
+   ```
+
+4. Turn the firewall on: System Settings, Network, Firewall.
+5. Install the tools (as `xenon`): Homebrew, then
+
+   ```bash
+   brew install colima docker docker-compose git rust
+   xcode-select --install      # Xcode command line tools; full Xcode is needed for iOS phones
+   brew services start colima
+   ```
+
+## 2. Get the code
+
+```bash
+git clone <your repository URL> ~/xenon-orchestrator && cd ~/xenon-orchestrator
+git checkout <the release tag or commit you were told to deploy>
+```
+
+## 3. Start the Hub
+
+The repository's `docker/docker-compose.yml` runs the Hub, Postgres and MinIO on one machine. Its
+defaults are for development only, so give it real secrets in a file that only you can read:
+
+```bash
+umask 077
+cat > docker/.env <<EOF
+DB_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/')
+XENON_API_KEY=$(openssl rand -hex 32)
+XENON_NODE_TOKEN=$(openssl rand -hex 32)
+MINIO_ROOT_PASSWORD=$(openssl rand -base64 32 | tr -d '=+/')
+MINIO_KMS_SECRET_KEY=xenon-key:$(head -c32 /dev/urandom | base64)
+XENON_S3_PUBLIC_ENDPOINT=http://<the Mac mini's address>:9000
+EOF
+docker compose -f docker/docker-compose.yml --env-file docker/.env up -d --build
+docker compose -f docker/docker-compose.yml logs -f xenon     # wait until it is listening
+```
+
+Notes:
+
+- `XENON_NODE_TOKEN` turns on the Node path on the Hub. It is never given to the Node: each Node
+  enrolls with a single-use token you create in the dashboard (step 5).
+- `XENON_S3_PUBLIC_ENDPOINT` is where phones' recordings, logs and app builds are uploaded and
+  downloaded from. Use the Mac mini's name or address, reachable from the Node (the same Mac) and from
+  people's browsers.
+- Keep `docker/.env` and the `MINIO_KMS_SECRET_KEY` somewhere safe. Without that key the stored
+  artifacts cannot be read.
+
+## 4. Create the first administrator
+
+```bash
+docker compose -f docker/docker-compose.yml exec xenon \
+  node packages/hub/dist/index.js admin create-user \
+  --email you@example.com --org org_default --role org_admin --platform-admin
+# it asks for a password: use a long passphrase
+```
+
+Open `http://<the Mac mini's address>:4723/xenon/` and sign in. Keep `XENON_API_KEY` in
+`docker/.env`: the compose file requires it, and it is your way back in if every admin password is
+lost, so treat it like a root password (the file stays mode 0600; never paste it anywhere).
+
+## 5. Start the Node on the same Mac
+
+1. In the dashboard, open **Nodes** and create an enrollment token. Save it in a file only you can
+   read, for example `~/enroll.token`. (A token works once, for an hour.)
+2. Build and install the Node:
+
+   ```bash
+   cargo build --release -p xenon-node
+   native/ios-capture/build-app.sh          # only if you will use iPhones
+   bash scripts/install-node.sh \
+     --binary target/release/xenon-node \
+     --capture-app native/ios-capture/build/XenonCapture.app \
+     --hub-url http://localhost:4723 \
+     --enrollment-token-file ~/enroll.token
+   rm -P ~/enroll.token
+   ```
+
+   Run it as `xenon`, not with `sudo`. Add `--dry-run` first to see what it would do. More detail in
+   `docs/node-install.md`.
+
+3. The first iPhone stream asks for camera permission at the Mac: allow it once.
+4. Plug in a phone (Android: allow USB debugging; iPhone: trust the Mac and enable Developer Mode).
+   It appears under **Devices**.
+
+Because the Node and the Hub are on the same Mac, the Node talks to the Hub over `localhost`, so
+nothing leaves the machine.
+
+## 6. Check it works
+
+- **Nodes** shows your Mac `ONLINE`, and **Devices** lists the phone.
+- Start a test session on the phone, watch its screen, end it: the device returns to `AVAILABLE`.
+- Restart the Mac with nobody at it: the Hub comes back (Colima starts at login) and so does the
+  Node. If the phone stays offline, check that automatic login is on.
+
+## Later: add more Mac minis
+
+On each new Mac: do step 1 (without Docker), step 5 with `--hub-url http://<the Hub Mac's address>:4723`
+and a new enrollment token. Nothing changes on the Hub. When Nodes live on other machines, put the
+Node connections on the Hub's mutual-TLS port (enterprise guide, section 6) instead of plain HTTP.
+
+## When you need more than this
+
+| You want                                 | Read                                                           |
+| ---------------------------------------- | -------------------------------------------------------------- |
+| HTTPS for the dashboard, a reverse proxy | enterprise guide, sections 3 and 5                             |
+| Sign-in with Microsoft Entra             | enterprise guide, section 8.1; `docs/sso-manual-acceptance.md` |
+| The Hub on its own server, Nodes on Macs | enterprise guide, section 1 (topology A)                       |
+| Backups, monitoring, upgrades            | enterprise guide, sections 10 and 11                           |
+
+Until you add HTTPS, keep the Mac mini on a trusted network: the dashboard and API are plain HTTP on
+port 4723, and sign-ins and API keys cross the network unencrypted.
