@@ -115,7 +115,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   audited (`session.ai_vision`). The dashboard's live inspector (ADR-0042, Remote control,
   `web/src/screens/Inspector.tsx`) starts its own Appium session through `/wd/hub` with the
   viewer's sign-in, checks locators with `verify-locator`, finds by text or description with
-  `test-locator`, and installs library apps under that session's Xenon id.
+  `test-locator`, and installs library apps under that session's Xenon id. Attached to a running test instead
+  (ADR-0042 amended, `automation/SessionInspector.ts`) it only reads, through
+  `/xenon/api/v1/sessions/:id/inspect/source|window|find` on the test's own tunnel
+  (`evidence: false`, never on its timeline, no lease renewal, find never acts): the creator or an
+  admin with `devices:control`, audited `session.inspector_attach`, one read per session at a
+  time and rate-limited per viewer. Every inspector call that would act refuses an attached
+  session in `web/src/inspector/client.ts`.
 - **Network profiles** (ADR-0032, `automation/networkProfiles.ts`,
   `crates/xenon-node/src/network_profile.rs`): `xenon:networkProfile` (the plugin's
   `xe:networkProfile`) delays every forwarded `/wd/hub` command by the profile's latency;

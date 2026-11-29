@@ -289,6 +289,28 @@ no device, `409 busy` while an Appium session runs on the device (read it throug
 Appium Settings APK) or `501 not_supported_by_node`, `503` with the Node offline, `502` when the
 read failed. The text is never stored or logged; the audit trail records the read and its length.
 
+### `GET /:sessionId/inspect/source`, `GET /:sessionId/inspect/window`, `POST /:sessionId/inspect/find` (AUT-005, ADR-0042)
+
+The live inspector attached to a running Appium test, read only (ADR-0042, amended 2026-11-29).
+`source` answers `200 { source, platform }` (the page source as Appium gives it), `window`
+`200 { width, height }` in the driver's units (`window/rect`, else `window/size`), and `find`
+`{ strategy, selector }` answers `200 { found, count, rect?, actionPerformed: "none", error?,
+elapsedMs }`, the rect only when exactly one element matches. `strategy` is one of `accessibility
+id`, `id`, `xpath`, `class name`, `name`, `-android uiautomator`, `-ios predicate string`,
+`-ios class chain` (else `400 invalid_strategy`); `selector` 1 to 2048 characters. Anything else
+in the body is ignored: no action is ever taken. `Cache-Control: no-store`.
+
+Each read goes to the test's own Appium session through its tunnel with `evidence: false`; it is
+not on the session's timeline and does not renew its lease. Allowed to the session's creator (with
+`sessions:create`) or an org admin, platform admin or the bootstrap key holding `devices:control`;
+others of the organisation `403 forbidden`; a team-hidden, another organisation's or an unknown
+session `404`. `409 session_not_running` once the test has ended (or the session is not an Appium
+session on this Hub). `429 inspector_busy` while another read of the session runs, `429
+rate_limited` beyond 1 source, 1 window or 4 finds a second per viewer (`Retry-After`). `502` or
+`504 appium_error` when Appium refused or did not answer within 20 s; `503 inspector_unavailable`
+when not configured. The first allowed read per viewer and session is audited as
+`session.inspector_attach`.
+
 ### `GET /:sessionId/device-log/live[?level=&process=&contains=]` (DBG-004/005/006, ADR-0029)
 
 The device's log as it is written, for as long as the session holds the device. `level` is the

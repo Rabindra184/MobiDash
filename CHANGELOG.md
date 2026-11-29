@@ -7,6 +7,14 @@ version, set from the release tag (`.github/workflows/release.yml`).
 
 ### Added
 
+- **Inspector attached to a running test** (AUT-005, ADR-0042 amended): "Inspect (read only)" on
+  a running session opens the live inspector on the test's device without stopping the test. It
+  reads the test's element tree and window and checks locators through
+  `GET|POST /xenon/api/v1/sessions/:id/inspect/source|window|find`, on the test's own Appium
+  session with `evidence: false`; nothing is written to the test's timeline, its lease is not
+  renewed, and nothing acts on the device. For the session's creator or an admin with
+  `devices:control`; audited as `session.inspector_attach`; one read per session at a time and
+  1 source, 1 window, 4 finds a second per viewer.
 - **Performance thresholds** (PERF-011, ADR-0035): `xenon:performanceThresholds` sets limits on
   `appCpu`, `appMemMb`, `deviceCpu` and `deviceMemMb` (`max`, `avg` or `p95` over the session). A
   session over its limits is flagged (`performance` on each session, `overLimit` counts and filter
