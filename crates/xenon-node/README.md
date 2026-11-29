@@ -142,7 +142,8 @@ The standard variables apply:
 - `OTEL_TRACES_SAMPLER` (parent-based by default) and `OTEL_SDK_DISABLED`.
 
 The protocol is always http/protobuf. Spans never carry credentials, signed URLs, bodies or
-command parameters. At shutdown the Node waits at most 3 s for the last batch.
+command parameters. At shutdown the Node waits at most 3 s for the last batch. A collector that
+cannot be reached loses spans silently: the SDK's own logs are off, so check the collector side.
 
 ## Private-network tunnels (ADR-0025)
 

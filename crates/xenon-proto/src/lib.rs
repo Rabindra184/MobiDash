@@ -675,9 +675,22 @@ pub struct TunnelRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<bool>,
     /// The W3C trace context of the Hub's span for this command (docs/adr/0040), so the Node's
-    /// span joins the same trace. Absent when the Hub has none; an older Node ignores it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// span joins the same trace. Absent when the Hub has none; an older Node ignores it. One
+    /// that is not an object with a string `traceparent` reads as absent: it never costs the
+    /// command.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_trace"
+    )]
     pub trace: Option<TraceContext>,
+}
+
+fn lenient_trace<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<TraceContext>, D::Error> {
+    let value = Option::<Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// A W3C trace context (`traceparent`, `tracestate`) the Hub hands a Node with

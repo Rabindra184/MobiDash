@@ -212,6 +212,17 @@ pub fn not_exported(meta: &tracing::Metadata<'_>) -> bool {
     meta.target() != TARGET
 }
 
+/// The Node's log output, filtered by `filter` (`RUST_LOG`) alone: the filter never decides what
+/// spans are exported, and the Node's exported spans never show in the log.
+pub fn log_layer<S>(filter: tracing_subscriber::EnvFilter) -> impl Layer<S>
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    use tracing_subscriber::filter::FilterExt;
+    tracing_subscriber::fmt::layer()
+        .with_filter(filter.and(tracing_subscriber::filter::filter_fn(not_exported)))
+}
+
 struct Carrier<'a> {
     traceparent: &'a str,
     tracestate: Option<&'a str>,
@@ -334,14 +345,13 @@ pub fn command(parent: Option<Context>, method: &str, path: &str) -> Span {
 pub fn command_reply(span: &Span, status: u16, body: &str) {
     span.set_attribute(attr::HTTP_STATUS, i64::from(status));
     if status >= 400 {
+        // W3C's codes are short words; anything longer is not one, and is left off.
         let error = serde_json::from_str::<serde_json::Value>(body)
             .ok()
-            .and_then(|v| v["value"]["error"].as_str().map(str::to_string));
+            .and_then(|v| v["value"]["error"].as_str().map(str::to_string))
+            .filter(|e| e.len() <= 64);
         if let Some(error) = &error {
-            // W3C's codes are short words; anything longer is not one.
-            if error.len() <= 64 {
-                span.set_attribute(attr::WEBDRIVER_ERROR, error.clone());
-            }
+            span.set_attribute(attr::WEBDRIVER_ERROR, error.clone());
         }
         set_error(span, error.unwrap_or_else(|| format!("status {status}")));
     }
@@ -595,6 +605,22 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].parent_span_id, SpanId::INVALID);
         assert_eq!(spans[0].name, "xenon.node.cleanup");
+    }
+
+    #[test]
+    fn rust_log_filters_the_log_only_never_the_spans() {
+        let (exporter, provider) = capture();
+        // The Node's own stack (main.rs), with a log filter that would hide every info span.
+        let subscriber = tracing_subscriber::registry()
+            .with(log_layer(tracing_subscriber::EnvFilter::new("warn")))
+            .with(Some(otel_layer(&provider)));
+        tracing::subscriber::with_default(subscriber, || {
+            let span = command(remote_context(&tp(), None), "GET", "/session/a/source");
+            command_reply(&span, 200, "{}");
+        });
+        let spans = exporter.get_finished_spans().unwrap();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].parent_span_id, SpanId::from_hex(PARENT).unwrap());
     }
 
     #[test]

@@ -40,10 +40,8 @@
 use anyhow::Result;
 use tokio::sync::watch;
 use tracing::{info, warn};
-use tracing_subscriber::filter::FilterExt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::Layer;
 use xenon_node::{adb, config, hub, ios, native, renewal, simulator, state, telemetry};
 
 #[tokio::main]
@@ -52,12 +50,10 @@ async fn main() -> Result<()> {
     let run_test = args.first().map(String::as_str) == Some("run-test");
     // The log filter is the log's alone, so RUST_LOG never decides what spans are exported; the
     // Node's own spans (telemetry::TARGET) never show in the log.
-    let log_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"))
-        .and(tracing_subscriber::filter::filter_fn(
-            telemetry::not_exported,
-        ));
-    let log = tracing_subscriber::fmt::layer().with_filter(log_filter);
+    let log = telemetry::log_layer(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
     // Spans only for the agent, and only when an OTLP endpoint is configured (docs/adr/0040).
     let mut spans_failed = None;
     let telemetry = if !run_test && telemetry::enabled(telemetry::process_env) {

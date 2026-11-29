@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command as Process};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
-use tracing::{info, warn};
+use tracing::{info, warn, Instrument};
 use xenon_proto::ArtifactKind;
 
 /// A failure screenshot is taken before the failing reply goes back, so the client cannot quit
@@ -439,7 +439,8 @@ impl LogCapture {
     /// as a `device_log` artifact of the session on a task of its own.
     pub async fn finish(self, uploads: Arc<Uploads>) {
         if let Some(spec) = self.stop().await {
-            tokio::spawn(upload_patiently(uploads, spec));
+            // Still under the session's end span (docs/adr/0040).
+            tokio::spawn(upload_patiently(uploads, spec).in_current_span());
         }
     }
 
@@ -578,7 +579,7 @@ impl AppiumLog {
             path: out,
             media_started_at: None,
         };
-        tokio::spawn(upload_patiently(uploads, spec));
+        tokio::spawn(upload_patiently(uploads, spec).in_current_span());
     }
 }
 

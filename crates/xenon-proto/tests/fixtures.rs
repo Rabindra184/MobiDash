@@ -131,6 +131,15 @@ fn tunnel_messages_match_the_schema_shape() {
         serde_json::to_value(&traced).unwrap(),
         serde_json::from_str::<Value>(text).unwrap()
     );
+    // A trace the Node cannot read never costs the command: it reads as absent.
+    for trace in [r#"{"traceparent":7}"#, r#""x""#, "null", "{}"] {
+        let text = format!(
+            r#"{{"type":"http.request","id":6,"method":"GET","path":"/session/a/source","trace":{trace}}}"#
+        );
+        let request: TunnelRequest =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{trace}: {e}"));
+        assert_eq!((request.id, request.trace), (6, None), "{trace}");
+    }
     let response = serde_json::to_value(TunnelResponse {
         id: 3,
         status: 200,
