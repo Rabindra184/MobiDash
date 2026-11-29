@@ -154,7 +154,11 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
   to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable
   refuses a request); the session's trace id goes to `Session.trace_id`. Span and metric names are
-  in `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
+  in `ATTR`/`METRIC` only; metrics never carry an id. The Hub hands the Node its create and
+  command spans' context (`trace` on `automation.start` and tunnel requests, Nodes only); the Node
+  (`crates/xenon-node/src/telemetry.rs`) exports its own spans under them over OTLP HTTP only when
+  its `OTEL_EXPORTER_OTLP_ENDPOINT` is set, only spans of target `xenon_node::otel`, with
+  attributes set one by one, never params, URLs or messages. `GET /xenon/api/v1/events` streams NDJSON
   device-state, session and Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
   remembered state) events per organisation from Postgres (one 1 s poll per organisation
   with viewers), re-checking the credential every 10 s (not as use, and ending the stream when what
@@ -499,7 +503,9 @@ the copy under `~/.appium`); `XENON_AUDIO_PROBE=0` skips the audio probe on atta
 `XENON_DEVICE_LOG_MAX_BYTES` (64 MiB) and `XENON_IDEVICESYSLOG` for Appium session device logs
 (ADR-0026); `XENON_HEALTH_INTERVAL_S` (60; 0 off)
 sets how often device and host health is sampled (ADR-0023); `XENON_NET_PROXY_DEVICE_PORT`
-(18765) is the phone port of a tunnel session's proxy; `XENON_WHISPER_MODEL` /
+(18765) is the phone port of a tunnel session's proxy; `OTEL_EXPORTER_OTLP_ENDPOINT` (unset: no
+spans) exports the Node's spans to that collector, with the other standard `OTEL_*` variables
+(ADR-0040); `XENON_WHISPER_MODEL` /
 `XENON_WHISPER_CLI` enable speech checks in `run-test`. On personal phones, run a local Hub + Node
 with `XENON_CLEANUP_KEEP='*'`: ending a lease otherwise clears the data of every third-party app.
 

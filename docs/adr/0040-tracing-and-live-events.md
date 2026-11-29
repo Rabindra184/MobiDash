@@ -6,6 +6,9 @@ Superseded in part by XEN-070 (2026-11-29): the Socket.io live activity is gone;
 `/xenon/api/v1/events` is the dashboard's only live feed and also carries `node.online` /
 `node.offline`.
 
+Amended 2026-11-29 (XEN-188): the Rust Node exports spans too, joined to the Hub's traces (see
+"Node spans").
+
 ## Context
 
 The Hub starts an OpenTelemetry SDK when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`telemetry.ts`),
@@ -59,9 +62,74 @@ Prometheus at `/xenon/api/v1/metrics` (ADR-0033) is unchanged.
 **Not traced:**
 
 - `POST /v1/sessions` leases without Appium;
-- the Rust Node, which has no OpenTelemetry;
 - recordings;
 - OTLP log export.
+
+### Node spans (`crates/xenon-node/src/telemetry.rs`)
+
+**Opt-in, outbound only.** A Node exports spans only when its operator sets
+`OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), over OTLP
+HTTP/protobuf to that collector, as a client like everything else the Node does (constitution
+rule 4). Unset, or with `OTEL_SDK_DISABLED=true`, there is no exporter and no layer. A Node run by
+a customer therefore exports only where that customer points it; the Hub never asks for or
+receives a Node's spans. `xenon-node run-test` never exports.
+
+**Joined to the Hub.** The Hub hands the Node the W3C context of its spans (protocol v1, optional):
+
+- `automation.start` carries `trace` of `xenon.session.create` (the `xenon.session` span only
+  starts after Appium has answered);
+- each tunnel request carries `trace` of its `xenon.command` span.
+
+It is sent only to Nodes, never to a client, and only when the span has a valid context. The Node
+reads it with the SDK's W3C propagator, under the Hub's bounds (256 and 512 characters); anything
+unreadable starts a trace of its own.
+
+**Spans:**
+
+- `xenon.node.automation.start`, a child of the create, with `xenon.node.appium.start` and
+  `xenon.node.wda.start` under it. A failed start is an error, carrying only its code.
+- `xenon.node.command <route>` for each tunnelled request, under the command's span, else under the
+  session's start. Named by its route without ids, as the Hub names its own. Carries method,
+  status and W3C error code.
+- `xenon.node.session.stop` around a session's teardown, under its start.
+- `xenon.node.cleanup`, a trace of its own, since no context comes with `device.cleanup`.
+- `xenon.node.artifact.upload`, under whatever span is current: kind, size, session.
+
+**Attributes:** the Hub's names (`xenon.session_id`, `xenon.device.udid`,
+`xenon.device.platform`, `xenon.command`, `http.request.method`, `http.response.status_code`,
+`xenon.webdriver.error`), plus `xenon.artifact.kind` and `xenon.artifact.size_bytes`. Each is set
+one by one, never from a command's params.
+
+**Never on a span:**
+
+- a credential, lease token or signed URL;
+- a body, or Appium's error message;
+- a lease's end reason, which a person may have written.
+
+**Only these spans are exported.** They have their own target, `xenon_node::otel`, and a per-layer
+filter admits nothing else: no log line becomes a span event, and no dependency's span is sent.
+They never appear in the log, and `RUST_LOG` filters only the log.
+
+**Resource:** `service.name` is `xenon-node` unless `OTEL_SERVICE_NAME` or `service.name` in
+`OTEL_RESOURCE_ATTRIBUTES` says otherwise. It also carries `service.version`, `host.name`,
+`process.pid` and `os.type`, then whatever `OTEL_RESOURCE_ATTRIBUTES` holds.
+
+**Bounded:**
+
+- the Tokio batch processor holds at most 2048 spans and drops more;
+- batches are 512 spans, each export at most 5 s;
+- shutdown waits at most 3 s for the last batch.
+
+**Crates** (owner approved 2026-11-29), all `default-features = false`:
+
+- `opentelemetry` 0.31.0;
+- `opentelemetry_sdk` 0.31.0 (`trace`, `rt-tokio`, and the async-runtime batch processor);
+- `opentelemetry-otlp` 0.31.1 (`trace`, `http-proto`, `reqwest-client`);
+- `tracing-opentelemetry` 0.32.1.
+
+The 0.31 line sends through reqwest 0.12, the Node's own client (rustls, OS roots, no redirects).
+Later lines move to reqwest 0.13, a second HTTP stack. `tonic` comes in with its `codegen` feature
+only, for the protobuf message types; there is no gRPC transport and no OpenSSL.
 
 ### Live events (`events/LiveEvents.ts`, `GET /xenon/api/v1/events`)
 
@@ -92,8 +160,11 @@ than a WebSocket, so it goes through the normal authentication.
 
 - Session and command spans were checked through the fake Node with an in-memory exporter, and the
   test's trace id was kept on the session.
+- Node spans were checked with an in-memory exporter (the start's parent, a command's parent and
+  attributes, nothing but the Node's spans exported) and by exporting to a local listener. They
+  were not checked against a real collector or with a real device.
 - Not built:
-  - spans for the Rust Node;
+  - spans of the native agents and the `run-test` runtime;
   - spans on lease-only sessions;
   - heal and recording metrics beyond the heal counter;
   - OTLP logs;

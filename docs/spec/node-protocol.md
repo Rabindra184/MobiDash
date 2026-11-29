@@ -91,7 +91,7 @@ The Hub keeps the newest values and derives a Node's `degraded` state from `host
 | `lease.end`         | `lease_id`, `reason`                                                                                                                                                                                                                                                                                           | token must be ≥ newest; clears current if equal        |
 | `stream.open`       | `stream_id`, `max_size`                                                                                                                                                                                                                                                                                        | not fenced (token `"0"`); viewing is not ownership     |
 | `stream.close`      | `stream_id`                                                                                                                                                                                                                                                                                                    | not fenced                                             |
-| `automation.start`  | `tunnel_id`, `platform`, optional `network` (ADR-0025), `session_id`, `evidence` (ADR-0026), `capture` (ADR-0034), `metrics` (`app_package` on Android, `app_bundle_id` on iOS; ADR-0035), `app_package` (Android package or iOS bundle id, stopped at the end; on iOS without it, the app in front; ADR-0013) | token must equal the device's **current** lease        |
+| `automation.start`  | `tunnel_id`, `platform`, optional `network` (ADR-0025), `session_id`, `evidence` (ADR-0026), `capture` (ADR-0034), `metrics` (`app_package` on Android, `app_bundle_id` on iOS; ADR-0035), `app_package` (Android package or iOS bundle id, stopped at the end; on iOS without it, the app in front; ADR-0013), `trace` (`traceparent`, `tracestate?`: the Hub's create span, ADR-0040) | token must equal the device's **current** lease        |
 | `automation.stop`   | `tunnel_id`                                                                                                                                                                                                                                                                                                    | not fenced                                             |
 | `device.cleanup`    | `lease_id`, `reason`, `reinstall?` (ADR-0013)                                                                                                                                                                                                                                                                  | token must be ≥ newest; becomes newest; clears current |
 | `device.screenshot` | `session_id`; answers `artifact_id`, `width`, `height`, `size_bytes`                                                                                                                                                                                                                                           | token must equal the device's **current** lease        |
@@ -241,6 +241,13 @@ answers anything else with `403`; `502` when Appium does not answer. A request w
 `"evidence": false` is one the Hub makes for itself (self-healing, ADR-0031): the Node takes no
 failure screenshot for it and counts it against no budget. Absent means true; an older Node
 ignores it.
+
+A request may also carry `"trace": {"traceparent": "…", "tracestate": "…"}`, the W3C trace context
+of the Hub's span for that command (ADR-0040): a Node exporting spans parents its own span for the
+request to it, else to the session's start. `automation.start` carries the same object for the
+Hub's span of the session's create. Ids and sampling flags only, at most 256 and 512 characters;
+the Hub sends it only to Nodes, never to a client, and only when it has a valid context. Both are
+optional and an older Node ignores them.
 
 ## Versioning
 
