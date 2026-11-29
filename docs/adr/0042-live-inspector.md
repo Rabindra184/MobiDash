@@ -201,10 +201,30 @@ still holds for everything that acts: an attached inspector never acts.
   is not an Appium session on this Hub (a plain control session).
 - **No new Node protocol message**: the tunnel's `http.request` already carries `evidence`.
 
+- **`-android uiautomator` is limited to plain `new UiSelector()` chains** (`plainUiSelector`):
+  UiAutomator2 evaluates the selector as code, and `UiScrollable` (`scrollIntoView`,
+  `flingToEnd`, ...) scrolls the screen while it "finds". A strict parse accepts only
+  `new UiSelector()` followed by UiSelector's own methods with a string, number, boolean or
+  nested UiSelector argument; anything else is 400 `invalid_selector` and nothing is sent. The
+  other strategies cannot act: XPath runs against a page-source snapshot, `-ios predicate string`
+  is an NSPredicate over attributes and `-ios class chain` a path of types and predicates.
+- **A read the Hub stopped waiting for still holds the session.** At its 20 s timeout the viewer
+  is answered 504, but Appium is still running it; the session stays busy until the tunnel's late
+  reply for that request arrives (or 3 minutes, `LATE_REPLY_CEILING_MS`), so reads cannot pile up
+  inside Appium.
+- **The lease decides, not the sweep.** Each read checks the session still holds its device in
+  Postgres (`LeasedSessionService.get` is `ALLOCATED`) before forwarding, so a session ended
+  through `DELETE /xenon/api/v1/sessions/:id` or a lapsed lease answers 409 at once, not after the
+  Hub's 15 s sweep ends the Appium session.
+- **Refusals are audited once in a while**: one `session.inspector_attach` failure row per viewer
+  and session in 10 minutes, so a page polling a refused read does not flood the audit log.
+
 ### In the dashboard
 
 - **"Inspect (read only)"** on a running session's evidence panel (Sessions page) opens Remote
-  control on the test's device, attached. The stream is view only: no input session, no keys, no
+  control on the test's device, attached. It is shown as the Hub decides: to the session's
+  creator (the listing's `mine`, from `session_requests`) holding `sessions:create`, or to an org
+  admin, platform admin or the bootstrap key holding `devices:control`. The stream is view only: no input session, no keys, no
   text.
 - **The panel says so in words**: a status dot and "Attached to a running test — read only". The
   tree, the picked element's attributes and its locators (checked with `inspect/find`) and Copy
@@ -224,6 +244,7 @@ still holds for everything that acts: an attached inspector never acts.
   waits that long. The rate and the single read per session bound this; they do not remove it.
 - A find with no match waits for the test's implicit wait, if it set one, with the test queued
   behind it.
+- `GET /xenon/api/v1/sessions` rows carry `mine` (the caller started it) for that entry.
 - Reads count as commands for Appium's own `newCommandTimeout`, so an attached inspector can keep
   an idle Appium session from timing out on the Node while its lease lasts.
 - The source is of whatever context the test is in, which may be a webview.

@@ -172,15 +172,20 @@ export function makeV1SessionRouter(
       }
       const beforeId = typeof req.query.beforeId === 'string' ? req.query.beforeId : undefined;
       const filter = runFilterFromQuery(req.query as Record<string, unknown>);
-      res.json(
-        await runs.list(req.principal!.orgId, {
-          ...filter,
-          limit,
-          before,
-          beforeId,
-          scope: await scopeOf(req),
-        }),
+      const page = await runs.list(req.principal!.orgId, {
+        ...filter,
+        limit,
+        before,
+        beforeId,
+        scope: await scopeOf(req),
+      });
+      // `mine`: the caller started it, so the dashboard may offer the read-only inspector on it.
+      const mine = await runs.createdBy(
+        req.principal!.orgId,
+        page.sessions.map((s) => s.id),
+        req.principal!.actor,
       );
+      res.json({ ...page, sessions: page.sessions.map((s) => ({ ...s, mine: mine.has(s.id) })) });
     } catch (err: any) {
       if (err instanceof RunFilterError) return res.status(400).json({ error: err.message });
       res.status(500).json({ error: 'internal error' });

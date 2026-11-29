@@ -353,7 +353,7 @@ export function SessionEvidence({
   recording,
   onInspect,
 }: {
-  session: V1Session & { build?: string | null; version?: string };
+  session: V1Session & { build?: string | null; version?: string; mine?: boolean };
   onClose: () => void;
   /** The recording player, when the session was recorded. */
   recording?: ReactNode;
@@ -372,9 +372,14 @@ export function SessionEvidence({
   const [openShot, setOpenShot] = useState<string | null>(null);
   const [tab, setTab] = useState('summary');
   const running = session.status === 'running';
-  const { can } = useMe();
-  // Viewers cannot attach; the Hub checks the rest (creator, or an admin with devices:control).
-  const mayInspect = !!onInspect && running && (can('sessions:create') || can('devices:control'));
+  const { can, me } = useMe();
+  // As the Hub decides (mayInspectSession): the test's creator, or an admin with devices:control.
+  const admin =
+    me.role === 'org_admin' || me.role === 'platform_admin' || me.actor.type === 'bootstrap';
+  const mayInspect =
+    !!onInspect &&
+    running &&
+    ((session.mine === true && can('sessions:create')) || (admin && can('devices:control')));
 
   useEffect(() => {
     let live = true;

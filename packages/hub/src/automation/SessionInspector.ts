@@ -26,6 +26,13 @@ export class InspectError extends Error {
  * The strategies a find may use. The Hub's own `-custom:ai-*` locators are not among them: OCR
  * and AI finds keep virtual elements with the test's session and may send a screenshot to a
  * model, neither of which an attached viewer may do.
+ *
+ * Which of these can act on the device: only `-android uiautomator`. UiAutomator2 evaluates it
+ * as code, and `UiScrollable` (`scrollIntoView`, `flingToEnd`, ...) scrolls the screen while it
+ * "finds", so it is limited to plain `new UiSelector()` chains (`plainUiSelector`). The others
+ * are queries and cannot act: XPath is run against a page-source snapshot, `-ios predicate
+ * string` is an NSPredicate over element attributes and `-ios class chain` a path of types,
+ * indexes and predicates; none can call a method on the app or scroll.
  */
 export const INSPECT_STRATEGIES: readonly string[] = [
   'accessibility id',
@@ -38,6 +45,98 @@ export const INSPECT_STRATEGIES: readonly string[] = [
   '-ios class chain',
 ];
 
+/** UiSelector's own methods: the only ones a `-android uiautomator` find may call. */
+const UI_SELECTOR_METHODS = new Set([
+  'text',
+  'textContains',
+  'textStartsWith',
+  'textMatches',
+  'className',
+  'classNameMatches',
+  'description',
+  'descriptionContains',
+  'descriptionStartsWith',
+  'descriptionMatches',
+  'resourceId',
+  'resourceIdMatches',
+  'packageName',
+  'packageNameMatches',
+  'index',
+  'instance',
+  'enabled',
+  'focused',
+  'focusable',
+  'scrollable',
+  'selected',
+  'checked',
+  'checkable',
+  'clickable',
+  'longClickable',
+  'childSelector',
+  'fromParent',
+]);
+
+/**
+ * True when `selector` is a plain UiSelector chain and nothing else:
+ * `new UiSelector()` followed by `.method(arg)` calls of UiSelector's own methods, each argument a
+ * string, a number, a boolean or another such chain. Anything else (`UiScrollable`, a statement
+ * separator, a method UiSelector does not have) is refused, since UiAutomator2 runs it as code.
+ */
+export function plainUiSelector(selector: string): boolean {
+  let i = 0;
+  const ws = () => {
+    while (i < selector.length && /\s/.test(selector[i])) i++;
+  };
+  const take = (word: string): boolean => {
+    ws();
+    if (selector.startsWith(word, i)) {
+      i += word.length;
+      return true;
+    }
+    return false;
+  };
+  const ident = (): string | null => {
+    ws();
+    const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(selector.slice(i));
+    if (!m) return null;
+    i += m[0].length;
+    return m[0];
+  };
+  const literal = (): boolean => {
+    ws();
+    if (selector[i] === '"') {
+      i++;
+      while (i < selector.length && selector[i] !== '"') i += selector[i] === '\\' ? 2 : 1;
+      if (selector[i] !== '"') return false;
+      i++;
+      return true;
+    }
+    const m = /^(-?\d+|true|false)\b/.exec(selector.slice(i));
+    if (!m) return false;
+    i += m[0].length;
+    return true;
+  };
+  const chain = (depth: number): boolean => {
+    if (depth > 4) return false;
+    if (!take('new') || !/\s/.test(selector[i] ?? '')) return false;
+    if (ident() !== 'UiSelector' || !take('(') || !take(')')) return false;
+    for (;;) {
+      ws();
+      if (selector[i] !== '.') return true;
+      i++;
+      const method = ident();
+      if (!method || !UI_SELECTOR_METHODS.has(method) || !take('(')) return false;
+      ws();
+      const nested = selector.startsWith('new', i);
+      if (nested ? !chain(depth + 1) : !literal()) return false;
+      if (!take(')')) return false;
+    }
+  };
+  if (!chain(0)) return false;
+  ws();
+  return i === selector.length;
+}
+
 /** Who may, said to anyone else (ADR-0042, amended 2026-11-29). */
 export const NOT_ALLOWED =
   "only the test's creator or an organisation admin with devices:control may inspect this test";
@@ -46,6 +145,8 @@ export const NOT_ALLOWED =
 export const INSPECT_RATES: Record<InspectRead, number> = { source: 1, window: 1, find: 4 };
 /** One read waits at most this long; Appium still finishes it, but the viewer is answered. */
 export const INSPECT_TIMEOUT_MS = 20_000;
+/** A refusal is audited at most once in this long per viewer and session. */
+export const DENY_AUDIT_WINDOW_MS = 10 * 60_000;
 const MAX_SELECTOR = 2048;
 const MAX_AUDITED = 10_000;
 const W3C_ELEMENT = 'element-6066-11e4-a52e-4f735466cecf';
@@ -68,7 +169,11 @@ export interface InspectFind {
 }
 
 export interface SessionInspectorOptions {
-  sessions: { creatorOf(sessionId: string, orgId: string): Promise<SessionCreator | null> };
+  sessions: {
+    creatorOf(sessionId: string, orgId: string): Promise<SessionCreator | null>;
+    /** The session's state from Postgres: a read is refused once it no longer holds its device. */
+    get?(sessionId: string, orgId: string): Promise<{ status: string } | null>;
+  };
   automation: Pick<AutomationService, 'inspectTarget'>;
   audit?: AuditSink;
   now?: () => number;
@@ -96,7 +201,12 @@ function parse(body: string): any {
  */
 export class SessionInspector {
   private readonly limiters: Record<InspectRead, SlidingWindowLimiter>;
-  /** Sessions with a read on their tunnel now. */
+  /** Refusals audited lately, per viewer and session, so a polling viewer writes one row. */
+  private readonly denyAudits: SlidingWindowLimiter;
+  /**
+   * Sessions with a read on their tunnel now, or one the Hub stopped waiting for that the device
+   * may still be running (until its late reply lands, or a ceiling).
+   */
   private readonly inFlight = new Set<string>();
   /** Viewer and session pairs already audited as attached, oldest first. */
   private readonly attached = new Set<string>();
@@ -110,6 +220,7 @@ export class SessionInspector {
       find: new SlidingWindowLimiter({ limit: INSPECT_RATES.find, windowMs: 1000, now }),
     };
     this.timeoutMs = options.timeoutMs ?? INSPECT_TIMEOUT_MS;
+    this.denyAudits = new SlidingWindowLimiter({ limit: 1, windowMs: DENY_AUDIT_WINDOW_MS, now });
   }
 
   /** The page source of the screen the test is on, as Appium answers it. */
@@ -149,6 +260,13 @@ export class SessionInspector {
         400,
         'invalid_selector',
         `selector must be 1 to ${MAX_SELECTOR} characters`,
+      );
+    }
+    if (strategy === '-android uiautomator' && !plainUiSelector(selector)) {
+      throw new InspectError(
+        400,
+        'invalid_selector',
+        'only a plain new UiSelector() chain may be checked while attached: UiScrollable and other code could move the screen',
       );
     }
     return this.read(p, sessionId, 'find', async (target) => {
@@ -225,21 +343,26 @@ export class SessionInspector {
       target: { type: 'session', id: sessionId },
     };
     if (!mayInspectSession(p, creator)) {
-      await audit?.record({
-        ...event,
-        outcome: 'failure',
-        reason: NOT_ALLOWED,
-      });
+      // Once a while per viewer and session: a page polling a refused read writes one row.
+      if (this.denyAudits.take(viewer).allowed) {
+        await audit?.record({ ...event, outcome: 'failure', reason: NOT_ALLOWED });
+      }
       throw new InspectError(403, 'forbidden', NOT_ALLOWED);
     }
-    const target = automation.inspectTarget(p.orgId, sessionId, this.timeoutMs);
-    if (!target) {
+    const notRunning = () => {
       this.forget(sessionId);
-      throw new InspectError(
+      return new InspectError(
         409,
         'session_not_running',
         'the session runs no Appium session on this Hub: it has ended, or is not a test',
       );
+    };
+    const target = automation.inspectTarget(p.orgId, sessionId, this.timeoutMs);
+    if (!target) throw notRunning();
+    // The Appium session outlives its lease until the next sweep: the lease decides.
+    if (sessions.get) {
+      const state = await sessions.get(sessionId, p.orgId);
+      if (!state || state.status !== 'ALLOCATED') throw notRunning();
     }
     // Busy first: a read refused because another is running does not use up the viewer's rate.
     if (this.inFlight.has(sessionId)) {
@@ -282,7 +405,10 @@ export class SessionInspector {
       }
       return await run(target);
     } finally {
-      this.inFlight.delete(sessionId);
+      // Free once every request of this read has had its reply, late ones included.
+      const free = () => this.inFlight.delete(sessionId);
+      if (target.whenSettled) target.whenSettled(free);
+      else free();
     }
   }
 

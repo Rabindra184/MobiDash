@@ -1,7 +1,12 @@
 import { expect } from 'chai';
 import type { Principal } from '../../src/auth/principal';
 import { mayInspectSession } from '../../src/auth/sessionOwnership';
-import { InspectError, SessionInspector } from '../../src/automation/SessionInspector';
+import {
+  DENY_AUDIT_WINDOW_MS,
+  InspectError,
+  plainUiSelector,
+  SessionInspector,
+} from '../../src/automation/SessionInspector';
 
 const ORG = 'org_1';
 const W3C = 'element-6066-11e4-a52e-4f735466cecf';
@@ -248,5 +253,88 @@ describe('Live inspector attached to a running test (ADR-0042, amended 2026-11-2
     release();
     await first;
     expect(sent).to.have.length(1);
+  });
+
+  describe('-android uiautomator, which UiAutomator2 runs as code', () => {
+    it('takes plain UiSelector chains', () => {
+      for (const ok of [
+        'new UiSelector().text("Sign in")',
+        'new UiSelector().resourceId("com.app:id/login").instance(0)',
+        'new UiSelector().className("android.widget.Button").enabled(true)',
+        'new UiSelector().text("say \\"hi\\"; new UiScrollable")',
+        'new UiSelector().className("x").childSelector(new UiSelector().text("y"))',
+        '  new UiSelector() .description("Back")  ',
+      ]) {
+        expect(plainUiSelector(ok), ok).to.equal(true);
+      }
+    });
+
+    it('refuses UiScrollable, statements and anything not on UiSelector', () => {
+      for (const bad of [
+        'new UiScrollable(new UiSelector().scrollable(true)).flingToEnd(10)',
+        'new UiScrollable(new UiSelector().scrollable(true)).scrollIntoView(new UiSelector().text("x"))',
+        'new UiSelector().text("a"); new UiScrollable(new UiSelector()).scrollToEnd(5)',
+        'new UiSelector().text("a").scrollForward()',
+        'new UiSelector().childSelector(new UiScrollable(new UiSelector()))',
+        'text("a")',
+        'new UiSelector().text("unterminated)',
+        'newUiSelector().text("a")',
+      ]) {
+        expect(plainUiSelector(bad), bad).to.equal(false);
+      }
+    });
+
+    it('refuses a UiScrollable find with 400 before anything reaches the device', async () => {
+      const { inspector, sent } = rig();
+      const err = await refusal(
+        inspector.find(creator, 's1', {
+          strategy: '-android uiautomator',
+          selector: 'new UiScrollable(new UiSelector().scrollable(true)).flingToEnd(10)',
+        }),
+      );
+      expect(err.status).to.equal(400);
+      expect(err.code).to.equal('invalid_selector');
+      expect(sent).to.have.length(0);
+      await inspector.find(creator, 's1', {
+        strategy: '-android uiautomator',
+        selector: 'new UiSelector().text("Sign in")',
+      });
+      expect(sent.map((r) => r.path)).to.include('/session/ap1/elements');
+    });
+  });
+
+  it('audits a refused viewer once in a while, not once per refusal', async () => {
+    const { inspector, audited, tick } = rig();
+    for (let i = 0; i < 50; i++) {
+      expect((await refusal(inspector.source(engineer, 's1'))).status).to.equal(403);
+    }
+    expect(audited.filter((e) => e.outcome === 'failure')).to.have.length(1);
+    tick(DENY_AUDIT_WINDOW_MS + 1);
+    await refusal(inspector.source(engineer, 's1'));
+    expect(audited.filter((e) => e.outcome === 'failure')).to.have.length(2);
+  });
+
+  it('stays busy until every request of a read has settled, late replies included', async () => {
+    const { inspector } = rig();
+    let settle!: () => void;
+    // A target whose request answered (timed out) but whose device reply has not landed yet.
+    (inspector as any).options.automation = {
+      inspectTarget: () => ({
+        appiumId: 'ap1',
+        platform: 'android',
+        device: { id: 'dev-1', udid: 'pixel' },
+        request: async () => ({
+          reply: { status: 504, body: JSON.stringify({ value: { message: 'no answer' } }) },
+          requestId: 1,
+        }),
+        whenSettled: (done: () => void) => (settle = done),
+      }),
+    };
+    expect((await refusal(inspector.source(creator, 's1'))).status).to.equal(504);
+    expect((await refusal(inspector.window(admin, 's1'))).code).to.equal('inspector_busy');
+    settle();
+    await inspector.window(admin, 's1').catch((err) => {
+      expect(err.code).to.not.equal('inspector_busy');
+    });
   });
 });

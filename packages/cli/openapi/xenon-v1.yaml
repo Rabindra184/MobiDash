@@ -2085,7 +2085,9 @@ paths:
         `POST /elements` and `GET /element/:id/rect` reach Appium. Anything else in the body (an
         action, text) is ignored. The Hub's own `-custom:ai-*` locators are refused
         (`400 invalid_strategy`): they keep state with the test's session and may send a
-        screenshot to a model.
+        screenshot to a model. A `-android uiautomator` selector must be a plain
+        `new UiSelector()` chain of UiSelector's own methods (`400 invalid_selector`
+        otherwise): `UiScrollable` would scroll the screen.
 
         Read only: the Hub forwards the read to the running test's own Appium session through
         its tunnel with `evidence: false`, writes nothing to the session's command timeline,
@@ -5710,6 +5712,10 @@ components:
           enum: [none, pending, passed, breached, no_data, null]
           description: >-
             Its verdict against `xenon:performanceThresholds` (ADR-0035); `none` without limits, null before its CPU and memory are rolled up
+        mine:
+          type: boolean
+          description: >-
+            The caller started this session (listings only); the dashboard offers the read-only inspector on a running one (ADR-0042)
 
     RunList:
       type: object

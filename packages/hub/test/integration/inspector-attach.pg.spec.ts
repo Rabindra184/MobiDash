@@ -47,6 +47,8 @@ const PAGE = `<hierarchy><android.widget.Button text="Sign in" resource-id="com.
     let node: FakeNode;
     const audited: any[] = [];
     const who: Record<string, Principal> = {};
+    /** Source reads answer this much later (a slow device). */
+    let sourceDelayMs = 0;
 
     const hub = () => request(server);
     const as = (name: string) => ({ 'x-test-as': name });
@@ -62,8 +64,9 @@ const PAGE = `<hierarchy><android.widget.Button text="Sign in" resource-id="com.
     }
 
     /** A fake UiAutomator2 behind the tunnel. */
-    function fakeApp(r: any): { status: number; value: unknown } | undefined {
-      if (r.method === 'GET' && /\/source$/.test(r.path)) return { status: 200, value: PAGE };
+    function fakeApp(r: any): { status: number; value: unknown; delayMs?: number } | undefined {
+      if (r.method === 'GET' && /\/source$/.test(r.path))
+        return { status: 200, value: PAGE, delayMs: sourceDelayMs };
       if (r.method === 'GET' && /\/window\/rect$/.test(r.path))
         return { status: 200, value: { x: 0, y: 0, width: 1080, height: 2400 } };
       if (r.method === 'POST' && /\/elements$/.test(r.path)) {
@@ -112,6 +115,7 @@ const PAGE = `<hierarchy><android.widget.Button text="Sign in" resource-id="com.
 
     beforeEach(async () => {
       audited.length = 0;
+      sourceDelayMs = 0;
       for (const table of [
         'sessionCommand',
         'session',
@@ -165,6 +169,7 @@ const PAGE = `<hierarchy><android.widget.Button text="Sign in" resource-id="com.
           inspector: new SessionInspector({
             sessions,
             automation,
+            timeoutMs: 300,
             audit: { record: async (e: any) => void audited.push(e) } as any,
           }),
         }),
@@ -338,6 +343,55 @@ const PAGE = `<hierarchy><android.widget.Button text="Sign in" resource-id="com.
       const ended = await hub().get(inspectPath(sessionId, 'window')).set(as('alice')).expect(409);
       expect(ended.body.error).to.equal('session_not_running');
       expect(inspectorRequests()).to.have.length(0);
+    });
+
+    it('keeps the session busy until a reply that came after the timeout lands', async () => {
+      const { sessionId } = await aliceTest();
+      sourceDelayMs = 1200;
+      // The Hub stops waiting at 300 ms; the device is still reading.
+      await hub().get(inspectPath(sessionId, 'source')).set(as('alice')).expect(504);
+      const busy = await hub().get(inspectPath(sessionId, 'window')).set(as('carol')).expect(429);
+      expect(busy.body.error).to.equal('inspector_busy');
+      await until(
+        async () =>
+          (await hub().get(inspectPath(sessionId, 'window')).set(as('carol'))).status === 200,
+        'the late reply to free the session',
+      );
+      expect(inspectorRequests().map((r) => r.path.replace(/\/session\/[^/]+/, ''))).to.deep.equal([
+        '/source',
+        '/window/rect',
+      ]);
+    });
+
+    it('refuses reads as soon as the session no longer holds its device, before the sweep', async () => {
+      const { sessionId } = await aliceTest();
+      await hub().get(inspectPath(sessionId, 'window')).set(as('alice')).expect(200);
+      await hub().delete(`/xenon/api/v1/sessions/${sessionId}`).set(as('alice')).expect(204);
+      const ended = await hub().get(inspectPath(sessionId, 'source')).set(as('alice')).expect(409);
+      expect(ended.body.error).to.equal('session_not_running');
+      expect(inspectorRequests()).to.have.length(1);
+    });
+
+    it('refuses a UiScrollable find with 400 and sends nothing to the device', async () => {
+      const { sessionId } = await aliceTest();
+      const refused = await hub()
+        .post(inspectPath(sessionId, 'find'))
+        .set(as('alice'))
+        .send({
+          strategy: '-android uiautomator',
+          selector: 'new UiScrollable(new UiSelector().scrollable(true)).flingToEnd(10)',
+        })
+        .expect(400);
+      expect(refused.body.error).to.equal('invalid_selector');
+      expect(inspectorRequests()).to.have.length(0);
+    });
+
+    it('audits 50 refusals of one viewer as one row', async () => {
+      const { sessionId } = await aliceTest();
+      for (let i = 0; i < 50; i++) {
+        await hub().get(inspectPath(sessionId, 'source')).set(as('bob')).expect(403);
+      }
+      expect(audited.filter((e) => e.outcome === 'failure')).to.have.length(1);
     });
   },
 );

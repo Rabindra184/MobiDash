@@ -513,6 +513,9 @@ const STEP_SCREENSHOT_TIMEOUT_MS = 30_000;
  * over a tunnel the Node opens outbound, so the Hub never needs to reach the Node. The device's
  * lease lives as long as the client keeps sending commands.
  */
+/** How long a request the Hub stopped waiting for may still hold its caller's lock (3 min). */
+export const LATE_REPLY_CEILING_MS = 3 * 60_000;
+
 export class AutomationService {
   private readonly db: any;
   private readonly gateway: AutomationOptions['gateway'];
@@ -1622,22 +1625,44 @@ export class AutomationService {
     platform: string | null;
     device: { id: string; udid: string };
     request: HubRequest;
+    /**
+     * Calls `done` once every request sent through `request` has had its reply from the device,
+     * including one that came after its timeout (at most `LATE_REPLY_CEILING_MS` later): Appium
+     * is still running a read the Hub stopped waiting for.
+     */
+    whenSettled(done: () => void): void;
   } | null {
     for (const session of this.active.values()) {
       if (session.orgId !== orgId || session.leaseSession.sessionId !== sessionId) continue;
+      let outstanding = 0;
+      let waiting: (() => void)[] = [];
+      const settled = () => {
+        outstanding -= 1;
+        if (outstanding > 0) return;
+        const callbacks = waiting;
+        waiting = [];
+        for (const done of callbacks) done();
+      };
       return {
         appiumId: session.appiumId,
         platform: session.leaseSession.device.platform,
         device: { id: session.leaseSession.device.id, udid: session.leaseSession.device.udid },
-        request: (method, path, body) =>
-          this.forward(
+        request: (method, path, body) => {
+          outstanding += 1;
+          return this.forward(
             session.tunnel,
             method,
             path,
             method === 'POST' ? (body ?? '{}') : undefined,
             false,
             timeoutMs,
-          ),
+            settled,
+          );
+        },
+        whenSettled: (done) => {
+          if (outstanding <= 0) done();
+          else waiting.push(done);
+        },
       };
     }
     return null;
@@ -2014,9 +2039,15 @@ export class AutomationService {
     /** False for the Hub's own requests: the Node takes no failure screenshot for them. */
     evidence = true,
     timeoutMs = this.requestTimeoutMs,
+    /**
+     * Called once the device has answered, even after the timeout answered the caller (kept
+     * waiting up to `LATE_REPLY_CEILING_MS`), or the tunnel closed, or nothing was sent.
+     */
+    onSettled?: () => void,
   ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
     const socket = tunnel.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
+      onSettled?.();
       return Promise.resolve({
         reply: webdriverError(502, 'unknown error', 'The device connection is not open'),
         requestId: null,
@@ -2025,10 +2056,26 @@ export class AutomationService {
     const id = tunnel.nextId++;
     const answered = new Promise<WebDriverReply>((resolve) => {
       const timer = setTimeout(() => {
-        tunnel.pending.delete(id);
         resolve(webdriverError(504, 'timeout', `No answer from the device within ${timeoutMs} ms`));
+        if (!onSettled) {
+          tunnel.pending.delete(id);
+          return;
+        }
+        // The device may still be running it: its late reply, or the ceiling, settles it.
+        const ceiling = setTimeout(() => {
+          tunnel.pending.delete(id);
+          onSettled();
+        }, LATE_REPLY_CEILING_MS);
+        ceiling.unref?.();
+        tunnel.pending.set(id, { resolve: () => onSettled(), timer: ceiling });
       }, timeoutMs);
-      tunnel.pending.set(id, { resolve, timer });
+      tunnel.pending.set(id, {
+        resolve: (reply) => {
+          resolve(reply);
+          onSettled?.();
+        },
+        timer,
+      });
       const request: nodeProtocol.TunnelRequest = {
         type: 'http.request',
         id,
