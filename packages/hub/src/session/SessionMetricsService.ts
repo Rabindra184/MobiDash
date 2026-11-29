@@ -8,6 +8,7 @@
  */
 import { createLogger, type nodeProtocol } from '@xenon/core';
 import type { SessionPerformance } from './SessionPerformance';
+import { validPackageId } from '../apps/appIdentity';
 
 const log = createLogger('session-metrics');
 
@@ -210,11 +211,21 @@ export class SessionMetricsService {
 
 /**
  * What `automation.start` carries in `metrics` (docs/adr/0035): on unless the client sends
- * `xenon:metrics: false` (the plugin samples always); the app is `appium:appPackage` when it is a
- * Java package name, else the Node follows the foreground app.
+ * `xenon:metrics: false` (the plugin samples always). On Android the app is `appium:appPackage`
+ * when it is a Java package name, else the Node follows the foreground app; on iOS it is
+ * `appium:bundleId` when it is a bundle id, else the iPhone's device CPU only.
  */
-export function metricsFor(requested: Record<string, unknown>): { app_package?: string } | null {
+export function metricsFor(
+  requested: Record<string, unknown>,
+  platform = '',
+): { app_package?: string; app_bundle_id?: string } | null {
   if (requested['xenon:metrics'] === false) return null;
+  if (platform.toLowerCase() === 'ios') {
+    const bundle = requested['appium:bundleId'];
+    return typeof bundle === 'string' && validPackageId('ios', bundle)
+      ? { app_bundle_id: bundle }
+      : {};
+  }
   const pkg = requested['appium:appPackage'];
   return typeof pkg === 'string' && JAVA_PACKAGE.test(pkg) && pkg.length <= 255
     ? { app_package: pkg }

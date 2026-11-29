@@ -125,7 +125,8 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Session CPU and memory** (ADR-0035, `crates/xenon-node/src/metrics.rs`,
   `session/SessionMetricsService.ts`): `automation.start` carries `metrics {app_package?}` only to
   a Node listing `session.metrics`, unless `xenon:metrics: false`. The Node samples every 2 s
-  (Android `/proc`; iOS device CPU from `sysmontap`) and sends `session.metrics` batches; the Hub
+  (Android `/proc`; iOS `sysmontap`: device CPU, and the app's CPU and footprint when the
+  session names `appium:bundleId`, its pid from process control) and sends `session.metrics` batches; the Hub
   believes one only from the device's Node for a session holding (or just ended) its lease, shifts
   it by `sent_at`, and serves `GET /xenon/api/v1/sessions/:id/metrics` in the plugin's shape.
   Package names pass a strict check on both sides before any shell. Thresholds and trends

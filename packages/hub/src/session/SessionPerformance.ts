@@ -125,7 +125,7 @@ const statValue = (s: SeriesStats, stat: PerfStat): number | null => {
 
 /**
  * Every limit against the session's figures. Breached if any is over; else no data if a limit had
- * no samples to judge (an iPhone has no memory figures, a session without its app none for it);
+ * no samples to judge (an iPhone has no device memory figures, a session without its app none for it);
  * else passed. A value equal to its limit passes.
  */
 export function evaluate(

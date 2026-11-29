@@ -3,32 +3,32 @@ import { createLogger } from '@xenon/core';
 const log = createLogger('QueueProcessor');
 
 export interface PendingEntry {
-  id:           number;
+  id: number;
   capabilityId: string;
-  capability:   string;
-  createdAt:    number;
-  timeoutAt?:   number | null;
+  capability: string;
+  createdAt: number;
+  timeoutAt?: number | null;
 }
 
 export interface QueueSummary {
-  total:      number;
+  total: number;
   byPlatform: Record<string, { count: number; avgDurationMs: number }>;
 }
 
 export interface QueueStatus {
-  position:             number;
-  totalInQueue:         number;
-  etaInMs:              number;
-  platform:             string;
-  matchedDevicesCount:  number;
+  position: number;
+  totalInQueue: number;
+  etaInMs: number;
+  platform: string;
+  matchedDevicesCount: number;
   availableDevicesCount: number;
 }
 
 interface QueueProcessorDeps {
-  intervalMs:                number;
-  findExpiredEntries:        () => Promise<PendingEntry[]>;
-  markPendingFailed:         (id: number) => Promise<void>;
-  getAllPendingSessions:      () => Promise<PendingEntry[]>;
+  intervalMs: number;
+  findExpiredEntries: () => Promise<PendingEntry[]>;
+  markPendingFailed: (id: number) => Promise<void>;
+  getAllPendingSessions: () => Promise<PendingEntry[]>;
   getDeviceCountsByPlatform: (platform: string) => Promise<{ matched: number; available: number }>;
   getAverageSessionDuration: (platform: string) => Promise<number>;
 }
@@ -88,7 +88,7 @@ export class QueueProcessor {
     for (const [platform, entries] of platformMap) {
       const avgDurationMs = await this.deps.getAverageSessionDuration(platform);
       byPlatform[platform] = {
-        count:         entries.length,
+        count: entries.length,
         avgDurationMs,
       };
     }
@@ -98,34 +98,33 @@ export class QueueProcessor {
 
   async getQueueStatus(capabilityId: string): Promise<QueueStatus | null> {
     const allPending = await this.deps.getAllPendingSessions();
-    const sorted     = allPending.sort((a, b) => a.createdAt - b.createdAt);
+    const sorted = allPending.sort((a, b) => a.createdAt - b.createdAt);
 
     const index = sorted.findIndex((e) => e.capabilityId === capabilityId);
     if (index === -1) return null;
 
-    const entry    = sorted[index];
+    const entry = sorted[index];
     const platform = this.extractPlatform(entry.capability);
 
-    const platformQueue = sorted.filter(
-      (e) => this.extractPlatform(e.capability) === platform
-    );
+    const platformQueue = sorted.filter((e) => this.extractPlatform(e.capability) === platform);
     const platformIndex = platformQueue.findIndex((e) => e.capabilityId === capabilityId);
-    const position      = platformIndex + 1;
+    const position = platformIndex + 1;
 
     const deviceCounts = await this.deps.getDeviceCountsByPlatform(platform);
-    const avgDuration  = await this.deps.getAverageSessionDuration(platform);
+    const avgDuration = await this.deps.getAverageSessionDuration(platform);
 
     const matchedCount = Math.max(1, deviceCounts.matched);
-    const etaInMs = deviceCounts.available > 0 && position === 1
-      ? 0
-      : Math.floor((position / matchedCount) * avgDuration);
+    const etaInMs =
+      deviceCounts.available > 0 && position === 1
+        ? 0
+        : Math.floor((position / matchedCount) * avgDuration);
 
     return {
       position,
-      totalInQueue:          platformQueue.length,
+      totalInQueue: platformQueue.length,
       etaInMs,
       platform,
-      matchedDevicesCount:   deviceCounts.matched,
+      matchedDevicesCount: deviceCounts.matched,
       availableDevicesCount: deviceCounts.available,
     };
   }

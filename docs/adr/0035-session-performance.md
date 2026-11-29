@@ -1,6 +1,6 @@
 # ADR-0035: CPU and memory per session (XEN-138)
 
-Status: accepted, 2026-11-28; thresholds and trends 2026-11-29
+Status: accepted, 2026-11-28; thresholds, trends and iOS app figures 2026-11-29
 
 ## Context
 
@@ -42,7 +42,7 @@ before anything reaches the device's shell, including a name read from `dumpsys`
 `ios_instruments.rs`): `SystemCPUUsage.CPU_TotalLoad` divided by the row's `EnabledCPUs`, else
 the phone's `numberOfCpus`; no count, no figure. The rows are read directly: idevice's
 `next_sample` keeps one row of each message, and on the test phone (iOS 26) that was usually not
-the CPU row. No memory or app figures, as in the plugin.
+the CPU row. App figures came later (below); the plugin reads none.
 
 **Sending.** Samples go to the Hub as `session.metrics` every 5 samples (10 s), with `sent_at`, and
 once more with `final: true` when the session ends. While the Hub is unreachable they are kept, at
@@ -99,7 +99,7 @@ it read, on the database's clock); the sweep looks only at batches of the last d
 sessions a run. A session with limits that ended with no batch at all is judged `no_data`.
 
 **The verdict.** `breached` if any limit is over (a value equal to its limit passes); else
-`no_data` if a limit had no samples (an iPhone has no memory figures; a session without its app
+`no_data` if a limit had no samples (an iPhone has no device memory figures; a session without its app
 none for it); else `passed`. `none` for a session without limits, `pending` until rolled up.
 
 **It flags, it never fails the session.** The last batch arrives after the lease has ended, when
@@ -136,24 +136,36 @@ The dashboard draws it on the Sessions page (per day, the page's filters) and on
 build, the build marked), as an average and a p95 line on one zero-based scale with a table of the
 same figures.
 
-### App figures on iOS: not built
+### App figures on iOS (2026-11-29)
 
-The route exists. The instruments `sysmontap` service takes process attributes (`procAttrs`:
-`pid`, `cpuUsage`, `physFootprint`) and then sends a `Processes` dictionary keyed by pid; the
-`deviceinfo` service's `runningProcesses` gives each pid's executable path, and
-`ApplicationListing` maps a bundle id (`appium:bundleId`) to its bundle path, so the session's app
-can be found by path. It is not built because three things can only be learnt on a phone, and no
-iPhone was attached when this was written (Constitution 18):
+Built and checked on an iPhone (iPhone18,2, iOS 27.2.1) with `examples/ios_app_metrics.rs`, which
+runs the Node's sampler and prints what it would send.
 
-- whether `Processes` arrives in the same row as `SystemCPUUsage` on iOS 26 (the sampler reads
-  only rows with it, after idevice's own reader dropped most CPU rows);
-- the unit of per-process `cpuUsage` (a share of one core, as on macOS, or of the device);
-- how reliably a bundle id resolves to a pid as the app restarts during a session.
-
-Building it means a phone run that answers those, then an optional `metrics.app_bundle_id` in the
-protocol, the request only when a bundle id was asked for, and the present device-CPU
-configuration kept for every other session, with a fall back to it for the rest of a session on
-any failure. Until then an iPhone session's app limits judge `no_data`.
+- **Asking for it.** The Hub sends `metrics.app_bundle_id` for an iOS session whose
+  `appium:bundleId` is a bundle id; both sides check it. Without it the iPhone sampler asks the
+  phone for what it did before (`procAttrs` `[pid]`) and records device CPU only.
+- **Which process.** Instruments' process control answers `processIdentifierForBundleIdentifier:`
+  with the app's pid (0 when it is not running). It is asked every 2 s until the app runs, then
+  every 10 s, so a restarted app is picked up. A second instruments connection over the same
+  tunnel fails ("device socket io failed"), so process control and the tap share one connection;
+  a channel handle borrows its connection, so the two are addressed by channel number, read from
+  the handle's debug form (idevice keeps it private). When that number cannot be read, or process
+  control does not open, the session is sampled without app figures.
+- **What the phone sends.** With `procAttrs` `[pid, cpuUsage, physFootprint]`, a `Processes` row
+  keyed by pid, separate from the `SystemCPUUsage` row: a sample waits for the processes row after
+  its load row. The sum of every process's `cpuUsage` matched `CPU_TotalLoad` to within about two
+  points over seven samples, so it is summed over the cores the same way: app CPU % =
+  `cpuUsage / EnabledCPUs`, a share of the device as on Android. `physFootprint` is bytes (what
+  Xcode's memory gauge shows). A process's first `cpuUsage` is an archived null: no figure.
+- **A suspended app.** A row lists only the processes that ran in its interval: Settings in the
+  background was in the first row and none after, SpringBoard in every one. A running app missing
+  from a row is recorded as 0 % CPU with its last footprint for the same pid, never one of an
+  earlier pid.
+- **Found on the way.** Asking for the system attribute `vmPageSize` stops the tap, so it is never
+  asked. The first load row of a connection is not a load over an interval (it read 100 %, or 0
+  over one core), so it is skipped, as Android's first sample has no CPU.
+- **Not read: device memory on iOS.** `physMemSize` and `vmFreeCount` come in pages and the page
+  size cannot be asked for (above); a guessed page size is not a figure.
 
 ## Consequences
 
@@ -163,7 +175,7 @@ any failure. Until then an iPhone session's app limits judge `no_data`.
   reads at most its 2000 batches once.
 - Not built:
   - frame rate, network usage, battery;
-  - app figures on iOS (above);
+  - device memory on iOS (above);
   - limits or trends per organisation by default (limits are per session);
   - sampling outside `/wd/hub` sessions (native runtime, manual control);
   - the plugin's REST path `/xenon/api/sessions/:id/metrics`.

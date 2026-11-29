@@ -246,7 +246,7 @@ export function SessionPerformance({
             {samples.length} samples every {Math.round((data!.intervalMs ?? 2000) / 1000)} s. CPU is
             a share of the whole device; app figures need the app's process to be running.
             {data!.platform === 'ios' && !data!.series.appCpu
-              ? ' iPhones report device CPU only.'
+              ? ' iPhones report app figures only when the session names its app (appium:bundleId).'
               : ''}
           </p>
         </div>

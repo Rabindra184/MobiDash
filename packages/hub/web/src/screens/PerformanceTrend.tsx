@@ -273,7 +273,7 @@ export function PerformanceTrend({
         <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
           {points.length === 0
             ? 'No session in this range has CPU and memory figures yet. They are kept for Appium sessions on Nodes that sample them.'
-            : `No session here has ${metric.label.toLowerCase()} figures. iPhones report device CPU only unless the session names its app.`}
+            : `No session here has ${metric.label.toLowerCase()} figures. iPhones report app figures only when the session names its app (appium:bundleId).`}
         </p>
       )}
       {data && has && (

@@ -882,7 +882,7 @@ export class AutomationService {
     // Only a Node that lists it may be sent it: its batches are a message an older Hub refuses.
     const metrics =
       this.gateway.supports?.(outcome.device.nodeId, SESSION_METRICS_CAPABILITY) === true
-        ? metricsFor(requested)
+        ? metricsFor(requested, outcome.device.platform ?? '')
         : null;
     // Limits with nothing to judge them by would read as a pass: no session instead.
     if (thresholds && !metrics) {
@@ -1382,7 +1382,7 @@ export class AutomationService {
    * `xenon: assertPerformance` (docs/adr/0035): the limits given (`{ appCpu: { max: 80 } }`), else
    * the session's `xenon:performanceThresholds`, against the samples stored so far. Over a limit it
    * answers an error, so the test fails there; no samples to judge by is answered, not an error
-   * (batches arrive every 10 s, and an iPhone has no memory figures).
+   * (batches arrive every 10 s, and an iPhone has no device memory figures).
    */
   private async assertPerformance(
     session: AutomationSession,

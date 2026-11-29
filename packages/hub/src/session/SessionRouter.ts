@@ -1,20 +1,26 @@
-import { randomUUID }      from 'crypto';
-import { createLogger, HubEvents, injectTraceContext, EventBus, WebhookEventTypes } from '@xenon/core';
-import type { AllocatePayload }    from '@xenon/core';
-import type { DeviceAllocator }    from '../allocation/DeviceAllocator';
+import { randomUUID } from 'crypto';
+import {
+  createLogger,
+  HubEvents,
+  injectTraceContext,
+  EventBus,
+  WebhookEventTypes,
+} from '@xenon/core';
+import type { AllocatePayload } from '@xenon/core';
+import type { DeviceAllocator } from '../allocation/DeviceAllocator';
 
 const log = createLogger('SessionRouter');
 
 interface SessionRouterDeps {
-  allocator:    DeviceAllocator;
-  emitToNode:   (socketId: string, event: string, payload: unknown) => void;
+  allocator: DeviceAllocator;
+  emitToNode: (socketId: string, event: string, payload: unknown) => void;
   sessionTtlMs: number;
 }
 
 export interface CreateSessionResult {
   sessionId: string;
-  status:    'ALLOCATED' | 'QUEUED';
-  nodeUrl?:  string;
+  status: 'ALLOCATED' | 'QUEUED';
+  nodeUrl?: string;
 }
 
 export class SessionRouter {
@@ -22,7 +28,7 @@ export class SessionRouter {
 
   async create(
     capabilities: Record<string, unknown>,
-    traceId:      string
+    traceId: string,
   ): Promise<CreateSessionResult> {
     const sessionId = randomUUID();
 
@@ -35,7 +41,7 @@ export class SessionRouter {
 
     const payload: AllocatePayload = {
       sessionId,
-      deviceUdid:   result.device.udid,
+      deviceUdid: result.device.udid,
       capabilities,
       traceId,
       traceContext: injectTraceContext(),
@@ -44,8 +50,8 @@ export class SessionRouter {
     this.deps.emitToNode(result.nodeSocketId, HubEvents.ALLOCATE, payload);
     EventBus.emit(WebhookEventTypes.SESSION_START, {
       sessionId,
-      udid:         result.device.udid,
-      platform:     result.device.platform,
+      udid: result.device.udid,
+      platform: result.device.platform,
       nodeSocketId: result.nodeSocketId,
     });
     log.info(`Session ${sessionId} allocated to device ${result.device.udid}`);
