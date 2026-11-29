@@ -195,7 +195,7 @@ This document states what protects that today, what does not yet, and the target
       passwords allowed nothing guarantees an admin is left.
     - **`email` and `preferred_username` are unverified claims.** They only name a new user;
       identity is `(tenant, oid)`. An existing account with the same email blocks the first
-      sign-in (`email_taken`) until an admin runs `xenon-hub admin set-email` on the local
+      sign-in (`email_taken`) until an admin runs `xenon-hub admin set-email` (which also cancels the account's pending reset and invite links) on the local
       account; existing local members need that (or removal) before SSO is turned on. Users are
       global, so on a multi-organisation Hub another organisation's tenant admin can squat an
       address Hub-wide by signing in first. No link flow, no SCIM.

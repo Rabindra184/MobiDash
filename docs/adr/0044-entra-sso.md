@@ -38,7 +38,8 @@ a network position: a person is a principal only through a verified ID token.
   token with `jose` against the tenant's JWKS (signature, `iss`, `tid`, `aud`, `nonce`, `exp`, `iat`).
   The redirect URI is `XENON_PUBLIC_URL` + `/xenon/api/v1/auth/sso/callback`, never built from request
   headers. `GET /sso/options?org=<slug>` tells the sign-in page whether to show "Sign in with
-  Microsoft"; an unknown slug and an organisation without SSO answer alike.
+  Microsoft"; an unknown slug and an organisation without SSO answer alike. The slug matches
+  case-insensitively, so `?org=Acme` finds `acme`.
 - **Same session as a password**: a `UserSessionService` session and the `xenon_session` cookie, so
   roles, scopes, CSRF rules, audit and team visibility are unchanged. Its lifetime is the
   organisation's session maximum from sign-in (absolute: no sliding renewal, no refresh token, no
@@ -55,7 +56,8 @@ a network position: a person is a principal only through a verified ID token.
   only names a new user and never finds one: an existing user with that email is `email_taken`,
   nothing is attached, and release 1 has no link step. The remedy is, on the local account,
   `xenon-hub admin set-email --email <current> --new-email <new>` (it refuses an address another
-  account holds and a user with an identity row); the next Entra sign-in then creates its own
+  account holds and a user with an identity row, and it drops that user's unused reset and invite
+  tokens, which were emailed to the old address); the next Entra sign-in then creates its own
   user. A disabled user is refused whatever Entra says.
 - **Role changes apply at the next sign-in.** An `sso` membership's role follows the claim. A user
   whose claim has no mapped role is denied, their sessions in that organisation are revoked and the
@@ -67,7 +69,10 @@ a network position: a person is a principal only through a verified ID token.
   recorded once its transaction committed.
 - **Test sign-in.** `POST /sso/config/test` (an org admin's own browser session, not a key) runs the
   same flow with `mode=test`: it creates no session and shows the mapped role and the claim names,
-  never values. A test that maps a role records `tested_at`; enabling needs one. Changing the tenant,
+  never values. It also says whether a first sign-in would find an address to name the account
+  (`ok`, `missing`, or `taken` by a local account; someone already signing in with that identity is
+  `ok`). A test counts, and records `tested_at`, only when it maps a role and the address is `ok`;
+  enabling needs one. Changing the tenant,
   the client id, the secret or the role map clears the test and turns SSO off, so what was tested
   is what is enabled; local passwords, the session maximum and the API-key maximum change nothing
   a test shows and keep it. `GET /sso/config` returns the redirect URI to register (from

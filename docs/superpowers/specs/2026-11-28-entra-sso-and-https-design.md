@@ -244,7 +244,8 @@ New ADR (next number after 0043); `docs/spec/security.md` (gaps 3 and 14); `feat
 9. **Test sign-in.** Same redirect URI; `state` records `mode=test` bound to the admin's session;
    it shows the mapped role and the claim names (never token values) and creates no session. Allowed
    before SSO is enabled; enabling requires one successful test **[As built: a test counts only when
-   it maps a role; changing the tenant, the client id, the secret or the role map clears the test
+   it maps a role and a first sign-in would find an address that is free (the page shows Found,
+   Missing or Taken); org slugs match case-insensitively; changing the tenant, the client id, the secret or the role map clears the test
    and turns SSO off (local passwords and the two maxima do not); enable rechecks the break-glass
    rule and the https public URL]**.
 10. **Config validity.** Tenant must be a specific GUID (`common` and `organizations` are refused;

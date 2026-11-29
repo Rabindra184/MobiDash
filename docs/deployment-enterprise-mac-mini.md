@@ -552,16 +552,20 @@ finish with `docs/sso-manual-acceptance.md`.
 0. **People who already have a local account.** An Entra sign-in never takes over a local account
    with the same email: it is refused `email_taken`. Before you turn SSO on, give each such local
    account another address (`xenon-hub admin set-email --email <current> --new-email <new>`, with
-   `DATABASE_URL` set; it refuses an address in use and an SSO-managed user), or remove the
+   `DATABASE_URL` set; it refuses an address in use and an SSO-managed user, and it cancels that
+   account's pending reset and invite links), or remove the
    member, so their first Entra sign-in creates their SSO user. Keep your break-glass admins local.
 1. Paste tenant ID, client ID and the client secret; check the three role names; set the session
    maximum (default 480 minutes, at most 10 080: 7 days) and the API-key maximum (default 90
    days). **Save.** The Hub fetches
    the tenant's discovery document; saving also stores the secret encrypted (needs
    `XENON_SECRETS_KEY`) and never shows it again.
-2. **Test sign-in.** You go to Entra and come back to a page naming the role the Hub mapped and the
-   claim names (never values). It creates no session. Your own account must hold an App Role, or
-   the test does not count.
+2. **Test sign-in.** You go to Entra and come back to a page naming the role the Hub mapped, whether
+   an address was found for a new account, and the claim names (never values). It creates no
+   session. Your own account must hold an App Role, and Entra must send an address (the `email`
+   claim, or a user name that looks like one) that no local account holds; otherwise the test does
+   not count and the page says why. If your own local account has your Entra address, change it
+   first (`xenon-hub admin set-email`), then test again.
 3. **Enable.** Refused until one test succeeded. Changing the tenant, the client ID, the secret or
    a role name clears the test and turns SSO off: test and enable again (rotating the secret
    included). Changing local passwords or either maximum does not.
@@ -630,7 +634,8 @@ lands on the "not available right now" page and may try again after the `Retry-A
 The sign-in page asks the Hub about one organisation by slug: `https://<host>/xenon/?org=<slug>`.
 Without `?org=` it uses `default`, which is right for a single-organisation Hub whose organisation
 slug is `default`. On a Hub with several organisations, give each organisation's people its own
-link; an unknown slug and an organisation without SSO look the same.
+link; an unknown slug and an organisation without SSO look the same. The slug is matched without
+regard to case.
 
 **Limits to know**
 

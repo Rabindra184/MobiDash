@@ -25,27 +25,28 @@ error: do not mark Pass on a guess.
 
 ## A. Setup
 
-| #   | Step                                                                                                                                                                      | Result / notes |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| A1  | Create a single-tenant app registration with a **Web** redirect URI `https://<host>/xenon/api/v1/auth/sso/callback` and one client secret.                                |                |
-| A2  | Create three App Roles with values `Xenon.Admin`, `Xenon.Engineer`, `Xenon.Viewer`; assign yourself Admin, a second person Viewer, and leave a third person with no role. |                |
-| A3  | On the dashboard (Single sign-on), enter tenant ID, client ID and secret, then **Save**. The secret is not shown again (only its last four characters).                   |                |
-| A4  | Save with a `common` or `organizations` tenant, or a non-GUID: refused.                                                                                                   |                |
-| A5  | **Test sign-in** as yourself: Entra signs you in and the Hub shows role `org_admin` and claim names only (no values). No session is created.                              |                |
-| A6  | **Enable** before any test: refused (409 not tested). After A5: enabled.                                                                                                  |                |
-| A7  | Change the client secret and save: the test is cleared and SSO turns off; run the test and enable again.                                                                  |                |
+| #   | Step                                                                                                                                                                              | Result / notes |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| A1  | Create a single-tenant app registration with a **Web** redirect URI `https://<host>/xenon/api/v1/auth/sso/callback` and one client secret.                                        |                |
+| A2  | Create three App Roles with values `Xenon.Admin`, `Xenon.Engineer`, `Xenon.Viewer`; assign yourself Admin, a second person Viewer, and leave a third person with no role.         |                |
+| A3  | On the dashboard (Single sign-on), enter tenant ID, client ID and secret, then **Save**. The secret is not shown again (only its last four characters).                           |                |
+| A4  | Save with a `common` or `organizations` tenant, or a non-GUID: refused.                                                                                                           |                |
+| A5  | **Test sign-in** as yourself: Entra signs you in and the Hub shows role `org_admin`, "Address for a new account: Found", and claim names only (no values). No session is created. |                |
+| A5a | Test with an account whose address a local account holds, or a token with no address: the page says "did not pass" (Taken / Missing) and Enable stays refused.                    |                |
+| A6  | **Enable** before any test: refused (409 not tested). After A5: enabled.                                                                                                          |                |
+| A7  | Change the client secret and save: the test is cleared and SSO turns off; run the test and enable again.                                                                          |                |
 
 ## B. Sign-in and roles
 
-| #   | Step                                                                                                                                                                                          | Result / notes |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| B1  | Open `https://<host>/xenon/?org=<slug>` in a private window: "Sign in with Microsoft" is offered; sign in as the Admin and land on the dashboard as org admin.                                |                |
-| B2  | Sign in as the Viewer: viewer role, no admin pages, writes refused.                                                                                                                           |                |
-| B3  | Sign in as the person with no App Role: refused with the access-denied page; no user appears in the member list; an `auth.sso.denied` audit record exists with a reason and no token content. |                |
-| B4  | The session cookie `xenon_session` is `Secure`, `HttpOnly`, `SameSite=Lax`, and the session ends no later than the configured maximum (default 8 hours).                                      |                |
-| B5  | Several roles assigned to one person: the highest wins.                                                                                                                                       |                |
-| B6  | A local account's email blocks first sign-in (`email_taken`), nothing attached; after `xenon-hub admin set-email` on it, sign-in works.                                                       |                |
-| B7  | Start a sign-in, cancel at Entra: a "cancelled" page, no session, no lockout of other addresses.                                                                                              |                |
+| #   | Step                                                                                                                                                                                               | Result / notes |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| B1  | Open `https://<host>/xenon/?org=<slug>` in a private window: "Sign in with Microsoft" is offered; sign in as the Admin and land on the dashboard as org admin.                                     |                |
+| B2  | Sign in as the Viewer: viewer role, no admin pages, writes refused.                                                                                                                                |                |
+| B3  | Sign in as the person with no App Role: refused with the access-denied page; no user appears in the member list; an `auth.sso.denied` audit record exists with a reason and no token content.      |                |
+| B4  | The session cookie `xenon_session` is `Secure`, `HttpOnly`, `SameSite=Lax`, and the session ends no later than the configured maximum (default 8 hours).                                           |                |
+| B5  | Several roles assigned to one person: the highest wins.                                                                                                                                            |                |
+| B6  | A local account's email blocks first sign-in (`email_taken`), nothing attached; after `xenon-hub admin set-email` on it, sign-in works (and a reset link sent to the old address no longer works). |                |
+| B7  | Start a sign-in, cancel at Entra: a "cancelled" page, no session, no lockout of other addresses.                                                                                                   |                |
 
 ## C. Role removal
 
