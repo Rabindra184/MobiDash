@@ -593,7 +593,21 @@ impl Agent {
                         CommandType::AppInstall
                         | CommandType::AppUninstall
                         | CommandType::AppLaunch
-                        | CommandType::AppTerminate => apps.run(&command, platform).await,
+                        | CommandType::AppTerminate => {
+                            // On a simulator, only once its grant has listed the apps: an install
+                            // before that would be counted as the farm's and survive cleanup.
+                            if settled(&settling, &command.device_udid).await {
+                                apps.run(&command, platform).await
+                            } else if command.command_type == CommandType::AppInstall {
+                                CommandResult::error(
+                                    &command.command_id,
+                                    "device_busy",
+                                    "the simulator's grant is still listing its apps; try again",
+                                )
+                            } else {
+                                apps.run(&command, platform).await
+                            }
+                        }
                         CommandType::DeviceConfigure => {
                             let udid = command.device_udid.clone();
                             // Asked once configure holds the device's lock (docs/adr/0039).
@@ -715,8 +729,8 @@ impl Agent {
                                 // device log waits for this clear before it starts reading.
                                 let clearing = live_logs.begin_clear(&udid);
                                 tokio::spawn(async move {
-                                    // A simulator is not held: nothing but an Appium session,
-                                    // which waits for `settled`, installs on it, and a
+                                    // A simulator is not held: what installs on it (an Appium
+                                    // session, app.install) waits for `settled`, and a
                                     // configure records what it changes itself.
                                     let device = (!simulator).then_some(device);
                                     // First: a live view opened meanwhile starts from now.
@@ -760,15 +774,22 @@ const SETTLE_WAIT: Duration = Duration::from_secs(160);
 /// Wait until a simulator's grant has booted it and recorded its baseline and settings; at
 /// once for any other device.
 async fn wait_settled(settling: &DeviceLocks, udid: &str) {
-    if !crate::simulator::is_simulator(udid) {
-        return;
-    }
-    if timeout(SETTLE_WAIT, settling.lock(udid)).await.is_err() {
+    if !settled(settling, udid).await {
         warn!(
             device = udid,
             "the simulator's grant is still recording its settings; going ahead"
         );
     }
+}
+
+/// Whether a simulator's grant work finished within [`SETTLE_WAIT`]; at once true for any
+/// other device.
+async fn settled(settling: &DeviceLocks, udid: &str) -> bool {
+    settled_within(settling, udid, SETTLE_WAIT).await
+}
+
+async fn settled_within(settling: &DeviceLocks, udid: &str, limit: Duration) -> bool {
+    !crate::simulator::is_simulator(udid) || timeout(limit, settling.lock(udid)).await.is_ok()
 }
 
 /// `automation.start`: counted as starting from the moment it arrives, so a `device.configure`
@@ -914,6 +935,25 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_app_command_on_a_simulator_waits_for_its_grant_and_a_phone_never_does() {
+        let udid = "SIM-SETTLE-APPS";
+        crate::simulator::mark_for_test(udid);
+        let settling: Arc<DeviceLocks> = Arc::default();
+        let grant = settling.lock(udid).await;
+        // Still listing its apps: an install is not let through (it is refused device_busy).
+        assert!(!settled_within(&settling, udid, Duration::from_millis(50)).await);
+        let waiting = tokio::spawn({
+            let settling = settling.clone();
+            async move { settled_within(&settling, udid, Duration::from_secs(5)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(grant);
+        assert!(waiting.await.unwrap());
+        let _held = settling.lock("PHONE-2").await;
+        assert!(settled_within(&settling, "PHONE-2", Duration::from_millis(1)).await);
     }
 
     #[test]

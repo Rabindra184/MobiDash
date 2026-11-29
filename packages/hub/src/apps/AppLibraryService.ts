@@ -99,6 +99,7 @@ const NODE_CODE_STATUS: Record<string, number> = {
   checksum_mismatch: 502,
   wrong_target: 409,
   invalid_app: 422,
+  device_busy: 409,
 };
 
 export interface AppLibraryOptions {

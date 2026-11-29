@@ -1040,7 +1040,8 @@ paths:
         `lease_not_held`, `app_unavailable`, `rejected_by_node`, `not_installed`,
         `not_launchable`, `lease_not_current` or, on install, `wrong_target` (an iOS simulator
         build to an iPhone or a device IPA to a simulator; with `buildTarget` and
-        `deviceType`); 422 `platform_mismatch`; 501 `unsupported` when
+        `deviceType`), or `device_busy` (a simulator whose lease is still being set up); 422
+        `platform_mismatch`; 501 `unsupported` when
         the device's Node cannot do it; 503 `devices_unavailable`, `node_offline` or
         `artifact_storage_unavailable`. Installing a large app can take minutes.
       x-xenon-permissions: ['devices:control']

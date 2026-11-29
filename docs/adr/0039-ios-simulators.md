@@ -133,12 +133,14 @@ lost on a restart.
 
 #### Without holding the device
 
-A simulator's grant does not hold the device lock through its boot, unlike a phone's. Nothing
-installs on a simulator except an Appium session: there is no `app.install`. Instead, a per-device
-"settling" lock is held from before the grant is answered until the baseline and settings are
-recorded.
+A simulator's grant does not hold the device lock through its boot, unlike a phone's. Instead, a
+per-device "settling" lock is held from before the grant is answered until the baseline and
+settings are recorded.
 
 - `automation.start` and cleanup wait for it, for at most 160 s.
+- The `app.*` commands wait for it too (XEN-188). An `app.install` still waiting after 160 s is
+  refused `device_busy` rather than run: an app installed before the baseline is listed would be
+  counted as already there and survive cleanup. The others go ahead.
 - `device.configure` does not wait. It records what it changes itself, and the grant's merge
   keeps that value.
 - A session waiting there already counts as starting. So the grant records the locale before

@@ -27,7 +27,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - Cleanup's removal of apps a session installed on a simulator is now verified live, by an opt-in
   test (`XENON_TEST_SIMULATOR`).
 - A grant now boots a shut-down simulator to record its settings, without holding the device.
-  Appium session starts and cleanup wait for that recording, for at most 160 s.
+  Appium session starts, app commands and cleanup wait for that recording, for at most 160 s.
 - After a cold boot, a simulator's apps are listed only once its user apps show, for at most
   60 s. Before, a list taken too early could be empty, and cleanup then removed apps that had been
   there before the lease.

@@ -761,6 +761,7 @@ sessionId, udid, action, result }`. Runs the Node command `app.*` on the device 
   (`403` otherwise). `404` unknown app or session, `409 lease_not_held` (session over),
   `422 platform_mismatch`, `409 wrong_target` (install only: an iOS simulator build to an iPhone
   or an IPA to a simulator, with `buildTarget` and `deviceType`; checked before the profile),
+  `409 device_busy` (install on a simulator whose grant is still listing its apps after 160 s),
   `422 device_not_provisioned` / `profile_expired` (an iOS install on a
   device the profile does not name, or after it expired; checked before the Node is asked), `501
   not_supported_by_node` (Node does not list the command), `503
