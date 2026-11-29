@@ -676,7 +676,7 @@ export class AutomationService {
       }
     }
     endWithReply(create, reply.status, errorOf(reply.status, reply.body)?.error);
-    countSessionStart(platform, session ? 'started' : 'failed', Date.now() - began);
+    countSessionStart(platform, session ? 'started' : 'failed', Date.now() - began, 'webdriver');
     return reply;
   }
 
@@ -1887,6 +1887,7 @@ export class AutomationService {
     countSessionEnd(
       String(session.leaseSession.device.platform ?? 'unknown').toLowerCase(),
       result,
+      'webdriver',
     );
     if (session.networkChannelId)
       this.networkTunnels?.closeChannel(session.networkChannelId, reason);

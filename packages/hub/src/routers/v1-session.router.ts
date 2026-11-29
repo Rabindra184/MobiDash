@@ -64,7 +64,8 @@ const optionalNumber = (value: unknown): number | undefined =>
  *   GET    /summary          totals for the filters: pass rate, failed, running now, median length
  *   GET    /export           the filtered sessions as CSV or JSON (?format=csv|json), at most 5000
  *                            Filters: ?status=passed|failed|running|other&build=&tag=&q=&since=&until=
- *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }
+ *   POST   /                 { capabilities, ttlMs?, queueTimeoutMs?, priority?, waitMs? }; a W3C
+ *                            `traceparent` header puts its spans in the caller's trace (ADR-0040)
  *   GET    /:sessionId       poll a queued request, or read an allocated one
  *   POST   /:sessionId/renew { ttlMs? }
  *   POST   /:sessionId/screenshots  capture the session's device; a screenshot artifact
@@ -282,6 +283,8 @@ export function makeV1SessionRouter(
         queueTimeoutMs: optionalNumber(body.queueTimeoutMs),
         priority: optionalNumber(body.priority),
         waitMs: waitMs === undefined ? undefined : Math.min(waitMs, MAX_WAIT_MS),
+        // Unreadable trace context is no context, never a refusal (ADR-0040).
+        trace: { traceparent: req.headers.traceparent, tracestate: req.headers.tracestate },
       });
       res.status(HTTP_STATUS[outcome.status]).json(outcome);
     } catch (err: any) {

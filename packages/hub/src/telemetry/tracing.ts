@@ -8,6 +8,7 @@ import {
   type Context,
   type Span,
   type TextMapGetter,
+  type TextMapSetter,
 } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 
@@ -35,7 +36,14 @@ export const ATTR = {
   RESULT: 'xenon.session.result',
   HEALED: 'xenon.healing.healed',
   HEALING_STRATEGY: 'xenon.healing.result_strategy',
+  /** How a lease-only session's request settled: `ALLOCATED`, `FAILED`, `TIMED_OUT`, `CANCELLED`. */
+  REQUEST_OUTCOME: 'xenon.session.request_outcome',
+  /** `lease` (POST /xenon/api/v1/sessions) or `webdriver` (/wd/hub). Also a metric attribute. */
+  PATH: 'xenon.session.path',
 } as const;
+
+/** The way a session came in: a metric attribute, never an id. */
+export type SessionPath = 'lease' | 'webdriver';
 
 export const METRIC = {
   SESSIONS_STARTED: 'xenon.sessions.started',
@@ -59,13 +67,13 @@ function makeInstruments() {
   const m = meter();
   return {
     started: m.createCounter(METRIC.SESSIONS_STARTED, {
-      description: 'Appium sessions started, by platform and outcome',
+      description: 'Sessions started, by platform, outcome and path (lease or webdriver)',
     }),
     ended: m.createCounter(METRIC.SESSIONS_ENDED, {
-      description: 'Appium sessions ended, by platform and result',
+      description: 'Sessions ended, by platform, result and path (lease or webdriver)',
     }),
     startMs: m.createHistogram(METRIC.SESSION_START_MS, {
-      description: 'Time to start an Appium session, including the wait for a device',
+      description: 'Time to start a session, including the wait for a device',
       unit: 'ms',
     }),
     commands: m.createCounter(METRIC.COMMANDS, {
@@ -108,6 +116,11 @@ const getter: TextMapGetter<Carrier> = {
   keys: (c) => Object.keys(c),
   get: (c, key) => (key === 'traceparent' || key === 'tracestate' ? c[key] : undefined),
 };
+const setter: TextMapSetter<Record<string, string>> = {
+  set: (c, key, value) => {
+    c[key] = value;
+  },
+};
 
 /**
  * The context a request's W3C `traceparent` (and `tracestate`) names, read by OpenTelemetry's
@@ -126,6 +139,105 @@ export function inboundContext(traceparent: unknown, tracestate?: unknown): Cont
   const ctx = propagator.extract(ROOT_CONTEXT, carrier, getter);
   const sc = trace.getSpanContext(ctx);
   return sc && isSpanContextValid(sc) ? ctx : ROOT_CONTEXT;
+}
+
+/**
+ * The `traceparent` of a context, written by OpenTelemetry's own propagator (so it is always the
+ * normalised W3C form), or null when the context carries no valid span. This is what a queued
+ * request stores, so its spans join the right trace whichever Hub process serves or ends it.
+ * `tracestate` is not kept.
+ */
+export function traceparentOf(ctx: Context): string | null {
+  const sc = trace.getSpanContext(ctx);
+  if (!sc || !isSpanContextValid(sc)) return null;
+  const carrier: Record<string, string> = {};
+  propagator.inject(ctx, carrier, setter);
+  return carrier.traceparent ?? null;
+}
+
+/** The trace id a stored `traceparent` names, or null. */
+export function traceIdOfParent(traceparent: string | null | undefined): string | null {
+  if (!traceparent) return null;
+  return trace.getSpanContext(inboundContext(traceparent))?.traceId ?? null;
+}
+
+/**
+ * A lease-only session's create (POST /xenon/api/v1/sessions), from its intake to its grant or
+ * its failure. A request may wait in the queue and be served by another Hub process or after a
+ * restart, so nothing is held in memory: the span is written when the request settles, starting
+ * at its `queued_at`, parented by the `traceparent` stored with it.
+ *
+ * Returns the `traceparent` the session's own span is later parented by: the inbound one, so the
+ * session is a sibling of its create in the test's trace (as on /wd/hub); without one, the create
+ * itself, so a session still has one trace from its request to its end. Null when neither is a
+ * valid context (no SDK and no inbound header).
+ */
+export function recordLeaseSessionCreate(input: {
+  traceParent: string | null;
+  queuedAt: Date;
+  outcome: 'ALLOCATED' | 'FAILED' | 'TIMED_OUT' | 'CANCELLED';
+  reason?: string | null;
+  attributes?: Record<string, string>;
+}): string | null {
+  const parent = inboundContext(input.traceParent);
+  const end = new Date();
+  // The queue's clock is the database's: never let the span end before it starts.
+  const start = input.queuedAt.getTime() <= end.getTime() ? input.queuedAt : end;
+  const span = tracer().startSpan(
+    'xenon.session.create',
+    {
+      kind: SpanKind.SERVER,
+      startTime: start,
+      attributes: {
+        ...input.attributes,
+        [ATTR.PATH]: 'lease',
+        [ATTR.REQUEST_OUTCOME]: input.outcome,
+      },
+    },
+    parent,
+  );
+  if (input.outcome === 'FAILED' || input.outcome === 'TIMED_OUT') {
+    span.setStatus({
+      code: SpanStatusCode.ERROR,
+      message: (input.reason ?? input.outcome).slice(0, 200),
+    });
+  }
+  if (input.reason) span.setAttribute(ATTR.STOP_REASON, input.reason.slice(0, 200));
+  span.end(end);
+  return traceparentOf(parent) ?? traceparentOf(trace.setSpan(ROOT_CONTEXT, span));
+}
+
+/**
+ * A lease-only session's own span, written once when its end commits (by whichever Hub process
+ * or sweep ended it), from its `Session.startTime` to its end, parented by the stored context.
+ */
+export function recordLeaseSession(input: {
+  traceParent: string | null;
+  startTime: Date;
+  endTime: Date;
+  result: string;
+  reason?: string | null;
+  attributes?: Record<string, string>;
+}): void {
+  const start =
+    input.startTime.getTime() <= input.endTime.getTime() ? input.startTime : input.endTime;
+  const span = tracer().startSpan(
+    'xenon.session',
+    {
+      kind: SpanKind.INTERNAL,
+      startTime: start,
+      attributes: { ...input.attributes, [ATTR.PATH]: 'lease', [ATTR.RESULT]: input.result },
+    },
+    inboundContext(input.traceParent),
+  );
+  if (input.reason) span.setAttribute(ATTR.STOP_REASON, input.reason.slice(0, 200));
+  if (input.result === 'failed') {
+    span.setStatus({
+      code: SpanStatusCode.ERROR,
+      message: (input.reason ?? 'failed').slice(0, 200),
+    });
+  }
+  span.end(input.endTime);
 }
 
 /** A session's create, from the request to Appium's answer: its device wait included. */
@@ -197,13 +309,19 @@ export function routeOf(rest: string): string {
   );
 }
 
-export function countSessionStart(platform: string, outcome: 'started' | 'failed', ms: number) {
-  meters().started.add(1, { platform, outcome });
-  if (outcome === 'started') meters().startMs.record(ms, { platform });
+/** `path` was added with lease-only sessions (XEN-188); `webdriver` is every earlier series. */
+export function countSessionStart(
+  platform: string,
+  outcome: 'started' | 'failed',
+  ms: number,
+  path: SessionPath = 'webdriver',
+) {
+  meters().started.add(1, { platform, outcome, path });
+  if (outcome === 'started') meters().startMs.record(ms, { platform, path });
 }
 
-export function countSessionEnd(platform: string, result: string) {
-  meters().ended.add(1, { platform, result });
+export function countSessionEnd(platform: string, result: string, path: SessionPath = 'webdriver') {
+  meters().ended.add(1, { platform, result, path });
 }
 
 export function countCommand(status: number, ms: number) {

@@ -3,15 +3,19 @@
  * WebDriver routes named without ids, spans parented as a trace viewer expects.
  */
 import { expect } from 'chai';
-import { ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
+import { ROOT_CONTEXT, SpanStatusCode, metrics, trace } from '@opentelemetry/api';
 import {
   BasicTracerProvider,
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-base';
 import {
+  countSessionEnd,
+  countSessionStart,
   endWithReply,
   inboundContext,
+  resetInstrumentsForTest,
+  traceparentOf,
   routeOf,
   startCommandSpan,
   startSessionSpan,
@@ -72,5 +76,50 @@ describe('tracing on the v1 path', () => {
       'http.response.status_code': 404,
       'xenon.webdriver.error': 'no such element',
     });
+  });
+
+  it('stores a traceparent in its normalised form, and nothing for no context', () => {
+    expect(traceparentOf(inboundContext(`  ${TP} `))).to.equal(TP);
+    expect(traceparentOf(inboundContext('nonsense'))).to.equal(null);
+    expect(traceparentOf(ROOT_CONTEXT)).to.equal(null);
+  });
+
+  it('counts sessions by path, lease or webdriver, and never by id', () => {
+    const seen: { name: string; attributes: Record<string, unknown> }[] = [];
+    const instrument = (name: string) => ({
+      add: (_: number, attributes: Record<string, unknown>) => seen.push({ name, attributes }),
+      record: (_: number, attributes: Record<string, unknown>) => seen.push({ name, attributes }),
+    });
+    const meter = { createCounter: instrument, createHistogram: instrument };
+    metrics.setGlobalMeterProvider({ getMeter: () => meter } as any);
+    resetInstrumentsForTest();
+    try {
+      countSessionStart('android', 'started', 12, 'lease');
+      countSessionEnd('android', 'failed', 'lease');
+      countSessionStart('ios', 'failed', 3);
+      countSessionEnd('ios', 'success');
+    } finally {
+      metrics.disable();
+      resetInstrumentsForTest();
+    }
+    expect(seen).to.deep.equal([
+      {
+        name: 'xenon.sessions.started',
+        attributes: { platform: 'android', outcome: 'started', path: 'lease' },
+      },
+      { name: 'xenon.session.start_ms', attributes: { platform: 'android', path: 'lease' } },
+      {
+        name: 'xenon.sessions.ended',
+        attributes: { platform: 'android', result: 'failed', path: 'lease' },
+      },
+      {
+        name: 'xenon.sessions.started',
+        attributes: { platform: 'ios', outcome: 'failed', path: 'webdriver' },
+      },
+      {
+        name: 'xenon.sessions.ended',
+        attributes: { platform: 'ios', result: 'success', path: 'webdriver' },
+      },
+    ]);
   });
 });

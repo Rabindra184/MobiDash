@@ -28,6 +28,14 @@ version, set from the release tag (`.github/workflows/release.yml`).
   group waiting on its team's limit keeps that capacity against later requests of the team. The Organisation page's Teams panel sets the limit and shows what is in use.
   Migrations `20261129220000_team_device_limits` and `20261129230000_team_quota_holds` add
   `teams.max_devices`, `device_leases.team_id` and `session_requests.held_team_id`; leases granted before it are not counted.
+- **Spans on lease-only sessions** (OPS-003, XEN-188, ADR-0040): `POST /xenon/api/v1/sessions` and
+  `/session-groups` read a W3C `traceparent` header. Each request gets a `xenon.session.create`
+  span (intake to grant, failure, timeout or cancel) and each session a `xenon.session` span when
+  it ends, written by whichever Hub process settles or ends it, in the caller's trace; the trace
+  id is kept on the session. An unreadable header is ignored. `xenon.sessions.started`,
+  `xenon.sessions.ended` and `xenon.session.start_ms` gain the attribute `path` (`lease` or
+  `webdriver`). Migration `20261130020000_session_trace_parent` adds `session_requests.traced`,
+  `session_requests.trace_parent` and `Session.trace_parent`.
 
 ## 0.2.0 (2026-11-29)
 

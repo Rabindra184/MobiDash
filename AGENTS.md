@@ -153,7 +153,12 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
 - **Tracing and live events** (ADR-0040, `packages/hub/src/telemetry/tracing.ts`,
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
   to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable
-  refuses a request); the session's trace id goes to `Session.trace_id`. Span and metric names are
+  refuses a request); the session's trace id goes to `Session.trace_id`. Lease-only sessions
+  (`POST /v1/sessions`, `/session-groups`) hold no span in memory: the request stores its
+  normalised `traceparent` (`session_requests.traced`, `trace_parent`), `xenon.session.create` is
+  written when it settles and `xenon.session` when its end commits (`SessionHistory`, from
+  `Session.trace_parent`), by whichever Hub does it; `/wd/hub` passes no `trace` and traces its
+  own. Session metrics carry `path` (`lease`, `webdriver`). Span and metric names are
   in `ATTR`/`METRIC` only; metrics never carry an id. `GET /xenon/api/v1/events` streams NDJSON
   device-state, session and Node (`node.online`/`node.offline`, by `nodeIsUp` against each poll's
   remembered state) events per organisation from Postgres (one 1 s poll per organisation

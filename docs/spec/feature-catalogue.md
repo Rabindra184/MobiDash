@@ -476,7 +476,7 @@ none (MLT-001, XEN-130), but does not yet run a multi-device test on them (XEN-1
 | ------- | --------------------------- | --- | ------ | --------------------------------------------------------------------------------------------------- |
 | OPS-001 | Platform status dashboard   | P0  | 🟡     | the Lab page: Nodes, devices, queue, alerts (ADR-0033); the Hub's own dependencies ⬜               |
 | OPS-002 | Health and readiness checks | P0  | 🟡     | `/xenon/health`                                                                                     |
-| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); v1 session and command spans (ADR-0040)              |
+| OPS-003 | Metrics, logs, tracing      | P0  | 🟡     | Prometheus `/xenon/api/v1/metrics` (ADR-0033); session, lease and command spans (ADR-0040)          |
 | OPS-004 | Alerting                    | P1  | 🟡     | Node offline, device offline, queue stalled through webhooks and Slack (ADR-0033); email, paging ⬜ |
 | OPS-005 | Automated backup            | P1  | ⬜     |                                                                                                     |
 | OPS-006 | Disaster recovery           | P1  | ⬜     |                                                                                                     |
