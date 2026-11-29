@@ -1170,17 +1170,24 @@ mod tests {
     async fn starts_the_session_log_only_after_the_grants_slow_clear() {
         use crate::live_logs::LiveLogs;
         use crate::tls::HubTls;
+        use std::io::Write;
         use xenon_proto::Platform;
         let dir = tempfile::tempdir().unwrap();
         let (draft, adb) = (dir.path().join("adb.draft"), dir.path().join("adb"));
+        let (begun, gate) = (dir.path().join("clear-begun"), dir.path().join("gate"));
         let marker = dir.path().join("cleared");
-        // `logcat -c` takes a second, then leaves a marker; the reader says whether it saw it.
+        // `logcat -c` says it has begun, then runs until the test opens a FIFO gate and leaves a
+        // marker; the reader says whether it saw it. The test, not a `sleep`, decides when the
+        // clear ends, with nothing but shell builtins in between.
         std::fs::write(
             &draft,
             format!(
-                "#!/bin/sh\ncase \"$*\" in\n  *'logcat -c'*) sleep 1; touch {m}; exit 0;;\nesac\n\
+                "#!/bin/sh\n[ \"$1\" = warm ] && exit 0\n\
+                 case \"$*\" in\n  *'logcat -c'*) : > {b}; read go < {g}; : > {m}; exit 0;;\nesac\n\
                  if [ -f {m} ]; then echo 'after the clear'; else echo 'during the clear'; fi\n\
                  exec sleep 30\n",
+                b = begun.display(),
+                g = gate.display(),
                 m = marker.display()
             ),
         )
@@ -1198,6 +1205,21 @@ mod tests {
             .status()
             .unwrap();
         assert!(chmod.success());
+        // macOS checks a newly written executable at its first exec, which on a loaded machine
+        // took 3 to 4.5 s, against the Node's own 5 s limits on the clear. Run it once first.
+        let warm = std::process::Command::new(&adb).arg("warm").status();
+        assert!(warm.unwrap().success());
+        let mkfifo = std::process::Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap();
+        assert!(mkfifo.success());
+        // Held open for reading too, so the clear's open never waits and our write never blocks.
+        let mut gate = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&gate)
+            .unwrap();
         let adb = adb.display().to_string();
         let clears: Arc<LogClears> = Arc::default();
         let live = Arc::new(
@@ -1219,17 +1241,30 @@ mod tests {
                     .await
             })
         };
-        let started = Instant::now();
-        let capture = logs.start(false, "SER", "sess-1").await.unwrap();
-        assert!(started.elapsed() >= Duration::from_millis(900));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !begun.exists() {
+            assert!(Instant::now() < deadline, "the clear never began");
+            sleep(Duration::from_millis(10)).await;
+        }
+        let start = logs.start(false, "SER", "sess-1");
+        tokio::pin!(start);
+        // For as long as the clear runs (a second, like the slow clear seen), the capture waits.
+        assert!(timeout(Duration::from_secs(1), &mut start).await.is_err());
+        assert!(!marker.exists());
+        gate.write_all(b"go\n").unwrap();
+        let capture = timeout(Duration::from_secs(10), start)
+            .await
+            .expect("the capture never started")
+            .unwrap();
         assert!(marker.exists());
         grant.await.unwrap();
         assert!(live.replays("SER", 1));
+        drop(gate);
         let path = capture.path.clone();
-        for _ in 0..200 {
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
-                break;
-            }
+        // A whole line, not just a file that exists, before the reader is stopped.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&path).is_ok_and(|t| t.ends_with('\n')) {
+            assert!(Instant::now() < deadline, "the reader wrote no line");
             sleep(Duration::from_millis(25)).await;
         }
         capture.stop().await.unwrap();

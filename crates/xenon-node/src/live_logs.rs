@@ -1028,12 +1028,17 @@ mod tests {
         std::fs::write(
             &path,
             format!(
-                "#!/bin/sh\necho \"$@\" >> {}/calls\nexit {code}\n",
+                "#!/bin/sh\n[ \"$1\" = warm ] && exit 0\necho \"$@\" >> {}/calls\nexit {code}\n",
                 dir.display()
             ),
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // macOS checks a newly written executable at its first exec, which on a loaded machine
+        // took 3 to 4.5 s, against the Node's own 5 s limit on `logcat -c`. Run it once first,
+        // before anything is recorded in `calls`.
+        let warm = std::process::Command::new(&path).arg("warm").status();
+        assert!(warm.unwrap().success());
         path.display().to_string()
     }
 
