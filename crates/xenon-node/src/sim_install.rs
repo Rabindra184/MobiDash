@@ -126,7 +126,6 @@ pub fn read_entries<R: Read + Seek>(r: &mut R, size: u64) -> Result<Vec<Entry>, 
         if at + 46 > cd.len() || u32_at(&cd, at) != 0x0201_4b50 {
             return Err(invalid("broken zip archive"));
         }
-        let made_by_host = cd[at + 5];
         let flags = u16_at(&cd, at + 8);
         let mut compressed = u32_at(&cd, at + 20) as u64;
         let mut uncompressed = u32_at(&cd, at + 24) as u64;
@@ -162,9 +161,10 @@ pub fn read_entries<R: Read + Seek>(r: &mut R, size: u64) -> Result<Vec<Entry>, 
             }
             extra += 4 + len;
         }
-        // Unix mode in the high half of the external attributes, when made on Unix.
+        // A Unix mode in the high half of the external attributes says "link". Taken as one
+        // whatever host the archive claims: an extractor may honour the bits regardless.
         let mode = external >> 16;
-        let symlink = made_by_host == 3 && mode & 0o170000 == 0o120000;
+        let symlink = mode & 0o170000 == 0o120000;
         entries.push(Entry {
             name,
             uncompressed,
@@ -238,7 +238,9 @@ pub fn check_entries(entries: &[Entry], cap: u64) -> Result<String, Refusal> {
         if !seen.insert(key.clone()) {
             return Err(invalid(format!("the archive holds {} twice", e.name)));
         }
-        if e.symlink {
+        // Anything not named as a directory may be written as a link or a file: nothing may sit
+        // under it, whatever its mode says.
+        if e.symlink || !e.name.ends_with('/') {
             links.insert(key);
         }
         total = total.saturating_add(e.uncompressed);
@@ -268,12 +270,16 @@ pub fn check_entries(entries: &[Entry], cap: u64) -> Result<String, Refusal> {
             has_plist = true;
         }
     }
-    // Writing through a link: `X.app/l -> /etc`, then `X.app/l/passwd`.
+    // Writing through a link: `X.app/l -> /etc`, then `X.app/l/passwd`. `links` holds every
+    // entry not named as a directory, so this needs no trust in the mode bits.
     for e in entries {
         let parts = components(&e.name)?;
         for n in 1..parts.len() {
             if links.contains(&parts[..n].join("/").to_lowercase()) {
-                return Err(invalid(format!("{} is under a symlink", e.name)));
+                return Err(invalid(format!(
+                    "{} is under a symlink or file entry",
+                    e.name
+                )));
             }
         }
     }
@@ -511,6 +517,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn zip(entries: &[ZipEntry]) -> Vec<u8> {
+        zip_from(entries, 3)
+    }
+
+    /// [`zip`] claiming to be made on `host` (3 Unix, 0 MS-DOS); the mode bits are written anyway.
+    pub(crate) fn zip_from(entries: &[ZipEntry], host: u16) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for e in entries {
@@ -532,7 +543,7 @@ pub(crate) mod tests {
             out.extend(e.name.as_bytes());
             out.extend(e.data);
             central.extend(0x0201_4b50u32.to_le_bytes());
-            central.extend((3u16 << 8 | 20).to_le_bytes()); // made on Unix
+            central.extend((host << 8 | 20).to_le_bytes());
             central.extend(10u16.to_le_bytes());
             common(&mut central);
             central.extend(0u16.to_le_bytes()); // comment
@@ -623,6 +634,53 @@ pub(crate) mod tests {
         ])
         .unwrap_err();
         assert!(refused.message.contains("under a symlink"), "{refused:?}");
+    }
+
+    #[test]
+    fn refuses_writing_under_a_link_or_file_whatever_host_the_zip_claims() {
+        let plist = info_plist("a.b", "iPhoneSimulator");
+        for host in [0u16, 3, 19] {
+            // The mode bits say link though the host is not Unix: still a link.
+            let bytes = zip_from(
+                &[
+                    file("Tiny.app/Info.plist", &plist),
+                    link("Tiny.app/out", "/tmp"),
+                ],
+                host,
+            );
+            let len = bytes.len() as u64;
+            let entries = read_entries(&mut Cursor::new(bytes), len).unwrap();
+            assert!(entries[1].symlink, "host {host}");
+            // A plain file entry with something under it, with no mode at all.
+            let plain = ZipEntry {
+                name: "Tiny.app/out",
+                data: b"/tmp",
+                mode: 0,
+            };
+            let bytes = zip_from(
+                &[
+                    file("Tiny.app/Info.plist", &plist),
+                    plain,
+                    file("Tiny.app/out/payload", b"x"),
+                ],
+                host,
+            );
+            let len = bytes.len() as u64;
+            let entries = read_entries(&mut Cursor::new(bytes), len).unwrap();
+            let refused = check_entries(&entries, MAX_UNPACKED_BYTES).unwrap_err();
+            assert!(
+                refused.message.contains("under a symlink or file"),
+                "{refused:?}"
+            );
+        }
+        // A directory entry may have entries under it.
+        assert!(check(&[
+            file("Tiny.app/", b""),
+            file("Tiny.app/Info.plist", &plist),
+            file("Tiny.app/Frameworks/", b""),
+            file("Tiny.app/Frameworks/x", b"x"),
+        ])
+        .is_ok());
     }
 
     #[test]
