@@ -1810,12 +1810,17 @@ paths:
         session when the recording stops, placed on the Hub's clock by its first frame, as for
         `xenon:record`. Starting while that lease is recorded answers `already_recording` and
         changes nothing. Bound to the session's creator (or a role that acts on others'
-        sessions). Marks the session as recorded. Audited (`session.recording_start`) and noted
-        on an Appium session's timeline.
+        sessions). Marks the session as recorded. Audited (`session.recording_start`, naming the
+        caller) and noted on an Appium session's timeline.
+
+        `XENON_RECORDING_MAX_SECONDS` and `XENON_RECORDING_MAX_BYTES` hold per session, not per
+        take: each start asks the Node for what is left. A session has at most 20 takes and one
+        start every 5 s.
 
         Errors: `404` unknown session, `403` someone else's session, `409 lease_not_held` (the
         session holds no device), `409 unsupported` (the Node cannot record mid-session, or this
-        device), `501 storage_not_configured`, `503 node_offline`.
+        device), `409 recording_limit_reached`, `409 too_many_takes`, `429 too_soon`, `501
+        storage_not_configured`, `503 node_offline`.
       x-xenon-permissions: ['devices:control']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -1829,6 +1834,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
         '501': { $ref: '#/components/responses/Unavailable' }
         '503': { $ref: '#/components/responses/Unavailable' }
       security:
@@ -1879,9 +1885,13 @@ paths:
         PATH); without one able to, `501 burn_in_unavailable`. At most two at once (`429 busy`).
         Audited (`session.recording_burn`).
 
+        The part is read only as MP4 from the local copy; one 15-minute deadline covers the
+        whole burn; pictures are at most 4096 pixels a side.
+
         Errors: `400` a bad `part`, `404 not_found` (unknown session, or no such part), `413
-        too_large`, `422 too_many_marks` or `unreadable_video`, `429 busy`, `501
-        burn_in_unavailable`, `502 burn_in_failed`.
+        too_large` (the part, or a copy that would pass the size limit), `422 too_many_marks`,
+        `unreadable_video` or `picture_too_large`, `429 busy`, `501 burn_in_unavailable`, `502
+        burn_in_failed`, `504 burn_in_timeout`.
       x-xenon-permissions: ['artifacts:read']
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string } }
@@ -1907,6 +1917,7 @@ paths:
         '429': { $ref: '#/components/responses/TooManyRequests' }
         '501': { $ref: '#/components/responses/Unavailable' }
         '502': { $ref: '#/components/responses/Unavailable' }
+        '504': { $ref: '#/components/responses/Unavailable' }
 
   /xenon/api/v1/sessions/{sessionId}/screenshots:
     post:

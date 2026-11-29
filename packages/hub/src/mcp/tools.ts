@@ -703,10 +703,22 @@ function recordingTools(db: any, control: McpToolDeps['recording']): [McpTool, M
           );
         }
         const sessionId = found[0]!.sessionId;
-        if (!sessionId) {
+        // The caller's own session only, as ADR-0048 says, even for an admin: the tool names a
+        // phone, and an agent must not start recording someone else's run by naming it.
+        const owner = sessionId
+          ? await db.sessionRequest.findFirst({
+              where: { id: sessionId, organizationId: principal.orgId },
+              select: { createdByType: true, createdById: true },
+            })
+          : null;
+        if (
+          !sessionId ||
+          owner?.createdByType !== principal.actor.type ||
+          owner?.createdById !== principal.actor.id
+        ) {
           throw new ToolRefusal(
             'no_session',
-            `No session runs on ${udid}. Start an Appium session on it ` +
+            `No session of yours runs on ${udid}. Start an Appium session on it ` +
               '(xenon_session_capabilities), then record it.',
           );
         }

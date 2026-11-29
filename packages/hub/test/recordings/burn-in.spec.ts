@@ -7,11 +7,14 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 import express from 'express';
+import http from 'http';
+import type { AddressInfo } from 'net';
 import { Readable } from 'stream';
 import request from 'supertest';
 import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
 import { MarkError } from '../../src/recordings/RecordingMarks';
 import {
+  BurnInError,
   BurnInService,
   burn,
   burnArgs,
@@ -23,6 +26,7 @@ import {
   probeFfmpeg,
   runFfmpeg,
   safeColor,
+  sweepStaleDirs,
   svgOf,
   timeline,
   xmlText,
@@ -253,7 +257,11 @@ describe('burn-in: the route', function () {
     sha256: 'ab'.repeat(32),
   });
 
-  function app(opts: { env: NodeJS.ProcessEnv; video?: () => NodeJS.ReadableStream | null }) {
+  function app(opts: {
+    env: NodeJS.ProcessEnv;
+    video?: () => NodeJS.ReadableStream | null;
+    maxOutputBytes?: number;
+  }) {
     const audited: any[] = [];
     const service = new BurnInService({
       marks: {
@@ -265,6 +273,7 @@ describe('burn-in: the route', function () {
       artifacts: { open: async () => (opts.video ? opts.video() : null) } as any,
       audit: { record: async (e: any) => void audited.push(e) },
       env: opts.env,
+      maxOutputBytes: opts.maxOutputBytes,
     });
     const server = express();
     server.get('/s/:id', (req, res) => {
@@ -341,6 +350,88 @@ describe('burn-in: the route', function () {
       expect(await burnDirs()).to.deep.equal(before);
     } finally {
       await fs.rm(work, { recursive: true, force: true });
+    }
+  });
+
+  /** A one-second black clip made by ffmpeg, as bytes. */
+  async function clipOf(ffmpeg: Ffmpeg): Promise<Buffer> {
+    const work = await fs.mkdtemp(path.join(os.tmpdir(), 'xenon-burn-test-clip-'));
+    try {
+      const made = await runFfmpeg(
+        ffmpeg.path,
+        [
+          ...['-nostdin', '-loglevel', 'error', '-f', 'lavfi'],
+          ...['-i', 'color=c=black:s=160x120:r=10:d=1'],
+          ...['-c:v', ffmpeg.encoder, '-pix_fmt', 'yuv420p', 'clip.mp4'],
+        ],
+        { cwd: work },
+      );
+      expect(made.code, made.stderr).to.equal(0);
+      return await fs.readFile(path.join(work, 'clip.mp4'));
+    } finally {
+      await fs.rm(work, { recursive: true, force: true });
+    }
+  }
+
+  it('answers 413 for a copy that reaches its size limit, never a cut-short 200', async function () {
+    const ffmpeg = await usable();
+    if (!ffmpeg) this.skip();
+    const clip = await clipOf(ffmpeg!);
+    const { server, audited } = app({
+      env: process.env,
+      video: () => Readable.from([clip]),
+      maxOutputBytes: 1000,
+    });
+    const before = await burnDirs();
+    expect((await request(server).get('/s/s1').expect(413)).body.error).to.equal('too_large');
+    expect(audited).to.deep.equal([]);
+    expect(await burnDirs()).to.deep.equal(before);
+  });
+
+  it('reads the stored part as MP4 from the local file only: a playlist fetches nothing', async function () {
+    const ffmpeg = await usable();
+    if (!ffmpeg) this.skip();
+    let hits = 0;
+    const target = http.createServer((_req, res) => {
+      hits++;
+      res.end('x');
+    });
+    await new Promise<void>((resolve) => target.listen(0, '127.0.0.1', resolve));
+    const port = (target.address() as AddressInfo).port;
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xenon-burn-test-ssrf-'));
+    try {
+      for (const body of [
+        // An HLS playlist naming a URL, uploaded as the part.
+        `#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://127.0.0.1:${port}/seg.ts\n#EXT-X-ENDLIST\n`,
+        // A concat list naming another file.
+        `ffconcat version 1.0\nfile '/etc/hosts'\nfile 'http://127.0.0.1:${port}/x.mp4'\n`,
+      ]) {
+        await fs.writeFile(path.join(dir, 'in.mp4'), body);
+        const err = await burn(ffmpeg!, dir, []).catch((e) => e);
+        expect(err).to.be.instanceOf(BurnInError);
+        expect(err.code).to.equal('unreadable_video');
+      }
+      expect(hits).to.equal(0);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+      await new Promise((resolve) => target.close(resolve));
+    }
+  });
+
+  it('removes burn directories older than a burn may take, and only those', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xenon-sweep-test-'));
+    try {
+      const old = path.join(root, 'xenon-burn-old');
+      const fresh = path.join(root, 'xenon-burn-fresh');
+      const other = path.join(root, 'someone-else');
+      for (const d of [old, fresh, other]) await fs.mkdir(d);
+      const past = new Date(Date.now() - 60 * 60_000);
+      await fs.utimes(old, past, past);
+      await fs.utimes(other, past, past);
+      expect(await sweepStaleDirs(15 * 60_000, root)).to.equal(1);
+      expect((await fs.readdir(root)).sort()).to.deep.equal(['someone-else', 'xenon-burn-fresh']);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 

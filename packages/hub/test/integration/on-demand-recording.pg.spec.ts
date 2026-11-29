@@ -20,7 +20,12 @@ import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
 import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
-import { RecordingControl, RecordingControlError } from '../../src/recordings/RecordingControl';
+import {
+  MAX_TAKES,
+  MIN_START_INTERVAL_MS,
+  RecordingControl,
+  RecordingControlError,
+} from '../../src/recordings/RecordingControl';
 import { makeV1SessionRouter } from '../../src/routers/v1-session.router';
 import { makeMcpTools } from '../../src/mcp/tools';
 import { FakeNode } from '../support/FakeNode';
@@ -54,6 +59,8 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
   let control: RecordingControl;
   let timeline: CommandTimeline;
   let limits: typeof LIMITS | null;
+  /** The control's clock when a test sets it; the real one otherwise. */
+  let clock: number | null;
   const audited: any[] = [];
 
   async function start(supported: string[]) {
@@ -78,6 +85,7 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
       leases,
       gateway,
       limits: () => limits,
+      now: () => clock ?? Date.now(),
       audit: { record: async (e: any) => void audited.push(e) },
     });
     automation = new AutomationService({
@@ -163,6 +171,7 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
   beforeEach(async () => {
     audited.length = 0;
     limits = LIMITS;
+    clock = null;
     for (const table of [
       'sessionCommand',
       'session',
@@ -378,6 +387,111 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
       ['session.recording_start', 'mcp'],
       ['session.recording_stop', 'mcp'],
     ]);
+  });
+
+  it('keeps the recording limits per session: each take gets what is left, then none', async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    limits = { ...LIMITS, maxSeconds: 10 };
+    clock = Date.now();
+    const { sessionId } = await open();
+    const me = { principal: BOOTSTRAP_PRINCIPAL };
+    const asked = () => (node.recordingCommands.at(-1)!.params as any).recording;
+    await control.start(me, sessionId, 'api');
+    expect(asked().max_seconds).to.equal(10);
+    clock += 6_000;
+    await control.stop(me, sessionId, 'api');
+    clock += 6_000;
+    await control.start(me, sessionId, 'api');
+    expect(asked().max_seconds).to.equal(4);
+    // The Node stops this take at its 4 s; whatever the Hub's clock says, 4 s are counted.
+    clock += 9_000;
+    await control.stop(me, sessionId, 'api');
+    clock += 6_000;
+    const spent = await refusal(control.start(me, sessionId, 'api'));
+    expect([spent.status, spent.code]).to.deep.equal([409, 'recording_limit_reached']);
+  });
+
+  it('counts stored video against the size limit, and asks the Node for what is left', async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    const { sessionId } = await open();
+    const device = await db.device.findFirst({ where: { udid: 'pixel' } });
+    const video = (id: string, bytes: number) =>
+      db.artifact.create({
+        data: {
+          id,
+          organizationId: ORG,
+          kind: 'video',
+          objectKey: `orgs/${ORG}/artifacts/${id}`,
+          contentType: 'video/mp4',
+          sizeBytes: BigInt(bytes),
+          sha256: 'ab'.repeat(32),
+          name: `${id}.mp4`,
+          sessionId,
+          deviceId: device.id,
+          status: 'AVAILABLE',
+          createdByType: 'node',
+          createdById: 'n',
+        },
+      });
+    await video('take-1', 100 * 1024 * 1024);
+    const me = { principal: BOOTSTRAP_PRINCIPAL };
+    await control.start(me, sessionId, 'api');
+    expect((node.recordingCommands.at(-1)!.params as any).recording.max_bytes).to.equal(
+      LIMITS.maxBytes - 100 * 1024 * 1024,
+    );
+    await control.stop(me, sessionId, 'api');
+    await video('take-2', LIMITS.maxBytes - 100 * 1024 * 1024);
+    clock = Date.now() + 10_000;
+    const full = await refusal(control.start(me, sessionId, 'api'));
+    expect(full.code).to.equal('recording_limit_reached');
+  });
+
+  it('starts a session at most once every 5 s, and in at most 20 takes', async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    clock = Date.now();
+    const { sessionId } = await open();
+    const me = { principal: BOOTSTRAP_PRINCIPAL };
+    await control.start(me, sessionId, 'api');
+    await control.stop(me, sessionId, 'api');
+    const soon = await refusal(control.start(me, sessionId, 'api'));
+    expect([soon.status, soon.code]).to.deep.equal([429, 'too_soon']);
+    for (let take = 2; take <= MAX_TAKES; take++) {
+      clock += MIN_START_INTERVAL_MS;
+      expect((await control.start(me, sessionId, 'api')).state).to.equal('started');
+      await control.stop(me, sessionId, 'api');
+    }
+    clock += MIN_START_INTERVAL_MS;
+    const many = await refusal(control.start(me, sessionId, 'api'));
+    expect([many.status, many.code]).to.deep.equal([409, 'too_many_takes']);
+    expect(
+      node.recordingCommands.filter((c) => c.command_type === 'recording.start'),
+    ).to.have.length(MAX_TAKES);
+  });
+
+  it('needs devices:control for the script too, and names the real caller in the audit', async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    const { appiumId, sessionId } = await open();
+    const body = JSON.stringify({ script: 'xenon: startRecording', args: [] });
+    // The session's own creator, with a key that may run sessions but not control devices.
+    const narrow = { ...BOOTSTRAP_PRINCIPAL, platformAdmin: false, scopes: ['sessions:create'] };
+    const refused = await automation.command(
+      narrow as any,
+      'POST',
+      appiumId,
+      '/execute/sync',
+      body,
+    );
+    expect(refused.status).to.equal(400);
+    expect(JSON.parse(refused.body).value.message).to.contain('devices:control');
+    expect(node.recordingCommands).to.have.length(0);
+
+    // An organisation admin acting on someone else's session is the one audited.
+    await ownedBy(sessionId, 'u-me');
+    const admin = user('u-admin', 'org_admin');
+    const started = await automation.command(admin, 'POST', appiumId, '/execute/sync', body);
+    expect(started.status, started.body).to.equal(200);
+    expect(audited.at(-1)).to.deep.include({ action: 'session.recording_start' });
+    expect(audited.at(-1).actor).to.deep.include({ type: 'user', id: 'u-admin' });
   });
 
   it('fails the script, with the reason, when the Node cannot record', async () => {

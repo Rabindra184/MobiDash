@@ -35,6 +35,12 @@ const MAX_INPUT_BYTES = 4 * 1024 ** 3;
 const MAX_OUTPUT_BYTES = 4 * 1024 ** 3;
 /** One burn, end to end. */
 const TIMEOUT_MS = 15 * 60_000;
+/** The longest side of a picture marks are burned into (the overlay frames are this size). */
+export const MAX_PICTURE = 4096;
+/** An output this close to `-fs` is taken as cut short there. */
+const FS_MARGIN = 256 * 1024;
+/** How long a failed ffmpeg probe stands before it is tried again. */
+const PROBE_RETRY_MS = 60_000;
 /** What is kept of ffmpeg's error output for the log. */
 const MAX_STDERR = 16 * 1024;
 
@@ -205,8 +211,26 @@ export interface Ffmpeg {
 
 const ENCODERS = ['libx264', 'h264_videotoolbox', 'libopenh264'] as const;
 
+/**
+ * The stored part, read as MP4 only and from the local file only. ffmpeg otherwise picks a
+ * demuxer from the content: an HLS playlist or a concat list uploaded as a video would have it
+ * fetch URLs or read other files.
+ */
+export const INPUT_VIDEO = ['-protocol_whitelist', 'file', '-f', 'mov', '-i', 'in.mp4'];
+/** The overlay frames: the Hub's own concat list, of plain relative names only (`-safe 1`). */
+export const INPUT_OVERLAYS = [
+  '-protocol_whitelist',
+  'file',
+  '-f',
+  'concat',
+  '-safe',
+  '1',
+  '-i',
+  'overlays.txt',
+];
+
 /** Arguments for reading a file's picture size (ffmpeg prints it and exits). */
-export const PROBE_ARGS = ['-nostdin', '-hide_banner', '-i', 'in.mp4'];
+export const PROBE_ARGS = ['-nostdin', '-hide_banner', ...INPUT_VIDEO];
 
 /** The arguments of one burn, all names relative to its temporary directory. */
 export function burnArgs(encoder: string, maxBytes = MAX_OUTPUT_BYTES): string[] {
@@ -222,12 +246,8 @@ export function burnArgs(encoder: string, maxBytes = MAX_OUTPUT_BYTES): string[]
     '-loglevel',
     'error',
     '-y',
-    '-i',
-    'in.mp4',
-    '-f',
-    'concat',
-    '-i',
-    'overlays.txt',
+    ...INPUT_VIDEO,
+    ...INPUT_OVERLAYS,
     '-filter_complex',
     '[1:v]format=rgba[o];[0:v][o]overlay=eof_action=repeat:format=auto,' +
       'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[v]',
@@ -350,8 +370,13 @@ export async function probeFfmpeg(ffmpeg: string): Promise<Ffmpeg | null> {
   }
 }
 
-/** Copy `source` into `file`, refusing more than `maxBytes`. */
-async function copyIn(source: NodeJS.ReadableStream, file: string, maxBytes: number) {
+/** Copy `source` into `file`, refusing more than `maxBytes`; stopped by `signal`. */
+async function copyIn(
+  source: NodeJS.ReadableStream,
+  file: string,
+  maxBytes: number,
+  signal: AbortSignal,
+) {
   let seen = 0;
   const limit = new Transform({
     transform(chunk: Buffer, _enc, done) {
@@ -360,7 +385,7 @@ async function copyIn(source: NodeJS.ReadableStream, file: string, maxBytes: num
       else done(null, chunk);
     },
   });
-  await pipeline(source as any, limit, createWriteStream(file, { mode: 0o600 }));
+  await pipeline(source as any, limit, createWriteStream(file, { mode: 0o600 }), { signal });
 }
 
 /**
@@ -372,10 +397,18 @@ export async function burn(
   dir: string,
   overlays: Overlay[],
   signal?: AbortSignal,
+  maxOutputBytes = MAX_OUTPUT_BYTES,
 ): Promise<number> {
   const probe = await runFfmpeg(ffmpeg.path, PROBE_ARGS, { cwd: dir, timeoutMs: 30_000, signal });
   const size = parseDimensions(probe.stderr);
   if (!size) throw new BurnInError(422, 'unreadable_video', 'the part is not a readable video');
+  if (size.width > MAX_PICTURE || size.height > MAX_PICTURE) {
+    throw new BurnInError(
+      422,
+      'picture_too_large',
+      `marks are burned into pictures of at most ${MAX_PICTURE} pixels a side`,
+    );
+  }
   const moments = timeline(overlays);
   if (moments.length > MAX_OVERLAYS) {
     throw new BurnInError(
@@ -397,20 +430,58 @@ export async function burn(
     frames.push({ file, startMs: moment.startMs });
   }
   await fs.writeFile(path.join(dir, 'overlays.txt'), concatList(frames), { mode: 0o600 });
-  const ran = await runFfmpeg(ffmpeg.path, burnArgs(ffmpeg.encoder), { cwd: dir, signal });
+  const ran = await runFfmpeg(ffmpeg.path, burnArgs(ffmpeg.encoder, maxOutputBytes), {
+    cwd: dir,
+    signal,
+  });
   if (signal?.aborted) throw new BurnInError(499, 'aborted', 'the client went away');
+  const written = await fs
+    .stat(path.join(dir, 'out.mp4'))
+    .then((s) => s.size)
+    .catch(() => 0);
+  // `-fs` ends the output at the limit with a success: a copy that reached it is cut short.
+  if (written >= maxOutputBytes - Math.min(FS_MARGIN, Math.floor(maxOutputBytes / 10))) {
+    throw new BurnInError(413, 'too_large', 'the burned copy would be too large');
+  }
   if (ran.code !== 0) {
     log.warn(`ffmpeg failed (${ran.code}): ${ran.stderr.slice(0, 2000)}`);
     throw new BurnInError(502, 'burn_in_failed', 'ffmpeg could not burn the marks in');
   }
-  return (await fs.stat(path.join(dir, 'out.mp4'))).size;
+  return written;
 }
 
 // --- The route's service -------------------------------------------------------------------------
 
+const TEMP_PREFIX = 'xenon-burn-';
+
+/**
+ * Remove burn directories older than a burn may take: left by a Hub that stopped mid-burn. Only
+ * this Hub's own prefix in the temporary directory, never anything else.
+ */
+export async function sweepStaleDirs(olderThanMs: number, root = os.tmpdir()): Promise<number> {
+  let removed = 0;
+  try {
+    for (const name of await fs.readdir(root)) {
+      if (!name.startsWith(TEMP_PREFIX)) continue;
+      const full = path.join(root, name);
+      const stat = await fs.lstat(full).catch(() => null);
+      if (!stat?.isDirectory() || Date.now() - stat.mtimeMs <= olderThanMs) continue;
+      await fs.rm(full, { recursive: true, force: true });
+      removed++;
+    }
+  } catch (err) {
+    log.warn(`Could not sweep old burn directories: ${(err as Error).message}`);
+  }
+  return removed;
+}
+
 export class BurnInService {
   readonly slots: ZipSlots;
   private ffmpeg: Promise<Ffmpeg | null> | null = null;
+  /** When the probe last failed; it is tried again after `PROBE_RETRY_MS`. */
+  private failedAt = 0;
+  private readonly timeoutMs: number;
+  private readonly maxOutputBytes: number;
 
   constructor(
     private readonly opts: {
@@ -420,18 +491,35 @@ export class BurnInService {
       env?: NodeJS.ProcessEnv;
       /** Burns at once; a request over it answers 429. */
       concurrency?: number;
+      /** One burn end to end, from the first byte read to the last written. */
+      timeoutMs?: number;
+      /** The largest burned copy (`-fs`); one that reaches it answers 413. */
+      maxOutputBytes?: number;
     },
   ) {
     this.slots = new ZipSlots(opts.concurrency ?? 2);
+    this.timeoutMs = opts.timeoutMs ?? TIMEOUT_MS;
+    this.maxOutputBytes = opts.maxOutputBytes ?? MAX_OUTPUT_BYTES;
+    void sweepStaleDirs(this.timeoutMs);
   }
 
-  /** The ffmpeg found and probed once, at first use; null when burn-in is unavailable. */
+  /**
+   * The ffmpeg found and probed at first use; null when burn-in is unavailable. Only a usable
+   * one is kept: a failed probe is tried again after a minute (ffmpeg installed meanwhile).
+   */
   available(): Promise<Ffmpeg | null> {
+    if (this.ffmpeg && this.failedAt && Date.now() - this.failedAt > PROBE_RETRY_MS) {
+      this.ffmpeg = null;
+    }
     this.ffmpeg ??= (async () => {
       const found = await locateFfmpeg(this.opts.env ?? process.env);
       const probed = found ? await probeFfmpeg(found) : null;
-      if (!probed)
+      if (!probed) {
+        this.failedAt = Date.now();
         log.info('Burn-in is unavailable: no ffmpeg with overlay, concat, png and H.264');
+      } else {
+        this.failedAt = 0;
+      }
       return probed;
     })();
     return this.ffmpeg;
@@ -463,6 +551,12 @@ export class BurnInService {
       if (!res.writableFinished) abort.abort();
     };
     res.on('close', onClose);
+    // One deadline for the whole burn: copying in, drawing and ffmpeg together.
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      abort.abort();
+    }, this.timeoutMs);
     try {
       const view = await this.opts.marks.read(p.orgId, sessionId);
       const part = view.parts[partNo - 1];
@@ -485,9 +579,9 @@ export class BurnInService {
       if (!release) throw new BurnInError(429, 'busy', 'retry shortly');
       const source = await this.opts.artifacts.open(p.orgId, part.artifactId, hiddenKindsFor(p));
       if (!source) throw new BurnInError(404, 'not_found', 'the recording has no such part');
-      dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xenon-burn-'));
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), TEMP_PREFIX));
       await fs.chmod(dir, 0o700);
-      await copyIn(source, path.join(dir, 'in.mp4'), MAX_INPUT_BYTES);
+      await copyIn(source, path.join(dir, 'in.mp4'), MAX_INPUT_BYTES, abort.signal);
       if (abort.signal.aborted) throw new BurnInError(499, 'aborted', 'the client went away');
       const next = view.parts[partNo];
       const overlays = overlaysFor(
@@ -496,7 +590,7 @@ export class BurnInService {
         Date.parse(part.startedAt),
         next ? Date.parse(next.startedAt) : null,
       );
-      const size = await burn(ffmpeg, dir, overlays, abort.signal);
+      const size = await burn(ffmpeg, dir, overlays, abort.signal, this.maxOutputBytes);
       await this.opts.audit?.record({
         orgId: p.orgId,
         action: 'session.recording_burn',
@@ -514,8 +608,13 @@ export class BurnInService {
       const { createReadStream } = await import('fs');
       await pipeline(createReadStream(path.join(dir, 'out.mp4')), res);
     } catch (err) {
-      fail(err);
+      fail(
+        timedOut
+          ? new BurnInError(504, 'burn_in_timeout', 'burning the marks in took too long')
+          : err,
+      );
     } finally {
+      clearTimeout(deadline);
       res.off('close', onClose);
       release?.();
       if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);

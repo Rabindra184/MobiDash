@@ -180,6 +180,13 @@ describe('MCP session tools', () => {
         $queryRaw: async () => [],
         pool: { findMany: async () => [] },
         team: { findMany: async () => [] },
+        // Who started each session: the caller, but for 'theirs'.
+        sessionRequest: {
+          findFirst: async ({ where }: any) =>
+            where.id === 'theirs'
+              ? { createdByType: 'user', createdById: 'someone-else' }
+              : { createdByType: 'bootstrap', createdById: 'bootstrap' },
+        },
       };
       const tools = makeMcpTools({
         db,
@@ -243,7 +250,7 @@ describe('MCP session tools', () => {
       expect((await refusal(stop.run({ groupId: '../etc,x' }, caller))).error).to.equal(
         'bad_request',
       );
-      expect(calls.map((c) => c.sessionId)).to.deep.equal(['theirs']);
+      expect(calls).to.deep.equal([]);
     });
 
     it('are shown to who may control a device, and the instructions say how to record', () => {

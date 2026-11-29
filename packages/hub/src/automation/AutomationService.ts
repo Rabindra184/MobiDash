@@ -1171,7 +1171,7 @@ export class AutomationService {
     }
     if (method === 'POST' && rest === '/execute/sync') {
       const script = xenonScript(body);
-      if (script) return this.mark(session, script, startedAt, correlation);
+      if (script) return this.mark(session, script, startedAt, correlation, principal);
     }
     // The plugin's OCR and AI vision commands are the Hub's (docs/adr/0041), never Appium's.
     const vision = visionCommandOf(method, rest, body);
@@ -1257,6 +1257,7 @@ export class AutomationService {
     script: { kind: XenonScriptKind; args: unknown[] },
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
+    principal: Principal,
   ): Promise<WebDriverReply> {
     if (isCaptureScript(script.kind)) {
       return this.captureScript(session, script.kind, script.args, startedAt, correlation);
@@ -1281,7 +1282,7 @@ export class AutomationService {
       return this.bookmarkScript(session, script.args, startedAt, correlation);
     }
     if (script.kind === 'startRecording' || script.kind === 'stopRecording') {
-      return this.recordingScript(session, script.kind, startedAt, correlation);
+      return this.recordingScript(session, script.kind, startedAt, correlation, principal);
     }
     if (script.kind === 'assertPerformance') {
       return this.assertPerformance(session, script.args, startedAt, correlation);
@@ -1389,7 +1390,7 @@ export class AutomationService {
 
   /**
    * `xenon: startRecording` / `xenon: stopRecording` (docs/adr/0048): record the session's device
-   * from now, or stop. `/wd/hub` already bound the command to the session's creator. A refusal
+   * from now, or stop. As the caller, with devices:control, like the REST route. A refusal
    * (the Node cannot, no storage) is a WebDriver error the test sees; repeating either is not.
    */
   private async recordingScript(
@@ -1397,6 +1398,7 @@ export class AutomationService {
     kind: 'startRecording' | 'stopRecording',
     startedAt: Date,
     correlation: Partial<TimelineEntry>,
+    principal: Principal,
   ): Promise<WebDriverReply> {
     const control = this.recording;
     const name = kind === 'startRecording' ? 'recording start' : 'recording stop';
@@ -1406,17 +1408,9 @@ export class AutomationService {
       failure = { status: 501, code: 'recording_unavailable', message: 'not configured' };
     } else {
       try {
-        const caller = {
-          orgId: session.orgId,
-          ...(session.creator.createdById && session.creator.createdByType
-            ? {
-                actor: {
-                  type: session.creator.createdByType as any,
-                  id: session.creator.createdById,
-                },
-              }
-            : {}),
-        };
+        // The caller, never the session's creator: devices:control and who may act are checked
+        // for them, and the audit trail names them (an admin acting on another's session).
+        const caller = { principal };
         const sessionId = session.leaseSession.sessionId;
         const answer =
           kind === 'startRecording'

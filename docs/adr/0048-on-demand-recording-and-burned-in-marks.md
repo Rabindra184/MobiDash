@@ -50,23 +50,42 @@ upload path, `media_started_at` included.
 
 Rules the service applies on every surface:
 
-- **Who.** The session's creator, or a role that acts on others' sessions, as for input.
+- **Who.** Always the real caller, on every surface, the scripts included: `devices:control`, and
+  the session's creator or a role that acts on others' sessions, as for input. A key that may run
+  sessions but not control devices cannot start one through `xenon: startRecording` either.
   Someone else's session is 403, another organisation's 404, and a hidden one 404 by team
   visibility.
+- **How much.** `XENON_RECORDING_MAX_SECONDS` and `XENON_RECORDING_MAX_BYTES` hold per session,
+  not per take. Each start asks the Node for what is left:
+  - seconds: the takes this Hub started and stopped, each counted at most up to the seconds it was
+    allowed;
+  - bytes: the session's stored videos.
+
+  Nothing left is `409 recording_limit_reached`. A session has at most 20 takes
+  (`409 too_many_takes`, the one asked for at its start included) and one start every 5 s
+  (`429 too_soon`); a start while a take runs costs nothing.
+
+  The seconds and takes are kept in the Hub process. After a restart, a session recorded at its
+  start counts as one take running since then. Bytes of a take not yet uploaded are not counted;
+  its seconds are.
+
 - **When.** Only while the session holds its device (`409 lease_not_held`). A stop after the end
   answers `not_recording`, since the end stopped it.
 - **Storage.** No artifact storage is `501 storage_not_configured`.
 - **Recorded.** A successful start marks the session recorded (`Session.videoRecordingEnabled`,
   `session_requests.recording = 'on'`), so the player and the "recorded" filter show it.
 - **Trail.** Each start and stop is audited (`session.recording_start`, `session.recording_stop`,
-  with `via`). It is also noted on the Appium session's timeline through that session's own
+  with `via`), naming the caller (an admin acting on someone's session is the admin). It is also
+  noted on the Appium session's timeline through that session's own
   cursor; a script writes its own entry with its command's correlation.
 
 **MCP mapping.** The plugin's shapes are kept: `udids` in and `{groupId}` out for start, `groupId`
 in and `{proofBundleUrl}` out for stop. Here a recording belongs to a session (ADR-0037), so:
 
-- each udid names the caller's own session running on that phone (`no_session` if none, or if it
-  is someone else's);
+- each udid names the caller's own session running on that phone, compared with the session's
+  creator (`no_session` if none, or if it is someone else's, an admin's caller included: the tool
+  names phones, and an agent must not start recording another person's run by naming one);
+- every phone is resolved before any recording starts;
 - `groupId` is those session ids joined by commas;
 - `proofBundleUrl` is the first session's `POST …/proof-bundle`, with each session's in
   `sessions`.
@@ -85,9 +104,10 @@ answers an MP4 copy of one part, with the marks showing at each moment and each 
 - ffmpeg overlays that PNG sequence (a concat list) on the video and encodes H.264.
 
 **ffmpeg is optional.** It is found through `XENON_FFMPEG` (an absolute path), else on PATH. The
-Hub probes it once for `overlay`, `scale`, the `concat` demuxer, the PNG decoder and an H.264
-encoder (libx264, VideoToolbox or OpenH264). Missing any of these, the route answers
-`501 burn_in_unavailable`.
+Hub probes it at first use for `overlay`, `scale`, the `concat` demuxer, the PNG decoder and an
+H.264 encoder (libx264, VideoToolbox or OpenH264). Missing any of these, the route answers
+`501 burn_in_unavailable`. Only a usable ffmpeg is kept; a failed probe is tried again after a
+minute.
 
 The overlay is drawn by the Hub, not by ffmpeg's `ass` or `drawtext`, for two reasons:
 
@@ -100,10 +120,23 @@ The overlay is drawn by the Hub, not by ffmpeg's `ass` or `drawtext`, for two re
   Hub chose (`in.mp4`, `overlays.txt`, `oN.png`, `out.mp4`).
 - Every text drawn is XML-escaped with control characters dropped. Colours pass only as checked
   `#RRGGBB`.
-- Limits: 15 minutes, 4 GiB in and out (`-fs`), 3000 moments, two burns at once (`429 busy`).
-  ffmpeg is killed when the client goes away.
+- The stored part is read as MP4 only (`-f mov`) and from the local file only
+  (`-protocol_whitelist file`); the overlay list only as the Hub's own concat list
+  (`-f concat -safe 1`). ffmpeg otherwise picks a demuxer from the content: an HLS playlist or
+  concat list stored as a video would make it fetch URLs or read other files.
+- Limits:
+  - one deadline of 15 minutes for the whole burn: copying in, drawing and ffmpeg
+    (`504 burn_in_timeout`);
+  - 4 GiB in and out (`-fs`); a copy that reaches the limit is `413 too_large`, never a cut-short
+    200;
+  - pictures of at most 4096 pixels a side (`422 picture_too_large`);
+  - 3000 moments;
+  - two burns at once (`429 busy`).
+- The copy-in and ffmpeg stop when the client goes away, a client gone before ffmpeg starts
+  included.
 - The output is written to a file first, so a failure answers a status before the first byte. The
-  directory is removed afterwards.
+  directory is removed afterwards, and at start the Hub removes `xenon-burn-*` directories older
+  than a burn may take (left by a Hub that stopped mid-burn).
 
 **Docker.** The Hub image installs Debian's `ffmpeg` (libx264, overlay, concat) and
 `fonts-dejavu-core` for the labels.

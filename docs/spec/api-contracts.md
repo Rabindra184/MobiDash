@@ -299,16 +299,22 @@ artifacts of the session when the recording stops, placed by their first frames 
 `xenon:record`, and a start marks the session recorded. `404` unknown or hidden session, `403`
 someone else's, `409 lease_not_held` (start) once it holds no device, `409 unsupported` when the
 Node does not offer `recording.start`/`recording.stop` or cannot record the device,
-`501 storage_not_configured`, `503 node_offline`. Audited (`session.recording_start`/`_stop`). The
-same from a test: `xenon: startRecording` / `xenon: stopRecording`; from an agent, the MCP tools
-`xenon_start_recording {udids}` / `xenon_stop_recording {groupId}`.
+`409 recording_limit_reached` once the session has used `XENON_RECORDING_MAX_SECONDS` or
+`_MAX_BYTES` (they hold per session: each start asks the Node for what is left),
+`409 too_many_takes` after 20 takes, `429 too_soon` within 5 s of the last start,
+`501 storage_not_configured`, `503 node_offline`. Audited (`session.recording_start`/`_stop`),
+naming the caller. The same from a test: `xenon: startRecording` / `xenon: stopRecording`, which
+also need `devices:control`; from an agent, the MCP tools `xenon_start_recording {udids}` /
+`xenon_stop_recording {groupId}`, for the caller's own sessions only.
 
 ### `GET /:sessionId/recording/burned[?part=N]` (STR-019, ADR-0048)
 
 One part (from 1, the default) of the session's recording as `video/mp4` with the marks showing at
 each moment and each bookmark's label (for 4 s) drawn on; the stored part is not changed. Needs
-`artifacts:read`. `400` a bad `part`, `404 not_found` (unknown session or part), `413 too_large`,
-`422 too_many_marks` / `unreadable_video`, `429 busy` (two at once), `501 burn_in_unavailable` when
+`artifacts:read`. `400` a bad `part`, `404 not_found` (unknown session or part), `413 too_large`
+(the part, or a copy that would pass the size limit), `422 too_many_marks` / `unreadable_video` /
+`picture_too_large` (over 4096 pixels a side), `504 burn_in_timeout` (15 minutes), `429 busy`
+(two at once), `501 burn_in_unavailable` when
 the Hub has no suitable ffmpeg (`XENON_FFMPEG`), `502 burn_in_failed`. Audited
 (`session.recording_burn`).
 

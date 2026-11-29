@@ -89,7 +89,7 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `xenon_execute_script` runs only the scripts the Hub answers itself (`XENON_SCRIPT_KINDS` in
   `pluginCompat.ts`, one list with `/wd/hub`) through `AutomationService.command`, never one that
   would reach Appium; the two recording tools record the caller's own session on each phone
-  named, mid-session (ADR-0048: `groupId` is those session ids).
+  named, mid-session, never another person's (ADR-0048: `groupId` is those session ids).
 - **Self-healing and Selector Health** (ADR-0031, `packages/hub/src/healing/`): the Hub, not the
   Node, heals a root `find element` that answers `no such element` on `/wd/hub`, only from a
   fingerprint the same locator learnt earlier (per organisation and app), and answers with
@@ -152,10 +152,13 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   bug reports). Recording can also start and stop mid-session (ADR-0048,
   `recordings/RecordingControl.ts`: `POST .../recording/start|stop`, `xenon: startRecording` /
   `stopRecording`, the MCP tools; Node `recording.start`/`recording.stop`, each take its own
-  upload ids), bound to the session's creator while it holds its device. Burn-in
-  (`recordings/BurnIn.ts`, `GET .../recording/burned?part=N`) draws marks on a copy: the Hub
-  renders PNG overlays itself (sharp) and runs ffmpeg from an argument array in a private temp
-  dir; no ffmpeg, 501.
+  upload ids), always as the real caller (scripts too): `devices:control`, and the session's
+  creator or a role acting on others', while it holds its device. The recording limits hold per
+  session (seconds of takes kept in the Hub process, bytes from stored videos), with at most 20
+  takes and one start every 5 s. Burn-in (`recordings/BurnIn.ts`, the `recording/burned` route)
+  draws marks on a copy: the Hub renders PNG overlays itself (sharp) and runs ffmpeg from an argument array in a private temp dir, reading the part only as MP4 from
+  the local file (`-f mov`, `-protocol_whitelist file`: never let ffmpeg pick a demuxer from
+  stored bytes); no ffmpeg, 501.
 - **Tracing and live events** (ADR-0040, `packages/hub/src/telemetry/tracing.ts`,
   `events/LiveEvents.ts`): `/wd/hub` session creates, sessions and every command are spans, joined
   to the request's W3C `traceparent` (read by OpenTelemetry's propagator; nothing unreadable
