@@ -26,7 +26,7 @@ info:
     | --- | --- |
     | `viewer` | `devices:read`, `streams:view`, `artifacts:read` |
     | `engineer` | viewer's, and `sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`, `streams:share`, `apps:manage`, `network_tunnels:use` |
-    | `org_admin` | engineer's, and `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`, `ai:manage` |
+    | `org_admin` | engineer's, and `devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`, `ai:manage`, `sso:manage` |
     | platform admin (a flag on a user) | org admin's, and `nodes:manage`, `orgs:manage`, `legacy:access` |
 
     **Errors.** No credential, or one that does not resolve, is `401 { "error": "Unauthorized" }`
@@ -3551,7 +3551,10 @@ paths:
         password, disabled user and a user without a password all answer the same 401 after the
         same work. Attempts are rate limited per email and per client address (429 with
         `Retry-After`). 403 when the password is right but the user belongs to no organisation.
-        The body is never logged.
+        Organisations with SSO enabled and local passwords off are left out of the session (and
+        of `organizations`) unless the user is break-glass there; when that leaves none, the
+        answer is the same 401 as a wrong password. Each break-glass sign-in is audited
+        `auth.sso.break_glass_login` in that organisation. The body is never logged.
       x-xenon-permissions: []
       x-xenon-open: true
       requestBody:
@@ -3590,6 +3593,9 @@ paths:
       description: |
         Does not use the token up. The token travels in the body, never the URL. Unknown, used,
         expired and wrong-purpose tokens, and tokens of a disabled user, all answer the same 404.
+        So do links that may not be used: an invitation for an SSO-managed user or into an
+        organisation with SSO enabled and local passwords off, and a reset for a user who may not
+        set a password (SSO-managed, or not break-glass in any organisation that allows one).
         Failed attempts are counted per client address (429 with `Retry-After`).
       x-xenon-permissions: []
       x-xenon-open: true
@@ -3619,8 +3625,10 @@ paths:
         characters, not a common password; 400 otherwise) and, when given, `name`. For an account
         that already has one, `password` must be that password (401 otherwise, checked under the
         sign-in rate limit before the link is used up). Adds the invited membership, then signs in
-        exactly like `/auth/login` (same body and cookie). A bad link is 404; too many failed
-        attempts per address or per account is 429 with `Retry-After`.
+        exactly like `/auth/login` (same body and cookie). A bad link is 404, and so is an
+        invitation for an SSO-managed user or into an organisation with SSO enabled and local
+        passwords off (no password is set and the link is not used up); too many failed attempts
+        per address or per account is 429 with `Retry-After`.
       x-xenon-permissions: []
       x-xenon-open: true
       requestBody:
@@ -3658,7 +3666,9 @@ paths:
       description: |
         Uses the link up and sets the password (policy: at least 12 characters, not a common
         password; 400 otherwise). Every browser sign-in of the user ends; API keys keep working.
-        A bad link is 404; too many failed attempts per address is 429 with `Retry-After`.
+        A bad link is 404, and so is a link for a user who may not set a password (SSO-managed, or
+        not break-glass in any organisation that allows one; the link is not used up); too many
+        failed attempts per address is 429 with `Retry-After`.
       x-xenon-permissions: []
       x-xenon-open: true
       requestBody:
@@ -3699,6 +3709,239 @@ paths:
                   passwordResetByEmail: { type: boolean }
       security: []
 
+  /xenon/api/v1/auth/sso/options:
+    get:
+      operationId: getSsoOptions
+      tags: [Auth]
+      summary: Whether an organisation signs in with Microsoft Entra
+      description: |
+        `org` is the organisation's slug. An unknown slug and an organisation without SSO (or on a
+        Hub whose public address is not HTTPS) answer the same `{ enabled: false }`.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      parameters:
+        - { name: org, in: query, required: true, schema: { type: string, maxLength: 200 } }
+      responses:
+        '200':
+          description: Whether the sign-in page may offer "Sign in with Microsoft"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled]
+                properties:
+                  enabled: { type: boolean }
+      security: []
+
+  /xenon/api/v1/auth/sso/start:
+    get:
+      operationId: startSsoSignIn
+      tags: [Auth]
+      summary: Send the browser to the organisation's Entra tenant
+      description: |
+        A navigation, not an API call. Answers `302` to Microsoft's authorization endpoint and sets
+        the `xenon_sso_bind` cookie (HttpOnly, SameSite=Lax, Path `/xenon/api/v1/auth/sso`, 10
+        minutes), which only this browser has and the callback requires. An unknown slug and an
+        organisation without SSO both answer `302` to `/xenon/#/sso-denied?reason=unavailable`,
+        with no cookie. Rate limited per client address by the SSO routes' own limiter (not the
+        password sign-in one), which counts only probes (an unknown or SSO-off organisation here, a
+        never-started state at the callback), and by a bound of 60 starts a minute. A limited
+        request is a navigation too: `302` to `/xenon/#/sso-denied?reason=unavailable` with
+        `Retry-After`, never a `429`.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      parameters:
+        - { name: org, in: query, required: true, schema: { type: string, maxLength: 200 } }
+        - { name: login_hint, in: query, required: false, schema: { type: string, maxLength: 256 } }
+      responses:
+        '302':
+          description: Redirect to Entra, or to the denied page
+          headers:
+            Location: { schema: { type: string } }
+            Set-Cookie:
+              description: The `xenon_sso_bind` binding cookie (a secret); only on the Entra redirect
+              schema: { type: string }
+            Retry-After:
+              description: Seconds to wait; only when the address was rate limited
+              schema: { type: integer }
+      security: []
+
+  /xenon/api/v1/auth/sso/callback:
+    get:
+      operationId: finishSsoSignIn
+      tags: [Auth]
+      summary: Where Entra sends the browser back
+      description: |
+        A navigation, not an API call; its address is the redirect URI registered in the Entra app.
+        On success sets the `xenon_session` cookie exactly as `POST /auth/login` does and answers
+        `302` to `/xenon/`. Every refusal is `302` to `/xenon/#/sso-denied?reason=<reason>` with no
+        session cookie (`unavailable`, `cancelled`, `bad_state`, `bad_token`, `wrong_tenant`,
+        `no_role`, `no_email`, `email_taken`, `user_disabled`). A test sign-in started from the
+        settings page answers `302` to `/xenon/#/sso-test?role=<role or none>&claims=<names>` and
+        signs nobody in. The binding cookie is cleared in every outcome. Rate limited like
+        `start` (its own limiter, probes only): a limited callback is `302` to
+        `/xenon/#/sso-denied?reason=unavailable` with `Retry-After`.
+      x-xenon-permissions: []
+      x-xenon-open: true
+      parameters:
+        - { name: state, in: query, required: false, schema: { type: string } }
+        - { name: code, in: query, required: false, schema: { type: string } }
+        - { name: error, in: query, required: false, schema: { type: string } }
+      responses:
+        '302':
+          description: Redirect to the dashboard, the denied page or the test result page
+          headers:
+            Location: { schema: { type: string } }
+            Set-Cookie:
+              description: |
+                `xenon_session=<token>` on success (flags as for `POST /auth/login`); always
+                clears `xenon_sso_bind`
+              schema: { type: string }
+            Retry-After:
+              description: Seconds to wait; only when the address was rate limited
+              schema: { type: integer }
+      security: []
+
+  /xenon/api/v1/auth/sso/config:
+    get:
+      operationId: getSsoConfig
+      tags: [Auth]
+      summary: The organisation's Entra sign-in settings
+      description: |
+        Never the client secret, only the last four characters of it. 404 `not_configured` before
+        anything is saved; that answer still carries `redirectUri`, the address to register in
+        Entra, built from `XENON_PUBLIC_URL` (null while it is unset), never from the request.
+      x-xenon-permissions: ['sso:manage']
+      responses:
+        '200':
+          description: The settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SsoConfig' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: No settings saved yet (`not_configured`), with the redirect URI to register
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, redirectUri]
+                properties:
+                  error: { type: string, enum: [not_configured] }
+                  redirectUri: { type: [string, 'null'] }
+    put:
+      operationId: saveSsoConfig
+      tags: [Auth]
+      summary: Save the Entra tenant, app and role mapping
+      description: |
+        `clientSecret` is sent only when it changes (and must be sent when the tenant changes).
+        Saving needs an HTTPS `XENON_PUBLIC_URL` (409 `not_https`) and reaches the tenant's
+        discovery document (400 `discovery_failed`); 400 `bad_tenant` / `bad_input`; 409
+        `tenant_taken` when another organisation uses the tenant, `no_break_glass` when turning
+        local passwords off would leave no admin who can still sign in with one; 503
+        `secrets_unavailable` without `XENON_SECRETS_KEY`. Audited (`sso.update`), never with the
+        secret. A new tenant, client id, secret or role map clears the last test and turns SSO off;
+        local passwords, the session maximum and the API-key maximum do not.
+      x-xenon-permissions: ['sso:manage']
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SsoConfigInput' }
+      responses:
+        '200':
+          description: The saved settings
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SsoConfig' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /xenon/api/v1/auth/sso/config/enable:
+    post:
+      operationId: enableSso
+      tags: [Auth]
+      summary: Turn Entra sign-in on
+      description: |
+        409 `not_tested` until a test sign-in succeeded with the saved settings; 404
+        `not_configured`. Audited (`sso.enable`).
+      x-xenon-permissions: ['sso:manage']
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      responses:
+        '200':
+          description: The settings, now enabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SsoConfig' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /xenon/api/v1/auth/sso/config/disable:
+    post:
+      operationId: disableSso
+      tags: [Auth]
+      summary: Turn Entra sign-in off
+      description: Audited (`sso.disable`). 404 `not_configured`.
+      x-xenon-permissions: ['sso:manage']
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      responses:
+        '200':
+          description: The settings, now disabled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SsoConfig' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /xenon/api/v1/auth/sso/config/test:
+    post:
+      operationId: testSsoConfig
+      tags: [Auth]
+      summary: Start a test sign-in with the saved settings
+      description: |
+        Returns the Entra address to open in this browser and sets the `xenon_sso_bind` cookie on
+        the response. Needs the caller's browser session (a key answers 403 `bad_state`); allowed
+        before SSO is enabled; signs nobody in. The callback then lands on `/xenon/#/sso-test`.
+      x-xenon-permissions: ['sso:manage']
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+      responses:
+        '200':
+          description: Where to send the browser
+          headers:
+            Set-Cookie:
+              description: The `xenon_sso_bind` binding cookie (a secret)
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [redirectUrl]
+                properties:
+                  redirectUrl: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /xenon/api/v1/auth/forgot-password:
     post:
       operationId: forgotPassword
@@ -3706,7 +3949,8 @@ paths:
       summary: Ask for a password-reset link by email
       description: |
         Emails a one-hour reset link to the account with this address, if there is an active one
-        that signs in with a password. The answer is `202` with the same body whether or not
+        that signs in with a password and may still set one (not SSO-managed; break-glass where
+        SSO has local passwords off). The answer is `202` with the same body whether or not
         there is, and comes before anything is looked up. `503 reset_by_email_unavailable` when
         the Hub does not email links; `429` with `Retry-After` past a few requests per address or
         per email.
@@ -3815,7 +4059,10 @@ paths:
       description: |
         Cookie only: any other credential gets 400. The user must be a member of `orgId`; a
         platform admin may switch to any existing organisation. Not a member and no such
-        organisation both answer 404. Needs `X-Xenon-CSRF`.
+        organisation both answer 404, and so does an organisation with SSO enabled and local
+        passwords off for a user who is neither break-glass there nor signed in to it through
+        SSO. Into an organisation with SSO enabled the session's expiry is cut to its SSO maximum
+        from now (never lengthened). Needs `X-Xenon-CSRF`.
       x-xenon-permissions: []
       requestBody:
         required: true
@@ -3863,8 +4110,10 @@ paths:
         (`serviceAccountId`) needs `keys:manage` (403 `{ error, permission: "keys:manage" }`).
         Without `serviceAccountId` the key belongs to the caller, which must be a user or a
         service account (400 otherwise). A key never carries more than its creator holds (403).
-        An unknown service account, or one of another organisation, is 404. The key itself is in
-        the response only this once.
+        An unknown service account, or one of another organisation, is 404. A key of a user
+        managed by single sign-on expires by default in the organisation's `apiKeyMaxDays` and a
+        later `expiresAt` is 400 (`{ error, maxDays }`). The key itself is in the response only
+        this once.
       x-xenon-permissions: ['keys:manage_own']
       requestBody:
         required: true
@@ -3933,7 +4182,11 @@ paths:
       description: |
         No email is sent: the caller passes the link on. An email with no account gets a user
         created up front (no password, no membership until accepted). The role cannot grant more
-        than the caller holds (403). Already a member is 409. Invite links last 7 days and work
+        than the caller holds (403). Already a member is 409, and so is an address that cannot be
+        invited (an SSO-managed account; the answer does not say why). When the organisation's SSO
+        is enabled with local passwords off the answer is 409 `{ error: "sso_only", message }`
+        and nothing is created (no user, no link, no email): access comes from an app role in
+        Entra instead. Invite links last 7 days and work
         once. The link is built on XENON_PUBLIC_URL, else on the request's own origin.
       x-xenon-permissions: ['members:manage']
       requestBody:
@@ -4019,7 +4272,9 @@ paths:
         A platform admin may reset any user (404 when the user does not exist). Anyone else only a
         member of their own organisation (404 otherwise) who is not a platform admin and has no
         membership elsewhere (403: platform admin needed). Also 403 when the user holds, in any
-        organisation, permissions the caller does not. Reset links last 1 hour and work once.
+        organisation, permissions the caller does not. 409 when no password can be set for the
+        account (SSO-managed, or not break-glass where SSO has local passwords off). Reset links
+        last 1 hour and work once.
       x-xenon-permissions: ['members:manage']
       parameters:
         - { name: userId, in: path, required: true, schema: { type: string } }
@@ -4032,6 +4287,44 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/users/{userId}/break-glass:
+    put:
+      operationId: setMemberBreakGlass
+      tags: [Members]
+      summary: Flag or unflag a member as break-glass
+      description: |
+        A break-glass member keeps signing in with their local password when the organisation's
+        SSO turns local passwords off; each such sign-in is audited `auth.sso.break_glass_login`.
+        Never set by SSO. Setting it needs an active member with a local password (409 otherwise).
+        Clearing it, demoting, disabling or removing the last break-glass org admin while SSO is
+        enabled with local passwords off is 409, and clearing it then ends the member's password
+        sessions in the organisation. 403 when the member holds permissions the caller does not;
+        404 not a member. Audited `member.break_glass`.
+      x-xenon-permissions: ['members:manage']
+      parameters:
+        - { name: userId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AuthBreakGlassUpdate' }
+      responses:
+        '200':
+          description: The member after the change
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthMemberEnvelope' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
       security:
         - { ApiKey: [] }
         - { BearerKey: [] }
@@ -4440,6 +4733,60 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    SsoConfig:
+      type: object
+      required:
+        [
+          tenantId,
+          clientId,
+          clientSecretHint,
+          roleMap,
+          enabled,
+          localPasswords,
+          sessionMaxMinutes,
+          apiKeyMaxDays,
+          testedAt,
+          updatedAt,
+          redirectUri,
+        ]
+      properties:
+        tenantId: { type: string }
+        clientId: { type: string }
+        clientSecretHint:
+          { type: [string, 'null'], description: Last four characters of the stored secret }
+        roleMap:
+          type: object
+          description: Entra app role value to Xenon role
+          additionalProperties: { type: string, enum: [org_admin, engineer, viewer] }
+        enabled: { type: boolean }
+        localPasswords: { type: boolean }
+        sessionMaxMinutes: { type: integer }
+        apiKeyMaxDays: { type: integer }
+        testedAt: { type: [string, 'null'], format: date-time }
+        updatedAt: { type: [string, 'null'], format: date-time }
+        redirectUri:
+          type: [string, 'null']
+          description: |
+            The redirect URI to register in Entra, built from `XENON_PUBLIC_URL`; null while it is
+            unset
+    SsoConfigInput:
+      type: object
+      required: [tenantId, clientId, roleMap, localPasswords, sessionMaxMinutes, apiKeyMaxDays]
+      properties:
+        tenantId: { type: string, description: The Entra tenant GUID }
+        clientId: { type: string, maxLength: 200 }
+        clientSecret:
+          { type: string, minLength: 8, maxLength: 512, description: Only when it changes }
+        roleMap:
+          type: object
+          additionalProperties: { type: string, enum: [org_admin, engineer, viewer] }
+        localPasswords: { type: boolean }
+        sessionMaxMinutes:
+          type: integer
+          minimum: 5
+          maximum: 10080
+          description: Every session ends after 7 days anyway, so the maximum stops there
+        apiKeyMaxDays: { type: integer, minimum: 1, maximum: 3650 }
     Error:
       type: object
       required: [error]
@@ -6256,7 +6603,7 @@ components:
         detail: { type: [string, 'null'] }
     LabHealth:
       type: object
-      required: [generatedAt, nodes, devices, attention, queue, last24h, alerts, streams]
+      required: [generatedAt, nodes, devices, attention, queue, last24h, alerts, streams, proxy]
       properties:
         generatedAt: { type: string, format: date-time }
         nodes:
@@ -6302,6 +6649,17 @@ components:
           type: array
           description: The open alerts
           items: { $ref: '#/components/schemas/LabAlert' }
+        proxy:
+          type: [object, 'null']
+          description: |
+            What this Hub has seen of its HTTPS proxy: null when the public URL is not https or
+            no proxy is trusted. `warning` is set when trust proxy is on but no request has ever
+            carried `X-Forwarded-Proto`, so every request would look like plain HTTP.
+          required: [expectsForwardedProto, forwardedProtoSeen, warning]
+          properties:
+            expectsForwardedProto: { type: boolean }
+            forwardedProtoSeen: { type: boolean }
+            warning: { type: [string, 'null'] }
         streams:
           type: object
           description: |
@@ -7045,7 +7403,7 @@ components:
 
     AuthMember:
       type: object
-      required: [id, email, name, role, status, lastLoginAt]
+      required: [id, email, name, role, status, lastLoginAt, breakGlass]
       properties:
         id: { type: string, description: The user id }
         email: { type: string }
@@ -7053,6 +7411,9 @@ components:
         role: { type: string, description: 'Membership role: org_admin, engineer or viewer' }
         status: { type: string, description: active or disabled }
         lastLoginAt: { type: [string, 'null'], format: date-time }
+        breakGlass:
+          type: boolean
+          description: Signs in with a local password even when SSO turns local passwords off
 
     AuthMemberList:
       type: object
@@ -7061,6 +7422,12 @@ components:
         members:
           type: array
           items: { $ref: '#/components/schemas/AuthMember' }
+
+    AuthBreakGlassUpdate:
+      type: object
+      required: [value]
+      properties:
+        value: { type: boolean }
 
     AuthMemberUpdate:
       type: object
@@ -7180,6 +7547,9 @@ components:
         - auth.password_change
         - auth.password_reset
         - auth.reset_link
+        - auth.sso.login
+        - auth.sso.denied
+        - auth.sso.break_glass_login
         - api_key.create
         - api_key.revoke
         - service_account.create
@@ -7188,6 +7558,8 @@ components:
         - member.join
         - member.role_change
         - member.remove
+        - member.break_glass
+        - user.email_change
         - session.create
         - session.end
         - device.maintenance_enter
@@ -7208,6 +7580,9 @@ components:
         - lab.alert_settings
         - ai_settings.update
         - ai_settings.test
+        - sso.update
+        - sso.enable
+        - sso.disable
         - session.network_capture
         - control.take
         - control.release

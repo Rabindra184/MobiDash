@@ -1,4 +1,11 @@
 import http from 'http';
+import {
+  HTTPS_EXCLUDE,
+  ProxyWatch,
+  PUBLIC_HTTPS_SETTING,
+  enforceHttps,
+  publicUrlIsHttps,
+} from './http/enforceHttps';
 import type { StreamHealthSnapshot } from './stream/StreamHealth';
 import type https from 'https';
 import path from 'path';
@@ -85,7 +92,23 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // ── Middleware ───
   // XENON_TRUST_PROXY: only then are X-Forwarded-For/-Proto believed (req.ip, req.secure).
   app.set('trust proxy', trustProxySetting(config.trustProxy === true));
-  app.use(helmet({ contentSecurityPolicy: false }));
+  app.use(helmet({ contentSecurityPolicy: false, hsts: false }));
+  // HTTPS behind a proxy, before any router. helmet's own HSTS is off: hstsHeader() is the only
+  // one, never sent on plain HTTP. Node channels, /wd/hub, MCP and health have their own TLS model
+  // or are probed directly: left alone.
+  const proxyWatch = new ProxyWatch(
+    publicUrlIsHttps(config.publicUrl) && config.trustProxy === true,
+  );
+  if (publicUrlIsHttps(config.publicUrl)) app.set(PUBLIC_HTTPS_SETTING, true);
+  app.use(
+    enforceHttps({
+      publicUrl: config.publicUrl ?? null,
+      trustProxy: config.trustProxy === true,
+      exclude: HTTPS_EXCLUDE,
+      watch: proxyWatch,
+      warn: (m) => log.warn(m),
+    }),
+  );
   // The WebDriver endpoint parses its own bodies with a much larger limit (apps, files).
   const jsonBody = express.json();
   app.use((req, res, next) => (req.path.startsWith('/wd/hub') ? next() : jsonBody(req, res, next)));
@@ -208,12 +231,65 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
     users: userService,
     limiter: loginLimiter,
   };
+  // Entra sign-in (docs/superpowers/specs/2026-11-28-entra-sso-and-https-design.md). Stored client
+  // secrets need XENON_SECRETS_KEY; without it saving settings answers 503 and nothing else is lost.
+  const { secretsFromEnv: ssoSecretsFromEnv } = await import('./ai/secrets');
+  let ssoSecrets: import('./ai/secrets').Secrets;
+  try {
+    ssoSecrets = ssoSecretsFromEnv(process.env);
+  } catch (err: any) {
+    log.error(`Stored SSO secrets are off: ${err.message}`);
+    ssoSecrets = ssoSecretsFromEnv({});
+  }
+  const { SsoConfigService, isSecurePublicUrl, ssoOnlyWithoutHttpsWarning } =
+    await import('./sso/SsoConfigService');
+  const { SsoLoginService } = await import('./sso/SsoLoginService');
+  const ssoConfig = new SsoConfigService(
+    lazyDb,
+    ssoSecrets,
+    config.publicUrl ?? null,
+    audit,
+    undefined,
+    config.ssoAuthorityBase,
+  );
+  if (!isSecurePublicUrl(config.publicUrl)) {
+    // Only here can an organisation that relies on SSO alone be locked out (`start` refuses).
+    ssoOnlyWithoutHttpsWarning(lazyDb, config.publicUrl).then(
+      (warning) => {
+        if (warning) log.warn(warning);
+      },
+      // A Hub without its database says so elsewhere; this check is not worth a second line.
+      () => undefined,
+    );
+  }
+  const ssoLogin = new SsoLoginService({
+    db: lazyDb,
+    config: ssoConfig,
+    sessions: userSessions,
+    publicUrl: config.publicUrl ?? null,
+    audit,
+    authorityBase: config.ssoAuthorityBase,
+  });
+  const { makeSsoPublicRouter, makeSsoAdminRouter } = await import('./routers/v1-sso.router');
   const csrf = csrfGuard(userSessions);
   // Signing in needs no principal yet: the one route mounted ahead of the guard. Logout and
   // password change are mounted behind it (and behind csrfGuard) below.
   // Every /xenon/api request runs in an audit context: anonymous here, the principal once known.
   app.use('/xenon/api', openAuditContext(audit));
   app.use('/xenon/api/v1/auth', makeLoginRouter(authDeps));
+  // Sign in with Entra: navigations the browser makes before it has a session. They have their
+  // own limiter (an SSO probe never delays password sign-in) and a bound on starts per address;
+  // the binding cookie (not a CSRF header) ties a callback to its start.
+  app.use(
+    '/xenon/api/v1/auth',
+    makeSsoPublicRouter({
+      config: ssoConfig,
+      login: ssoLogin,
+      publicUrl: config.publicUrl ?? null,
+      limiter: config.ssoLimiter,
+      startWindow: config.ssoStartWindow,
+    }),
+  );
   // The one-time-link endpoints (invite, reset) are public too: the token is the credential.
   app.use(
     '/xenon/api/v1/auth',
@@ -240,6 +316,7 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
   // Cookie-authenticated POST/PUT/PATCH/DELETE need X-Xenon-CSRF; API-key requests are exempt.
   app.use('/xenon/api', csrf);
   app.use('/xenon/api/v1/auth', makeAuthRouter(authDeps));
+  app.use('/xenon/api/v1/auth', makeSsoAdminRouter(ssoConfig, ssoLogin));
   // Identity management (/me, organisation switch, keys, members, service accounts, organisations).
   app.use(
     '/xenon/api/v1',
@@ -847,8 +924,11 @@ export async function createHubServer(config: HubConfig): Promise<http.Server> {
         const { RunHistory } = await import('./session/RunHistory');
         const { makeLabRouter, makeMetricsRouter } = await import('./routers/v1-lab.router');
         // Stream health comes from the relay when the v1 Node path built one (STR-012).
-        const lab = new LabService(db, new RunHistory(db), () =>
-          streamRelay ? streamRelay.healthSnapshot() : null,
+        const lab = new LabService(
+          db,
+          new RunHistory(db),
+          () => (streamRelay ? streamRelay.healthSnapshot() : null),
+          () => (proxyWatch.expectsForwardedProto ? proxyWatch.status() : null),
         );
         const labAlerts = new AlertService(db, audit);
         labAlerts.start();

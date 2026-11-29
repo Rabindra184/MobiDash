@@ -56,6 +56,12 @@ export class LabService {
      * Node path). Per Hub and reset at restart, unlike the rest of Lab, which reads Postgres.
      */
     private readonly streams: () => StreamHealthSnapshot | null = () => null,
+    /** What this Hub has seen of its proxy (HTTPS enforcement); null when not behind one. */
+    private readonly proxy: () => {
+      expectsForwardedProto: boolean;
+      forwardedProtoSeen: boolean;
+      warning: string | null;
+    } | null = () => null,
   ) {}
 
   /** One organisation's share of the stream snapshot: its own devices only. */
@@ -271,6 +277,7 @@ export class LabService {
       },
       alerts: openAlerts,
       streams: this.streamsOf(devices),
+      proxy: this.proxy(),
     };
   }
 

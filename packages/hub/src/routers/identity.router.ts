@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { createLogger } from '@xenon/core';
+import { ApiKeyExpiryError } from '../auth/ApiKeyService';
 import type { ApiKeyService, Owner } from '../auth/ApiKeyService';
 // Brings in the `req.principal` augmentation when this file is compiled on its own.
 import type {} from '../auth/middleware';
@@ -13,13 +14,19 @@ import {
   type Principal,
 } from '../auth/principal';
 import {
+  BreakGlassError,
   LastAdminError,
   MEMBERSHIP_ROLES,
   type MembershipRole,
   type UserService,
 } from '../auth/UserService';
 import type { UserSessionService } from '../auth/UserSessionService';
-import { requestOrigin, type UserTokenService } from '../auth/UserTokenService';
+import {
+  InviteSsoOnlyError,
+  LinkRefusedError,
+  requestOrigin,
+  type UserTokenService,
+} from '../auth/UserTokenService';
 import type { LinkMailer } from '../auth/LinkMailer';
 import { organizationsOf } from './auth.router';
 
@@ -39,7 +46,11 @@ export interface IdentityRouterDeps {
 function wrap(handler: (req: Request, res: Response) => Promise<void>): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     handler(req, res).catch((err: Error) => {
-      if (err instanceof LastAdminError) {
+      if (
+        err instanceof LastAdminError ||
+        err instanceof BreakGlassError ||
+        err instanceof LinkRefusedError
+      ) {
         if (!res.headersSent) res.status(409).json({ error: err.message });
         return;
       }
@@ -121,6 +132,7 @@ const memberView = (m: any) => ({
   role: m.role,
   status: m.user.status,
   lastLoginAt: m.user.lastLoginAt ?? null,
+  breakGlass: m.breakGlass === true,
 });
 
 /**
@@ -362,15 +374,20 @@ export function makeIdentityRouter({
         }
         teamId = team.id;
       }
-      const created = await keys.create({
-        orgId: p.orgId,
-        owner,
-        name: name.trim(),
-        scopes,
-        expiresAt,
-        teamId,
-      });
-      res.status(201).json(created);
+      try {
+        const created = await keys.create({
+          orgId: p.orgId,
+          owner,
+          name: name.trim(),
+          scopes,
+          expiresAt,
+          teamId,
+        });
+        res.status(201).json(created);
+      } catch (err) {
+        if (!(err instanceof ApiKeyExpiryError)) throw err;
+        res.status(400).json({ error: err.message, maxDays: err.maxDays });
+      }
     }),
   );
 
@@ -453,6 +470,10 @@ export function makeIdentityRouter({
         }
         res.json(link);
       } catch (err) {
+        if (err instanceof InviteSsoOnlyError) {
+          res.status(409).json({ error: err.code, message: err.message });
+          return;
+        }
         if (/already a member/.test((err as Error)?.message ?? '')) {
           res.status(409).json({ error: 'User is already a member of this organisation' });
           return;
@@ -517,6 +538,44 @@ export function makeIdentityRouter({
         throw err;
       }
       res.status(204).end();
+    }),
+  );
+
+  /**
+   * Flags a member as break-glass: they keep signing in with their local password when the
+   * organisation's SSO turns local passwords off. Org admins only (members:manage), and like every
+   * change to a member, not on someone who holds more than the caller.
+   */
+  router.put(
+    '/users/:userId/break-glass',
+    membersManage,
+    wrap(async (req, res) => {
+      const p = req.principal!;
+      const { value } = req.body ?? {};
+      if (typeof value !== 'boolean') {
+        res.status(400).json({ error: 'value must be true or false' });
+        return;
+      }
+      const current = await memberRole(p.orgId, req.params.userId);
+      if (!current) {
+        res.status(404).json({ error: 'Member not found' });
+        return;
+      }
+      if (refuseTargetBeyondCaller(p, ROLE_PERMISSIONS[current], res)) return;
+      try {
+        await users.setBreakGlass(p.orgId, req.params.userId, value, p);
+      } catch (err) {
+        if (NOT_A_MEMBER.test((err as Error)?.message ?? '')) {
+          res.status(404).json({ error: 'Member not found' });
+          return;
+        }
+        throw err;
+      }
+      const m = await db.membership.findUnique({
+        where: { userId_organizationId: { userId: req.params.userId, organizationId: p.orgId } },
+        include: { user: true },
+      });
+      res.json({ member: m ? memberView(m) : null });
     }),
   );
 

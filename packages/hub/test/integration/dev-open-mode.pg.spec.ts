@@ -12,6 +12,7 @@ import type { AddressInfo } from 'net';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { UserService } from '../../src/auth/UserService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
+import { checkAuthStartup } from '../../src/auth/startup';
 import { createHubServer } from '../../src/server';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -126,5 +127,81 @@ const TTL_MS = 100;
     });
     server = await boot();
     await request(server).get('/xenon/api/v1/me').expect(401);
+  });
+
+  describe('an organisation run by SSO admins only', () => {
+    const TENANT = '11111111-2222-3333-4444-555555555555';
+
+    /** What Entra sign-in leaves behind: a passwordless user, their identity, an SSO membership. */
+    async function ssoAdmin(opts: { enabled?: boolean; identityTenant?: string } = {}) {
+      await db.ssoConfig.create({
+        data: {
+          organizationId: DEFAULT_ORG_ID,
+          tenantId: TENANT,
+          clientId: 'client',
+          clientSecretEnc: 'sealed',
+          roleMap: { 'Xenon.Admin': 'org_admin' },
+          enabled: opts.enabled ?? true,
+        },
+      });
+      const user = await db.user.create({
+        data: { email: 'entra-admin@contoso.com', name: 'Entra Admin', status: 'active' },
+      });
+      await db.userIdentity.create({
+        data: {
+          userId: user.id,
+          organizationId: DEFAULT_ORG_ID,
+          tenantId: opts.identityTenant ?? TENANT,
+          oid: 'oid-entra-admin',
+        },
+      });
+      await db.membership.create({
+        data: { userId: user.id, organizationId: DEFAULT_ORG_ID, role: 'org_admin', source: 'sso' },
+      });
+      return user;
+    }
+
+    it('a restart stays closed when the only admin signs in with Entra', async () => {
+      await ssoAdmin();
+      server = await boot();
+      await request(server).get('/xenon/api/v1/me').expect(401);
+      expect(await dashboard(server)).to.equal('UNAUTHORIZED');
+    });
+
+    it('production starts when the only admin signs in with Entra', async () => {
+      await ssoAdmin();
+      const users = new UserService(db);
+      const keys = new ApiKeyService(db);
+      const auth = await checkAuthStartup(
+        { apiKey: null, devMode: false },
+        () => keys.hasUsableAdminKey(),
+        () => users.hasUsableAdminUser(),
+      );
+      expect(auth).to.deep.equal({});
+    });
+
+    it('an SSO admin counts only while SSO is on and their identity is of its tenant', async () => {
+      const users = new UserService(db);
+      const user = await ssoAdmin({ enabled: false });
+      expect(await users.hasUsableAdminUser()).to.equal(false);
+      await db.ssoConfig.update({
+        where: { organizationId: DEFAULT_ORG_ID },
+        data: { enabled: true },
+      });
+      expect(await users.hasUsableAdminUser()).to.equal(true);
+      // An identity of another directory cannot sign in here.
+      await db.userIdentity.updateMany({
+        where: { userId: user.id },
+        data: { tenantId: '99999999-8888-7777-6666-555555555555' },
+      });
+      expect(await users.hasUsableAdminUser()).to.equal(false);
+      await db.userIdentity.updateMany({ where: { userId: user.id }, data: { tenantId: TENANT } });
+      // Not an admin there, or disabled: not usable.
+      await db.membership.updateMany({ where: { userId: user.id }, data: { role: 'engineer' } });
+      expect(await users.hasUsableAdminUser()).to.equal(false);
+      await db.membership.updateMany({ where: { userId: user.id }, data: { role: 'org_admin' } });
+      await db.user.update({ where: { id: user.id }, data: { status: 'disabled' } });
+      expect(await users.hasUsableAdminUser()).to.equal(false);
+    });
   });
 });

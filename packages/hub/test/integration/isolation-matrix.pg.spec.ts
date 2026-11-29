@@ -2316,6 +2316,23 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           expect(res.body.url).to.be.a('string');
         },
       },
+      {
+        method: 'put',
+        path: `${V1}/users/:userId/break-glass`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = await member(ORG_A);
+          await expectHiddenFromB('put', (x) => `${V1}/users/${x}/break-glass`, ofA.id, {
+            value: true,
+          });
+          const row = { userId_organizationId: { userId: ofA.id, organizationId: ORG_A } };
+          expect((await db.membership.findUnique({ where: row })).breakGlass).to.equal(false);
+          const res = await call('put', `${V1}/users/${ofA.id}/break-glass`, asA, {
+            value: true,
+          }).expect(200);
+          expect(res.body.member.breakGlass).to.equal(true);
+        },
+      },
 
       // ── service accounts ───
       {
@@ -2433,6 +2450,137 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
             current: PASSWORD,
             next: 'a brand new long password',
           }).expect(204);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/auth/sso/options`,
+        kind: 'not-tenant-scoped',
+        why: 'public; names an organisation by slug and answers only whether it offers SSO, the same for an unknown slug',
+        check: async () => {
+          const res = await call('get', `${V1}/auth/sso/options?org=org-a`, {}).expect(200);
+          const unknown = await call('get', `${V1}/auth/sso/options?org=nope-${n}`, {}).expect(200);
+          expect(res.body).to.deep.equal(unknown.body);
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/auth/sso/start`,
+        kind: 'not-tenant-scoped',
+        why: 'public; an unknown slug and an organisation without SSO get the same refusal',
+        check: async () => {
+          const a = await call('get', `${V1}/auth/sso/start?org=org-a`, {}).expect(302);
+          const b = await call('get', `${V1}/auth/sso/start?org=nope-${n}`, {}).expect(302);
+          expect(a.headers.location).to.equal(b.headers.location);
+          expect(a.headers.location).to.contain('/xenon/#/sso-denied?reason=unavailable');
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/auth/sso/callback`,
+        kind: 'not-tenant-scoped',
+        why: 'public; the organisation comes from the server-side state row of the starting browser, never the request',
+        check: async () => {
+          const res = await call('get', `${V1}/auth/sso/callback?state=forged&code=x`, {}).expect(
+            302,
+          );
+          expect(res.headers.location).to.equal('/xenon/#/sso-denied?reason=bad_state');
+          expect(String(res.headers['set-cookie'] ?? '')).to.not.contain('xenon_session');
+        },
+      },
+      {
+        method: 'get',
+        path: `${V1}/auth/sso/config`,
+        kind: 'self',
+        check: async () => {
+          // Each organisation reads only its own row; with none saved the answer is 404.
+          const cfg = {
+            tenantId: randomUUID(),
+            clientId: 'c',
+            clientSecretEnc: 'x',
+            roleMap: {},
+          };
+          await db.ssoConfig.create({ data: { organizationId: ORG_A, ...cfg } });
+          try {
+            await call('get', `${V1}/auth/sso/config`, asB).expect(404);
+            const mine = await call('get', `${V1}/auth/sso/config`, asA).expect(200);
+            expect(mine.body.tenantId).to.equal(cfg.tenantId);
+            expect(JSON.stringify(mine.body)).to.not.contain('clientSecretEnc');
+          } finally {
+            await db.ssoConfig.deleteMany({ where: { organizationId: ORG_A } });
+          }
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/auth/sso/config`,
+        kind: 'self',
+        check: async () => {
+          // Answers about the caller's organisation only; this Hub has no public address, so
+          // saving is refused before anything is written.
+          const res = await call('put', `${V1}/auth/sso/config`, asB, {}).expect(409);
+          expect(res.body.error).to.equal('not_https');
+          expect(await db.ssoConfig.count({ where: { organizationId: ORG_B } })).to.equal(0);
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/sso/config/enable`,
+        kind: 'self',
+        check: async () => {
+          await db.ssoConfig.create({
+            data: {
+              organizationId: ORG_A,
+              tenantId: randomUUID(),
+              clientId: 'c',
+              clientSecretEnc: 'x',
+              roleMap: {},
+              testedAt: new Date(),
+            },
+          });
+          try {
+            await call('post', `${V1}/auth/sso/config/enable`, asB, {}).expect(404);
+            expect(
+              await db.ssoConfig.count({ where: { organizationId: ORG_A, enabled: true } }),
+            ).to.equal(0);
+          } finally {
+            await db.ssoConfig.deleteMany({ where: { organizationId: ORG_A } });
+          }
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/sso/config/disable`,
+        kind: 'self',
+        check: async () => {
+          await db.ssoConfig.create({
+            data: {
+              organizationId: ORG_A,
+              tenantId: randomUUID(),
+              clientId: 'c',
+              clientSecretEnc: 'x',
+              roleMap: {},
+              enabled: true,
+            },
+          });
+          try {
+            await call('post', `${V1}/auth/sso/config/disable`, asB, {}).expect(404);
+            expect(
+              await db.ssoConfig.count({ where: { organizationId: ORG_A, enabled: true } }),
+            ).to.equal(1);
+          } finally {
+            await db.ssoConfig.deleteMany({ where: { organizationId: ORG_A } });
+          }
+        },
+      },
+      {
+        method: 'post',
+        path: `${V1}/auth/sso/config/test`,
+        kind: 'self',
+        check: async () => {
+          // A key has no browser session to bind the test to, so it is refused whoever holds it.
+          const res = await call('post', `${V1}/auth/sso/config/test`, asB, {}).expect(403);
+          expect(res.body.error).to.equal('bad_state');
         },
       },
       {

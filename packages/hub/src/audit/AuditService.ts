@@ -10,6 +10,9 @@ export type AuditAction =
   | 'auth.password_change'
   | 'auth.password_reset'
   | 'auth.reset_link'
+  | 'auth.sso.login'
+  | 'auth.sso.denied'
+  | 'auth.sso.break_glass_login'
   | 'api_key.create'
   | 'api_key.revoke'
   | 'service_account.create'
@@ -18,6 +21,8 @@ export type AuditAction =
   | 'member.join'
   | 'member.role_change'
   | 'member.remove'
+  | 'member.break_glass'
+  | 'user.email_change'
   | 'session.create'
   | 'session.end'
   | 'device.maintenance_enter'
@@ -38,6 +43,9 @@ export type AuditAction =
   | 'lab.alert_settings'
   | 'ai_settings.update'
   | 'ai_settings.test'
+  | 'sso.update'
+  | 'sso.enable'
+  | 'sso.disable'
   | 'session.network_capture'
   | 'control.take'
   | 'control.release'
@@ -97,6 +105,9 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'auth.password_change',
   'auth.password_reset',
   'auth.reset_link',
+  'auth.sso.login',
+  'auth.sso.denied',
+  'auth.sso.break_glass_login',
   'api_key.create',
   'api_key.revoke',
   'service_account.create',
@@ -105,6 +116,8 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'member.join',
   'member.role_change',
   'member.remove',
+  'member.break_glass',
+  'user.email_change',
   'session.create',
   'session.end',
   'device.maintenance_enter',
@@ -125,6 +138,9 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'lab.alert_settings',
   'ai_settings.update',
   'ai_settings.test',
+  'sso.update',
+  'sso.enable',
+  'sso.disable',
   'session.network_capture',
   'control.take',
   'control.release',

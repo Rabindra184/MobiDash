@@ -6,6 +6,7 @@ import { NodesScreen } from './screens/Nodes';
 import { DevicesScreen } from './screens/Devices';
 import { WebhooksScreen } from './screens/Webhooks';
 import { AiSettingsScreen } from './screens/AiSettings';
+import { SsoSettingsScreen } from './screens/SsoSettings';
 import { ReservationsScreen } from './screens/Reservations';
 import { AppsScreen } from './screens/Apps';
 import { RemoteControlScreen } from './screens/RemoteControl';
@@ -37,6 +38,7 @@ type RouteKey =
   | 'apps'
   | 'webhooks'
   | 'ai'
+  | 'sso'
   | 'account'
   | 'organization'
   | 'audit';
@@ -65,6 +67,7 @@ const BREADCRUMBS: Record<RouteKey, [string, string]> = {
   apps: ['Xenon', 'Apps'],
   webhooks: ['Xenon', 'Webhooks'],
   ai: ['Xenon', 'AI settings'],
+  sso: ['Xenon', 'Single sign-on'],
   account: ['Xenon', 'Account'],
   organization: ['Xenon', 'Organisation'],
   audit: ['Xenon', 'Audit log'],
@@ -212,6 +215,7 @@ export function App() {
           nodes: <NodesScreen />,
           webhooks: <WebhooksScreen />,
           ai: <AiSettingsScreen />,
+          sso: <SsoSettingsScreen />,
           reservations: <ReservationsScreen />,
           apps: <AppsScreen />,
           account: <AccountScreen />,

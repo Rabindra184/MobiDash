@@ -1,7 +1,15 @@
 import { createLogger } from '@xenon/core';
 import { audited, type AuditEventInput, type AuditSink } from '../audit/AuditService';
 import { currentAuditContext, type AuditActor } from '../audit/context';
-import { DEFAULT_ORG_ID } from './principal';
+import {
+  isSsoManaged,
+  passwordUsable,
+  passwordsOff,
+  revokePasswordSessionsInOrg,
+  ssoPolicyOf,
+  usableBreakGlassWhere,
+} from '../sso/localPasswords';
+import { DEFAULT_ORG_ID, can, type Principal } from './principal';
 import { checkPasswordPolicy, hashPassword, normalizeEmail, verifyPassword } from './passwords';
 
 /** Roles a membership or service account can hold; platform admin is a user flag instead. */
@@ -9,6 +17,9 @@ export const MEMBERSHIP_ROLES = ['org_admin', 'engineer', 'viewer'] as const;
 export type MembershipRole = (typeof MEMBERSHIP_ROLES)[number];
 
 const log = createLogger('UserService');
+
+/** The longest address a user may have (RFC 5321's path limit). */
+const EMAIL_MAX = 320;
 
 /** Why a user's existing sign-ins are being ended; decides which live connections survive. */
 export type RevokeReason = 'password' | 'role' | 'membership' | 'status';
@@ -46,6 +57,16 @@ export class LastAdminError extends Error {
 
 export const LAST_ORG_ADMIN = 'organization needs at least one org admin';
 export const LAST_PLATFORM_ADMIN = 'the Hub needs at least one active platform admin';
+export const LAST_BREAK_GLASS =
+  'organization needs at least one break-glass admin while local passwords are off';
+
+/** A change refused for what it would do to the person, not for the organisation's admins. */
+export class BreakGlassError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BreakGlassError';
+  }
+}
 
 /*
  * Lock order, the same in every path so no two transactions wait on each other in a cycle:
@@ -78,6 +99,24 @@ async function lockOrganization(tx: any, orgId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${orgId} FOR UPDATE`;
 }
 
+/**
+ * With a membership ended (on the members page or by SSO), takes the user off the organisation's
+ * device pools (ADR-0020) and teams (ADR-0038) in the same transaction, so joining again grants
+ * neither.
+ */
+export async function leaveOrganizationGroups(
+  tx: any,
+  orgId: string,
+  userId: string,
+): Promise<void> {
+  await tx.devicePoolMember.deleteMany({
+    where: { actorType: 'user', actorId: userId, pool: { organizationId: orgId } },
+  });
+  await tx.teamMember.deleteMany({
+    where: { actorType: 'user', actorId: userId, team: { organizationId: orgId } },
+  });
+}
+
 /** Refuses unless the organisation keeps an active org admin other than `userId`. */
 async function assertAnotherOrgAdmin(tx: any, orgId: string, userId: string): Promise<void> {
   const others = await tx.membership.count({
@@ -89,6 +128,20 @@ async function assertAnotherOrgAdmin(tx: any, orgId: string, userId: string): Pr
     },
   });
   if (others === 0) throw new LastAdminError(LAST_ORG_ADMIN);
+}
+
+/**
+ * Refuses (LastAdminError) when `userId` is a usable break-glass admin of `orgId` (an active org
+ * admin with a password, flagged) and is the last one while the organisation has local passwords
+ * off: nobody could then sign in if Entra fails. The caller holds the organisation's lock, the one
+ * `SsoConfigService` takes before turning local passwords off.
+ */
+async function assertBreakGlassRemains(tx: any, orgId: string, userId: string): Promise<void> {
+  if (!passwordsOff(await ssoPolicyOf(tx, orgId))) return;
+  const self = await tx.membership.count({ where: { ...usableBreakGlassWhere(orgId), userId } });
+  if (self === 0) return;
+  const others = await tx.membership.count({ where: usableBreakGlassWhere(orgId, userId) });
+  if (others === 0) throw new LastAdminError(LAST_BREAK_GLASS);
 }
 
 /**
@@ -109,7 +162,11 @@ async function assertOrgsKeepAnAdmin(tx: any, userId: string): Promise<void> {
     const still = await tx.membership.findUnique({
       where: { userId_organizationId: { userId, organizationId } },
     });
-    if (still?.role === 'org_admin') await assertAnotherOrgAdmin(tx, organizationId, userId);
+    if (still?.role === 'org_admin') {
+      await assertAnotherOrgAdmin(tx, organizationId, userId);
+      // A break-glass admin is an org admin, so every organisation it could leave is locked here.
+      if (still.breakGlass) await assertBreakGlassRemains(tx, organizationId, userId);
+    }
   }
 }
 
@@ -252,6 +309,54 @@ export class UserService {
   }
 
   /**
+   * Gives a local account another address (`xenon-hub admin set-email`): the way out when an
+   * Entra sign-in is denied `email_taken` because a local account holds the address Entra names.
+   * Refuses an address another account holds and a user Entra manages (their address comes from
+   * the first sign-in and is not Xenon's to change). Audited in each of the user's organisations.
+   */
+  async setEmail(userId: string, newEmail: string): Promise<string> {
+    const email = normalizeEmail(typeof newEmail === 'string' ? newEmail : '');
+    if (email.length > EMAIL_MAX || !/^[^\s@]+@[^\s@]+$/.test(email)) {
+      throw new Error('A valid email address is required');
+    }
+    let from = '';
+    try {
+      await this.db.$transaction(async (tx: any) => {
+        await lockUser(tx, userId);
+        const user = await tx.user.findUnique({ where: { id: userId } });
+        if (!user) throw new Error('No such user');
+        if (await isSsoManaged(tx, userId)) {
+          throw new Error(
+            'This user signs in with Entra: their address comes from Entra and is not changed here',
+          );
+        }
+        from = user.email;
+        if (from === email) return;
+        if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
+          throw new Error(`Another account already uses ${email}`);
+        }
+        await tx.user.update({ where: { id: userId }, data: { email } });
+        // Reset and invite links were emailed to the old address and belong to the user, not the
+        // address: whoever still reads that mailbox must not be able to use them now.
+        await tx.userToken.deleteMany({ where: { userId, usedAt: null } });
+      });
+    } catch (err) {
+      // Taken by a concurrent change after the check.
+      if (isUniqueViolation(err)) throw new Error(`Another account already uses ${email}`);
+      throw err;
+    }
+    if (from !== email) {
+      await this.recordForUser(userId, {
+        action: 'user.email_change',
+        target: { type: 'user', id: userId },
+        // Addresses are personal data the audit trail does not need: the change is enough.
+        outcome: 'success',
+      });
+    }
+    return email;
+  }
+
+  /**
    * Sets a new password. Every sign-in session created before the change is refused from then on
    * (`UserSessionService.verify` compares it with `passwordChangedAt`), so the other sessions end
    * even if the revocation hook fails. `opts.exceptSessionId`, the session making the change, is
@@ -325,6 +430,114 @@ export class UserService {
     return membership;
   }
 
+  /**
+   * Flags or unflags the member as break-glass in `orgId`: an account that keeps signing in with
+   * its local password when the organisation's SSO turns local passwords off. Org admins only, and
+   * never through SSO. Setting it needs an active member with a local password (BreakGlassError);
+   * clearing it refuses (LastAdminError) to leave no break-glass admin while local passwords are
+   * off, and ends the member's password sessions there.
+   */
+  async setBreakGlass(
+    orgId: string,
+    userId: string,
+    value: boolean,
+    actor: Principal,
+  ): Promise<void> {
+    if (typeof value !== 'boolean') throw new Error('value must be true or false');
+    if (actor.orgId !== orgId || !can(actor, 'members:manage')) {
+      throw new BreakGlassError('Only an org admin of the organisation can change break-glass');
+    }
+    await audited(
+      this.audit,
+      {
+        orgId,
+        action: 'member.break_glass',
+        target: { type: 'user', id: userId },
+        detail: { value },
+      },
+      () =>
+        this.db.$transaction(async (tx: any) => {
+          await lockUser(tx, userId);
+          await lockOrganization(tx, orgId);
+          const key = { userId_organizationId: { userId, organizationId: orgId } };
+          const member = await tx.membership.findUnique({ where: key });
+          if (!member) throw new Error('User is not a member of this organisation');
+          if (value) {
+            const user = await tx.user.findUnique({ where: { id: userId } });
+            if (
+              user?.status !== 'active' ||
+              !user.passwordHash ||
+              (await isSsoManaged(tx, userId))
+            ) {
+              throw new BreakGlassError('Break-glass needs an active member with a local password');
+            }
+          } else if (member.breakGlass) {
+            await assertBreakGlassRemains(tx, orgId, userId);
+          }
+          await tx.membership.update({ where: key, data: { breakGlass: value } });
+          if (!value && passwordsOff(await ssoPolicyOf(tx, orgId))) {
+            await revokePasswordSessionsInOrg(tx, orgId, new Date(), userId);
+          }
+        }),
+    );
+  }
+
+  /**
+   * The organisations among `orgs` (the user's) a password sign-in may enter, and those of them it
+   * enters only as break-glass (each such sign-in is audited, `recordBreakGlassSignIn`).
+   */
+  async passwordOrganizations<T extends { id: string }>(
+    userId: string,
+    orgs: T[],
+  ): Promise<{ allowed: T[]; breakGlassIn: string[] }> {
+    const allowed: T[] = [];
+    const breakGlassIn: string[] = [];
+    for (const org of orgs) {
+      if (!passwordsOff(await ssoPolicyOf(this.db, org.id))) {
+        allowed.push(org);
+        continue;
+      }
+      const m = await this.db.membership.findUnique({
+        where: { userId_organizationId: { userId, organizationId: org.id } },
+        select: { breakGlass: true },
+      });
+      if (m?.breakGlass) {
+        allowed.push(org);
+        breakGlassIn.push(org.id);
+      }
+    }
+    return { allowed, breakGlassIn };
+  }
+
+  /** Audits a password sign-in that local passwords being off let through only as break-glass. */
+  async recordBreakGlassSignIn(userId: string, orgIds: string[], ip?: string): Promise<void> {
+    for (const orgId of orgIds) {
+      await this.audit?.record({
+        orgId,
+        action: 'auth.sso.break_glass_login',
+        actor: { type: 'user', id: userId },
+        target: { type: 'user', id: userId },
+        ...(ip ? { ip } : {}),
+      });
+    }
+  }
+
+  /** A right password refused because none of the user's organisations allows local passwords. */
+  recordLocalPasswordsOff(userId: string): void {
+    // Not awaited: the answer must not come later than a wrong password's.
+    void this.recordForUser(userId, {
+      action: 'auth.sign_in',
+      target: { type: 'user', id: userId },
+      outcome: 'failure',
+      reason: 'local passwords are off',
+    });
+  }
+
+  /** Whether a password may be set for the user (`sso/localPasswords.ts`). */
+  passwordUsable(userId: string): Promise<boolean> {
+    return passwordUsable(this.db, userId);
+  }
+
   /** Refuses (LastAdminError) to demote the organisation's last org admin. */
   async changeRole(orgId: string, userId: string, role: MembershipRole): Promise<void> {
     assertRole(role);
@@ -349,6 +562,7 @@ export class UserService {
           from = member.role;
           if (member.role === 'org_admin' && role !== 'org_admin') {
             await assertAnotherOrgAdmin(tx, orgId, userId);
+            await assertBreakGlassRemains(tx, orgId, userId);
           }
           await tx.membership.update({
             where: { userId_organizationId: { userId, organizationId: orgId } },
@@ -375,18 +589,14 @@ export class UserService {
           where: { userId_organizationId: { userId, organizationId: orgId } },
         });
         if (!member) throw new Error('User is not a member of this organisation');
-        if (member.role === 'org_admin') await assertAnotherOrgAdmin(tx, orgId, userId);
+        if (member.role === 'org_admin') {
+          await assertAnotherOrgAdmin(tx, orgId, userId);
+          await assertBreakGlassRemains(tx, orgId, userId);
+        }
         await tx.membership.delete({
           where: { userId_organizationId: { userId, organizationId: orgId } },
         });
-        // Off the organisation's device pools too, so joining again grants no pool (ADR-0020).
-        await tx.devicePoolMember.deleteMany({
-          where: { actorType: 'user', actorId: userId, pool: { organizationId: orgId } },
-        });
-        // And off its teams (ADR-0038), for the same reason.
-        await tx.teamMember.deleteMany({
-          where: { actorType: 'user', actorId: userId, team: { organizationId: orgId } },
-        });
+        await leaveOrganizationGroups(tx, orgId, userId);
       }),
     );
     await this.revoke(userId, 'membership');
@@ -476,7 +686,13 @@ export class UserService {
     return this.db.serviceAccount.findUnique({ where: { id } });
   }
 
-  /** Whether an active user with a password is a platform admin or an org admin somewhere. */
+  /**
+   * Whether an admin could sign in: an active user with a password who is a platform admin or an
+   * org admin somewhere, or an active org admin who signs in with Entra (an identity of the tenant
+   * of an organisation whose SSO is on, and an org admin membership in that same organisation).
+   * Without the second, an organisation run by SSO admins alone would reopen dev mode at the next
+   * restart and refuse to start in production.
+   */
   async hasUsableAdminUser(): Promise<boolean> {
     const found = await this.db.user.findFirst({
       where: {
@@ -486,6 +702,16 @@ export class UserService {
       },
       select: { id: true },
     });
-    return found !== null && found !== undefined;
+    if (found !== null && found !== undefined) return true;
+    // One organisation for all three, so raw SQL: relation filters cannot tie them together.
+    const rows: unknown[] = await this.db.$queryRaw`
+      SELECT 1 AS found
+      FROM users u
+      JOIN memberships m ON m.user_id = u.id AND m.role = 'org_admin'
+      JOIN sso_configs c ON c.organization_id = m.organization_id AND c.enabled
+      JOIN user_identities i ON i.user_id = u.id AND i.tenant_id = c.tenant_id
+      WHERE u.status = 'active'
+      LIMIT 1`;
+    return rows.length > 0;
   }
 }

@@ -34,6 +34,7 @@ import {
   Activity,
   Menu,
   Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { STATE_COLOR, Status, StatusDot, Btn, Kbd, useFocusTrap } from './primitives';
@@ -77,6 +78,7 @@ export const ROUTES: readonly Route[] = [
   { key: 'organization', label: 'Organisation', icon: Building2, group: 'admin' },
   { key: 'webhooks', label: 'Webhooks', icon: Webhook, group: 'admin' },
   { key: 'ai', label: 'AI settings', icon: Sparkles, group: 'admin' },
+  { key: 'sso', label: 'Single sign-on', icon: ShieldCheck, group: 'admin' },
   { key: 'audit', label: 'Audit log', icon: ScrollText, group: 'admin' },
 ];
 
@@ -134,6 +136,7 @@ const ROUTE_PERMISSION: Partial<Record<string, string>> = {
   audit: 'audit:read',
   webhooks: 'webhooks:manage',
   ai: 'ai:manage',
+  sso: 'sso:manage',
 };
 
 /** Whether this person may see a route: the Hub refuses the rest anyway. */

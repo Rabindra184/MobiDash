@@ -280,6 +280,12 @@ export const login = (email: string, password: string): Promise<LoginResult> =>
 export const fetchAuthOptions = (): Promise<{ passwordResetByEmail: boolean }> =>
   apiFetch<{ passwordResetByEmail: boolean }>('/v1/auth/options', { quietUnauthorized: true });
 
+/** Whether an organisation (by slug) signs in with Microsoft Entra (public). */
+export const fetchSsoOptions = (org: string): Promise<{ enabled: boolean }> =>
+  apiFetch<{ enabled: boolean }>(`/v1/auth/sso/options?org=${encodeURIComponent(org)}`, {
+    quietUnauthorized: true,
+  });
+
 /** Ask for a reset link by email; the answer is the same whether the address has an account. */
 export const forgotPassword = (email: string): Promise<{ message: string }> =>
   apiFetch<{ message: string }>('/v1/auth/forgot-password', {
@@ -402,6 +408,8 @@ export interface Member {
   role: string;
   status: string;
   lastLoginAt: string | null;
+  /** Keeps signing in with a password when SSO turns local passwords off. */
+  breakGlass?: boolean;
 }
 
 /**

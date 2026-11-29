@@ -99,7 +99,8 @@ describe('forgot-password by email', () => {
       makeTokenRouter({
         db: { user: { findUnique: async ({ where }: any) => users[where.email] ?? null } },
         sessions: {} as any,
-        users: {} as any,
+        // No organisation here turns local passwords off (local-password-policy.pg.spec.ts does).
+        users: { passwordUsable: async () => true } as any,
         tokens: {
           createReset: async (userId: string) => {
             resets.push(userId);

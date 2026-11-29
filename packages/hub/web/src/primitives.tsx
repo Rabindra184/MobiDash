@@ -1279,3 +1279,45 @@ export const Menu = ({
     </div>
   );
 };
+
+/**
+ * An on/off switch. The state is spelled out beside it (On / Off) so it never rests on position
+ * or colour alone; the knob takes tokens that contrast with the track in both themes.
+ */
+export function Switch({
+  on,
+  onChange,
+  label,
+  disabled,
+}: {
+  on: boolean;
+  onChange: (v: boolean) => void;
+  label: string;
+  disabled?: boolean;
+}) {
+  return (
+    <span className="inline-flex flex-none items-center gap-2">
+      <span className="w-6 text-right text-xs font-medium text-text-secondary" aria-hidden="true">
+        {on ? 'On' : 'Off'}
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => onChange(!on)}
+        className="relative h-5 w-9 flex-none rounded-full transition-colors duration-150 disabled:opacity-40"
+        style={{ background: on ? 'var(--text-primary)' : 'var(--line-strong)' }}
+      >
+        <span
+          className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full transition-transform duration-150"
+          style={{
+            background: on ? 'var(--on-primary)' : 'var(--text-muted)',
+            transform: on ? 'translateX(16px)' : undefined,
+          }}
+        />
+      </button>
+    </span>
+  );
+}

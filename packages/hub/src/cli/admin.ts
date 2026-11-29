@@ -14,6 +14,7 @@ const USAGE =
   '       xenon-hub admin create-user --email <email> --org <id> ' +
   '--role <org_admin|engineer|viewer> [--platform-admin] [--name <name>]\n' +
   '       xenon-hub admin reset-link --email <email>  (needs XENON_PUBLIC_URL)\n' +
+  '       xenon-hub admin set-email --email <current> --new-email <new>\n' +
   '       (create-user reads the password from a prompt, or XENON_ADMIN_PASSWORD when stdin ' +
   'is not a terminal)';
 
@@ -251,6 +252,48 @@ async function runResetLink(
   return url;
 }
 
+export interface SetEmailArgs {
+  command: 'set-email';
+  email: string;
+  newEmail: string;
+}
+
+const SET_EMAIL_OPTIONS: Record<string, 'email' | 'newEmail'> = {
+  '--email': 'email',
+  '--new-email': 'newEmail',
+};
+
+export function parseSetEmailArgs(argv: string[]): SetEmailArgs {
+  const [command, ...rest] = argv;
+  if (command !== 'set-email') throw new Error(USAGE);
+  const values: Partial<Record<'email' | 'newEmail', string>> = {};
+  for (let i = 0; i < rest.length; i++) {
+    const eq = rest[i].indexOf('=');
+    const flag = eq < 0 ? rest[i] : rest[i].slice(0, eq);
+    const field = SET_EMAIL_OPTIONS[flag];
+    if (!field) throw new Error(`Unknown option: ${flag}\n${USAGE}`);
+    const value = eq < 0 ? rest[++i] : rest[i].slice(eq + 1);
+    if (value === undefined || value === '') throw new Error(`Option ${flag} needs a value`);
+    values[field] = value;
+  }
+  if (!values.email) throw new Error(`Missing --email\n${USAGE}`);
+  if (!values.newEmail) throw new Error(`Missing --new-email\n${USAGE}`);
+  return { command, email: values.email, newEmail: values.newEmail };
+}
+
+/**
+ * Changes a local account's address, so an Entra sign-in denied `email_taken` can create its own
+ * user. Prints one confirmation line; nothing secret.
+ */
+async function runSetEmail(argv: string[], db: any, audit?: AuditSink): Promise<string> {
+  const args = parseSetEmailArgs(argv);
+  const users = new UserService(db, { audit });
+  const user = await users.findByEmail(args.email);
+  if (!user) throw new Error(`No user with email ${args.email.trim().toLowerCase()}`);
+  const email = await users.setEmail(user.id, args.newEmail);
+  return `Changed the email of user ${user.id} to ${email}`;
+}
+
 /** Creates a service account in the organisation and returns its first key, the only copy. */
 export function runAdmin(argv: string[], db: any, io: RunAdminIo = {}): Promise<string> {
   return withAuditContext({ actor: CLI_ACTOR, ip: null }, () => runAdminCommand(argv, db, io));
@@ -262,6 +305,7 @@ async function runAdminCommand(argv: string[], db: any, io: RunAdminIo): Promise
     return runCreateUser(argv, db, io.password, io.audit);
   }
   if (argv[0] === 'reset-link') return runResetLink(argv, db, io.publicUrl, io.audit);
+  if (argv[0] === 'set-email') return runSetEmail(argv, db, io.audit);
   const args = parseAdminArgs(argv);
   if (!(await db.organization.findUnique({ where: { id: args.orgId } }))) {
     throw new Error(`Organisation "${args.orgId}" does not exist`);
@@ -297,6 +341,7 @@ export async function runAdminCli(argv: string[]): Promise<number> {
     const isUser = argv[0] === 'create-user';
     const isLink = argv[0] === 'reset-link';
     if (isUser) parseCreateUserArgs(argv);
+    else if (argv[0] === 'set-email') parseSetEmailArgs(argv);
     else if (!isLink) parseAdminArgs(argv);
     let password: string | undefined;
     if (isUser) {
