@@ -133,7 +133,9 @@ const who = (orgId: string, id = 'u1'): Principal => ({
 
       const summary = (got: LiveEvent[]) =>
         got.map((e) =>
-          e.type === 'device.state' ? `${e.udid} ${e.kind} ${e.to}` : `${e.type} ${e.sessionId}`,
+          e.type === 'device.state'
+            ? `${e.udid} ${e.kind} ${e.to}`
+            : `${e.type} ${(e as any).sessionId}`,
         );
       expect(summary(mine.got)).to.deep.equal([
         'pixel lifecycle LEASED',
@@ -155,6 +157,97 @@ const who = (orgId: string, id = 'u1'): Principal => ({
       expect(summary(other.got)).to.deep.equal(['theirs connection DISCONNECTED']);
       const ended = mine.got.find((e) => e.type === 'session.ended') as any;
       expect(ended).to.include({ status: 'failed', failureReason: 'boom', udid: 'pixel' });
+    } finally {
+      live.close();
+    }
+  });
+
+  async function node(name: string, orgId = ORG, heartbeatAgoMs = 0, status = 'ONLINE') {
+    return db.node.create({
+      data: {
+        name,
+        status,
+        lastHeartbeatAt: new Date(Date.now() - heartbeatAgoMs),
+        organizationId: orgId,
+      },
+    });
+  }
+  const nodeEvents = (got: LiveEvent[]) =>
+    got
+      .filter((e) => e.type === 'node.online' || e.type === 'node.offline')
+      .map((e: any) => `${e.type} ${e.node.name}`);
+
+  it("emits node.offline when a node's heartbeat goes stale", async () => {
+    const mac = await node('mac-stale');
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      // Up when the viewer arrived: nothing to say yet.
+      await live.poll(ORG);
+      expect(nodeEvents(mine.got)).to.deep.equal([]);
+      // No row says OFFLINE; only the heartbeat is older than the nodeIsUp window.
+      await db.node.update({
+        where: { id: mac.id },
+        data: { lastHeartbeatAt: new Date(Date.now() - 3 * 60_000) },
+      });
+      await live.poll(ORG);
+      await live.poll(ORG);
+      expect(nodeEvents(mine.got)).to.deep.equal(['node.offline mac-stale']);
+      const e = mine.got.find((x) => x.type === 'node.offline') as any;
+      expect(e.node).to.deep.equal({ id: mac.id, name: 'mac-stale' });
+      expect(e.at).to.be.a('string');
+      // A fresh heartbeat brings it back once.
+      await db.node.update({ where: { id: mac.id }, data: { lastHeartbeatAt: new Date() } });
+      await live.poll(ORG);
+      await live.poll(ORG);
+      expect(nodeEvents(mine.got)).to.deep.equal([
+        'node.offline mac-stale',
+        'node.online mac-stale',
+      ]);
+    } finally {
+      live.close();
+    }
+  });
+
+  it('emits node.online when a node connects, and node.offline when its row says so', async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      const mac = await node('mac-new');
+      // Known but down from the start: silent until it comes up.
+      await node('mac-down', ORG, 10 * 60_000, 'OFFLINE');
+      await live.poll(ORG);
+      await db.node.update({ where: { id: mac.id }, data: { status: 'OFFLINE' } });
+      await live.poll(ORG);
+      expect(nodeEvents(mine.got)).to.deep.equal(['node.online mac-new', 'node.offline mac-new']);
+    } finally {
+      live.close();
+    }
+  });
+
+  it("never emits another organisation's node", async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    const other = viewer(who(OTHER));
+    await live.subscribe(mine.viewer);
+    await live.subscribe(other.viewer);
+    try {
+      const theirs = await node('mac-theirs', OTHER);
+      await live.poll(ORG);
+      await live.poll(OTHER);
+      await db.node.update({
+        where: { id: theirs.id },
+        data: { lastHeartbeatAt: new Date(Date.now() - 3 * 60_000) },
+      });
+      await live.poll(ORG);
+      await live.poll(OTHER);
+      expect(nodeEvents(mine.got)).to.deep.equal([]);
+      expect(nodeEvents(other.got)).to.deep.equal([
+        'node.online mac-theirs',
+        'node.offline mac-theirs',
+      ]);
     } finally {
       live.close();
     }

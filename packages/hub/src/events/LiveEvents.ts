@@ -1,12 +1,14 @@
 import { createLogger } from '@xenon/core';
 import type { Principal } from '../auth/principal';
+import { NODE_STALE_MS, nodeIsUp } from '../node-gateway/health';
 
 const log = createLogger('LiveEvents');
 
 /**
- * What happened in an organisation, as it happens (docs/adr/0040): device state changes and
- * sessions starting and ending, read from Postgres (`device_events`, the `Session` table), so a
- * viewer sees what every Hub process did, not only this one. One poll per organisation with
+ * What happened in an organisation, as it happens (docs/adr/0040): device state changes,
+ * sessions starting and ending, and Nodes coming up and going down, read from Postgres
+ * (`device_events`, the `Session` table, `nodes`), so a viewer sees what every Hub process did,
+ * not only this one. One poll per organisation with
  * viewers, every second; each viewer gets only what it may see.
  */
 export type LiveEvent =
@@ -35,6 +37,12 @@ export type LiveEvent =
       platform: string;
       status: string;
       failureReason: string | null;
+    }
+  | {
+      /** By `nodeIsUp`, the lab's one rule: a heartbeat going stale is `node.offline` too. */
+      type: 'node.online' | 'node.offline';
+      at: string;
+      node: { id: string; name: string };
     };
 
 /** What a viewer may not see: udids hidden from it by team pools (ADR-0038, `TeamVisibility`). */
@@ -59,6 +67,11 @@ interface OrgPoll {
   openedAt: Date;
   /** What was already said about each session in flight; dropped once it ended. */
   reported: Map<string, { started: boolean; ended: boolean; updatedAt: Date }>;
+  /**
+   * Each Node's up or down as last said (or as found when the poll began). A stale heartbeat
+   * changes no row, so Node events come from comparing against this, not from a cursor.
+   */
+  nodes: Map<string, { name: string; up: boolean }>;
   polling: boolean;
 }
 
@@ -82,6 +95,11 @@ export class LiveEvents {
         `SELECT COALESCE(max(id), 0) AS id FROM device_events WHERE organization_id = $1`,
         orgId,
       );
+      // Where the Nodes stand now is the baseline: only changes from it are events.
+      const nodes = new Map<string, { name: string; up: boolean }>();
+      for (const n of await this.readNodes(orgId)) {
+        nodes.set(n.id, { name: n.name, up: nodeIsUp(n) });
+      }
       poll = {
         viewers: new Set(),
         timer: setInterval(() => void this.poll(orgId), this.intervalMs),
@@ -89,6 +107,7 @@ export class LiveEvents {
         sessionCursor: new Date(),
         openedAt: new Date(),
         reported: new Map(),
+        nodes,
         polling: false,
       };
       poll.timer.unref();
@@ -222,6 +241,67 @@ export class LiveEvents {
     for (const [id, said] of poll.reported) {
       if (said.ended && said.updatedAt < poll.sessionCursor) poll.reported.delete(id);
     }
+    for (const event of await this.nodeChanges(orgId, poll)) out.push({ event });
+    return out;
+  }
+
+  private async readNodes(
+    orgId: string,
+  ): Promise<
+    { id: string; name: string; status: string; lastHeartbeatAt: Date | null; updatedAt: Date }[]
+  > {
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `SELECT id, name, status, last_heartbeat_at, updated_at FROM nodes WHERE organization_id = $1`,
+      orgId,
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      status: r.status,
+      lastHeartbeatAt: r.last_heartbeat_at ? new Date(r.last_heartbeat_at) : null,
+      updatedAt: new Date(r.updated_at),
+    }));
+  }
+
+  /**
+   * Nodes whose up or down differs from what this poll last said. Each transition is said once:
+   * the remembered state flips with the event, so the next poll finds nothing to say until it
+   * flips again. One query per organisation and round, whatever the number of viewers.
+   */
+  private async nodeChanges(orgId: string, poll: OrgPoll): Promise<LiveEvent[]> {
+    const now = Date.now();
+    const out: LiveEvent[] = [];
+    const seen = new Set<string>();
+    for (const n of await this.readNodes(orgId)) {
+      seen.add(n.id);
+      const up = nodeIsUp(n, now);
+      const was = poll.nodes.get(n.id);
+      poll.nodes.set(n.id, { name: n.name, up });
+      // A Node first seen down (enrolled, never connected) has nothing to announce.
+      if (was ? was.up === up : !up) continue;
+      const at = up
+        ? (n.lastHeartbeatAt ?? n.updatedAt)
+        : n.status !== 'ONLINE' || !n.lastHeartbeatAt
+          ? n.updatedAt
+          : new Date(Math.min(now, n.lastHeartbeatAt.getTime() + NODE_STALE_MS));
+      out.push({
+        type: up ? 'node.online' : 'node.offline',
+        at: at.toISOString(),
+        node: { id: n.id, name: n.name },
+      });
+    }
+    // A Node removed while up went down with it.
+    for (const [id, was] of poll.nodes) {
+      if (seen.has(id)) continue;
+      poll.nodes.delete(id);
+      if (was.up) {
+        out.push({
+          type: 'node.offline',
+          at: new Date(now).toISOString(),
+          node: { id, name: was.name },
+        });
+      }
+    }
     return out;
   }
 
@@ -234,7 +314,8 @@ export class LiveEvents {
     const hidden = (await this.visibility?.hiddenUdids(p)) ?? new Set<string>();
     for (const { event, creator } of events) {
       const theirs = creator?.type === p.actor.type && creator?.id === p.actor.id;
-      if (hidden.has(event.udid) && !theirs) continue;
+      // Nodes are the organisation's, like GET /v1/nodes: team pools hide devices, not Nodes.
+      if ('udid' in event && hidden.has(event.udid) && !theirs) continue;
       if (!viewer.send(event)) {
         viewer.close('viewer too slow');
         this.leave(orgId, viewer);

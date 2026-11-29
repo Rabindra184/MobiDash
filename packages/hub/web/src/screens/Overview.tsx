@@ -707,16 +707,17 @@ function eventToActivity(env: DashboardEnvelope): ActivityItem {
       return {
         at: ageSec,
         kind: 'node',
-        msg: `Node ${payload.host ?? payload.nodeId ?? ''} connected`,
-        sub: `${payload.deviceCount ?? 0} devices`,
+        msg: `Node ${payload.name ?? payload.host ?? payload.nodeId ?? ''} connected`,
+        // The v1 stream (node.online) carries no device count; the legacy socket did.
+        sub: payload.deviceCount != null ? `${payload.deviceCount} devices` : 'heartbeat received',
       };
     case DashboardEvents.NODE_DISCONNECTED:
       return {
         at: ageSec,
         kind: 'node',
         level: 'warn',
-        msg: `Node ${payload.host ?? payload.nodeId ?? ''} disconnected`,
-        sub: 'lost heartbeat',
+        msg: `Node ${payload.name ?? payload.host ?? payload.nodeId ?? ''} disconnected`,
+        sub: 'offline or no heartbeat for 2 min',
       };
     case DashboardEvents.DEVICE_ADDED:
       return {

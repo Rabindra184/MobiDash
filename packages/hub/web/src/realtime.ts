@@ -80,7 +80,7 @@ function ensureSocket(): Socket {
 }
 
 // ────────── The v1 path's live events (docs/adr/0040) ──────────
-// `GET /v1/events` streams what the v1 path does (device states, sessions); its events join the
+// `GET /v1/events` streams what the v1 path does (device states, sessions, Nodes); its events join the
 // same stream as the socket's, under the names the views already read.
 let v1Started = false;
 
@@ -105,6 +105,10 @@ function toDashboard(e: any): void {
       deviceUdid: e.udid,
       build_name: e.build ?? '',
     });
+  } else if (e?.type === 'node.online') {
+    emit(DashboardEvents.NODE_CONNECTED, { nodeId: e.node?.id, name: e.node?.name });
+  } else if (e?.type === 'node.offline') {
+    emit(DashboardEvents.NODE_DISCONNECTED, { nodeId: e.node?.id, name: e.node?.name });
   } else if (e?.type === 'session.ended') {
     emit(DashboardEvents.SESSION_STOPPED, {
       id: e.sessionId,
