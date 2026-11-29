@@ -174,9 +174,10 @@ describe('Capabilities written for the Xenon plugin', () => {
       'xe:options': { maskInput: true, healingTiers: [1, 2, 4] },
     });
     expect(refusals).to.deep.equal([]);
-    // Tiers 1 and 2 are the Hub's own healing (translated); 4 is not built (ignored).
-    expect(ignored).to.have.length(2);
-    expect(ignored.join()).to.contain('healingTiers 4');
+    // Every healing tier is built now (ADR-0047): only maskInput is ignored.
+    expect(ignored).to.have.length(1);
+    expect(ignored.join()).to.contain('maskInput');
+    expect(ignored.join()).to.not.contain('healingTiers');
   });
 
   it("translates the plugin's debug log switch, and leaves it out when unsaid", () => {
