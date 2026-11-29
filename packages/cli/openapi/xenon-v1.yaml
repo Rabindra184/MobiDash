@@ -609,7 +609,7 @@ paths:
         Errors here are `{ success: false, error }`. The device is charged to a team as a
         session's is (ADR-0046): 409 `{ success: false, error: 'quota_exceeded', message }` when
         that team already holds as many devices as its limit allows; 400 `team_required` when
-        several of the caller's teams could be charged, one with a limit.
+        several of the caller's teams could be charged, one with a limit, and `team` names none.
       x-xenon-permissions: ['reservations:own']
       parameters:
         - { name: udid, in: path, required: true, schema: { type: string } }
@@ -627,6 +627,13 @@ paths:
                     - { type: string, enum: ['1h', '2h', '4h', '8h'] }
                     - { type: number, exclusiveMinimum: 0 }
                 reason: { type: string, description: A note shown with the reservation }
+                team:
+                  type: string
+                  maxLength: 256
+                  description: |
+                    One of the caller's teams, by id or name (ADR-0046): only it counts on team
+                    pools, and the device is charged to it. 400 for an unknown team, 403 for one
+                    the caller is not in. Needed when the answer is `team_required`.
       responses:
         '200':
           description: Reserved or extended
@@ -1222,7 +1229,10 @@ paths:
         Team device limits (ADR-0046): a request whose team already holds as many devices as its
         limit allows waits in the queue, passed by and holding nothing, until one is given back.
         400 `team_required` when the named pool or device could be charged to several of the
-        caller's teams, one with a limit, and `xenon:team` names none.
+        caller's teams, one with a limit, and `xenon:team` names none (unless the caller holds a
+        reservation of that device, which decides). A device whose team is ambiguous is never
+        granted: a broader request waits for another one, and fails with `team_required` only
+        when no other could ever serve it.
       x-xenon-permissions: ['sessions:create']
       requestBody:
         required: true
@@ -2179,7 +2189,8 @@ paths:
         `409 lease_waiting` for an SDK lease still waiting for its devices. `400 invalid_group`
         also when the members naming one team outnumber its device limit, and `400
         team_required` as for one session (ADR-0046). A group over its team's limit waits,
-        holding no device.
+        holding no device; while it could fit, it keeps the team capacity it needs, so later
+        requests of the same team do not pass it.
       x-xenon-permissions: ['sessions:create']
       requestBody:
         required: true
@@ -2417,7 +2428,8 @@ paths:
         `waitMs`) is 410 `gone`. Devices are charged to a team as sessions' are (ADR-0046): over
         the team's device limit the lease waits in line with `waitMs` > 0, holding nothing, and
         is 409 `quota_exceeded` otherwise; 400 `team_required` when several of the caller's
-        teams could be charged, one with a limit, and the key names none. A lease taken here
+        teams could be charged, one with a limit, and neither `team` nor the key names one. A
+        lease that waits keeps the team capacity it needs, as a session group does. A lease taken here
         always needs heartbeats (three missed end it);
         only `/xenon/mcp` takes heartbeat-free leases. The answer's `leaseToken` is shown only in
         lease answers and stored as a hash.
@@ -6304,6 +6316,13 @@ components:
           description: How long the lease may wait in line (default 0, refuse when busy)
         reason: { type: string, maxLength: 256 }
         buildId: { type: string, maxLength: 256 }
+        team:
+          type: string
+          maxLength: 256
+          description: |
+            One of the caller's teams, by id or name (ADR-0046): only it counts on team pools, and
+            the devices are charged to it. 400 for an unknown team, 403 for one the caller is not
+            in or another than a team-limited key's. Needed when the answer is `team_required`.
     SdkLeaseDevice:
       type: object
       required: [udid, host, screen]

@@ -116,10 +116,11 @@ export function teamDevicesInUse(team: string): string {
 }
 
 /**
- * SQL taking the advisory lock of one team's device count (`$1` = the team id): grants charged to
- * the team take turns, so two Hub processes never both take its last device (ADR-0046).
+ * SQL taking the advisory lock of one team's device count (`$1` = `hashtext(team id)`, the lock
+ * key): grants charged to the team take turns, so two Hub processes never both take its last
+ * device (ADR-0046).
  */
-export const TEAM_QUOTA_LOCK = `SELECT pg_advisory_xact_lock(hashtext('xenon.team-quota'), hashtext($1))::text`;
+export const TEAM_QUOTA_LOCK = `SELECT pg_advisory_xact_lock(hashtext('xenon.team-quota'), $1::int)::text`;
 
 /** What granting one candidate device would charge (LeaseService). */
 export interface Charge {

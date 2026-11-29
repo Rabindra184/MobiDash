@@ -107,6 +107,7 @@ lease's `owner_id`.
 | `created_by_type`, `created_by_id`      | the principal that made the request (nullable)                                               |
 | `group_id`, `group_index`, `group_role` | a multi-device request is one row per member sharing `group_id` (ADR-0022); index 0 leads    |
 | `held_device_id`                        | the free device a waiting group would take for this member; refused to requests behind it    |
+| `held_team_id`                          | the team this member of a group waiting on its team's limit would be charged to (ADR-0046)   |
 | `kind`                                  | `session`, or `sdk_lease`: a waiting SDK lease's place in line (ADR-0030); never a session   |
 
 Index: `(state, priority, queued_at)`, `held_device_id`; unique `(group_id, group_index)` and
@@ -350,6 +351,7 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 | `20261128200000_entra_sso`               | `sso_configs`, `sso_login_states`, `user_identities`; `memberships` `break_glass`, `source` |
 | `20261129093458_drop_legacy_tables`      | drops the legacy tables and columns (XEN-070, above)                                        |
 | `20261129220000_team_device_limits`      | `teams.max_devices`; `device_leases.team_id` and its partial index (ADR-0046)               |
+| `20261129230000_team_quota_holds`        | `session_requests.held_team_id` (ADR-0046)                                                  |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

@@ -2,6 +2,7 @@
 import { createLogger } from '@xenon/core';
 import { poolAllows, poolHasTeam } from '../teams/access';
 import type { AcquireResult, LeaseService } from '../lease/LeaseService';
+import { DeviceSetService } from '../device/DeviceSetService';
 
 import { audited, type AuditSink } from '../audit/AuditService';
 
@@ -47,7 +48,7 @@ export class ReservationManager {
 
   constructor(
     private readonly leases: LeaseService,
-    /** Prisma client, used only to tell "unknown device" from "device in use". */
+    /** Prisma client: tells "unknown device" from "device in use", and checks a named team. */
     private readonly prisma: any,
     private readonly sweepIntervalMs: number = DEFAULT_SWEEP_INTERVAL_MS,
     /** Where reservations and releases, refused ones included, are audited. */
@@ -91,7 +92,22 @@ export class ReservationManager {
     ownerType?: string,
     /** A key limited to one team: only it counts on a team pool (ADR-0038). */
     team?: string | null,
+    /**
+     * The team the caller names (`team` in the body), by id or name: only it counts, and it is
+     * the team the device is charged to (ADR-0046). Checked like `xenon:team`: the caller must be
+     * in it, and a key limited to a team may name only that one.
+     */
+    requestedTeam?: string,
   ): Promise<Reservation> {
+    if (requestedTeam !== undefined && ownerType) {
+      const checked = await new DeviceSetService(this.prisma).check(
+        orgId,
+        { type: ownerType, id: owner },
+        { team: requestedTeam },
+        team,
+      );
+      team = checked.teamId ?? team;
+    }
     let extended = false;
     return audited(
       this.audit,

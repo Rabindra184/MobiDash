@@ -34,14 +34,20 @@ changed. The rule is one SQL fragment, `chargedTeam` (`teams/access.ts`), next t
 
 1. A device reserved for the request (its creator's reservation, or its SDK lease) keeps the team
    that reservation is charged to.
-2. A request that names a team (`xenon:team`, the plugin's `xe:options.team`, or a key limited to
-   a team) charges that team for every device it gets, pooled or not. This is the only reading
+2. A request that names a team (`xenon:team`, the plugin's `xe:options.team`, `team` on a
+   reservation or an SDK lease, `team` of the MCP `xenon_acquire_device`, or a key limited to a
+   team) charges that team for every device it gets, pooled or not. This is the only reading
    under which a group's size can be checked against the limit before it is queued.
 3. Otherwise, a device in no pool, or of a pool that lists the creator by name, charges nobody.
    Being listed by name wins over being in a listed team.
 4. Otherwise the one team of the pool that admits the creator is charged.
 5. When several of the pool's teams admit the creator and the request names none: if any of them
-   has a limit, the grant is refused with 400 `team_required`; if none has, nobody is charged.
+   has a limit, the device is ambiguous and never granted to that request; if none has, nobody is
+   charged. A request with other devices it could use waits for one of them; only when every
+   device that could ever serve it is ambiguous is it refused with 400 `team_required`.
+
+A named team is checked as `xenon:team` is: it must exist (else 400) and the caller must be in it
+(else 403), and a key limited to a team may name only that one.
 
 A team with no limit is still charged, so `inUse` means something before a limit is set.
 
@@ -50,17 +56,29 @@ A team with no limit is still charged, so `inUse` means something before a limit
 The check is part of `LeaseService`'s grant transaction, never a count beforehand:
 
 - The transaction first takes `pg_advisory_xact_lock(hashtext('xenon.team-quota'), hashtext(team))`
-  for every team with a limit that it could charge, in id order. Lock order is the organisation's
+  for every team with a limit that it could charge, each lock key once and in key order (two
+  teams whose ids hash alike share a lock). Lock order is the organisation's
   group lock (ADR-0022), then team locks, then device rows; team locks come before the overdue
   sweep, which locks device rows too.
 - The candidate query works out each device's charged team, the team's limit and its count
   (`teamDevicesInUse`, the same fragment the Teams API answers with) and puts the devices its team
   has room for first. `acquire` throws `TeamQuotaError` when even the first is over the limit
   (nothing is written); `reserve` does the same.
-- `acquireGroup` checks the whole assignment: a group over a limit is
-  `{ granted: null, quota: true, partial: all null }`, with `feasible` false only when the group
-  alone needs more of a team's devices than the limit. It holds no devices, so it never keeps
-  others waiting for its team (ADR-0022's hold is for groups that could be served).
+- `acquireGroup` checks the whole group at once, also while some members have no free device:
+  those are counted with the device they would get once the busy ones come back. A group over a
+  limit is `{ granted: null, quota: true, partial: all null }`, with `feasible` false when the
+  group alone needs more of a team's devices than the limit. It holds no devices.
+
+### A waiting group keeps its team capacity
+
+Without this, a group over its team's limit would be passed by every later single request of the
+same team and could wait forever. So a group (or an SDK lease) waiting on a limit it could fit
+records, per member, the team it would be charged to (`session_requests.held_team_id`). A request
+behind it in line counts those members against the team as if they held devices
+(`SessionQueue.heldTeamsAhead`, passed to the grant as `heldTeams`), as a waiting group's held
+devices are refused to requests behind it (ADR-0022). A request ahead of the group, or of another
+team, is not affected, and a group that can never fit keeps nothing. The record is cleared when the
+group is granted, holds devices instead, or leaves the line.
 
 A limit set after a grant read which teams to lock is not locked by that grant; the next grant is.
 Lowering a limit below what a team holds ends nothing: new grants wait until the team is back under
@@ -76,7 +94,9 @@ it.
   `retryAfterMs`, whatever its wait.
 - A reservation is 409 `{ success: false, error: 'quota_exceeded' }`.
 - `team_required` is answered before a session is queued when the request names the pool or the
-  device, the only cases where the pool is known; otherwise at the grant, which fails the request.
+  device, the only cases where the pool is known, unless the caller holds a reservation of that
+  device (rule 1 decides). Otherwise it is answered at the grant, and only when no unambiguous
+  device could ever serve the request; that fails it.
 
 ## Consequences
 

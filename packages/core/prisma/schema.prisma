@@ -292,6 +292,9 @@ model SessionRequest {
   groupRole      String?      @map("group_role")
   /// The free device a waiting group would take for this member: refused to requests behind it.
   heldDeviceId   String?      @map("held_device_id")
+  /// The team this member of a group waiting on its team's device limit would be charged to
+  /// (ADR-0046): requests behind the group count it against that team, so they cannot starve it.
+  heldTeamId     String?      @map("held_team_id")
   /// `session`, or `sdk_lease`: a waiting SDK lease (ADR-0030), served by reserving its devices.
   /// Both wait in one line, so neither is passed over by the other.
   kind           String       @default("session")

@@ -10,7 +10,7 @@ import { DeviceState } from '@xenon/core';
 import type { Principal } from '../../src/auth/principal';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { DeviceSetService } from '../../src/device/DeviceSetService';
-import { TeamRequiredError } from '../../src/device/selection';
+import { PoolAccessError, TeamRequiredError } from '../../src/device/selection';
 import { LeaseService, TeamQuotaError } from '../../src/lease/LeaseService';
 import { SdkLeaseError, SdkLeaseService } from '../../src/lease/SdkLeaseService';
 import { ReservationManager } from '../../src/reservation/ReservationManager';
@@ -406,6 +406,134 @@ async function refusal<T extends Error>(
         manager.reserve(ORG, 'pay-2', alice.actor.id, '1h', undefined, 'user', null),
         TeamQuotaError,
       );
+    });
+  });
+
+  describe('review follow-ups', () => {
+    const offline = (udids: string[]) =>
+      db.device.updateMany({
+        where: { udid: { in: udids } },
+        data: { lifecycleState: DeviceState.MAINTENANCE },
+      });
+    const heldTeams = async () =>
+      (
+        await db.sessionRequest.findMany({
+          where: { heldTeamId: { not: null } },
+          select: { heldTeamId: true },
+        })
+      ).map((r: any) => r.heldTeamId);
+
+    it('makes a broad request wait, not fail, when the only free device is in an ambiguous pool', async () => {
+      await limit(search, 5);
+      await offline(['pay-1', 'pay-2', 'pay-3', 'named-1']);
+      const first: any = await sessions.create(carol, {});
+      expect(first.status).to.equal('ALLOCATED');
+      expect(first.device.udid).to.equal('shared');
+      // both-1 is free, but which of carol's teams it would charge is ambiguous: never granted.
+      const second: any = await sessions.create(carol, {});
+      expect(second.status).to.equal('QUEUED');
+      expect(await db.deviceLease.count({ where: { state: 'ACTIVE' } })).to.equal(1);
+      await sessions.end(first.sessionId, ORG);
+      await sessions.dispatch();
+      const served: any = await sessions.get(second.sessionId, ORG);
+      expect(served.status).to.equal('ALLOCATED');
+      expect(served.device.udid).to.equal('shared');
+    });
+
+    it('holds nothing for a waiting group that can never fit its team limit', async () => {
+      await limit(payments, 1);
+      await offline(['pay-2', 'pay-3']);
+      const group: any = await sessions.createGroup(alice, [
+        { role: 'a', capabilities: { 'xenon:pool': 'pay-pool' } },
+        { role: 'b', capabilities: { 'xenon:pool': 'pay-pool' } },
+      ]);
+      expect(group.status).to.equal('QUEUED');
+      expect(await db.sessionRequest.count({ where: { heldDeviceId: { not: null } } })).to.equal(0);
+      expect(await heldTeams()).to.deep.equal([]);
+      // A request behind it, within the limit, gets the free device.
+      const single: any = await sessions.create(alice, { 'xenon:pool': 'pay-pool' });
+      expect(single.status).to.equal('ALLOCATED');
+      expect(single.device.udid).to.equal('pay-1');
+    });
+
+    it('keeps a waiting group its team capacity against later requests of the team', async () => {
+      await limit(payments, 2);
+      const s1: any = await sessions.create(alice, { 'xenon:pool': 'pay-pool' });
+      expect(s1.status).to.equal('ALLOCATED');
+      const group: any = await sessions.createGroup(alice, [
+        { role: 'a', capabilities: { 'xenon:pool': 'pay-pool' } },
+        { role: 'b', capabilities: { 'xenon:pool': 'pay-pool' } },
+      ]);
+      expect(group.status).to.equal('QUEUED');
+      expect(await heldTeams()).to.deep.equal([payments, payments]);
+      // Behind the group, a single of the same team finds the room the group waits for taken.
+      const s2: any = await sessions.create(alice, { 'xenon:pool': 'pay-pool' });
+      expect(s2.status).to.equal('QUEUED');
+      // Another team's request is not held back.
+      expect(((await sessions.create(bob, { 'appium:udid': 'shared' })) as any).status).to.equal(
+        'ALLOCATED',
+      );
+      await sessions.end(s1.sessionId, ORG);
+      await sessions.dispatch();
+      expect((await sessions.getGroup(group.groupId, ORG))!.status).to.equal('ALLOCATED');
+      expect(await heldTeams()).to.deep.equal([]);
+      const s3: any = await sessions.create(alice, { 'xenon:pool': 'pay-pool' });
+      expect(s3.status).to.equal('QUEUED');
+      expect((await sessions.get(s2.sessionId, ORG))!.status).to.equal('QUEUED');
+    });
+
+    it('lets a reservation and an SDK lease name the team to charge', async () => {
+      await limit(search, 5);
+      const manager = new ReservationManager(leases, db);
+      await refusal(
+        manager.reserve(ORG, 'both-1', carol.actor.id, '1h', undefined, 'user', null),
+        TeamRequiredError,
+      );
+      // bob is in neither team.
+      await refusal(
+        manager.reserve(ORG, 'both-1', bob.actor.id, '1h', undefined, 'user', null, 'payments'),
+        PoolAccessError,
+      );
+      await manager.reserve(
+        ORG,
+        'both-1',
+        carol.actor.id,
+        '1h',
+        undefined,
+        'user',
+        null,
+        'payments',
+      );
+      const [reserved] = await db.deviceLease.findMany({ where: { state: 'ACTIVE' } });
+      expect(reserved.teamId).to.equal(payments);
+      // Her own reservation decides the team: naming the device needs no team (rule 1).
+      const own: any = await sessions.create(carol, { 'appium:udid': 'both-1' });
+      expect(own.status).to.equal('ALLOCATED');
+      expect((await db.deviceLease.findFirst({ where: { kind: 'OWNERSHIP' } })).teamId).to.equal(
+        payments,
+      );
+      await db.deviceLease.deleteMany();
+      await db.sessionRequest.deleteMany();
+      await db.device.updateMany({ data: { lifecycleState: DeviceState.AVAILABLE } });
+
+      const sdk = new SdkLeaseService({ db, leases, queue });
+      const unnamed = await refusal(
+        sdk.create(carol, { filters: { platform: 'android', udid: 'both-1' } }),
+        SdkLeaseError,
+      );
+      expect([unnamed.status, unnamed.code]).to.deep.equal([400, 'team_required']);
+      const forbidden = await refusal(
+        sdk.create(bob, { filters: { platform: 'android', udid: 'shared' }, team: 'search' }),
+        SdkLeaseError,
+      );
+      expect(forbidden.status).to.equal(403);
+      const named = await sdk.create(carol, {
+        filters: { platform: 'android', udid: 'both-1' },
+        team: 'search',
+      });
+      expect(named.status).to.equal('granted');
+      const [held] = await db.deviceLease.findMany({ where: { state: 'ACTIVE' } });
+      expect(held.teamId).to.equal(search);
     });
   });
 });

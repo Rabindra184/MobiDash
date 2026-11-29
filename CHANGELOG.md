@@ -23,10 +23,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
   sessions, reservations and SDK leases charged to it (a device once); teams answer `maxDevices`
   and `inUse`. A session over the limit waits in the queue, passed by; an SDK lease that will not
   wait and a reservation are refused with 409 `quota_exceeded`; a request that could be charged
-  to several of the caller's teams, one with a limit, must name one with `xenon:team` (400
-  `team_required`). The Organisation page's Teams panel sets the limit and shows what is in use.
-  Migration `20261129220000_team_device_limits` adds `teams.max_devices` and
-  `device_leases.team_id`; leases granted before it are not counted.
+  to several of the caller's teams, one with a limit, must name one with `xenon:team`, or `team`
+  on a reservation, an SDK lease or the MCP `xenon_acquire_device` (400 `team_required`). A
+  group waiting on its team's limit keeps that capacity against later requests of the team. The Organisation page's Teams panel sets the limit and shows what is in use.
+  Migrations `20261129220000_team_device_limits` and `20261129230000_team_quota_holds` add
+  `teams.max_devices`, `device_leases.team_id` and `session_requests.held_team_id`; leases granted before it are not counted.
 
 ## 0.2.0 (2026-11-29)
 

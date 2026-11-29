@@ -6,7 +6,7 @@ import { requirePermission } from '../auth/middleware';
 import { can } from '../auth/principal';
 import type { TeamVisibility } from '../teams/TeamVisibility';
 import { TeamQuotaError } from '../lease/LeaseService';
-import { TeamRequiredError } from '../device/selection';
+import { PoolAccessError, SelectorError, TeamRequiredError } from '../device/selection';
 const log = createLogger('ReservationRouter');
 
 export function createReservationRouter(
@@ -54,8 +54,17 @@ export function createReservationRouter(
   router.post('/:udid/reserve', canReserve, async (req: Request, res: Response) => {
     const { udid } = req.params;
     // The owner is the caller. A `reservedBy` in the body is accepted for older clients and ignored.
-    const { duration, reason } = req.body ?? {};
+    const { duration, reason, team } = req.body ?? {};
     const owner = req.principal!.actor.id;
+
+    // The team to charge, by id or name (ADR-0046): needed when several of the caller's teams
+    // could be charged for the device and one has a device limit.
+    if (team !== undefined && (typeof team !== 'string' || team === '' || team.length > 256)) {
+      return res.status(400).json({
+        success: false,
+        error: 'team must be a team id or name',
+      });
+    }
 
     if (!duration) {
       return res.status(400).json({
@@ -73,6 +82,7 @@ export function createReservationRouter(
         reason,
         req.principal!.actor.type,
         req.principal!.teamId ?? null,
+        team,
       );
       res.json({
         success: true,
@@ -87,6 +97,12 @@ export function createReservationRouter(
         },
       });
     } catch (err: any) {
+      if (err instanceof PoolAccessError) {
+        return res.status(403).json({ success: false, error: err.message });
+      }
+      if (err instanceof SelectorError && !(err instanceof TeamRequiredError)) {
+        return res.status(400).json({ success: false, error: err.message });
+      }
       if (err instanceof TeamQuotaError || err instanceof TeamRequiredError) {
         // A team device limit (ADR-0046): the caller's to act on, not a server failure.
         return res

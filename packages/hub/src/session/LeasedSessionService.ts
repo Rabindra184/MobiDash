@@ -775,8 +775,10 @@ export class LeasedSessionService {
         organizationId: request.organizationId,
         ttlMs: request.leaseTtlMs,
         ...criteria,
-        // Free devices a waiting group ahead of this request is holding are its, not ours.
+        // Free devices a waiting group ahead of this request is holding are its, not ours; so is
+        // the team capacity a group ahead waits for (ADR-0046).
         excludeDeviceIds: await this.queue.heldAhead(request.id),
+        heldTeams: await this.queue.heldTeamsAhead(request.id),
       });
     } catch (err) {
       // Its team holds all the devices it may (ADR-0046): it keeps its place and is passed by,
@@ -856,6 +858,7 @@ export class LeasedSessionService {
         organizationId: request.organizationId,
         ttlMs: request.leaseTtlMs,
         excludeDeviceIds: await this.queue.heldAhead(request.id),
+        heldTeams: await this.queue.heldTeamsAhead(request.id),
         members: members.map((m, i) => ({
           owner: { type: 'session', id: m.id },
           ...criteria[i],
@@ -867,9 +870,10 @@ export class LeasedSessionService {
       return;
     }
     if (!result.granted) {
-      // Over a team's device limit (ADR-0046), `partial` is empty: the group holds nothing and
-      // gives up any hold it had, so requests behind it are not kept waiting for its team.
-      await this.queue.hold(request.groupId!, result.partial);
+      // Over a team's device limit (ADR-0046), `partial` is empty: the group holds no device. If
+      // it could ever fit, it keeps its teams' capacity (`teams`), so later requests of the same
+      // team cannot starve it; one that never fits keeps nothing.
+      await this.queue.hold(request.groupId!, result.partial, result.teams);
       await this.queue.unclaim(request.id);
       return;
     }

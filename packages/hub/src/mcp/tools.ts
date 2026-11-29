@@ -240,7 +240,9 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
       'the nearest limit. xenon_extend_device makes it last longer. Release the device with ' +
       'xenon_release_device as soon as you are done with it. ' +
       'Errors: not_found; ambiguous_phone (two devices share the udid: pass one of the hosts the ' +
-      'message lists); all_matching_busy (the device is in use).',
+      'message lists); all_matching_busy (the device is in use); quota_exceeded (your team holds ' +
+      'as many devices as its limit allows); team_required (pass team: which of your teams ' +
+      'the device is for).',
     params: z.object({
       authToken: AUTH_TOKEN,
       udid: z.string().describe("The device's udid, from xenon_list_devices."),
@@ -257,6 +259,12 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
         .optional()
         .describe(
           'How long the lease lasts, in milliseconds: 60000 (1 minute) to 86400000 (24 hours). 15 minutes when left out.',
+        ),
+      team: z
+        .string()
+        .optional()
+        .describe(
+          'One of your teams, by id or name: the team the device is counted against. Needed only when the lab answers team_required.',
         ),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false },
@@ -285,6 +293,7 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
             filters: { platform, udid: device.udid, host: device.host },
             reason: 'agent acquire',
             ...(args.durationMs !== undefined && { durationMs: args.durationMs }),
+            ...(args.team !== undefined && { team: args.team }),
           },
           { agent: true },
         )
