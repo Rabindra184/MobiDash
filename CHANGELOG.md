@@ -38,7 +38,7 @@ version, set from the release tag (`.github/workflows/release.yml`).
   `app.install`, and the Node checks the archive before it unpacks it and runs `simctl install`.
   Installing a simulator build on an iPhone, or an IPA on a simulator, is refused with 409
   `wrong_target`. The Apps page labels simulator builds and offers each build only on matching
-  devices. Migration `20261129230000_library_app_build_target` adds `library_apps.build_target`.
+  devices. Migration `20261130010000_library_app_build_target` adds `library_apps.build_target`.
 
 ## 0.2.0 (2026-11-29)
 

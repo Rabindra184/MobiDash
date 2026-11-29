@@ -338,7 +338,7 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 | `20261128100000_ai_settings`              | `ai_settings`                                                                               |
 | `20261128200000_entra_sso`                | `sso_configs`, `sso_login_states`, `user_identities`; `memberships` `break_glass`, `source` |
 | `20261129093458_drop_legacy_tables`       | drops the legacy tables and columns (XEN-070, above)                                        |
-| `20261129230000_library_app_build_target` | `library_apps.build_target` (XEN-188)                                                       |
+| `20261130010000_library_app_build_target` | `library_apps.build_target` (XEN-188)                                                       |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.
