@@ -336,6 +336,8 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           client_id: clientId,
           code,
           code_verifier: verifier,
+          // Named at authorize, so required here (RFC 6749 §4.1.3).
+          redirect_uri: AGENT_REDIRECT,
         })
         .expect(200);
       const grant = await db.oAuthGrant.findFirst({ where: { clientId, rotatedFrom: null } });

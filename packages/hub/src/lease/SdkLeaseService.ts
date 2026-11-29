@@ -344,6 +344,13 @@ export class SdkLeaseService {
     this.dispatchQueue = dispatch;
   }
 
+  /** Whether an agent's OAuth grant still stands (ADR-0045); the sweep ends leases of one that does not. */
+  private grantLive: ((grantId: string) => Promise<boolean>) | null = null;
+
+  setGrantCheck(check: ((grantId: string) => Promise<boolean>) | null): void {
+    this.grantLive = check;
+  }
+
   /**
    * Take a lease: granted now, waiting in line (`waitMs` > 0), or refused with the plugin's
    * codes: 404 `no_matching_device`, 409 `all_matching_busy` (with `retryAfterMs`).
@@ -1029,13 +1036,28 @@ export class SdkLeaseService {
    * End what the clock or a lost device ended, without waiting for a client to ask: a wait that
    * ran out or missed its heartbeats, a granted lease whose reservations are gone, and a lease of
    * several devices one of which has been unplugged for LOST_AFTER_MS, or blocked or quarantined.
+   * Also an agent's lease whose OAuth grant no longer stands (ADR-0045): revoking the grant ends
+   * its leases at once, and this catches one that revocation missed (an acquire racing the
+   * revoke, or a failure to end it then).
    */
   async sweep(): Promise<number> {
-    const rows: Row[] = await this.db.$queryRawUnsafe(
-      `SELECT ${ROW} FROM sdk_leases WHERE state <> 'ENDED' ORDER BY created_at LIMIT 1000`,
+    const rows: (Row & { grantId: string | null })[] = await this.db.$queryRawUnsafe(
+      `SELECT ${ROW}, grant_id AS "grantId" FROM sdk_leases WHERE state <> 'ENDED'
+        ORDER BY created_at LIMIT 1000`,
     );
+    const grantStands = new Map<string, boolean>();
     let ended = 0;
     for (const row of rows) {
+      if (row.grantId && this.grantLive) {
+        if (!grantStands.has(row.grantId)) {
+          grantStands.set(row.grantId, await this.grantLive(row.grantId).catch(() => true));
+        }
+        if (!grantStands.get(row.grantId)) {
+          await this.end(row, 'grant_revoked');
+          ended++;
+          continue;
+        }
+      }
       let current = await this.settle(row);
       if (current.state === 'GRANTED' && current.members.length > 1) {
         const lost = await this.lostMember(current);

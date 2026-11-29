@@ -13,6 +13,7 @@ import request from 'supertest';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { SlidingWindowLimiter } from '../../src/auth/SlidingWindowLimiter';
 import { createHubServer } from '../../src/server';
+import { OAuthService } from '../../src/oauth/OAuthService';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -241,6 +242,9 @@ interface SignedIn {
         data: { state: 'RELEASED', releasedAt: new Date() },
       });
       await db.device.updateMany({ data: { lifecycleState: 'AVAILABLE' } });
+      // Every request here comes from 127.0.0.1: the per-network caps start afresh for each test.
+      await db.oAuthClient.updateMany({ data: { registeredFrom: null } });
+      await db.oAuthAuthorization.updateMany({ data: { addressKey: null } });
     });
 
     it('publishes the discovery documents on the root, naming this Hub', async () => {
@@ -279,9 +283,11 @@ interface SignedIn {
       const consents = await auditActions('oauth.consent');
       expect(consents.at(-1).actorId).to.equal(owner.id);
       expect(consents.at(-1).detail).to.include({ decision: 'allow', scopes: 'devices:read' });
-      const registered = await auditActions('oauth.client_register');
-      expect(registered.length).to.be.greaterThan(0);
-      for (const e of [...consents, ...registered]) {
+      // The client's own name is recorded at consent, in the consenting organisation.
+      expect(consents.at(-1).detail).to.include({ client: 'Flow test agent' });
+      // An anonymous registration writes nothing into any organisation's audit trail.
+      expect(await db.auditEvent.count({ where: { actorType: 'anonymous' } })).to.equal(0);
+      for (const e of consents) {
         const said = JSON.stringify({ reason: e.reason, detail: e.detail, target: e.targetId });
         expect(said).to.not.match(/code=|state=|agent-state|xoa_|xor_/);
       }
@@ -318,6 +324,11 @@ interface SignedIn {
       expect(grant.revokeReason).to.equal('refresh_reuse');
       const reuse = await auditActions('oauth.refresh_reuse');
       expect(reuse.at(-1).targetId).to.equal(agent.grantId);
+      // Replaying again after the revoke records nothing more.
+      const before = reuse.length;
+      await refreshWith(agent.clientId, agent.refresh).expect(400);
+      await refreshWith(agent.clientId, first.body.refresh_token).expect(400);
+      expect((await auditActions('oauth.refresh_reuse')).length).to.equal(before);
     });
 
     it('refuses a refresh that adds scopes, and another client using the token', async () => {
@@ -606,6 +617,224 @@ interface SignedIn {
       }
     });
 
+    it('caps unanswered sign-ins per client and per network; answered ones do not count', async () => {
+      const a = await register();
+      const b = await register();
+      try {
+        for (let i = 0; i < 20; i++) await authorize(a);
+        const full = await request(base)
+          .get(`${OAUTH}/authorize`)
+          .query({
+            client_id: a,
+            response_type: 'code',
+            code_challenge: 'x'.repeat(43),
+            code_challenge_method: 'S256',
+          })
+          .expect(429);
+        expect(full.body.error).to.equal('too_many_requests');
+        expect(full.headers.location).to.equal(undefined);
+        // Another client from the same network still has room, up to the network's 30.
+        for (let i = 0; i < 10; i++) await authorize(b);
+        await request(base)
+          .get(`${OAUTH}/authorize`)
+          .query({
+            client_id: b,
+            response_type: 'code',
+            code_challenge: 'x'.repeat(43),
+            code_challenge_method: 'S256',
+          })
+          .expect(429);
+        // An answered request frees its place.
+        await db.oAuthAuthorization.updateMany({
+          where: { clientId: b },
+          data: { decidedAt: new Date(), decision: 'deny' },
+        });
+        await authorize(b);
+      } finally {
+        await db.oAuthAuthorization.deleteMany({ where: { clientId: { in: [a, b] } } });
+      }
+    });
+
+    it('caps registrations per network in an hour', async () => {
+      const made: string[] = [];
+      try {
+        for (let i = 0; i < 20; i++) made.push(await register());
+        const res = await request(base)
+          .post(`${OAUTH}/register`)
+          .send({ client_name: 'one too many', redirect_uris: [REDIRECT] })
+          .expect(429);
+        expect(res.body.error).to.equal('too_many_requests');
+      } finally {
+        await db.oAuthClient.updateMany({ data: { registeredFrom: null } });
+      }
+    });
+
+    it('evicts only clients nobody is using, under one lock', async () => {
+      // A service with room for three clients, on this database.
+      const small = new OAuthService(db, { maxClients: 3 });
+      await db.oAuthGrant.deleteMany({});
+      await db.oAuthAuthorization.deleteMany({});
+      await db.oAuthClient.deleteMany({});
+      const old = new Date(Date.now() - 60 * 60_000);
+      const reg = async (name: string) =>
+        (
+          await small.registerClient(
+            { client_name: name, redirect_uris: [REDIRECT] },
+            `10.0.0.${name.length}`,
+          )
+        ).client_id;
+      const waiting = await reg('a');
+      const signedIn = await reg('bb');
+      const idle = await reg('ccc');
+      await db.oAuthClient.updateMany({ data: { createdAt: old, lastUsedAt: old } });
+      // `waiting` has a sign-in under way; `signedIn` a grant refreshed just now.
+      await small.beginAuthorization({
+        clientId: waiting,
+        redirectUri: REDIRECT,
+        codeChallenge: 'x'.repeat(43),
+        scopes: ['devices:read'],
+        resource: `${base}/xenon/mcp`,
+        redirectUriGiven: false,
+        address: '10.9.9.9',
+      });
+      const owner = await person('engineer');
+      await db.oAuthGrant.create({
+        data: {
+          id: `g-${signedIn}`,
+          organizationId: ORG,
+          userId: owner.id,
+          clientId: signedIn,
+          scopes: ['devices:read'],
+          refreshHash: `h-${signedIn}`,
+          expiresAt: new Date(Date.now() + 86_400_000),
+        },
+      });
+      const fourth = await reg('dddd');
+      const left = (await db.oAuthClient.findMany({ select: { id: true } })).map((c: any) => c.id);
+      expect(left.sort()).to.deep.equal([waiting, signedIn, fourth].sort());
+      expect(left).to.not.include(idle);
+      // Nothing evictable now (the newest is under 10 minutes old): refused, and two racing
+      // registrations cannot both take a place.
+      const raced = await Promise.allSettled([reg('eeeee'), reg('ffffff')]);
+      expect(raced.filter((r) => r.status === 'fulfilled')).to.have.length(0);
+      expect(await db.oAuthClient.count()).to.equal(3);
+      await db.oAuthClient.updateMany({ data: { createdAt: old, lastUsedAt: old } });
+      const both = await Promise.allSettled([reg('ggggggg'), reg('hhhhhhhh')]);
+      // One place (the fourth, unused) can be made: exactly one of the two wins.
+      expect(both.filter((r) => r.status === 'fulfilled')).to.have.length(1);
+      expect(await db.oAuthClient.count()).to.equal(3);
+      await db.oAuthGrant.deleteMany({ where: { id: `g-${signedIn}` } });
+      await db.oAuthAuthorization.deleteMany({});
+    });
+
+    it('requires redirect_uri at the token endpoint when authorize named it, and exactly', async () => {
+      const browser = await browserOf(await person('engineer'));
+      const clientId = await register();
+      const named = await authorize(clientId);
+      const code = await consent(browser, named.id);
+      const without = await request(base)
+        .post(`${OAUTH}/token`)
+        .type('form')
+        .send({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          code,
+          code_verifier: named.verifier,
+        })
+        .expect(400);
+      expect(without.body.error).to.equal('invalid_grant');
+
+      // Not named at authorize: the token request may leave it out.
+      const verifier = randomBytes(48).toString('base64url');
+      const res = await request(base)
+        .get(`${OAUTH}/authorize`)
+        .query({
+          client_id: clientId,
+          response_type: 'code',
+          code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+          code_challenge_method: 'S256',
+          state: 'agent-state',
+        })
+        .expect(302);
+      const id = res.headers.location.split('/').pop()!;
+      const plainCode = await consent(browser, id);
+      await request(base)
+        .post(`${OAUTH}/token`)
+        .type('form')
+        .send({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          code: plainCode,
+          code_verifier: verifier,
+        })
+        .expect(200);
+    });
+
+    it('keeps a consent request while its code is good, even past the request’s ten minutes', async () => {
+      const browser = await browserOf(await person('engineer'));
+      const clientId = await register();
+      const { id, verifier } = await authorize(clientId);
+      const code = await consent(browser, id);
+      const row = await db.oAuthAuthorization.findUnique({ where: { id } });
+      expect(row.expiresAt.getTime()).to.be.at.least(row.codeExpiresAt.getTime());
+      // The request's own time is up, its code's is not; the next authorize prunes.
+      await db.oAuthAuthorization.update({
+        where: { id },
+        data: { expiresAt: new Date(Date.now() - 1000) },
+      });
+      await authorize(clientId);
+      await exchange(clientId, code, verifier).expect(200);
+    });
+
+    it("ends a platform admin's agent leases elsewhere when the flag is withdrawn", async () => {
+      // Another platform admin, so the flag can be withdrawn from this one.
+      await users.setPlatformAdmin((await person('engineer')).id, true);
+      const admin = await person('engineer');
+      await users.setPlatformAdmin(admin.id, true);
+      // An agent lease in an organisation they are no member of, waiting (so no sweep ends it).
+      const lease = await db.sdkLease.create({
+        data: {
+          id: `lease-${admin.id}`,
+          organizationId: OTHER_ORG,
+          tokenHash: 'x',
+          createdByType: 'user',
+          createdById: admin.id,
+          members: [],
+          heartbeatSeconds: 30,
+          heartbeatFree: true,
+          durationMs: 60_000,
+          state: 'WAITING',
+          waitUntil: new Date(Date.now() + 3_600_000),
+        },
+      });
+      // While a platform admin, a change that keeps them active leaves it alone.
+      await users.changeRole(ORG, admin.id, 'viewer');
+      expect((await db.sdkLease.findUnique({ where: { id: lease.id } })).state).to.equal('WAITING');
+      await users.setPlatformAdmin(admin.id, false);
+      const after = await db.sdkLease.findUnique({ where: { id: lease.id } });
+      expect(after.state).to.equal('ENDED');
+      expect(after.endReason).to.equal('user_not_active');
+    });
+
+    it('ends a lease whose grant was revoked without ending it (the sweep)', async () => {
+      const agent = await signIn(await browserOf(await person('engineer')));
+      const acquired = await callTool(agent.access, 'xenon_acquire_device', { udid: 'pixel' });
+      expect(acquired.isError, JSON.stringify(acquired.body)).to.equal(false);
+      // As if the acquire raced the revoke: the grant is revoked, its lease still granted.
+      await db.oAuthGrant.update({
+        where: { id: agent.grantId },
+        data: { revokedAt: new Date(), revokeReason: 'test' },
+      });
+      let lease: any;
+      for (let i = 0; i < 80; i++) {
+        lease = await db.sdkLease.findUnique({ where: { id: acquired.body.lockId } });
+        if (lease.state === 'ENDED') break;
+        await sleep(250);
+      }
+      expect(lease.state).to.equal('ENDED');
+      expect(lease.endReason).to.equal('grant_revoked');
+    });
+
     it('refuses authorize requests directly, never by redirecting to the agent', async () => {
       const clientId = await register();
       const base_ = {
@@ -622,6 +851,9 @@ interface SignedIn {
         { resource: 'https://elsewhere.example/xenon/mcp' },
         { scope: 'members:manage' },
         { redirect_uri: 'http://127.0.0.1:7777/other' },
+        // The registration's rules hold for the URI asked for, and only the port may differ.
+        { redirect_uri: 'http://user:pw@127.0.0.1:7777/callback' },
+        { redirect_uri: 'http://127.0.0.1:9999/callback#frag' },
       ]) {
         const res = await request(base)
           .get(`${OAUTH}/authorize`)

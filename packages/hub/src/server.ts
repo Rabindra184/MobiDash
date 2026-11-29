@@ -184,7 +184,11 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     onRevoke: async (userId, reason, opts) => {
       if (revocationRef.current) await revocationRef.current.forUser(userId, { reason, ...opts });
       else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
-      if (reason === 'membership' || reason === 'status') await reconcileAgents(userId);
+      // `role` too: withdrawing the platform-admin flag leaves the organisations the user is no
+      // member of, and their agent leases there must end.
+      if (reason === 'membership' || reason === 'status' || reason === 'role') {
+        await reconcileAgents(userId);
+      }
     },
     onSessionsRevoked: (ids) => revocationRef.current?.forSessions(ids),
     onServiceAccountChanged: (orgId, id, how) =>
@@ -615,6 +619,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       sdkLeases.start();
       // A revoked agent sign-in, or a user who left, ends the agent's leases (ADR-0045).
       oauth.setLeaseEnder(sdkLeases);
+      sdkLeases.setGrantCheck(async (grantId) => (await oauth.principalOfGrant(grantId)) !== null);
       {
         const { makeSdkLeaseRouter } = await import('./routers/v1-sdk-lease.router');
         const { HUB_VERSION } = await import('./version');

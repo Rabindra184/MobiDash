@@ -17,7 +17,9 @@ import { clientIp } from './auth.router';
 import { ConsentError, type OAuthClient, type OAuthService } from '../oauth/OAuthService';
 import {
   S256_CHALLENGE,
+  addressPrefix,
   canonicalResource,
+  redirectUriProblem,
   hubOrigin,
   mcpResourceUrl,
   offeredScopes,
@@ -92,7 +94,8 @@ export function makeOAuthPublicRouter(deps: OAuthPublicDeps): Router {
   const limit =
     (route: LimitedRoute): RequestHandler =>
     (req, res, next) => {
-      const gate = limiters[route].take(`oauth:${route}:${clientIp(req)}`);
+      // By network, not address: one host usually holds a whole IPv6 /64.
+      const gate = limiters[route].take(`oauth:${route}:${addressPrefix(clientIp(req))}`);
       if (gate.allowed) return next();
       res.setHeader('Retry-After', String(Math.max(1, Math.ceil(gate.retryAfterMs / 1000))));
       res.setHeader('Cache-Control', 'no-store');
@@ -112,7 +115,10 @@ export function makeOAuthPublicRouter(deps: OAuthPublicDeps): Router {
     res.setHeader('Cache-Control', 'no-store');
     const body = (req.body ?? {}) as Record<string, unknown>;
     oauth
-      .registerClient({ redirect_uris: body.redirect_uris, client_name: body.client_name })
+      .registerClient(
+        { redirect_uris: body.redirect_uris, client_name: body.client_name },
+        clientIp(req),
+      )
       .then((client) => res.status(201).json(client))
       .catch((err) => sendError(res, err, 'client registration'));
   });
@@ -126,6 +132,9 @@ export function makeOAuthPublicRouter(deps: OAuthPublicDeps): Router {
       const asked = str(q.redirect_uri);
       let redirectUri: string;
       if (asked !== undefined) {
+        // The registration's rules apply to the URI asked for too, not only to the registered one.
+        const problem = redirectUriProblem(asked);
+        if (problem) throw new InvalidRequestError(`redirect_uri ${problem}`);
         if (!client.redirect_uris.some((r) => redirectUriMatches(asked, r))) {
           throw new InvalidRequestError('Unregistered redirect_uri');
         }
@@ -170,6 +179,8 @@ export function makeOAuthPublicRouter(deps: OAuthPublicDeps): Router {
         scopes,
         ...(state !== undefined && { state }),
         resource: canonicalResource(resource ?? resourceOf(req))!,
+        redirectUriGiven: asked !== undefined,
+        address: clientIp(req),
       });
       // A path, so the browser stays on the host it reached the Hub at; the page's own requests
       // carry the sign-in cookie, and a signed-out visitor signs in there first.

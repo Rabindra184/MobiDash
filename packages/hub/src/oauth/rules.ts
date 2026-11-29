@@ -84,18 +84,58 @@ export function redirectUriMatches(requested: string, registered: string): boole
     return false;
   }
   if (!LOOPBACK_HOSTS.has(req.hostname) || !LOOPBACK_HOSTS.has(reg.hostname)) return false;
+  // Only the port may differ; everything else, credentials and fragment included, exactly.
   return (
     req.protocol === reg.protocol &&
+    req.username === reg.username &&
+    req.password === reg.password &&
     req.hostname === reg.hostname &&
     req.pathname === reg.pathname &&
-    req.search === reg.search
+    req.search === reg.search &&
+    req.hash === reg.hash
   );
 }
 
-/** A client's name as shown on the consent page: control characters gone, at most 100 characters. */
+/**
+ * A client's name as shown on the consent page: NFKC-normalised, control and format characters
+ * (bidi overrides, zero-width) gone, spaces collapsed, at most 100 characters. The name is the
+ * client's own claim; the page says so.
+ */
 export function cleanClientName(name: unknown): string {
-  const text = typeof name === 'string' ? name.replace(/\p{Cc}/gu, ' ').trim() : '';
-  return text.slice(0, MAX_NAME_LENGTH) || UNNAMED_CLIENT;
+  const text =
+    typeof name === 'string'
+      ? name
+          .normalize('NFKC')
+          .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+          .replace(/\s+/gu, ' ')
+          .trim()
+      : '';
+  return text.slice(0, MAX_NAME_LENGTH).trim() || UNNAMED_CLIENT;
+}
+
+/**
+ * The network a request comes from, for limits on anonymous writes: an IPv4 address whole, an
+ * IPv6 address by its /64 (one host usually holds a whole /64), an IPv4-mapped IPv6 address as
+ * IPv4. Unreadable input is its own key.
+ */
+export function addressPrefix(ip: string | null | undefined): string {
+  const raw = (ip ?? '').trim().toLowerCase();
+  if (!raw) return 'unknown';
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(raw);
+  if (mapped) return mapped[1];
+  if (!raw.includes(':')) return raw;
+  const bare = raw.split('%')[0];
+  const [head, tail = ''] = bare.split('::');
+  const left = head ? head.split(':') : [];
+  const right = bare.includes('::') ? (tail ? tail.split(':') : []) : [];
+  const groups = bare.includes('::')
+    ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right]
+    : left;
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return raw;
+  return `${groups
+    .slice(0, 4)
+    .map((g) => g.replace(/^0+(?=.)/, ''))
+    .join(':')}::/64`;
 }
 
 /** An S256 challenge: base64url of a SHA-256, 43 characters. */

@@ -7,14 +7,7 @@ import {
 } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { createLogger } from '@xenon/core';
 import type { AuditSink } from '../audit/AuditService';
-import {
-  DEFAULT_ORG_ID,
-  OAUTH_SCOPES,
-  can,
-  type Permission,
-  type Principal,
-  type Role,
-} from '../auth/principal';
+import { OAUTH_SCOPES, can, type Permission, type Principal, type Role } from '../auth/principal';
 import { OAUTH_ACCESS_TOKEN_PREFIX, OAUTH_REFRESH_TOKEN_PREFIX } from '../auth/credentials';
 import { randomToken, sha256Hex } from '../auth/secrets';
 import {
@@ -24,6 +17,7 @@ import {
   grantableScopes,
   pkceMatches,
   redirectUriProblem,
+  addressPrefix,
 } from './rules';
 
 const log = createLogger('OAuth');
@@ -37,12 +31,22 @@ export const AUTHORIZATION_TTL_MS = 10 * 60_000;
 export const CODE_TTL_MS = 60_000;
 /** A registered client unused this long is forgotten. */
 export const CLIENT_UNUSED_DROP_MS = 30 * DAY_MS;
-/** At most this many registered clients; the longest unused without a live grant make room. */
-export const MAX_CLIENTS = 500;
+/**
+ * At most this many registered clients (constitution 13). To make room, the longest unused go
+ * first, but never one with a sign-in waiting or a grant still live, nor one registered in the
+ * last 10 minutes.
+ */
+export const MAX_CLIENTS = 2000;
 /** A client registered this recently is never evicted: its sign-in is under way. */
 const NEW_CLIENT_KEPT_MS = AUTHORIZATION_TTL_MS;
-/** At most this many consent requests waiting at once (constitution 13). */
-export const MAX_PENDING_AUTHORIZATIONS = 1000;
+/** Registrations from one network (IPv4 address, IPv6 /64) in an hour, at most. */
+export const REGISTRATIONS_PER_NETWORK_PER_HOUR = 20;
+/** Unanswered consent requests at once, at most: per client, per network, and Hub-wide. */
+export const PENDING_PER_CLIENT = 20;
+export const PENDING_PER_NETWORK = 30;
+export const MAX_PENDING_AUTHORIZATIONS = 20_000;
+/** Serialises count, evict and create of clients across Hub processes (pg_advisory_xact_lock). */
+const CLIENTS_LOCK = 4_518_500_185;
 /** A revoked grant's rows are kept a day (the dashboard's 404 and the audit point at them). */
 const REVOKED_KEPT_MS = DAY_MS;
 /** An SSO member's sign-in, like their keys, lasts at most the organisation's `apiKeyMaxDays`. */
@@ -115,6 +119,8 @@ export interface OAuthServiceOptions {
   /** Days a sign-in lasts at most (XENON_MCP_REFRESH_MAX_DAYS, 90). */
   refreshMaxDays?: number;
   now?: () => Date;
+  /** Tests only: the client cap (MAX_CLIENTS by default). */
+  maxClients?: number;
 }
 
 interface GrantRow {
@@ -135,6 +141,7 @@ interface AuthorizationRow {
   id: string;
   client_id: string;
   redirect_uri: string;
+  redirect_uri_given: boolean;
   code_challenge: string;
   resource: string;
   organization_id: string | null;
@@ -169,6 +176,7 @@ export class OAuthService {
   private readonly idleMs: number;
   private readonly maxMs: number;
   private readonly clientDropMs: number;
+  private readonly maxClients: number;
   private readonly now: () => Date;
   private leases: AgentLeaseEnder | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -180,6 +188,7 @@ export class OAuthService {
     this.audit = options.audit;
     this.idleMs = (options.refreshIdleDays ?? 30) * DAY_MS;
     this.maxMs = (options.refreshMaxDays ?? 90) * DAY_MS;
+    this.maxClients = options.maxClients ?? MAX_CLIENTS;
     // Never forget a client whose grant could still refresh.
     this.clientDropMs = Math.max(CLIENT_UNUSED_DROP_MS, this.idleMs);
     this.now = options.now ?? (() => new Date());
@@ -194,11 +203,18 @@ export class OAuthService {
 
   /**
    * Registers a public client (RFC 7591). Only the name and redirect URIs are kept; any secret,
-   * logo or other metadata is ignored. Refused when the Hub holds MAX_CLIENTS and none can make
-   * room (unused 30 days, else the longest unused with no live grant, never one registered in the
-   * last 10 minutes).
+   * logo or other metadata is ignored. Refused (`too_many_requests`) as the 21st from one network
+   * in an hour, or when the Hub holds MAX_CLIENTS and none can make room. Counting, evicting and
+   * creating run under one advisory lock, so two Hub processes cannot both take the last place.
+   *
+   * Not audited: the request is anonymous and belongs to no organisation, so a record would only
+   * let anyone write into some organisation's trail. The client's name is audited at consent, in
+   * the consenting organisation (ADR-0045).
    */
-  async registerClient(metadata: { redirect_uris?: unknown; client_name?: unknown }) {
+  async registerClient(
+    metadata: { redirect_uris?: unknown; client_name?: unknown },
+    address?: string | null,
+  ) {
     const uris = metadata.redirect_uris;
     if (!Array.isArray(uris) || uris.length === 0) {
       throw new InvalidClientMetadataError('a client needs at least one redirect URI');
@@ -218,20 +234,30 @@ export class OAuthService {
     }
     const redirectUris = [...new Set(uris as string[])];
     const name = cleanClientName(metadata.client_name);
+    const network = sha256Hex(addressPrefix(address));
     const now = this.now();
-    await this.dropUnusedClients(now);
-    await this.makeRoomForClient(now);
     const id = randomUUID();
-    await this.db.oAuthClient.create({
-      data: { id, name, redirectUris, createdAt: now, lastUsedAt: now },
+    await this.db.$transaction(async (tx: any) => {
+      await tx.$queryRawUnsafe(
+        `SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(${CLIENTS_LOCK})) AS l`,
+      );
+      const recent = await tx.oAuthClient.count({
+        where: { registeredFrom: network, createdAt: { gt: new Date(now.getTime() - 3_600_000) } },
+      });
+      if (recent >= REGISTRATIONS_PER_NETWORK_PER_HOUR) {
+        throw new TooManyRequestsError(
+          `At most ${REGISTRATIONS_PER_NETWORK_PER_HOUR} agents may register from one network in an hour`,
+        );
+      }
+      await tx.oAuthClient.deleteMany({
+        where: { lastUsedAt: { lt: new Date(now.getTime() - this.clientDropMs) } },
+      });
+      await this.makeRoomForClient(tx, now);
+      await tx.oAuthClient.create({
+        data: { id, name, redirectUris, createdAt: now, lastUsedAt: now, registeredFrom: network },
+      });
     });
-    // Before any organisation knows the client: recorded in the platform's own organisation.
-    await this.audit?.record({
-      orgId: DEFAULT_ORG_ID,
-      action: 'oauth.client_register',
-      target: { type: 'oauth_client', id },
-      detail: { name, redirectUris: redirectUris.length },
-    });
+    log.info(`registered agent client ${id}`);
     return this.clientOf({ id, name, redirectUris, createdAt: now });
   }
 
@@ -262,23 +288,46 @@ export class OAuthService {
       .catch((err: Error) => log.debug(`could not note a client's use: ${err.message}`));
   }
 
+  /**
+   * Deletes consent requests past their time, but never one whose code is still good: the code's
+   * minute may outlast the request's ten (answered in its last seconds).
+   */
+  private async pruneAuthorizations(now: Date): Promise<void> {
+    await this.db.oAuthAuthorization.deleteMany({
+      where: {
+        expiresAt: { lt: now },
+        OR: [{ codeExpiresAt: null }, { codeExpiresAt: { lt: now } }],
+      },
+    });
+  }
+
   private async dropUnusedClients(now: Date): Promise<void> {
     await this.db.oAuthClient.deleteMany({
       where: { lastUsedAt: { lt: new Date(now.getTime() - this.clientDropMs) } },
     });
   }
 
-  private async makeRoomForClient(now: Date): Promise<void> {
-    const over = (await this.db.oAuthClient.count()) - MAX_CLIENTS + 1;
+  /**
+   * At the cap, evicts the longest-unused clients that nobody is using: no consent request of
+   * theirs waiting or with a code still good, no grant of theirs live (refreshed within the idle
+   * window, not revoked, not past its end), and registered more than 10 minutes ago. Refuses
+   * when there are not enough. Runs in the registration's locked transaction.
+   */
+  private async makeRoomForClient(tx: any, now: Date): Promise<void> {
+    const over = (await tx.oAuthClient.count()) - this.maxClients + 1;
     if (over <= 0) return;
-    const live = await this.db.oAuthGrant.findMany({
-      where: { rotatedFrom: null, revokedAt: null, expiresAt: { gt: now } },
-      select: { clientId: true },
-      distinct: ['clientId'],
-    });
-    const evict = await this.db.oAuthClient.findMany({
+    const inUse: { client_id: string }[] = await tx.$queryRawUnsafe(
+      `SELECT DISTINCT client_id FROM oauth_grants
+        WHERE rotated_from IS NULL AND revoked_at IS NULL AND expires_at > $1 AND last_used_at > $2
+       UNION
+       SELECT DISTINCT client_id FROM oauth_authorizations
+        WHERE used_at IS NULL AND (expires_at > $1 OR code_expires_at > $1)`,
+      now,
+      new Date(now.getTime() - this.idleMs),
+    );
+    const evict = await tx.oAuthClient.findMany({
       where: {
-        id: { notIn: live.map((g: { clientId: string }) => g.clientId) },
+        id: { notIn: inUse.map((r) => r.client_id) },
         createdAt: { lt: new Date(now.getTime() - NEW_CLIENT_KEPT_MS) },
       },
       orderBy: { lastUsedAt: 'asc' },
@@ -287,10 +336,10 @@ export class OAuthService {
     });
     if (evict.length < over) {
       throw new TooManyRequestsError(
-        `This Hub already has ${MAX_CLIENTS} registered agents in use. Try again later.`,
+        `This Hub already has ${this.maxClients} registered agents in use. Try again later.`,
       );
     }
-    await this.db.oAuthClient.deleteMany({
+    await tx.oAuthClient.deleteMany({
       where: { id: { in: evict.map((c: { id: string }) => c.id) } },
     });
   }
@@ -309,13 +358,28 @@ export class OAuthService {
     scopes: Permission[];
     state?: string;
     resource: string;
+    /** Whether the request named `redirect_uri` (the token request must then repeat it). */
+    redirectUriGiven: boolean;
+    /** The requesting client address; only its network's hash is kept. */
+    address?: string | null;
   }): Promise<string> {
     const now = this.now();
-    await this.db.oAuthAuthorization.deleteMany({ where: { expiresAt: { lt: now } } });
-    const pending = await this.db.oAuthAuthorization.count();
-    if (pending >= MAX_PENDING_AUTHORIZATIONS) {
+    await this.pruneAuthorizations(now);
+    const network = sha256Hex(addressPrefix(input.address));
+    // Only unanswered requests count: one per sign-in a person has not answered yet.
+    const waiting = { decidedAt: null, expiresAt: { gt: now } };
+    const [ofClient, ofNetwork, all] = await Promise.all([
+      this.db.oAuthAuthorization.count({ where: { ...waiting, clientId: input.clientId } }),
+      this.db.oAuthAuthorization.count({ where: { ...waiting, addressKey: network } }),
+      this.db.oAuthAuthorization.count({ where: waiting }),
+    ]);
+    if (
+      ofClient >= PENDING_PER_CLIENT ||
+      ofNetwork >= PENDING_PER_NETWORK ||
+      all >= MAX_PENDING_AUTHORIZATIONS
+    ) {
       throw new TooManyRequestsError(
-        'Too many sign-ins are waiting for an answer. Try again later.',
+        'Too many sign-ins are waiting for an answer. Answer or let them expire, then try again.',
       );
     }
     const id = randomUUID();
@@ -324,6 +388,8 @@ export class OAuthService {
         id,
         clientId: input.clientId,
         redirectUri: input.redirectUri,
+        redirectUriGiven: input.redirectUriGiven,
+        addressKey: network,
         codeChallenge: input.codeChallenge,
         scopes: input.scopes,
         state: input.state ?? null,
@@ -433,6 +499,8 @@ export class OAuthService {
       grantedScopes: scopes,
       codeHash: sha256Hex(code),
       codeExpiresAt: new Date(now.getTime() + CODE_TTL_MS),
+      // The row lives as long as its code: housekeeping must not delete a code still good.
+      expiresAt: new Date(Math.max(row.expiresAt.getTime(), now.getTime() + CODE_TTL_MS)),
     });
     if (!decided) return null;
     await record('allow', scopes);
@@ -477,7 +545,8 @@ export class OAuthService {
     const now = this.now();
     const outcome = await this.db.$transaction(async (tx: any) => {
       const [row]: AuthorizationRow[] = await tx.$queryRawUnsafe(
-        `SELECT id, client_id, redirect_uri, code_challenge, resource, organization_id, user_id,
+        `SELECT id, client_id, redirect_uri, redirect_uri_given, code_challenge, resource,
+                organization_id, user_id,
                 granted_scopes, code_expires_at, used_at, grant_id
            FROM oauth_authorizations WHERE code_hash = $1 FOR UPDATE`,
         sha256Hex(code),
@@ -525,6 +594,10 @@ export class OAuthService {
       return 'The authorization code has expired';
     }
     if (!row.organization_id || !row.user_id) return 'The authorization code is not valid';
+    // RFC 6749 §4.1.3: named at authorize, it must be sent again, identical.
+    if (row.redirect_uri_given && redirectUri === undefined) {
+      return 'redirect_uri is required: the authorization request named it';
+    }
     if (redirectUri !== undefined && redirectUri !== row.redirect_uri) {
       return 'redirect_uri is not the one the code was issued for';
     }
@@ -694,7 +767,13 @@ export class OAuthService {
     return { ...issued, scope: granted.join(' '), refresh_token: next };
   }
 
+  /**
+   * A spent refresh token came back: revoke its grant, and record the reuse only when this call
+   * revoked it. A replay after the grant was already revoked (by an earlier replay, the person or
+   * a race with revocation) writes nothing, so replaying cannot fill the audit trail.
+   */
   private async refreshReused(grantId: string): Promise<void> {
+    if (!(await this.revokeGrant(grantId, 'refresh_reuse'))) return;
     const grant = await this.db.oAuthGrant.findUnique({ where: { id: grantId } });
     if (grant) {
       await this.audit?.record({
@@ -706,7 +785,6 @@ export class OAuthService {
         detail: { user: grant.userId, client: grant.clientId },
       });
     }
-    await this.revokeGrant(grantId, 'refresh_reuse');
   }
 
   /**
@@ -945,7 +1023,7 @@ export class OAuthService {
   async prune(): Promise<void> {
     const now = this.now();
     const t = now.getTime();
-    await this.db.oAuthAuthorization.deleteMany({ where: { expiresAt: { lt: now } } });
+    await this.pruneAuthorizations(now);
     await this.db.oAuthAccessToken.deleteMany({ where: { expiresAt: { lt: now } } });
     await this.db.oAuthGrant.deleteMany({
       where: { rotatedFrom: { not: null }, createdAt: { lt: new Date(t - this.idleMs) } },

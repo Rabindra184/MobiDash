@@ -1248,15 +1248,19 @@ model AiSettings {
 /// and it holds no organisation's data (a name and redirect URIs). What an organisation lets it do
 /// is an `oauth_grants` row of that organisation. Public clients only: no secret is kept.
 model OAuthClient {
-  id           String   @id
-  name         String
+  id             String   @id
+  name           String
   /// https, or http on a loopback host; matched exactly (any port on loopback) at authorize.
-  redirectUris String[] @map("redirect_uris")
-  createdAt    DateTime @default(now()) @map("created_at")
+  redirectUris   String[] @map("redirect_uris")
+  createdAt      DateTime @default(now()) @map("created_at")
   /// The last code or refresh exchange; a client unused for 30 days is forgotten.
-  lastUsedAt   DateTime @default(now()) @map("last_used_at")
+  lastUsedAt     DateTime @default(now()) @map("last_used_at")
+  /// SHA-256 of the registering address's prefix (IPv4 address, IPv6 /64), to cap registrations
+  /// per network; never the address itself.
+  registeredFrom String?  @map("registered_from")
 
   @@index([lastUsedAt])
+  @@index([registeredFrom, createdAt])
   @@map("oauth_clients")
 }
 
@@ -1266,35 +1270,41 @@ model OAuthClient {
 /// credential, so no organisation is known before then. From that moment the row is that person's
 /// in that organisation (anyone else gets 404). A row lives 10 minutes, its code 60 seconds.
 model OAuthAuthorization {
-  id             String        @id
-  clientId       String        @map("client_id")
-  redirectUri    String        @map("redirect_uri")
+  id               String        @id
+  clientId         String        @map("client_id")
+  redirectUri      String        @map("redirect_uri")
+  /// Whether the authorize request named `redirect_uri`; then the token request must repeat it.
+  redirectUriGiven Boolean       @default(false) @map("redirect_uri_given")
+  /// SHA-256 of the requesting address's prefix, to cap unanswered requests per network.
+  addressKey       String?       @map("address_key")
   /// The S256 PKCE challenge.
-  codeChallenge  String        @map("code_challenge")
+  codeChallenge    String        @map("code_challenge")
   /// The scopes asked for (unknown ones dropped).
-  scopes         String[]
+  scopes           String[]
   /// The client's `state`, handed back on the redirect; never logged or audited.
-  state          String?
-  resource       String
-  createdAt      DateTime      @default(now()) @map("created_at")
-  expiresAt      DateTime      @map("expires_at")
-  organizationId String?       @map("organization_id")
-  userId         String?       @map("user_id")
+  state            String?
+  resource         String
+  createdAt        DateTime      @default(now()) @map("created_at")
+  expiresAt        DateTime      @map("expires_at")
+  organizationId   String?       @map("organization_id")
+  userId           String?       @map("user_id")
   /// allow or deny, once.
-  decision       String?
-  decidedAt      DateTime?     @map("decided_at")
+  decision         String?
+  decidedAt        DateTime?     @map("decided_at")
   /// The scopes consented to: those asked for, cut to the person's role.
-  grantedScopes  String[]      @default([]) @map("granted_scopes")
+  grantedScopes    String[]      @default([]) @map("granted_scopes")
   /// SHA-256 hex of the authorization code; the code itself is never stored.
-  codeHash       String?       @unique @map("code_hash")
-  codeExpiresAt  DateTime?     @map("code_expires_at")
-  usedAt         DateTime?     @map("used_at")
+  codeHash         String?       @unique @map("code_hash")
+  codeExpiresAt    DateTime?     @map("code_expires_at")
+  usedAt           DateTime?     @map("used_at")
   /// The grant the code was exchanged for; a second exchange revokes it.
-  grantId        String?       @map("grant_id")
-  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  grantId          String?       @map("grant_id")
+  organization     Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([expiresAt])
   @@index([organizationId])
+  @@index([clientId])
+  @@index([addressKey])
   @@map("oauth_authorizations")
 }
 

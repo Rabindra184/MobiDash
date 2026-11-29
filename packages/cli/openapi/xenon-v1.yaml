@@ -4132,10 +4132,14 @@ paths:
       description: |
         Public: an agent registers itself before anyone signs it in. Only `redirect_uris` (1 to 10,
         each `https` with a host, or plain `http` on `127.0.0.1`, `[::1]` or `localhost`; no
-        fragment, no credentials, no custom scheme) and `client_name` (cut to 100 characters) are
-        kept; every client is public (`token_endpoint_auth_method: none`) and no secret is issued.
-        Clients are global, like users, and forgotten after 30 days unused; at most 500 are kept.
-        Rate limited to 20 an hour per client address. Answers any origin (CORS).
+        fragment, no credentials, no custom scheme) and `client_name` (normalised, control and
+        format characters removed, cut to 100 characters) are kept; every client is public
+        (`token_endpoint_auth_method: none`) and no secret is issued. Clients are global, like
+        users, and forgotten after 30 days unused; at most 2,000 are kept, and only clients nobody
+        is using (no sign-in waiting, no live grant, not registered in the last 10 minutes) are
+        evicted to make room. At most 20 registrations an hour from one network (an IPv4 address,
+        an IPv6 /64), counted across Hub processes. Not audited (anonymous); the client is recorded
+        at consent. Answers any origin (CORS).
       x-xenon-permissions: []
       x-xenon-open: true
       requestBody:
@@ -4160,7 +4164,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/OAuthError' }
         '429':
-          description: '`too_many_requests`: this address registered too often, or the Hub is full'
+          description: '`too_many_requests`: this network registered too often, or the Hub is full'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OAuthError' }
@@ -4173,13 +4177,16 @@ paths:
       summary: Start an agent's sign-in (OAuth 2.1 authorization endpoint)
       description: |
         A navigation the agent opens in the person's browser. Checks the client, the redirect URI
-        (exactly as registered, any port on loopback), `response_type=code`, an S256
+        (the registration's rules, then exactly as registered: on loopback any port, all else
+        identical), `response_type=code`, an S256
         `code_challenge`, the scopes (unknown ones dropped; none asked means all offered) and
         `resource` (this Hub's `/xenon/mcp`), then writes a consent request (10 minutes) and
         answers `302` to `/xenon/#/oauth/consent/<id>`, a path on the host the browser used. Every
         error is answered here as JSON (`400`, `401` `invalid_client`), never by a redirect to the
         agent: the Hub sends a browser only to its own pages before a person has consented. No
-        credential is read. Rate limited to 100 per 15 minutes per client address.
+        credential is read. Rate limited to 100 per 15 minutes per network (IPv4 address, IPv6
+        /64). `429` also when 20 requests of this client, 30 of this network, or 20,000 Hub-wide
+        are waiting unanswered.
       x-xenon-permissions: []
       x-xenon-open: true
       parameters:
@@ -4212,7 +4219,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/OAuthError' }
         '429':
-          description: Too many requests from this address
+          description: Too many requests from this network, or too many sign-ins waiting
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OAuthError' }
@@ -4224,8 +4231,9 @@ paths:
       tags: [Agent sign-in]
       summary: Exchange a code or a refresh token (OAuth 2.1 token endpoint)
       description: |
-        Form-encoded. `authorization_code` with `code`, `code_verifier` (PKCE S256), and
-        optionally `redirect_uri` and `resource`: a code is good once, for 60 seconds; a second
+        Form-encoded. `authorization_code` with `code`, `code_verifier` (PKCE S256),
+        `redirect_uri` (required, identical, when the authorize request named it) and optionally
+        `resource`: a code is good once, for 60 seconds; a second
         exchange revokes the grant the first one made. `refresh_token` with `refresh_token` and
         optionally `scope` (narrowing only): the refresh token rotates on every use, and a spent
         one presented again revokes the whole grant. Answers an access token `xoa_…` (an hour,

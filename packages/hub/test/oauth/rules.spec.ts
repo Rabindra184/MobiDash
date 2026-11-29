@@ -8,6 +8,7 @@ import { ROLE_PERMISSIONS } from '../../src/auth/principal';
 import {
   FORBIDDEN_SCHEMES,
   RESOURCE_METADATA_PATH,
+  addressPrefix,
   authorizationServerMetadata,
   canonicalResource,
   cleanClientName,
@@ -22,6 +23,35 @@ import {
 
 const VERIFIER = 'a'.repeat(43) + '-._~0123456789';
 const challengeOf = (v: string) => createHash('sha256').update(v).digest('base64url');
+
+describe('agent sign-in hardening (ADR-0045 review)', () => {
+  it('groups addresses by network: IPv4 whole, IPv6 by /64, mapped IPv4 as IPv4', () => {
+    expect(addressPrefix('203.0.113.7')).to.equal('203.0.113.7');
+    expect(addressPrefix('::ffff:203.0.113.7')).to.equal('203.0.113.7');
+    const a = addressPrefix('2001:db8:aa:bb:1:2:3:4');
+    expect(a).to.equal('2001:db8:aa:bb::/64');
+    expect(addressPrefix('2001:db8:aa:bb:ffff:ffff:ffff:ffff')).to.equal(a);
+    expect(addressPrefix('2001:0db8:00aa:00bb::9')).to.equal(a);
+    expect(addressPrefix('2001:db8:aa:bc::1')).to.not.equal(a);
+    expect(addressPrefix('::1')).to.equal('0:0:0:0::/64');
+    expect(addressPrefix('')).to.equal('unknown');
+    expect(addressPrefix(undefined)).to.equal('unknown');
+  });
+
+  it('matches a loopback redirect by port only: credentials and fragment must be equal', () => {
+    const reg = 'http://127.0.0.1/cb';
+    expect(redirectUriMatches('http://127.0.0.1:9/cb', reg)).to.equal(true);
+    expect(redirectUriMatches('http://a:b@127.0.0.1:9/cb', reg)).to.equal(false);
+    expect(redirectUriMatches('http://127.0.0.1:9/cb#x', reg)).to.equal(false);
+  });
+
+  it('strips bidi and zero-width characters from a client name and normalises it', () => {
+    expect(cleanClientName('Claude‮ edoC')).to.equal('Claude edoC');
+    expect(cleanClientName('Cl​aude⁦')).to.equal('Cl aude');
+    expect(cleanClientName('Ｃｌａｕｄｅ')).to.equal('Claude');
+    expect(cleanClientName('​‮')).to.equal('Unnamed agent');
+  });
+});
 
 describe('agent sign-in rules (ADR-0045)', () => {
   describe('PKCE S256', () => {
@@ -168,7 +198,7 @@ describe('agent sign-in rules (ADR-0045)', () => {
   });
 
   it('cleans a client name for the consent page', () => {
-    expect(cleanClientName('Claude\u0000 Code\n')).to.equal('Claude  Code');
+    expect(cleanClientName('Claude\u0000 Code\n')).to.equal('Claude Code');
     expect(cleanClientName('')).to.equal('Unnamed agent');
     expect(cleanClientName(undefined)).to.equal('Unnamed agent');
     expect(cleanClientName('x'.repeat(300))).to.have.length(100);

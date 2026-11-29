@@ -108,3 +108,19 @@ ALTER TABLE "oauth_grants" ADD CONSTRAINT "oauth_grants_organization_id_fkey" FO
 
 -- AddForeignKey
 ALTER TABLE "oauth_access_tokens" ADD CONSTRAINT "oauth_access_tokens_organization_id_fkey" FOREIGN KEY ("organization_id") REFERENCES "organizations"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+-- AlterTable
+ALTER TABLE "oauth_authorizations" ADD COLUMN     "address_key" TEXT,
+ADD COLUMN     "redirect_uri_given" BOOLEAN NOT NULL DEFAULT false;
+
+-- AlterTable
+ALTER TABLE "oauth_clients" ADD COLUMN     "registered_from" TEXT;
+
+-- CreateIndex
+CREATE INDEX "oauth_authorizations_client_id_idx" ON "oauth_authorizations"("client_id");
+
+-- CreateIndex
+CREATE INDEX "oauth_authorizations_address_key_idx" ON "oauth_authorizations"("address_key");
+
+-- CreateIndex
+CREATE INDEX "oauth_clients_registered_from_created_at_idx" ON "oauth_clients"("registered_from", "created_at");
+

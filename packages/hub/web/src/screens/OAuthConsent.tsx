@@ -135,18 +135,24 @@ export function OAuthConsentScreen({ id }: { id: string }) {
           <Head title="Let an agent act as you?" />
         </div>
         <p className="m-0 text-sm leading-relaxed text-text-secondary">
-          <span className="font-medium text-ink">{consent.client.name}</span> asks to use this lab
+          An agent calling itself{' '}
+          <span className="font-medium text-ink">“{consent.client.name}”</span> asks to use this lab
           as you ({me.email ?? me.actor.id}) in <span className="font-medium text-ink">{org}</span>.
           It never gets your password, and never more than your role allows.
         </p>
+        <GateNotice>
+          The agent registered itself and chose its own name: the Hub has not checked who it is.
+          Allow only if you just started this sign-in, and the address below is where your agent
+          listens.
+        </GateNotice>
         <dl
           className="m-0 divide-y divide-line rounded-lg text-[13px]"
           style={{ boxShadow: 'inset 0 0 0 1px var(--line)' }}
         >
-          <div className="flex items-baseline justify-between gap-4 px-3.5 py-3">
+          <div className="px-3.5 py-3">
             <dt className="text-text-muted">Sends the answer to</dt>
-            <dd className="mono m-0 min-w-0 break-all text-right text-[12.5px] text-ink">
-              {consent.redirectHost}
+            <dd className="mono m-0 mt-1 min-w-0 break-all text-[12.5px] text-ink">
+              {consent.redirectUri}
             </dd>
           </div>
           <div className="px-3.5 py-3">
