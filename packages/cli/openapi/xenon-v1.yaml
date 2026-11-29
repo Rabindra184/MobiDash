@@ -6599,7 +6599,11 @@ components:
         appId: { type: string }
         healCount: { type: integer }
         topTier: { type: string }
-        suggestedRewrite: { type: string, description: The most common healed selector }
+        suggestedRewrite:
+          {
+            type: [string, 'null'],
+            description: The most common healed XPath; null when every heal was a place on the screen (OCR or Visual AI),
+          }
         state: { $ref: '#/components/schemas/HealingSelectorStateOrNull' }
         lastHealedAt: { type: string, format: date-time }
         etalonAge:

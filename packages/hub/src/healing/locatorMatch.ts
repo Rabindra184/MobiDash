@@ -322,30 +322,21 @@ export function nodeAt(nodes: SourceNode[], rect: Rect, type?: string | null): S
 
 /**
  * The node an OCR or AI box (in driver units) is on, when one plainly is: the smallest node that
- * contains the box, has an identity attribute, and is not much larger than the box. A canvas, a
- * game view or the page itself also contains it, and a click on those lands at their centre, so
- * a node bigger than a fifth of the page, or twenty times the box, is never taken.
+ * holds the box's centre and has an identity attribute (so an XPath can name it). A canvas, a
+ * game view or the page itself also holds it, and a click on those lands at their centre, so a
+ * node bigger than a fifth of the page is never taken. A wide button with short words on it is.
  */
-export function nodeForBox(
-  nodes: SourceNode[],
-  box: Rect,
-  platform: Platform,
-  slack = 2,
-): SourceNode | null {
+export function nodeForBox(nodes: SourceNode[], box: Rect, platform: Platform): SourceNode | null {
   const page = nodes.reduce((max, n) => Math.max(max, area(n.rect)), 0);
-  const boxArea = Math.max(1, box.width * box.height);
+  const cx = box.x + box.width / 2;
+  const cy = box.y + box.height / 2;
   let best: SourceNode | null = null;
   for (const n of nodes) {
     const r = n.rect;
     if (!r || r.width <= 0 || r.height <= 0) continue;
-    const contains =
-      r.x - slack <= box.x &&
-      r.y - slack <= box.y &&
-      r.x + r.width + slack >= box.x + box.width &&
-      r.y + r.height + slack >= box.y + box.height;
-    if (!contains) continue;
+    if (cx < r.x || cy < r.y || cx > r.x + r.width || cy > r.y + r.height) continue;
     const a = area(r);
-    if (a > boxArea * 20 || (page > 0 && a > page / 5)) continue;
+    if (page > 0 && a > page / 5) continue;
     if (!fingerprintOf(n, platform)) continue;
     if (!best || a < area(best.rect)) best = n;
   }
@@ -357,7 +348,7 @@ const area = (r: Rect | null) => (r ? Math.max(0, r.width) * Math.max(0, r.heigh
 /**
  * The attributes of a page source that may go to an AI provider (docs/adr/0047): what an element
  * is, where, and how it is labelled. An allow-list, so an attribute nobody thought of stays home.
- * Never `value`, and never the text or hint of a field people type into (nor of a password).
+ * Never `value`; a field people type into (or a password) keeps only its type, id and rect.
  */
 const LLM_ATTRIBUTES: Record<Platform, string[]> = {
   android: [
@@ -377,7 +368,16 @@ const LLM_ATTRIBUTES: Record<Platform, string[]> = {
   ],
   ios: ['type', 'name', 'label', 'x', 'y', 'width', 'height', 'enabled', 'visible', 'accessible'],
 };
-const TYPED_TEXT = new Set(['text', 'hint']);
+/** All a field people type into keeps: its type, its Android id and its rect. */
+const SECRET_FIELD_ATTRIBUTES = new Set([
+  'class',
+  'resource-id',
+  'bounds',
+  'x',
+  'y',
+  'width',
+  'height',
+]);
 /** At most this much of a page source is sent; the rest is cut at an element's end. */
 export const LLM_SOURCE_MAX = 60_000;
 
@@ -420,7 +420,8 @@ export function redactedSource(
       const attrs: string[] = [];
       for (const name of allowed) {
         if (!child.hasAttribute?.(name)) continue;
-        if (secret && TYPED_TEXT.has(name)) continue;
+        // A field people type into: what it is and where, never what it says or is called.
+        if (secret && !SECRET_FIELD_ATTRIBUTES.has(name)) continue;
         attrs.push(`${name}="${escapeXml(String(child.getAttribute(name)).slice(0, 200))}"`);
       }
       const open = `${'  '.repeat(Math.min(depth, 20))}<${tag}${attrs.length ? ' ' + attrs.join(' ') : ''}`;

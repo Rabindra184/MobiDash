@@ -69,6 +69,9 @@ export const NOT_CONFIGURED =
   'No AI provider is configured, so nothing was sent. An organisation admin chooses one in the ' +
   "dashboard's AI settings, or the lab's operator sets XENON_AI_PROVIDER (docs/adr/0043).";
 
+export const SETTINGS_UNREADABLE =
+  "This organisation's AI settings could not be read just now, so nothing was sent.";
+
 const ENV_KEYS: Record<AiProviderName, string[]> = {
   anthropic: ['XENON_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY'],
   openai: ['XENON_OPENAI_API_KEY', 'OPENAI_API_KEY'],
@@ -178,7 +181,9 @@ export class AiSettingsService {
       row = await this.db.aiSettings.findUnique({ where: { organizationId } });
     } catch (err) {
       log.warn(`AI settings could not be read: ${(err as Error).message}`);
-      return this.env ? { ai: this.env } : { off: NOT_CONFIGURED };
+      // Never the environment's provider instead: the organisation may have chosen another, or
+      // turned sending off, and an outage must not send its data where it did not choose.
+      return { off: SETTINGS_UNREADABLE };
     }
     if (!row) return this.env ? { ai: this.env } : { off: NOT_CONFIGURED };
     const provider = row.provider as AiProviderName;

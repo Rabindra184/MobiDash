@@ -122,6 +122,9 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     if (r.method === 'GET' && /\/element\/el-[^/]+\/rect$/.test(r.path)) {
       return { status: 200, value: { x: 40, y: 500, width: 1000, height: 100 } };
     }
+    if (r.method === 'GET' && /el-canvas\/attribute\/class$/.test(r.path)) {
+      return { status: 200, value: 'android.view.SurfaceView' };
+    }
     if (r.method === 'GET' && /el-frame\/attribute\/class$/.test(r.path)) {
       return { status: 200, value: 'android.widget.FrameLayout' };
     }
@@ -315,6 +318,22 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     const findRow = rows.find((r: any) => r.id === healed.headers['x-xenon-command-id']);
     expect(findRow).to.include({ status: 200, name: 'find element' });
     expect(healRow.seq).to.equal(findRow.seq + 1);
+  });
+
+  it("holds a heal's own requests to its budget when the device is slow to answer", async () => {
+    await start(true, { ocr: noOcr, budgetMs: 1_500 });
+    const id = await newSession();
+    await find(id, 'id', LOGIN_ID).expect(200);
+    await learnt();
+    release = 2;
+    // The Hub's own candidate finds hang far past the budget; the tunnel would wait minutes.
+    node.appiumDelayMs = (r) => (r.evidence === false && /\/element$/.test(r.path) ? 5_000 : 0);
+    const started = Date.now();
+    await find(id, 'id', LOGIN_ID).expect(404);
+    expect(Date.now() - started).to.be.lessThan(3_500);
+    expect(own().filter((r) => /\/element$/.test(r.path))).to.have.length(1);
+    node.appiumDelayMs = undefined;
+    await quit(id);
   });
 
   it('never heals a locator it has not learnt, and never fetches a page for it', async () => {
@@ -573,7 +592,9 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
 
     id = await newSession(tier5);
     node.tunnelRequests.length = 0;
-    const healed = await find(id, 'id', 'com.app:id/start').expect(200);
+    // The locator names its class: the LLM's element must be one (ADR-0047).
+    const startButton = '//android.view.SurfaceView[@resource-id="com.app:id/start"]';
+    const healed = await find(id, 'xpath', startButton).expect(200);
     expect(healed.headers['x-xenon-healed']).to.equal('LLM');
     expect(healed.body.value[W3C]).to.equal('el-canvas');
     expect(questions).to.have.length(1);
@@ -581,8 +602,13 @@ function page(release: 1 | 2 | 'empty' | 'canvas'): string {
     expect(questions[0].source).to.not.contain('typed-secret');
     // This organisation sends no screenshots: none was taken or sent.
     expect(questions[0].png).to.equal(undefined);
-    // Verified through Appium before it answered: one element, by the Hub's own request.
-    expect(hubCalls()).to.deep.equal(['GET /source', 'POST /elements']);
+    // Verified through Appium before it answered: one element of the locator's class, by the
+    // Hub's own requests.
+    expect(hubCalls()).to.deep.equal([
+      'GET /source',
+      'POST /elements',
+      'GET /element/el-canvas/attribute/class',
+    ]);
     const check = own().find((r) => /\/elements$/.test(r.path))!;
     expect(JSON.parse(check.body!)).to.deep.equal({
       using: 'xpath',

@@ -115,6 +115,8 @@ export class FakeNode {
    * leave it to the default answers below.
    */
   appium?: (request: nodeProtocol.TunnelRequest) => { status: number; value: unknown } | undefined;
+  /** How long to hold an `appium` answer before sending it, as a slow device would. */
+  appiumDelayMs?: (request: nodeProtocol.TunnelRequest) => number;
   private appiumSessions = 0;
   /**
    * Private-network channels (ADR-0025) opened for automation.start's `network` param, by channel
@@ -696,7 +698,16 @@ export class FakeNode {
           }),
         );
       const own = this.appium?.(request);
-      if (own) return reply(own.status, own.value);
+      if (own) {
+        const delay = this.appiumDelayMs?.(request) ?? 0;
+        if (delay > 0) {
+          setTimeout(() => {
+            if (socket.readyState === socket.OPEN) reply(own.status, own.value);
+          }, delay);
+          return;
+        }
+        return reply(own.status, own.value);
+      }
       if (request.method === 'POST' && request.path === '/session') {
         if (this.appiumBehaviour === 'refuse-session') {
           return reply(500, { error: 'session not created', message: 'simulated: no such driver' });

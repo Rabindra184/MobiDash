@@ -534,26 +534,29 @@ export function AiSettingsScreen() {
               <Permission
                 on={form.sendScreenshots}
                 onChange={(v) => set({ sendScreenshots: v })}
-                label="Send screenshots for visual checks"
-                note={`Powers visual taps, text and icon finds, screen analysis and visual assertions.${
+                label="Send screenshots for visual checks and healing"
+                note={`Powers visual taps, icon finds, screen analysis, visual assertions and Visual AI healing (tier 4). Text finds and OCR healing read the screen on the Hub and need no provider.${
                   form.provider === 'ollama'
                     ? ' Use a vision model such as llama3.2-vision or llava.'
                     : ''
                 }`}
-                sent={['A phone screenshot for each visual check or Visual AI heal']}
+                sent={[
+                  'A phone screenshot for each visual check or Visual AI heal',
+                  'With page source on, the screenshot beside the page for an LLM heal, when the session also runs tier 4',
+                ]}
                 never={['Sessions that set xenon:aiVision to false']}
               />
               <Permission
                 on={form.sendPageSource}
                 onChange={(v) => set({ sendPageSource: v })}
                 label="Send page source for LLM healing"
-                note="Lets a session that asks for healing tier 5 have the provider repair a broken locator from the app's page source."
+                note="A session that lists healing tier 5 may have the provider suggest a new locator from the app's page source when one breaks. Only an element of the same type is used."
                 sent={[
-                  "The app's page source: element types, ids, labels and positions",
-                  'The broken locator',
+                  "The app's page source: element types, ids, labels and positions, masked",
+                  'The broken locator, masked',
                 ]}
                 never={[
-                  'Typed text and values',
+                  'Values, typed text, or the labels of fields people type into',
                   'Sessions that do not list tier 5',
                   'Sessions that set xenon:aiVision to false',
                 ]}

@@ -8,7 +8,7 @@
  * without it would give a result the test did not ask for (an offline test on a live network).
  */
 
-import { coerceHealingTiers } from '../healing/healingTiers';
+import { coerceHealingTiers } from '../healing/tierList';
 
 /** Secrets the plugin takes in `xe:options`. The Hub authenticates by header; these are dropped. */
 const OPTION_SECRETS = ['accessKey', 'token', 'sessionToken', 'leaseToken'];
@@ -95,7 +95,12 @@ export function translatePluginCapabilities(requested: Record<string, unknown>):
   // `xe:options` wins over its `xenon:options` alias, field by field.
   const options: Record<string, unknown> = {};
   for (const key of [...OPTION_KEYS].reverse()) {
-    if (isObject(caps[key])) Object.assign(options, caps[key]);
+    if (!isObject(caps[key])) continue;
+    // A field left null or undefined says nothing, so it never hides the alias's value (as the
+    // plugin's xenonOptionsIn).
+    for (const [field, value] of Object.entries(caps[key] as Record<string, unknown>)) {
+      if (value !== undefined && value !== null) options[field] = value;
+    }
   }
   // Secrets leave before anything stores, forwards or logs the capabilities.
   for (const key of OPTION_KEYS) {

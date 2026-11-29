@@ -29,7 +29,8 @@ version, set from the release tag (`.github/workflows/release.yml`).
   is tried by OCR (the learnt words, or the text a locator names), then Visual AI, then an LLM.
   OCR and Visual AI answer the real element under what they found, else a virtual
   `omni_heal_*` element that click, rect, text and send keys act on. The LLM's XPath is used only
-  when it selects exactly one element. `X-Xenon-Healed` and the heal's `tier` name the tier;
+  when it selects exactly one element of the type the locator learnt or names. A heal takes 40 s
+  at most, its own device requests included. `X-Xenon-Healed` and the heal's `tier` name the tier;
   `aiHeals` counts Visual AI and LLM heals.
 - **`xenon:healingTiers`**: the plugin's `xe:options.healingTiers` is no longer ignored past tier
   2. A list of tier numbers runs exactly those; an unreadable value runs only `[1, 2, 3]`; none

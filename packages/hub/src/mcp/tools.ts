@@ -511,7 +511,8 @@ export function makeMcpTools(deps: McpToolDeps): McpTool[] {
     permission: 'devices:read',
     description:
       'Locators that self-healed in the last year, most healed first: how often, the locator they ' +
-      'healed to most (suggestedRewrite) and what the team decided (state). Filter by selector ' +
+      'healed to most (suggestedRewrite, an XPath, or null when it only healed to places on the ' +
+      'screen by OCR or Visual AI) and what the team decided (state). Filter by selector ' +
       'text or appId (an Android package or iOS bundle id).',
     params: z.object({
       authToken: AUTH_TOKEN,

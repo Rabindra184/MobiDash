@@ -5,6 +5,7 @@ import {
   AiSettingsError,
   AiSettingsService,
   aiFromEnv,
+  SETTINGS_UNREADABLE,
   type ResolvedAi,
 } from '../../src/ai/AiSettingsService';
 import { AiProviderError, complete, type AiTarget } from '../../src/ai/providers';
@@ -238,6 +239,15 @@ describe('AiSettingsService', () => {
     });
     return { db, service };
   };
+
+  it("is off, not the environment's provider, when the organisation's settings cannot be read", async () => {
+    const env = aiFromEnv({ XENON_AI_PROVIDER: 'openai', OPENAI_API_KEY: 'k' } as any);
+    const { db, service } = make({ env });
+    db.aiSettings.findUnique = async () => {
+      throw new Error('connection lost');
+    };
+    expect(await service.resolve(ORG)).to.deep.equal({ off: SETTINGS_UNREADABLE });
+  });
 
   it('is off with nothing set, and says what to do', async () => {
     const { service } = make();

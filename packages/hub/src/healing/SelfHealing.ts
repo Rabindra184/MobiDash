@@ -29,24 +29,19 @@ import {
   parseSource,
   pickWinner,
   scoreNodes,
+  type Fingerprint,
   type Platform,
   type SourceNode,
 } from './locatorMatch';
 import type { HealTier, SelectorHealthService, SelectorKey } from './SelectorHealthService';
-import {
-  DEFAULT_HEALING_TIERS,
-  askForXpath,
-  coerceHealingTiers,
-  hintsFor,
-  type LlmHealer,
-  type TierNumber,
-} from './healingTiers';
+import { askForXpath, hintsFor, typeInSelector, type LlmHealer } from './healingTiers';
+import { DEFAULT_HEALING_TIERS, coerceHealingTiers, type TierNumber } from './tierList';
 import { redactedSource, nodeForBox } from './locatorMatch';
 import type { AuditSink } from '../audit/AuditService';
 import type { AiResolver, ResolvedAi } from '../ai/AiSettingsService';
 import type { AiTarget } from '../ai/providers';
 import type { OcrReader } from '../vision/ocr';
-import { findText } from '../vision/ocrTextMatch';
+import { findText, wordRuns, type OcrWordBox } from '../vision/ocrTextMatch';
 import { redact } from '../failures/FailureDiagnosis';
 import { ModelVisionAi, type VisionAi } from '../vision/visionAi';
 import {
@@ -72,6 +67,13 @@ const AI_CALL_MS = 30_000;
 /** The plugin's confidence for a Visual AI and an LLM heal. */
 const VISUAL_CONFIDENCE = 0.8;
 const LLM_CONFIDENCE = 0.95;
+/** OCR is skipped when this many reads already wait for the Hub's one OCR worker. */
+const OCR_SKIP_WAITING = 2;
+/** Cooldown entries kept per session, least recently used dropped first (constitution 13). */
+export const MAX_COOLDOWNS = 500;
+/** A hint this short ("No", "OK", "Sign in") must be a whole OCR run, not part of a sentence. */
+const SHORT_HINT_WORDS = 2;
+const SHORT_HINT_CHARS = 12;
 const FINGERPRINT_CACHE_MS = 30_000;
 const MAX_LEARNT_KEYS = 10_000;
 /** A healed find this sure also replaces the locator's fingerprint, as in the plugin. */
@@ -186,6 +188,35 @@ export function sameWords(read: string, wanted: string): boolean {
       .trim()
       .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
   return norm(read) === norm(wanted) && norm(wanted) !== '';
+}
+
+type Cooldown = HealingSession['cooldown'] extends Map<string, infer V> ? V : never;
+
+/** Sets a cooldown, keeping the session's map to `MAX_COOLDOWNS` (least recently set dropped). */
+export function coolDown(s: HealingSession, key: string, entry: Cooldown): void {
+  s.cooldown.delete(key);
+  s.cooldown.set(key, entry);
+  while (s.cooldown.size > MAX_COOLDOWNS) {
+    s.cooldown.delete(s.cooldown.keys().next().value as string);
+  }
+}
+
+/** Whether a hint is one or two short words, which OCR must find as a whole run. */
+function shortHint(text: string): boolean {
+  const t = text.trim();
+  return t.split(/\s+/).length <= SHORT_HINT_WORDS && t.length <= SHORT_HINT_CHARS;
+}
+
+/** OCR runs as matches: their box, words and lowest confidence. */
+function runsOf(words: OcrWordBox[]): OcrWordBox[] {
+  return wordRuns(words).map((run) => ({
+    x0: Math.min(...run.map((w) => w.x0)),
+    y0: Math.min(...run.map((w) => w.y0)),
+    x1: Math.max(...run.map((w) => w.x1)),
+    y1: Math.max(...run.map((w) => w.y1)),
+    text: run.map((w) => w.text).join(' '),
+    confidence: Math.min(...run.map((w) => w.confidence)),
+  }));
 }
 
 /** Rejects once `ms` have passed; the work behind it is left to finish on its own. */
@@ -343,7 +374,9 @@ export class SelfHealing {
       const { ocr, resolver } = this.tierDeps;
       // Worked out before anything is fetched: a locator with nothing to go on costs nothing.
       const fuzzy = !!fp && (s.tiers.has(1) || s.tiers.has(2));
-      const byOcr = s.tiers.has(3) && !!ocr && !!hints.text;
+      // A deep OCR queue (busy text taps, other heals) is not waited on: OCR is skipped.
+      const byOcr =
+        s.tiers.has(3) && !!ocr && !!hints.text && (ocr.waiting ?? 0) < OCR_SKIP_WAITING;
       const aiAllowed = !!resolver && !s.aiWithheld;
       const visualWanted = aiAllowed && s.tiers.has(4) && !!hints.description;
       const llmWanted = aiAllowed && s.tiers.has(5);
@@ -357,17 +390,30 @@ export class SelfHealing {
       if (!fuzzy && !byOcr && !visual && !llm) {
         // The organisation was asked and allows nothing: not again on every poll of a wait.
         if (visualWanted || llmWanted) {
-          s.cooldown.set(cooldownKey, { until: Date.now() + HEAL_COOLDOWN_MS, sourceHash: null });
+          coolDown(s, cooldownKey, { until: Date.now() + HEAL_COOLDOWN_MS, sourceHash: null });
         }
         return null;
       }
 
-      const source = valueOf(await request('GET', `/session/${s.appiumId}/source`));
+      // Every request of the heal, the Hub's own, is held to its budget: the tunnel's own limit
+      // is minutes. An abandoned request still runs on the device, but nobody waits for it.
+      const timed: HubRequest = (method, path, body) => {
+        const ms = deadline - Date.now();
+        if (ms <= 0 || signal?.aborted) {
+          return Promise.reject(new Error('the heal ran out of time'));
+        }
+        return within(
+          request(method, path, body),
+          ms,
+          `${method} ${path.replace(/^\/session\/[^/]+/, '')}`,
+        );
+      };
+      const source = await timed('GET', `/session/${s.appiumId}/source`).then(valueOf, () => null);
       const sourceHash =
         typeof source === 'string' ? createHash('sha256').update(source).digest('hex') : null;
       let screenHash: string | null = null;
       const fail = () => {
-        s.cooldown.set(cooldownKey, {
+        coolDown(s, cooldownKey, {
           until: Date.now() + HEAL_COOLDOWN_MS,
           sourceHash,
           screenHash,
@@ -381,20 +427,24 @@ export class SelfHealing {
       const nodes = typeof source === 'string' ? parseSource(source) : null;
       const left = () => deadline - Date.now();
       const go = () => !signal?.aborted && left() >= MIN_TIER_MS;
+      /** Whether one more request of a tier's loop may start. */
+      const more = () => !signal?.aborted && left() > 0;
       const done = (h: Found): Healed => {
         s.cooldown.delete(cooldownKey);
         return { ...h, durationMs: Date.now() - started };
       };
 
-      if (fuzzy && !samePage && nodes) {
-        const healed = await this.fuzzy(s, request, key, fp!, nodes);
+      if (fuzzy && !samePage && nodes && go()) {
+        const healed = await this.tier('Fuzzy XML', s, () =>
+          this.fuzzy(s, timed, key, fp!, nodes, more),
+        );
         if (healed) return done(healed);
       }
 
       // One screenshot for every tier that needs it, taken only when one runs.
       let shot: Promise<Buffer | null> | null = null;
       const screenshot = () =>
-        (shot ??= this.screenshot(s, request).then((png) => {
+        (shot ??= this.screenshot(s, timed).then((png) => {
           screenHash = png ? createHash('sha256').update(png).digest('hex') : null;
           return png;
         }));
@@ -406,19 +456,19 @@ export class SelfHealing {
 
       if (byOcr && go()) {
         const healed = await this.tier('OCR', s, () =>
-          this.byOcr(s, request, hints.text!, nodes, newScreen, left),
+          this.byOcr(s, timed, hints.text!, nodes, newScreen, left, more),
         );
         if (healed) return done(healed);
       }
       if (visual && go()) {
         const healed = await this.tier('Visual AI', s, () =>
-          this.byVisualAi(s, request, ai!, hints.description!, nodes, newScreen, left),
+          this.byVisualAi(s, timed, ai!, hints.description!, nodes, newScreen, left, more),
         );
         if (healed) return done(healed);
       }
       if (llm && !samePage && typeof source === 'string' && go()) {
         const healed = await this.tier('LLM', s, () =>
-          this.byLlm(s, request, key, ai!, source, screenshot, left),
+          this.byLlm(s, timed, key, fp, ai!, source, screenshot, left),
         );
         if (healed) return done(healed);
       }
@@ -450,10 +500,12 @@ export class SelfHealing {
     key: SelectorKey,
     fp: NonNullable<Awaited<ReturnType<SelectorHealthService['fingerprint']>>>,
     nodes: SourceNode[],
+    more: () => boolean,
   ): Promise<Found | null> {
     const winner = pickWinner(scoreNodes(nodes, fp, s.platform));
     if (!winner) return null;
     for (const xpath of candidateXpaths(winner.node, nodes, s.platform)) {
+      if (!more()) return null;
       if (xpath === key.selector) continue;
       const found = await request(
         'POST',
@@ -482,18 +534,31 @@ export class SelfHealing {
     nodes: SourceNode[] | null,
     screenshot: () => Promise<Buffer | null>,
     left: () => number,
+    more: () => boolean,
   ): Promise<Found | null> {
     const png = await screenshot();
     if (!png) return null;
-    const { words } = await within(this.tierDeps.ocr!.read(png), left(), 'OCR');
+    // A read this heal gives up on is dropped from the queue, never run for nobody.
+    const giveUp = new AbortController();
+    let words: OcrWordBox[];
+    try {
+      ({ words } = await within(
+        this.tierDeps.ocr!.read(png, { signal: giveUp.signal }),
+        left(),
+        'OCR',
+      ));
+    } finally {
+      giveUp.abort();
+    }
     // The first in reading order, as a `-custom:ai-text` find answers, but only the words
-    // themselves: "OK" is not healed to "Booking", nor "No" to "Notifications".
-    const [match] = findText(words, text).filter(
+    // themselves: "OK" is not healed to "Booking", nor "No" to "Notifications". A short hint
+    // must be a whole run: "No" is not the start of "No results found".
+    const [match] = (shortHint(text) ? runsOf(words) : findText(words, text)).filter(
       (m) => m.confidence > FIND_CONFIDENCE && sameWords(m.text, text),
     );
     if (!match) return null;
     const scale = await screenScale(s.platform, s.appiumId, request, png);
-    return this.realOrVirtual(s, request, nodes, toDriverRect(boxRect(match), scale), {
+    return this.realOrVirtual(s, request, nodes, toDriverRect(boxRect(match), scale), more, {
       tier: 'OCR',
       prefix: 'omni_heal_ocr_',
       text: match.text,
@@ -511,6 +576,7 @@ export class SelfHealing {
     nodes: SourceNode[] | null,
     screenshot: () => Promise<Buffer | null>,
     left: () => number,
+    more: () => boolean,
   ): Promise<Found | null> {
     const png = await screenshot();
     if (!png) return null;
@@ -519,7 +585,7 @@ export class SelfHealing {
     const point = await vision.locate(png, redact(description), Math.min(AI_CALL_MS, left()));
     if (!point) return null;
     const scale = await screenScale(s.platform, s.appiumId, request, png);
-    return this.realOrVirtual(s, request, nodes, toDriverRect(iconRect(point), scale), {
+    return this.realOrVirtual(s, request, nodes, toDriverRect(iconRect(point), scale), more, {
       tier: 'Visual AI',
       prefix: 'omni_heal_ai_',
       selector: `visual:description=${JSON.stringify(description)}`,
@@ -528,24 +594,31 @@ export class SelfHealing {
   }
 
   /**
-   * Tier 5: the provider reads the redacted page source (and the screenshot, when the
-   * organisation also sends those) and answers an XPath, used only if it selects exactly one
-   * element.
+   * Tier 5: the provider reads the redacted page source (and the screenshot, when the session
+   * also runs Visual AI and the organisation sends screenshots) and answers an XPath. It is used
+   * only if it selects exactly one element, of the type the locator learnt or names: text in the
+   * app that talks the model into another element (a "Delete" for a "Sign in" button) is not
+   * followed. A locator whose type nobody knows is not sent at all.
    */
   private async byLlm(
     s: HealingSession,
     request: HubRequest,
     key: SelectorKey,
+    fp: Fingerprint | null,
     ai: ResolvedAi,
     source: string,
     screenshot: () => Promise<Buffer | null>,
     left: () => number,
   ): Promise<Found | null> {
+    const wantedType = fp?.nodeName || typeInSelector(key.strategy, key.selector);
+    if (!wantedType) return null;
     const rebuilt = redactedSource(source, s.platform);
     if (!rebuilt) return null;
     // Labels can still hold an address, a card or a token: masked as failure diagnosis masks.
     const redacted = redact(rebuilt);
-    const png = ai.sendScreenshots ? await screenshot() : null;
+    const png = ai.sendScreenshots && s.tiers.has(4) ? await screenshot() : null;
+    const ms = Math.min(AI_CALL_MS, left());
+    if (ms < MIN_TIER_MS) return null;
     await this.auditAi(s, 'heal_llm', ai, { screenshot: !!png, pageSource: true });
     const answer = await (this.tierDeps.llm ?? askForXpath)(ai.target, {
       strategy: key.strategy,
@@ -553,7 +626,7 @@ export class SelfHealing {
       platform: s.platform,
       source: redacted,
       ...(png ? { png } : {}),
-      timeoutMs: Math.min(AI_CALL_MS, left()),
+      timeoutMs: Math.max(1, ms),
     });
     if (!answer || answer.xpath === key.selector) return null;
     const found = await request(
@@ -565,6 +638,20 @@ export class SelfHealing {
     if (!Array.isArray(list) || list.length !== 1) return null;
     const id = list[0]?.[W3C_ELEMENT] ?? list[0]?.ELEMENT;
     if (typeof id !== 'string' || !id) return null;
+    const type = valueOf(
+      await request(
+        'GET',
+        `/session/${s.appiumId}/element/${encodeURIComponent(id)}/attribute/${
+          s.platform === 'android' ? 'class' : 'type'
+        }`,
+      ),
+    );
+    if (type !== wantedType) {
+      log.info(
+        `Session ${s.sessionId}: the LLM's element is a ${String(type)}, not a ${wantedType}; refused`,
+      );
+      return null;
+    }
     return {
       reply: elementReply(id),
       requestId: found.requestId,
@@ -584,6 +671,7 @@ export class SelfHealing {
     request: HubRequest,
     nodes: SourceNode[] | null,
     rect: Rect,
+    more: () => boolean,
     found: { tier: HealTier; prefix: string; text?: string; selector: string; confidence: number },
   ): Promise<Found | null> {
     const node = nodes ? nodeForBox(nodes, rect, s.platform) : null;
@@ -591,6 +679,7 @@ export class SelfHealing {
       // Attribute XPaths only: an absolute path is not checked on iOS (ADR-0031).
       const xpaths = candidateXpaths(node, nodes!, s.platform).filter((x) => x.startsWith('//'));
       for (const xpath of xpaths) {
+        if (!more()) break;
         const answer = await request(
           'POST',
           `/session/${s.appiumId}/element`,

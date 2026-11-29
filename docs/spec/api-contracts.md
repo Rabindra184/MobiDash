@@ -503,7 +503,7 @@ Self-healing on `/wd/hub` (ADR-0031, ADR-0047): a root `find element` that answe
 | 1, 2 | `Fuzzy XML`      | Appium's element for an XPath to what fits the learnt fingerprint                                         | the locator was learnt                                                                          |
 | 3    | `OCR`            | the real element under the words on screen (an attribute XPath), else a virtual `omni_heal_ocr_…` element | the fingerprint has words, or the locator names text (accessibility id, `@text`, `@label`, ...) |
 | 4    | `Visual AI`      | as OCR, else a virtual `omni_heal_ai_…` element                                                           | the organisation's provider, "send screenshots", and not `xenon:aiVision: false`                |
-| 5    | `LLM`            | Appium's element for the provider's XPath, which must select exactly one element                          | the session lists 5, the organisation's "send page source", and not `xenon:aiVision: false`     |
+| 5    | `LLM`            | Appium's element for the provider's XPath: exactly one, of the type the locator learnt or names           | the session lists 5, the organisation's "send page source", and not `xenon:aiVision: false`     |
 
 A virtual element answers click, rect, location, size, displayed, enabled, text (OCR only) and
 send keys, as the `-custom:ai-*` locators' do (ADR-0041); anything else is `unsupported

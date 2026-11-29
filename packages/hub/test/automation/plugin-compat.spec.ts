@@ -169,6 +169,15 @@ describe('Capabilities written for the Xenon plugin', () => {
     ).to.equal('real');
   });
 
+  it('lets a null field of xe:options leave the xenon:options value standing', () => {
+    const caps = translate({
+      'xe:options': { healingTiers: null, build: undefined },
+      'xenon:options': { healingTiers: [1, 2], build: 'b7' },
+    }).capabilities;
+    expect(caps['xenon:healingTiers']).to.deep.equal([1, 2]);
+    expect(caps['xenon:build']).to.equal('b7');
+  });
+
   it('names what it read and ignored', () => {
     const { ignored, refusals } = translate({
       'xe:options': { maskInput: true, healingTiers: [1, 2, 4] },
