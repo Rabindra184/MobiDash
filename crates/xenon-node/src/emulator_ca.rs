@@ -513,7 +513,6 @@ IQDVSMKI3tUuLsBnCsH/ovQtRuSrZJqYXNo7lxhLhDFv8w==
 
     impl FakeAdb {
         pub fn new(sdk: u32, su: bool, adbd_root: bool, install: Install) -> FakeAdb {
-            use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("calls.log");
             let state = dir.path().join("mounted");
@@ -561,8 +560,7 @@ esac
                 },
             );
             let path = dir.path().join("adb");
-            std::fs::write(&path, script).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_support::write_script(&path, &script);
             FakeAdb { dir, path }
         }
 
