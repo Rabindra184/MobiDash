@@ -212,15 +212,24 @@ export class SessionHistory {
       }
       return closed;
     });
+    // After commit, each on its own: one that fails neither skips the rest nor undoes recovery.
     for (const row of rows) {
-      await this.audit?.record({
-        orgId: row.organizationId,
-        action: 'session.end',
-        actor: SYSTEM_ACTOR,
-        target: { type: 'session', id: row.id },
-        detail: { reason: HUB_RESTART, result: 'failed' },
-      });
-      this.onFailed?.(row.id);
+      try {
+        await this.audit?.record({
+          orgId: row.organizationId,
+          action: 'session.end',
+          actor: SYSTEM_ACTOR,
+          target: { type: 'session', id: row.id },
+          detail: { reason: HUB_RESTART, result: 'failed' },
+        });
+      } catch (err) {
+        log.warn(`Session ${row.id}: could not audit recovery (${(err as Error).message})`);
+      }
+      try {
+        this.onFailed?.(row.id);
+      } catch (err) {
+        log.warn(`Session ${row.id}: could not analyse failure (${(err as Error).message})`);
+      }
     }
     return rows.length;
   }

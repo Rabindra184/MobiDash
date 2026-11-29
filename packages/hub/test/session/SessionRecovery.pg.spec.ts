@@ -179,6 +179,45 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       expect(keptRequest.state).to.equal('ALLOCATED');
     });
 
+    it('leaves a session being ended to its end, even when a pass runs between release and finish', async () => {
+      // Another Hub's dispatch pass runs in the gap after end() released the lease.
+      const otherHub = new LeasedSessionService({
+        leases: new LeaseService(db),
+        queue: new SessionQueue(db),
+        history: new SessionHistory(db),
+        maxGrantAttempts: 1,
+        gateway: { sendCommand: async () => ({}) },
+      });
+      class RacingLeases extends LeaseService {
+        async release(...args: Parameters<LeaseService['release']>) {
+          const released = await super.release(...args);
+          await otherHub.dispatch();
+          return released;
+        }
+      }
+      const audited: any[] = [];
+      const racing = new LeasedSessionService({
+        leases: new RacingLeases(db),
+        queue: new SessionQueue(db),
+        history: new SessionHistory(db),
+        audit: { record: async (event: any) => void audited.push(event) },
+        maxGrantAttempts: 1,
+        gateway: { sendCommand: async () => ({}) },
+      });
+      const created = await racing.create(ME, { platformName: 'Android' });
+      expect(created.status).to.equal('ALLOCATED');
+
+      expect(await racing.end(created.sessionId, ORG, 'done', 'success')).to.equal(true);
+
+      const row = await db.session.findUnique({ where: { id: created.sessionId } });
+      expect(row).to.include({ status: 'success', failureReason: null });
+      const request = await db.sessionRequest.findUnique({ where: { id: created.sessionId } });
+      expect(request.state).to.equal('ENDED');
+      const ends = audited.filter((e) => e.action === 'session.end');
+      expect(ends).to.have.length(1);
+      expect(ends[0]).to.deep.include({ outcome: 'success' });
+    });
+
     it('fails legacy rows with no lease and no v1 request', async () => {
       await db.session.create({
         data: {

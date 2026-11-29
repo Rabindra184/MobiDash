@@ -622,14 +622,19 @@ export class LeasedSessionService {
       held[0].lease.fencingToken,
       reason,
     );
-    await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
+    const finished = await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
     for (const id of await this.sessionsOf(request)) {
       await this.history?.ended(id, result, reason);
     }
-    await audit('success', {
-      state: 'ENDED',
-      udid: held.map((h) => h.device.udid).join(','),
-    });
+    // Not finished here: something else (another Hub's pass) closed it first, with its reason.
+    if (finished) {
+      await audit('success', {
+        state: 'ENDED',
+        udid: held.map((h) => h.device.udid).join(','),
+      });
+    } else {
+      await audit('failure', {});
+    }
     this.cleanup?.kick();
     // A device just came free (or will once cleaned): someone may be waiting for it.
     await this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`));
