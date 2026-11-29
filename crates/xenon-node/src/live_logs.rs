@@ -1023,22 +1023,14 @@ mod tests {
 
     /// A fake `adb` that records its arguments and exits with `code`.
     fn fake_adb(dir: &std::path::Path, code: i32) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(format!("adb-{code}"));
-        std::fs::write(
+        crate::test_support::write_script(
             &path,
-            format!(
-                "#!/bin/sh\n[ \"$1\" = warm ] && exit 0\necho \"$@\" >> {}/calls\nexit {code}\n",
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> {}/calls\nexit {code}\n",
                 dir.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // macOS checks a newly written executable at its first exec, which on a loaded machine
-        // took 3 to 4.5 s, against the Node's own 5 s limit on `logcat -c`. Run it once first,
-        // before anything is recorded in `calls`.
-        let warm = std::process::Command::new(&path).arg("warm").status();
-        assert!(warm.unwrap().success());
+        );
         path.display().to_string()
     }
 

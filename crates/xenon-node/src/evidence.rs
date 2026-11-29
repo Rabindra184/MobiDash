@@ -1127,15 +1127,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn captures_until_the_session_ends_and_stops_the_reader() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let adb = dir.path().join("adb");
-        std::fs::write(
+        crate::test_support::write_script(
             &adb,
             "#!/bin/sh\necho 'I ActivityManager: start'\nexec sleep 30\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let logs = DeviceLogs {
             adb: adb.display().to_string(),
             idevicesyslog: "idevicesyslog".into(),
@@ -1173,16 +1170,16 @@ mod tests {
         use std::io::Write;
         use xenon_proto::Platform;
         let dir = tempfile::tempdir().unwrap();
-        let (draft, adb) = (dir.path().join("adb.draft"), dir.path().join("adb"));
+        let adb = dir.path().join("adb");
         let (begun, gate) = (dir.path().join("clear-begun"), dir.path().join("gate"));
         let marker = dir.path().join("cleared");
         // `logcat -c` says it has begun, then runs until the test opens a FIFO gate and leaves a
         // marker; the reader says whether it saw it. The test, not a `sleep`, decides when the
         // clear ends, with nothing but shell builtins in between.
-        std::fs::write(
-            &draft,
-            format!(
-                "#!/bin/sh\n[ \"$1\" = warm ] && exit 0\n\
+        crate::test_support::write_script(
+            &adb,
+            &format!(
+                "#!/bin/sh\n\
                  case \"$*\" in\n  *'logcat -c'*) : > {b}; read go < {g}; : > {m}; exit 0;;\nesac\n\
                  if [ -f {m} ]; then echo 'after the clear'; else echo 'during the clear'; fi\n\
                  exec sleep 30\n",
@@ -1190,25 +1187,7 @@ mod tests {
                 g = gate.display(),
                 m = marker.display()
             ),
-        )
-        .unwrap();
-        // Copied, not written in place, so no writer still holds it open at exec (ETXTBSY).
-        let copied = std::process::Command::new("cp")
-            .arg(&draft)
-            .arg(&adb)
-            .status()
-            .unwrap();
-        assert!(copied.success());
-        let chmod = std::process::Command::new("chmod")
-            .arg("0755")
-            .arg(&adb)
-            .status()
-            .unwrap();
-        assert!(chmod.success());
-        // macOS checks a newly written executable at its first exec, which on a loaded machine
-        // took 3 to 4.5 s, against the Node's own 5 s limits on the clear. Run it once first.
-        let warm = std::process::Command::new(&adb).arg("warm").status();
-        assert!(warm.unwrap().success());
+        );
         let mkfifo = std::process::Command::new("mkfifo")
             .arg(&gate)
             .status()
