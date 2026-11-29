@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Xenon Hub API
-  version: 0.1.0
+  version: 0.2.0
   summary: The REST surface of a Xenon Hub under /xenon/api/v1
   description: |
     Xenon is a mobile device farm: the Hub decides which device a person or a test gets, Nodes

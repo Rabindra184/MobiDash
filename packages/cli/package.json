@@ -1,6 +1,6 @@
 {
   "name": "@xenon/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "xenon: command-line client for a Xenon Hub, and the OpenAPI description of its v1 API",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
