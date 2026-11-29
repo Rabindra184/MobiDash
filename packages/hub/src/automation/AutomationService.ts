@@ -1606,6 +1606,43 @@ export class AutomationService {
       );
   }
 
+  /**
+   * The running Appium session of v1 session `sessionId`, for the live inspector attached to it
+   * (ADR-0042, amended 2026-11-29), or null when none runs on this Hub. Its `request` goes down
+   * the session's tunnel with `evidence: false` and a short timeout of its own, and bypasses
+   * everything a test's command does: no lease renewal, no timeline entry, no network-profile
+   * delay, no healing, no step screenshot. The caller decides who may use it.
+   */
+  inspectTarget(
+    orgId: string,
+    sessionId: string,
+    timeoutMs: number,
+  ): {
+    appiumId: string;
+    platform: string | null;
+    device: { id: string; udid: string };
+    request: HubRequest;
+  } | null {
+    for (const session of this.active.values()) {
+      if (session.orgId !== orgId || session.leaseSession.sessionId !== sessionId) continue;
+      return {
+        appiumId: session.appiumId,
+        platform: session.leaseSession.device.platform,
+        device: { id: session.leaseSession.device.id, udid: session.leaseSession.device.udid },
+        request: (method, path, body) =>
+          this.forward(
+            session.tunnel,
+            method,
+            path,
+            method === 'POST' ? (body ?? '{}') : undefined,
+            false,
+            timeoutMs,
+          ),
+      };
+    }
+    return null;
+  }
+
   /** A heal on the timeline, then stored with its webhook, off the reply path. */
   private recordHeal(
     session: AutomationSession,
@@ -1976,6 +2013,7 @@ export class AutomationService {
     body?: string,
     /** False for the Hub's own requests: the Node takes no failure screenshot for them. */
     evidence = true,
+    timeoutMs = this.requestTimeoutMs,
   ): Promise<{ reply: WebDriverReply; requestId: number | null }> {
     const socket = tunnel.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -1988,14 +2026,8 @@ export class AutomationService {
     const answered = new Promise<WebDriverReply>((resolve) => {
       const timer = setTimeout(() => {
         tunnel.pending.delete(id);
-        resolve(
-          webdriverError(
-            504,
-            'timeout',
-            `No answer from the device within ${this.requestTimeoutMs} ms`,
-          ),
-        );
-      }, this.requestTimeoutMs);
+        resolve(webdriverError(504, 'timeout', `No answer from the device within ${timeoutMs} ms`));
+      }, timeoutMs);
       tunnel.pending.set(id, { resolve, timer });
       const request: nodeProtocol.TunnelRequest = {
         type: 'http.request',

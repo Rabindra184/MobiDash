@@ -24,6 +24,7 @@ import { NetworkPanel } from './NetworkPanel';
 import { SessionPerformance } from './SessionPerformance';
 import { BugReportButtons, SessionFailure } from './SessionFailure';
 import { DeviceLogViewer } from './DeviceLogViewer';
+import { useMe } from '../LoginGate';
 
 const POLL_MS = 3_000;
 
@@ -350,11 +351,17 @@ export function SessionEvidence({
   session,
   onClose,
   recording,
+  onInspect,
 }: {
   session: V1Session & { build?: string | null; version?: string };
   onClose: () => void;
   /** The recording player, when the session was recorded. */
   recording?: ReactNode;
+  /**
+   * Opens the live inspector attached to this running test, read only (ADR-0042, amended
+   * 2026-11-29). The Hub decides who may: the test's creator, or an admin.
+   */
+  onInspect?: (session: V1Session) => void;
 }) {
   const [entries, setEntries] = useState<TimelineEntry[] | null>(null);
   const [logs, setLogs] = useState<SessionArtifact[] | null>(null);
@@ -365,6 +372,9 @@ export function SessionEvidence({
   const [openShot, setOpenShot] = useState<string | null>(null);
   const [tab, setTab] = useState('summary');
   const running = session.status === 'running';
+  const { can } = useMe();
+  // Viewers cannot attach; the Hub checks the rest (creator, or an admin with devices:control).
+  const mayInspect = !!onInspect && running && (can('sessions:create') || can('devices:control'));
 
   useEffect(() => {
     let live = true;
@@ -449,6 +459,16 @@ export function SessionEvidence({
               {session.deviceName ?? session.udid} · {relTime(session.startedAt)}
             </p>
           </div>
+          {mayInspect && (
+            <Btn
+              variant="secondary"
+              size="sm"
+              title="Read this test's element tree and check locators, without acting on it"
+              onClick={() => onInspect!(session)}
+            >
+              Inspect (read only)
+            </Btn>
+          )}
           <Btn variant="ghost" size="sm" onClick={onClose}>
             Close
           </Btn>

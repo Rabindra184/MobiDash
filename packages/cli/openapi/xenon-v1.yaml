@@ -1969,6 +1969,178 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SessionCommandError' }
 
+  /xenon/api/v1/sessions/{sessionId}/inspect/source:
+    get:
+      operationId: inspectSessionSource
+      tags: [Session device]
+      summary: Read a running test's page source (live inspector attached, read only)
+      description: |
+        The page source of the screen a running Appium test is on, for the live inspector
+        attached to it (ADR-0042, amended 2026-11-29).
+
+        Read only: the Hub forwards the read to the running test's own Appium session through
+        its tunnel with `evidence: false`, writes nothing to the session's command timeline,
+        does not renew its lease, and never sends a tap, a value or a clear. Appium runs one
+        session's commands at a time, so the test waits behind each read: one read of a session
+        runs at a time whoever asks (another answers `429 inspector_busy`), each viewer may make
+        1 source, 1 window and 4 find reads a second (`429 rate_limited`, with `Retry-After`), and
+        a read waits at most 20 s (`504`). `Cache-Control: no-store`.
+
+        Who may (no single permission): the session's creator with `sessions:create`, or an org
+        admin, platform admin or the bootstrap key holding `devices:control` in its scopes;
+        anyone else of the organisation `403 forbidden`. A session on a team pool's device hidden
+        from the caller, another organisation's and an unknown one answer `404`. The first read
+        allowed per viewer and session is audited as `session.inspector_attach` (no locator, no
+        capabilities); refusals too.
+
+        Codes: `404 unknown_session`; `409 session_not_running` (the test has ended, or the
+        session is not an Appium session on this Hub); `429 rate_limited`, `inspector_busy`;
+        `502 appium_error`; `503 inspector_unavailable`; `504 appium_error` (no answer in time).
+      x-xenon-permissions: []
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The page source
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectSource' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502':
+          description: Appium refused the read; `message` is its reason
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: Appium did not answer within 20 s
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+
+  /xenon/api/v1/sessions/{sessionId}/inspect/window:
+    get:
+      operationId: inspectSessionWindow
+      tags: [Session device]
+      summary: Read a running test's window size (live inspector attached, read only)
+      description: |
+        The window in the driver's units, which the page source's rects are in (`window/rect`,
+        else `window/size`).
+
+        Read only: the Hub forwards the read to the running test's own Appium session through
+        its tunnel with `evidence: false`, writes nothing to the session's command timeline,
+        does not renew its lease, and never sends a tap, a value or a clear. Appium runs one
+        session's commands at a time, so the test waits behind each read: one read of a session
+        runs at a time whoever asks (another answers `429 inspector_busy`), each viewer may make
+        1 source, 1 window and 4 find reads a second (`429 rate_limited`, with `Retry-After`), and
+        a read waits at most 20 s (`504`). `Cache-Control: no-store`.
+
+        Who may (no single permission): the session's creator with `sessions:create`, or an org
+        admin, platform admin or the bootstrap key holding `devices:control` in its scopes;
+        anyone else of the organisation `403 forbidden`. A session on a team pool's device hidden
+        from the caller, another organisation's and an unknown one answer `404`. The first read
+        allowed per viewer and session is audited as `session.inspector_attach` (no locator, no
+        capabilities); refusals too.
+
+        Codes: `404 unknown_session`; `409 session_not_running` (the test has ended, or the
+        session is not an Appium session on this Hub); `429 rate_limited`, `inspector_busy`;
+        `502 appium_error`; `503 inspector_unavailable`; `504 appium_error` (no answer in time).
+      x-xenon-permissions: []
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The window
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectWindow' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502':
+          description: Appium refused the read; `message` is its reason
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: Appium did not answer within 20 s
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+
+  /xenon/api/v1/sessions/{sessionId}/inspect/find:
+    post:
+      operationId: inspectSessionFind
+      tags: [Session device]
+      summary: Check a locator in a running test (live inspector attached, read only)
+      description: |
+        How many elements a locator matches now, and the rect when exactly one does: only
+        `POST /elements` and `GET /element/:id/rect` reach Appium. Anything else in the body (an
+        action, text) is ignored. The Hub's own `-custom:ai-*` locators are refused
+        (`400 invalid_strategy`): they keep state with the test's session and may send a
+        screenshot to a model.
+
+        Read only: the Hub forwards the read to the running test's own Appium session through
+        its tunnel with `evidence: false`, writes nothing to the session's command timeline,
+        does not renew its lease, and never sends a tap, a value or a clear. Appium runs one
+        session's commands at a time, so the test waits behind each read: one read of a session
+        runs at a time whoever asks (another answers `429 inspector_busy`), each viewer may make
+        1 source, 1 window and 4 find reads a second (`429 rate_limited`, with `Retry-After`), and
+        a read waits at most 20 s (`504`). `Cache-Control: no-store`.
+
+        Who may (no single permission): the session's creator with `sessions:create`, or an org
+        admin, platform admin or the bootstrap key holding `devices:control` in its scopes;
+        anyone else of the organisation `403 forbidden`. A session on a team pool's device hidden
+        from the caller, another organisation's and an unknown one answer `404`. The first read
+        allowed per viewer and session is audited as `session.inspector_attach` (no locator, no
+        capabilities); refusals too.
+
+        Codes: `404 unknown_session`; `409 session_not_running` (the test has ended, or the
+        session is not an Appium session on this Hub); `429 rate_limited`, `inspector_busy`;
+        `502 appium_error`; `503 inspector_unavailable`; `504 appium_error` (no answer in time).
+      x-xenon-permissions: []
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InspectFindRequest' }
+      responses:
+        '200':
+          description: What the locator matches
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InspectFind' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502':
+          description: Appium refused the read; `message` is its reason
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '504':
+          description: Appium did not answer within 20 s
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionCommandError' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
   /xenon/api/v1/sessions/{sessionId}/device-log/live:
     get:
       operationId: streamSessionDeviceLog
@@ -6058,6 +6230,55 @@ components:
           items:
             type: string
             enum: [locale, timeZone, appearance, fontScale, displayDensity, time, location]
+
+    InspectSource:
+      type: object
+      required: [source, platform]
+      properties:
+        source: { type: string, description: The page source as Appium answers it (XML) }
+        platform: { type: string, description: '`android`, `ios`, or empty when unknown' }
+
+    InspectWindow:
+      type: object
+      required: [width, height]
+      properties:
+        width: { type: number }
+        height: { type: number }
+
+    InspectFindRequest:
+      type: object
+      required: [strategy, selector]
+      properties:
+        strategy:
+          type: string
+          enum:
+            - accessibility id
+            - id
+            - xpath
+            - class name
+            - name
+            - -android uiautomator
+            - -ios predicate string
+            - -ios class chain
+        selector: { type: string, minLength: 1, maxLength: 2048 }
+
+    InspectFind:
+      type: object
+      required: [found, count, actionPerformed, elapsedMs]
+      properties:
+        found: { type: boolean }
+        count: { type: integer, description: How many elements match now }
+        rect:
+          type: object
+          description: The element's rect in the driver's units, when exactly one matches
+          properties:
+            x: { type: number }
+            y: { type: number }
+            width: { type: number }
+            height: { type: number }
+        actionPerformed: { type: string, enum: [none] }
+        error: { type: string, description: Appium's reason when the find itself failed }
+        elapsedMs: { type: number }
 
     SessionClipboard:
       type: object
