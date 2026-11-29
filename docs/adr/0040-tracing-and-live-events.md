@@ -66,18 +66,23 @@ than a WebSocket, so it goes through the normal authentication.
 
 - **Lines:** `{"type":"hello"}` first, then events, with `{"type":"ping"}` every 15 s:
   - `device.state`: a `device_events` row, with the device's udid, name, platform and host;
-  - `session.started` and `session.ended`: from the `Session` table.
+  - `session.started` and `session.ended`: from the `Session` table;
+  - `node.online` and `node.offline` (`node: {id, name}`): a Node's up or down by `nodeIsUp`
+    (row `ONLINE` and a heartbeat within 2 minutes, the lab's rule, ADR-0033). A stale heartbeat
+    changes no row, so these come from state, not a cursor: each organisation's poll remembers
+    every Node's up or down, from a baseline taken when the poll starts, and sends only flips.
 - **Source:** read from Postgres, so a viewer sees what every Hub process did. There is one poll per
   organisation with viewers, every second, and none without.
 - **Who sees what:**
   - Each viewer gets only its organisation's events.
   - Through `HiddenDevices`, it gets only what it may see: team pools (ADR-0038) through `TeamVisibility`,
-    and a viewer's own sessions always show.
+    and a viewer's own sessions always show. Node events are not filtered: team pools hide
+    devices, not Nodes, as `GET /v1/nodes` lists them all.
 - **Ending:** the credential is resolved again every 10 s, so a revoked key, an ended sign-in or a
   lost permission ends the stream. A viewer that cannot keep up (1 MiB queued) is dropped.
 - **Dashboard:** follows the stream and shows its events in the live activity feed, under the
   event names the feed already reads (device online and offline, state changes, sessions started
-  and ended).
+  and ended, Nodes connected and disconnected).
 
 ## Consequences
 
@@ -88,6 +93,6 @@ than a WebSocket, so it goes through the normal authentication.
   - spans on lease-only sessions;
   - heal and recording metrics beyond the heal counter;
   - OTLP logs;
-  - healing and node events in the live stream.
+  - healing events in the live stream.
 - The session poll reads from its cursor inclusive and remembers what it already said about each
   session, so an update written in the cursor's millisecond is neither lost nor repeated.
