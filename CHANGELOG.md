@@ -18,6 +18,15 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **Team device limits** (SCH-012, XEN-132, ADR-0046): `maxDevices` on
+  `POST|PATCH /xenon/api/v1/teams[/:id]` caps how many devices a team holds at once, counting
+  sessions, reservations and SDK leases charged to it (a device once); teams answer `maxDevices`
+  and `inUse`. A session over the limit waits in the queue, passed by; an SDK lease that will not
+  wait and a reservation are refused with 409 `quota_exceeded`; a request that could be charged
+  to several of the caller's teams, one with a limit, must name one with `xenon:team` (400
+  `team_required`). The Organisation page's Teams panel sets the limit and shows what is in use.
+  Migration `20261129220000_team_device_limits` adds `teams.max_devices` and
+  `device_leases.team_id`; leases granted before it are not counted.
 
 ## 0.2.0 (2026-11-29)
 

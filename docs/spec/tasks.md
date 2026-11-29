@@ -31,7 +31,7 @@ outbound Nodes, organisation-scoped data) is in from the start; functionality la
 | —   | XEN-052 ✅     | Artifact storage (done 2026-11-22, ADR-0012)                                       | left: producers (XEN-053, XEN-113, XEN-123), retention (XEN-067)                                                                  |
 | —   | XEN-123 🟡     | Evidence of Appium sessions: timeline, failure screenshots, device logs (ADR-0026) | re-scoped from native executions to `/wd/hub`; left: native-runtime timeline (needs XEN-122), live log view, recording on failure |
 | —   | XEN-100 ✅     | Native automation proof (done 2026-11-21, ADR-0010)                                | —                                                                                                                                 |
-| —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011)         | left: teams/projects (XEN-150), SAML/MFA/SCIM (XEN-061; OIDC built, see there), Node-to-organisation assignment (XEN-066)         |
+| —   | XEN-060–063 ✅ | Identity, roles, scoped keys, tenant isolation (done 2026-11-21, ADR-0011)         | left: projects (teams done, XEN-150), SAML/MFA/SCIM (XEN-061; OIDC built, see there), Node-to-organisation assignment (XEN-066)   |
 
 ## Plugin parity (ADR-0027)
 
@@ -53,7 +53,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | 10  | XEN-138 ✅ | CPU and memory, iOS app figures, thresholds, trends (2026-11-29, ADR-0035); iOS device memory not read  | PERF-004/005/011/012    | Node, device run                    |
 | 11  | XEN-137 🟡 | Failure categories, AI analysis, bug report (2026-11-28, ADR-0036); left: other providers, video cut    | DBG-016/019/022         | XEN-123                             |
 | 12  | XEN-187 🟡 | Recording marks, bookmarks, proof bundle, side-by-side (2026-11-27, ADR-0037); left: on-demand, burn-in | STR-019, MLT-010        | XEN-053                             |
-| 13  | XEN-150 🟡 | Teams on pools, hidden team devices, team keys and apps (2026-11-27, ADR-0038); left: projects, quotas  | IAM-004/005, SCH-012    | —                                   |
+| 13  | XEN-150 ✅ | Teams on pools, hidden devices, team keys, apps (2026-11-27, ADR-0038); projects wait, quotas XEN-132   | IAM-004/005             | —                                   |
 | 14  | XEN-188 🟡 | Simulators, reset email (ADR-0039); OTel spans, live events (ADR-0040). No cloud devices                | DEV-001/002, OPS-003    | Node                                |
 
 ## Phase 1 — Core device farm (remaining)
@@ -105,7 +105,7 @@ gap in `automation/pluginCompat.ts` into a translation.
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------- |
 | XEN-130 ✅ | Atomic multi-device allocation (done 2026-11-25, ADR-0022)                                                                                              | SCH-008, MLT-001                 | —                |
 | XEN-131 🟡 | Multi-device executions: roles, barriers, shared data, group reporting (runtime part done 2026-11-26; left: Hub-driven runs after XEN-122, MLT-002/014) | MLT-002–009/011/012/014, AUT-025 | XEN-130, XEN-122 |
-| XEN-132    | Quotas, fair scheduling, reservation calendar                                                                                                           | SCH-011–013                      | XEN-060          |
+| XEN-132 🟡 | Quotas, fair scheduling, reservation calendar (team device limits built 2026-11-29, SCH-012, ADR-0046; left: fair scheduling, calendar)                 | SCH-011–013                      | XEN-060          |
 | XEN-133    | Network conditions: switching, throttling, latency, loss, offline                                                                                       | CFG-005–009                      | XEN-102          |
 | XEN-134 ✅ | Device settings: locale, time zone, appearance, font scale, date/time, location (ADR-0024; left: dark mode)                                             | CFG-001–003/017–019              | XEN-102          |
 | XEN-135    | Camera image injection, biometrics, passcode, notifications and permissions                                                                             | CFG-011/014–016                  | XEN-102          |

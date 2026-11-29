@@ -69,12 +69,15 @@ cascade), `occurred_at`, `kind` (`lifecycle` / `connection`), `from_state`, `to_
 | `note`                                                                     | free text, e.g. reservation reason                                                                               |
 | `organization_id`                                                          | FK → `organizations`, required, no default (the caller's organisation)                                           |
 | `group_id`                                                                 | shared by the leases of one multi-device grant (ADR-0022); null otherwise; indexed                               |
+| `team_id`                                                                  | the team the device is charged to while the lease is live (ADR-0046); null for none; set at the grant only       |
 
 Constraints:
 
 - **Partial unique index** `device_leases_one_active_per_device_kind` on `(device_id, kind) WHERE
 state = 'ACTIVE'` — at most one active lease of each kind per device. Defined only in migration SQL
   (Prisma cannot express it).
+- **Partial index** `device_leases_team_id_active_idx` on `(team_id) WHERE state = 'ACTIVE'`, for
+  a team's device count (ADR-0046). Also migration SQL only.
 - Indexes on `(state, expires_at)`, `(device_id, state)`, `(owner_type, owner_id)`.
 
 Invariants (enforced by `LeaseService`):
@@ -84,6 +87,8 @@ Invariants (enforced by `LeaseService`):
 - Expiry is applied inside `acquire` as well as by the sweep, so an overdue lease never blocks a grant.
 - The leases of one `group_id` are created in one transaction and renewed and ended together; a
   lease whose group has lost a member is not live, and the sweep ends it (`group_member_ended`).
+- A grant charged to a team with `max_devices` takes the team's advisory lock and counts the
+  team's live devices in the same transaction; it never takes the team over its limit (ADR-0046).
 
 ### `session_requests` (`SessionRequest`)
 
@@ -252,6 +257,13 @@ Both reference their set by `(id, organization_id)`, so a row cannot name anothe
 set. `device_pool_members` holds `(pool_id, actor_type, actor_id)`: who a pooled device may be
 granted to. Deleting a pool or group deletes its rows.
 
+### `teams`, `team_members` (`Team`, `TeamMember`)
+
+ADR-0038. A team is named per organisation (`(organization_id, name)` unique) and has `members`
+(`(team_id, actor_type, actor_id)`: users and service accounts). A pool member of `actor_type`
+`team` names one. `max_devices` (nullable, checked `>= 0`) caps the distinct devices the team holds
+at once through live leases charged to it (`device_leases.team_id`, ADR-0046); null is unlimited.
+
 ### `artifacts` (`Artifact`)
 
 Files in object storage (ADR-0012): `id` (UUID), `organization_id` (FK, required), `kind`
@@ -291,12 +303,12 @@ secrets, stored as written), `format` (`json` / `slack`), `template`, `events` (
 
 ## Planned entities
 
-| Table               | Purpose                                   |
-| ------------------- | ----------------------------------------- |
-| `teams`, `projects` | finer tenancy inside an organisation      |
-| `executions`        | a test run grouping sessions and evidence |
-| `node_heartbeats`   | health history (CPU, memory, USB)         |
-| `policies`          | allocation and access rules               |
+| Table             | Purpose                                   |
+| ----------------- | ----------------------------------------- |
+| `projects`        | grouping of runs inside an organisation   |
+| `executions`      | a test run grouping sessions and evidence |
+| `node_heartbeats` | health history (CPU, memory, USB)         |
+| `policies`        | allocation and access rules               |
 
 Every new table carries `organization_id` from the start.
 
@@ -337,6 +349,7 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 | `20261128100000_ai_settings`             | `ai_settings`                                                                               |
 | `20261128200000_entra_sso`               | `sso_configs`, `sso_login_states`, `user_identities`; `memberships` `break_glass`, `source` |
 | `20261129093458_drop_legacy_tables`      | drops the legacy tables and columns (XEN-070, above)                                        |
+| `20261129220000_team_device_limits`      | `teams.max_devices`; `device_leases.team_id` and its partial index (ADR-0046)               |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

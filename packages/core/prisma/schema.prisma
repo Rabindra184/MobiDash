@@ -243,6 +243,10 @@ model DeviceLease {
   /// Set on every lease of one atomic multi-device grant (ADR-0022): they start, renew and end
   /// together. Null for a single-device lease.
   groupId        String?      @map("group_id")
+  /// The team the device is charged to while the lease is live (ADR-0046): the team the request
+  /// named, or the one whose pool membership admitted the creator. Null when no team is charged.
+  /// A partial index on ACTIVE rows (raw SQL in its migration) keeps the count cheap.
+  teamId         String?      @map("team_id")
   device         Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id])
 
@@ -1187,6 +1191,9 @@ model Team {
   organizationId String       @map("organization_id")
   name           String
   description    String?
+  /// Most distinct devices the team may hold at once through live leases charged to it
+  /// (ADR-0046); null is unlimited.
+  maxDevices     Int?         @map("max_devices")
   createdAt      DateTime     @default(now()) @map("created_at")
   updatedAt      DateTime     @updatedAt @map("updated_at")
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)

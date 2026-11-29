@@ -606,7 +606,10 @@ paths:
         The owner is always the caller. A reserved device is granted only to its owner's
         sessions. 403 when the device is in a pool the caller is not on; 404 for an unknown
         device; 409 when someone else holds it or it is busy, disconnected or not ready.
-        Errors here are `{ success: false, error }`.
+        Errors here are `{ success: false, error }`. The device is charged to a team as a
+        session's is (ADR-0046): 409 `{ success: false, error: 'quota_exceeded', message }` when
+        that team already holds as many devices as its limit allows; 400 `team_required` when
+        several of the caller's teams could be charged, one with a limit.
       x-xenon-permissions: ['reservations:own']
       parameters:
         - { name: udid, in: path, required: true, schema: { type: string } }
@@ -1215,6 +1218,11 @@ paths:
         403 when the device is reserved by someone else or in a pool the caller is not on; 400
         `invalid_selector` for a selector that names nothing; a request naming an SDK lease
         (`xenon:lease`) answers that lease's own error code and status.
+
+        Team device limits (ADR-0046): a request whose team already holds as many devices as its
+        limit allows waits in the queue, passed by and holding nothing, until one is given back.
+        400 `team_required` when the named pool or device could be charged to several of the
+        caller's teams, one with a limit, and `xenon:team` names none.
       x-xenon-permissions: ['sessions:create']
       requestBody:
         required: true
@@ -2168,7 +2176,10 @@ paths:
         invalid_selector`, `400` for an unknown group or pool, `400 bad_request` (SDK lease
         member); `403` for a reservation of someone else (`xenon:reservedBy`), a pool the caller
         is not a member of, or `lease_not_held` (an SDK lease not the caller's or not granted);
-        `409 lease_waiting` for an SDK lease still waiting for its devices.
+        `409 lease_waiting` for an SDK lease still waiting for its devices. `400 invalid_group`
+        also when the members naming one team outnumber its device limit, and `400
+        team_required` as for one session (ADR-0046). A group over its team's limit waits,
+        holding no device.
       x-xenon-permissions: ['sessions:create']
       requestBody:
         required: true
@@ -2403,7 +2414,11 @@ paths:
         with sessions and answers 202. With `waitMs` 0 and every matching device busy the answer
         is 409 `all_matching_busy`; when no device the caller may use could ever serve it, 404
         `no_matching_device`. A waiting lease that ends before the answer is built (a very short
-        `waitMs`) is 410 `gone`. A lease taken here always needs heartbeats (three missed end it);
+        `waitMs`) is 410 `gone`. Devices are charged to a team as sessions' are (ADR-0046): over
+        the team's device limit the lease waits in line with `waitMs` > 0, holding nothing, and
+        is 409 `quota_exceeded` otherwise; 400 `team_required` when several of the caller's
+        teams could be charged, one with a limit, and the key names none. A lease taken here
+        always needs heartbeats (three missed end it);
         only `/xenon/mcp` takes heartbeat-free leases. The answer's `leaseToken` is shown only in
         lease answers and stored as a hash.
       x-xenon-permissions: ['reservations:own']
@@ -2436,10 +2451,17 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SdkLeaseRefusal' }
         '409':
-          description: '`all_matching_busy`: every matching device is in use and `waitMs` was 0'
+          description: |
+            `all_matching_busy`: every matching device is in use and `waitMs` was 0.
+            `quota_exceeded` (ADR-0046): the caller's team already holds as many devices as its
+            limit allows and `waitMs` was 0 (with `retryAfterMs`), or the lease needs more of the
+            team's devices than its limit, whatever `waitMs` (without).
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SdkLeaseBusy' }
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/SdkLeaseBusy' }
+                  - { $ref: '#/components/schemas/SdkLeaseQuota' }
         '410':
           description: The lease ended before it was answered (for example its wait ran out)
           content:
@@ -3082,8 +3104,9 @@ paths:
       summary: Create a team
       description: |
         A team restricts nothing by itself: a pool that lists it grants its devices to the team's
-        members and hides them from everyone else below org admin. 400 `invalid_request` or
-        `unknown_member` (with `members`); 409 `name_taken`. Audited.
+        members and hides them from everyone else below org admin. `maxDevices` caps the
+        devices it holds at once (ADR-0046). 400 `invalid_request` or `unknown_member` (with
+        `members`); 409 `name_taken`. Audited.
       x-xenon-permissions: ['members:manage']
       requestBody:
         required: true
@@ -6422,6 +6445,15 @@ components:
         error: { type: string, enum: [all_matching_busy] }
         message: { type: string }
         retryAfterMs: { type: integer, description: Always 2000 }
+    SdkLeaseQuota:
+      type: object
+      required: [error, message]
+      properties:
+        error: { type: string, enum: [quota_exceeded] }
+        message: { type: string }
+        retryAfterMs:
+          type: integer
+          description: Always 2000; absent when the lease needs more devices than the limit
     SdkLeaseGone:
       type: object
       required: [error, message]
@@ -6889,7 +6921,7 @@ components:
         id: { type: string, minLength: 1 }
     Team:
       type: object
-      required: [id, name, description, members, pools, createdAt, updatedAt]
+      required: [id, name, description, members, pools, maxDevices, inUse, createdAt, updatedAt]
       properties:
         id: { type: string }
         name: { type: string }
@@ -6901,8 +6933,27 @@ components:
           type: array
           items: { type: string }
           description: Names of the pools that list the team
+        maxDevices:
+          type: [integer, 'null']
+          minimum: 0
+          description: Most distinct devices the team may hold at once (ADR-0046); null is unlimited
+        inUse:
+          type: integer
+          minimum: 0
+          description: |
+            Distinct devices the team holds now through live leases charged to it (sessions,
+            reservations, SDK leases); names none of them. Can exceed `maxDevices` after the limit
+            is lowered: nothing is ended, new grants wait.
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    TeamMaxDevices:
+      type: [integer, 'null']
+      minimum: 0
+      maximum: 100000
+      description: |
+        Most distinct devices the team may hold at once (ADR-0046); null is unlimited, 0 lets it
+        hold none. Charged to a team is every device a request naming it gets (`xenon:team`, or a
+        key limited to it), and a team pool's device its membership granted.
     TeamList:
       type: object
       required: [teams]
@@ -6920,11 +6971,13 @@ components:
           type: array
           maxItems: 500
           items: { $ref: '#/components/schemas/TeamMember' }
+        maxDevices: { $ref: '#/components/schemas/TeamMaxDevices' }
     TeamUpdate:
       type: object
       properties:
         name: { $ref: '#/components/schemas/DeviceSetName' }
         description: { $ref: '#/components/schemas/DeviceSetDescription' }
+        maxDevices: { $ref: '#/components/schemas/TeamMaxDevices' }
     DeviceSetName:
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'

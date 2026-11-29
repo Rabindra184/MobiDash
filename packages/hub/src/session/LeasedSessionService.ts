@@ -3,7 +3,7 @@ import { EventEmitter } from 'events';
 import { createLogger } from '@xenon/core';
 import type { SessionCreator } from '../auth/sessionOwnership';
 import type { AcquireResult, LeaseService, LeasedDevice } from '../lease/LeaseService';
-import { LeaseNotHeldError, MAX_GROUP_SIZE } from '../lease/LeaseService';
+import { LeaseNotHeldError, MAX_GROUP_SIZE, TeamQuotaError } from '../lease/LeaseService';
 import { ReservationOwnerError } from '../reservation/ReservationManager';
 import { CommandError } from '../node-gateway/NodeGateway';
 import type { NodeGateway } from '../node-gateway/NodeGateway';
@@ -14,7 +14,12 @@ import { audited, type AuditSink } from '../audit/AuditService';
 import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { ClaimedRequest, SessionQueue, SessionRequest } from './SessionQueue';
 import { deviceSupports, type CapabilitiesOf } from '../device/capabilities';
-import { parseSelectors, SelectorError, type SelectionCheck } from '../device/selection';
+import {
+  parseSelectors,
+  SelectorError,
+  TeamRequiredError,
+  type SelectionCheck,
+} from '../device/selection';
 import { SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
 import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
 
@@ -282,6 +287,40 @@ export class LeasedSessionService {
     // A lease that is not the caller's, or not granted, is refused before anything is queued.
     const lease = leaseOf(capabilities);
     if (lease) await this.bindLease(principal.orgId, principal.actor, lease);
+    // Which team a device is charged to (ADR-0046) depends on its pool, so it can be known
+    // before the grant only when the request names its pool or device.
+    if (
+      !lease &&
+      capabilities['xenon:team'] === undefined &&
+      (selectors.pool || selectors.udid) &&
+      (await this.leases.teamRequired?.(principal.orgId, principal.actor, {
+        pool: selectors.pool,
+        udid: selectors.udid,
+      }))
+    ) {
+      throw new TeamRequiredError();
+    }
+  }
+
+  /**
+   * Refuse a group that needs more devices of one team than the team's limit (ADR-0046): it
+   * could never be granted. Only the members that name a team are charged for certain here.
+   */
+  private async checkGroupQuota(orgId: string, stored: Record<string, unknown>[]): Promise<void> {
+    const wanted = new Map<string, number>();
+    for (const caps of stored) {
+      const team = caps['xenon:team'];
+      if (typeof team === 'string') wanted.set(team, (wanted.get(team) ?? 0) + 1);
+    }
+    const limits = (await this.leases.teamLimits?.(orgId, [...wanted.keys()])) ?? new Map();
+    for (const [team, n] of wanted) {
+      const limit = limits.get(team);
+      if (limit !== undefined && n > limit) {
+        throw new GroupRequestError(
+          `the group needs ${n} devices of one team, more than its device limit of ${limit}`,
+        );
+      }
+    }
   }
 
   /** The device a session on an SDK lease must take; throws SdkLeaseError when it cannot. */
@@ -380,6 +419,7 @@ export class LeasedSessionService {
     // Checked as stored, so a team the check settles is the one the member is served with.
     const stored = members.map((m) => withoutOptionSecrets(m.capabilities ?? {}));
     for (const caps of stored) await this.checkRequest(principal, caps);
+    await this.checkGroupQuota(principal.orgId, stored);
     await this.queue.enqueueGroup({
       groupId,
       organizationId: principal.orgId,
@@ -727,15 +767,33 @@ export class LeasedSessionService {
       }
       return;
     }
-    const acquired = await this.leases.acquire({
-      owner: { type: 'session', id: request.id },
-      // Only devices of the organisation that made the request.
-      organizationId: request.organizationId,
-      ttlMs: request.leaseTtlMs,
-      ...criteria,
-      // Free devices a waiting group ahead of this request is holding are its, not ours.
-      excludeDeviceIds: await this.queue.heldAhead(request.id),
-    });
+    let acquired;
+    try {
+      acquired = await this.leases.acquire({
+        owner: { type: 'session', id: request.id },
+        // Only devices of the organisation that made the request.
+        organizationId: request.organizationId,
+        ttlMs: request.leaseTtlMs,
+        ...criteria,
+        // Free devices a waiting group ahead of this request is holding are its, not ours.
+        excludeDeviceIds: await this.queue.heldAhead(request.id),
+      });
+    } catch (err) {
+      // Its team holds all the devices it may (ADR-0046): it keeps its place and is passed by,
+      // holding nothing, until one of the team's devices is given back.
+      if (err instanceof TeamQuotaError) {
+        await this.queue.unclaim(request.id);
+        return;
+      }
+      // A team limit set since it was queued makes its team ambiguous: it must name one.
+      if (err instanceof TeamRequiredError) {
+        if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) {
+          this.settled.emit(request.id);
+        }
+        return;
+      }
+      throw err;
+    }
     if (!acquired) {
       await this.queue.unclaim(request.id);
       return;
@@ -792,16 +850,25 @@ export class LeasedSessionService {
       if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) settle();
       return;
     }
-    const result = await this.leases.acquireGroup({
-      organizationId: request.organizationId,
-      ttlMs: request.leaseTtlMs,
-      excludeDeviceIds: await this.queue.heldAhead(request.id),
-      members: members.map((m, i) => ({
-        owner: { type: 'session', id: m.id },
-        ...criteria[i],
-      })),
-    });
+    let result;
+    try {
+      result = await this.leases.acquireGroup({
+        organizationId: request.organizationId,
+        ttlMs: request.leaseTtlMs,
+        excludeDeviceIds: await this.queue.heldAhead(request.id),
+        members: members.map((m, i) => ({
+          owner: { type: 'session', id: m.id },
+          ...criteria[i],
+        })),
+      });
+    } catch (err) {
+      if (!(err instanceof TeamRequiredError)) throw err;
+      if (await this.queue.finish(request.id, ['DISPATCHING'], 'FAILED', err.message)) settle();
+      return;
+    }
     if (!result.granted) {
+      // Over a team's device limit (ADR-0046), `partial` is empty: the group holds nothing and
+      // gives up any hold it had, so requests behind it are not kept waiting for its team.
       await this.queue.hold(request.groupId!, result.partial);
       await this.queue.unclaim(request.id);
       return;

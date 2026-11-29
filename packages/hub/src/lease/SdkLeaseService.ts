@@ -8,6 +8,7 @@ import { actorOf, SYSTEM_ACTOR } from '../audit/context';
 import type { ClaimedRequest, SessionQueue } from '../session/SessionQueue';
 import type { AcquireResult, GroupMember, LeaseService, LeasedDevice } from './LeaseService';
 import { LeaseNotHeldError, SDK_LEASE_OWNER } from './LeaseService';
+import { TeamRequiredError } from '../device/selection';
 
 const log = createLogger('SdkLeaseService');
 
@@ -460,12 +461,31 @@ export class SdkLeaseService {
     );
     let row = (await this.load(orgId, l.id))!;
     // Asked now, it comes after everyone already waiting: it takes no device one of them holds.
-    const result = await this.reserve(row, await this.queue.heldInOrg(orgId));
+    let result;
+    try {
+      result = await this.reserve(row, await this.queue.heldInOrg(orgId));
+    } catch (err) {
+      if (!(err instanceof TeamRequiredError)) throw err;
+      await this.end(row, 'team_required');
+      throw new SdkLeaseError(400, 'team_required', err.message);
+    }
     if (result.granted) {
       row = (await this.markGranted(row, result.granted)) ?? row;
       if (row.state === 'GRANTED') {
         return { status: 'granted', body: await this.grantedNow(row, l.token) };
       }
+    } else if (result.quota && (!result.feasible || l.waitMs === 0)) {
+      // Its team already holds what its device limit allows (ADR-0046); with no wait asked for,
+      // or more devices than the limit, it is refused rather than queued.
+      await this.end(row, 'quota_exceeded');
+      throw new SdkLeaseError(
+        409,
+        'quota_exceeded',
+        result.feasible
+          ? 'Your team already holds as many devices as its limit allows'
+          : "The lease needs more of your team's devices than its device limit",
+        result.feasible ? { retryAfterMs: 2_000 } : {},
+      );
     } else if (!result.feasible) {
       await this.end(row, 'no_matching_device');
       throw new SdkLeaseError(
@@ -561,9 +581,18 @@ export class SdkLeaseService {
       await this.queue.finish(request.id, ['DISPATCHING'], 'CANCELLED', 'sdk lease ended');
       return;
     }
-    const result = await this.reserve(row, await this.queue.heldAhead(request.id));
+    let result;
+    try {
+      result = await this.reserve(row, await this.queue.heldAhead(request.id));
+    } catch (err) {
+      // A team limit set since it was queued makes its team ambiguous (ADR-0046).
+      if (!(err instanceof TeamRequiredError)) throw err;
+      await this.end(row, 'team_required');
+      return;
+    }
     if (!result.granted) {
-      // A lease whose devices are all gone keeps waiting (the plugin's rule), holding nothing.
+      // A lease whose devices are all gone keeps waiting (the plugin's rule), holding nothing;
+      // so does one over its team's device limit (ADR-0046), whose `partial` is empty.
       await this.queue.hold(
         row.id,
         result.feasible ? result.partial : result.partial.map(() => null),

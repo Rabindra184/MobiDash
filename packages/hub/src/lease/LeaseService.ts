@@ -1,4 +1,13 @@
-import { poolAllows } from '../teams/access';
+import {
+  chargedTeam,
+  groupQuota,
+  poolAllows,
+  TEAM_QUOTA_LOCK,
+  teamAmbiguous,
+  teamDevicesInUse,
+  type Charge,
+} from '../teams/access';
+import { TeamRequiredError } from '../device/selection';
 import { randomUUID } from 'crypto';
 import {
   ConnectionState,
@@ -45,6 +54,7 @@ const LEASE_FIELDS: [column: string, property: string][] = [
   ['release_reason', 'releaseReason'],
   ['note', 'note'],
   ['group_id', 'groupId'],
+  ['team_id', 'teamId'],
 ];
 const leaseColumns = (prefix = ''): string =>
   LEASE_FIELDS.map(([column, property]) => `${prefix}${column} AS "${property}"`).join(', ');
@@ -101,6 +111,8 @@ export interface Lease {
   note: string | null;
   /** Shared by every lease of one multi-device grant (ADR-0022); null otherwise. */
   groupId: string | null;
+  /** The team the device is charged to while this lease is live (ADR-0046); null for none. */
+  teamId: string | null;
 }
 
 export interface LeasedDevice {
@@ -234,7 +246,17 @@ export const SDK_LEASE_OWNER = 'sdk_lease';
  */
 export type AcquireGroupResult =
   | { granted: AcquireResult[] }
-  | { granted: null; feasible: boolean; partial: (string | null)[] };
+  | {
+      granted: null;
+      feasible: boolean;
+      partial: (string | null)[];
+      /**
+       * The devices were there, but granting them would take a team over its device limit
+       * (ADR-0046). Nothing is offered to hold; `feasible` is false when the group alone needs
+       * more of a team's devices than its limit.
+       */
+      quota?: boolean;
+    };
 
 export interface ReserveRequest {
   /** The device must belong to this organisation; the reservation is stamped with it. */
@@ -253,6 +275,22 @@ export interface ReserveRequest {
 export interface AcquireResult {
   lease: Lease;
   device: LeasedDevice;
+}
+
+/**
+ * Granting the device would take its team over the team's device limit (ADR-0046). Nothing was
+ * granted; the request may be served once one of the team's devices is given back.
+ */
+export class TeamQuotaError extends Error {
+  readonly code = 'quota_exceeded';
+  constructor(
+    readonly teamId: string,
+    readonly limit: number,
+    readonly inUse: number,
+  ) {
+    super(`The team already holds ${inUse} of its ${limit} devices`);
+    this.name = 'TeamQuotaError';
+  }
 }
 
 /** The caller no longer holds the lease: wrong token, released, or expired. */
@@ -298,7 +336,69 @@ export async function stateAfterCleanupTx(
   return next;
 }
 
-type Candidate = LeasedDevice & { lifecycleState: string };
+type Candidate = LeasedDevice &
+  Charge & {
+    lifecycleState: string;
+    /** Several of the creator's teams could be charged, one with a limit (ADR-0046). */
+    ambiguous: boolean;
+    /** Granting it alone would take its team over the limit. */
+    overQuota: boolean;
+  };
+
+const deviceOf = (c: LeasedDevice): LeasedDevice => ({
+  id: c.id,
+  udid: c.udid,
+  host: c.host,
+  nodeId: c.nodeId,
+  platform: c.platform,
+  sdk: c.sdk,
+  name: c.name,
+});
+
+/** Refuse a lone candidate the creator must name a team for, or that its team has no room for. */
+function checkCharge(c: Candidate): void {
+  if (c.ambiguous) throw new TeamRequiredError();
+  if (c.overQuota) throw new TeamQuotaError(c.chargedTeam!, c.teamLimit!, c.teamInUse);
+}
+
+/** SQL: granting the candidate `xt`/`tu` describe would take its team over the limit. */
+const OVER_QUOTA = `(xt.max_devices IS NOT NULL AND NOT tu.counted
+                     AND tu.in_use + 1 > xt.max_devices)`;
+
+/**
+ * SQL joins on candidate `d` (pool row `pd`): the team granting it is charged to (ADR-0046) and
+ * that team's limit and count. A device reserved for the request (its reservation, or its SDK
+ * lease) keeps its reservation's team, so it counts once. Each argument is a placeholder.
+ */
+function chargeJoins(
+  actorType: string,
+  actorId: string,
+  team: string,
+  reservedBy: string,
+  reservedByType: string,
+): string {
+  return `
+    LEFT JOIN LATERAL (SELECT true AS mine, r.team_id FROM device_leases r
+                        WHERE r.device_id = d.id AND r.kind = '${RESERVATION}'
+                          AND r.state = 'ACTIVE' AND ${reservedBy}::text IS NOT NULL
+                          AND r.owner_id = ${reservedBy} AND r.owner_type = ${reservedByType}
+                        LIMIT 1) own ON true
+    LEFT JOIN LATERAL (
+      SELECT CASE WHEN own.mine THEN own.team_id
+                  ELSE ${chargedTeam('pd.pool_id', actorType, actorId, team)} END AS team_id,
+             (own.mine IS NULL AND ${teamAmbiguous('pd.pool_id', actorType, actorId, team)})
+               AS ambiguous) ch ON true
+    LEFT JOIN teams xt ON xt.id = ch.team_id
+    LEFT JOIN LATERAL (
+      SELECT ${teamDevicesInUse('ch.team_id')} AS in_use,
+             EXISTS (SELECT 1 FROM device_leases xc
+                      WHERE xc.team_id = ch.team_id AND xc.device_id = d.id
+                        AND xc.state = 'ACTIVE' AND xc.expires_at > ${NOW}) AS counted) tu ON true`;
+}
+
+const CHARGE_COLUMNS = `ch.team_id AS "chargedTeam", COALESCE(ch.ambiguous, false) AS ambiguous,
+  xt.max_devices AS "teamLimit", tu.in_use AS "teamInUse", tu.counted,
+  ${OVER_QUOTA} AS "overQuota"`;
 
 /**
  * A maximum assignment of members to distinct devices, each member's options in order of
@@ -353,10 +453,15 @@ export class LeaseService {
   }
 
   private async acquireTx(tx: LeaseTx, request: AcquireRequest): Promise<AcquireResult | null> {
+    // The team locks come first, before any device row is locked (expiring one locks it).
+    await this.lockTeamsTx(tx, request.organizationId, [request]);
     // An overdue lease the sweeper has not reached yet must not block a new grant.
     await this.expireDueTx(tx);
+    // A device its team has room for comes first, so this candidate is over the limit only when
+    // every one is.
     const [candidate] = await this.candidatesTx(tx, request, 1);
     if (!candidate) return null;
+    checkCharge(candidate);
     return this.grantTx(tx, candidate, request.owner, request.organizationId, request.ttlMs, null);
   }
 
@@ -379,10 +484,12 @@ export class LeaseService {
             `SELECT pg_advisory_xact_lock(hashtext('xenon.lease-group'), hashtext($1))::text`,
             request.organizationId,
           );
-          await this.expireDueTx(tx);
           // An SDK lease takes free devices only, never one reserved for anyone.
           const criteria = (member: GroupMember): GroupMember =>
             request.sdkLease ? { ...member, reservedBy: undefined } : member;
+          // Lock order: the organisation's group lock, the teams', then device rows (ADR-0046).
+          await this.lockTeamsTx(tx, request.organizationId, request.members.map(criteria));
+          await this.expireDueTx(tx);
           const candidates: Candidate[][] = [];
           for (const member of request.members) {
             candidates.push(
@@ -412,10 +519,29 @@ export class LeaseService {
               possible.push(any.map((d) => d.id));
             }
             const feasible = assignDevices(possible).every((id) => id !== null);
+            // Never hold a device the group could not take for its team's limit.
+            const usable = (i: number, id: string | null) => {
+              const c = id === null ? undefined : candidates[i].find((d) => d.id === id);
+              return c && !c.overQuota && !c.ambiguous ? id : null;
+            };
             return {
               granted: null,
               feasible,
-              partial: feasible ? assigned : assigned.map(() => null),
+              partial: feasible ? assigned.map((id, i) => usable(i, id)) : assigned.map(() => null),
+            };
+          }
+          const chosen = request.members.map(
+            (_, i) => candidates[i].find((d) => d.id === assigned[i])!,
+          );
+          if (chosen.some((c) => c.ambiguous)) throw new TeamRequiredError();
+          // All or none, within every charged team's limit; a group over it holds nothing.
+          const quota = groupQuota(chosen);
+          if (!quota.within) {
+            return {
+              granted: null,
+              feasible: quota.fits,
+              partial: assigned.map(() => null),
+              quota: true,
             };
           }
           // Fresh for every grant: an earlier, failed grant of the same request is a different group.
@@ -423,7 +549,7 @@ export class LeaseService {
           const groupId = request.sdkLease ?? randomUUID();
           const granted: AcquireResult[] = [];
           for (const [i, member] of request.members.entries()) {
-            const device = candidates[i].find((d) => d.id === assigned[i])!;
+            const device = chosen[i];
             granted.push(
               request.sdkLease
                 ? await this.reserveForSdkLeaseTx(
@@ -466,11 +592,12 @@ export class LeaseService {
     const capabilities = request.capabilities?.length ? JSON.stringify(request.capabilities) : null;
     return tx.$queryRawUnsafe<Candidate[]>(
       `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
-              d.lifecycle_state AS "lifecycleState"
+              d.lifecycle_state AS "lifecycleState", ${CHARGE_COLUMNS}
          FROM "Device" d
          -- Pool membership is by udid within the organisation (docs/adr/0020).
          LEFT JOIN device_pool_devices pd
                 ON pd.organization_id = d.organization_id AND pd.udid = d.udid
+         ${chargeJoins('$13', '$14', '$31', '$8', '$30')}
         -- Whether it is free now; with $18 (could it ever serve?) only what it is counts.
         WHERE ($18::boolean OR (
               ((d.lifecycle_state = $1
@@ -535,7 +662,9 @@ export class LeaseService {
           AND ($27::text IS NULL OR lower(d.name) = lower($27))
           AND ($28::text IS NULL OR lower(d."deviceType") = lower($28))
           AND ($29::text IS NULL OR d.host = $29)
-        ORDER BY (d.lifecycle_state = '${DeviceState.RESERVED}') DESC,
+        -- One its team has room for (ADR-0046) before one it has not.
+        ORDER BY (${OVER_QUOTA} OR COALESCE(ch.ambiguous, false)) ASC,
+                 (d.lifecycle_state = '${DeviceState.RESERVED}') DESC,
                  -- Members get their pool's devices only once the shared ones are taken.
                  (pd.pool_id IS NULL) DESC,
                  d.last_leased_at ASC NULLS FIRST, d.udid ASC
@@ -587,12 +716,12 @@ export class LeaseService {
     organizationId: string,
     ttlMs: number,
   ): Promise<AcquireResult> {
-    const { lifecycleState, ...device } = candidate;
+    const device = deviceOf(candidate);
     const [lease] = await tx.$queryRawUnsafe<Lease[]>(
       `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id,
-                                  organization_id, expires_at, group_id)
+                                  organization_id, expires_at, group_id, team_id)
        VALUES (gen_random_uuid()::text, $1, $2, 'ACTIVE', $3, $4, $5,
-               ${NOW} + ($6::double precision * interval '1 millisecond'), $4)
+               ${NOW} + ($6::double precision * interval '1 millisecond'), $4, $7)
        RETURNING ${LEASE_COLUMNS}`,
       device.id,
       RESERVATION,
@@ -600,6 +729,7 @@ export class LeaseService {
       sdkLeaseId,
       organizationId,
       ttlMs,
+      candidate.chargedTeam,
     );
     await deviceCauseTx(tx, {
       cause: 'reservation.created',
@@ -610,7 +740,7 @@ export class LeaseService {
     await tx.$queryRawUnsafe(
       `UPDATE "Device" SET lifecycle_state = $2, "updatedAt" = ${NOW} WHERE id = $1`,
       device.id,
-      transition(lifecycleState as DeviceState, DeviceEvent.RESERVE),
+      transition(candidate.lifecycleState as DeviceState, DeviceEvent.RESERVE),
     );
     log.info(`Reserved device ${device.udid} for SDK lease ${sdkLeaseId}`);
     return { lease, device };
@@ -625,12 +755,12 @@ export class LeaseService {
     ttlMs: number,
     groupId: string | null,
   ): Promise<AcquireResult> {
-    const { lifecycleState, ...device } = candidate;
+    const device = deviceOf(candidate);
     const [lease] = await tx.$queryRawUnsafe<Lease[]>(
       `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id,
-                                  organization_id, expires_at, group_id)
+                                  organization_id, expires_at, group_id, team_id)
        VALUES (gen_random_uuid()::text, $1, $2, 'ACTIVE', $3, $4, $5,
-               ${NOW} + ($6::double precision * interval '1 millisecond'), $7)
+               ${NOW} + ($6::double precision * interval '1 millisecond'), $7, $8)
        RETURNING ${LEASE_COLUMNS}`,
       device.id,
       OWNERSHIP,
@@ -639,6 +769,7 @@ export class LeaseService {
       organizationId,
       ttlMs,
       groupId,
+      candidate.chargedTeam,
     );
     await deviceCauseTx(tx, {
       cause: 'lease.acquired',
@@ -652,7 +783,7 @@ export class LeaseService {
       `UPDATE "Device" SET lifecycle_state = $2, last_leased_at = ${NOW}, "updatedAt" = ${NOW}
         WHERE id = $1`,
       device.id,
-      transition(lifecycleState as DeviceState, DeviceEvent.LEASE),
+      transition(candidate.lifecycleState as DeviceState, DeviceEvent.LEASE),
     );
     log.info(
       `Leased device ${device.udid} to ${owner.type}:${owner.id} (token ${lease.fencingToken})`,
@@ -663,16 +794,27 @@ export class LeaseService {
   /**
    * Set one device aside for an owner. Returns null when the device is unknown, in use, or
    * already reserved. The device stays RESERVED between that owner's sessions until the
-   * reservation is released or runs out.
+   * reservation is released or runs out. Throws TeamQuotaError when the device would take the
+   * team it is charged to over its limit, and TeamRequiredError when the team must be named
+   * (ADR-0046).
    */
   async reserve(request: ReserveRequest): Promise<AcquireResult | null> {
     if (!(request.ttlMs > 0)) throw new Error('ttlMs must be positive');
+    const creator = request.reservedByType
+      ? { type: request.reservedByType, id: request.reservedBy }
+      : null;
     try {
       return await this.db.$transaction(async (tx) => {
+        await this.lockTeamsTx(tx, request.organizationId, [{ creator, team: request.team }]);
         await this.expireDueTx(tx);
-        const candidates = await tx.$queryRawUnsafe<LeasedDevice[]>(
-          `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name
+        const candidates = await tx.$queryRawUnsafe<Candidate[]>(
+          `SELECT d.id, d.udid, d.host, d.node_id AS "nodeId", d.platform, d.sdk, d.name,
+                  d.lifecycle_state AS "lifecycleState", ${CHARGE_COLUMNS}
              FROM "Device" d
+             LEFT JOIN device_pool_devices pd
+                    ON pd.organization_id = d.organization_id AND pd.udid = d.udid
+             -- The device has no live lease, so nothing is reserved for anyone on it yet.
+             ${chargeJoins('$4', '$5', '$6', 'NULL', 'NULL')}
             WHERE d.udid = $1 AND d.lifecycle_state = $2 AND d.organization_id = $3
               AND d.connection_state = '${ConnectionState.CONNECTED}'
               AND d.cleanup_id IS NULL
@@ -696,13 +838,14 @@ export class LeaseService {
           request.reservedBy,
           request.team ?? null,
         );
-        const device = candidates[0];
-        if (!device) return null;
+        if (!candidates[0]) return null;
+        checkCharge(candidates[0]);
+        const device = deviceOf(candidates[0]);
         const [lease] = await tx.$queryRawUnsafe<Lease[]>(
           `INSERT INTO device_leases (id, device_id, kind, state, owner_type, owner_id, note,
-                                      organization_id, expires_at)
+                                      organization_id, expires_at, team_id)
            VALUES (gen_random_uuid()::text, $1, $2, 'ACTIVE', 'reservation', $3, $4, $6,
-                   ${NOW} + ($5::double precision * interval '1 millisecond'))
+                   ${NOW} + ($5::double precision * interval '1 millisecond'), $7)
            RETURNING ${LEASE_COLUMNS}`,
           device.id,
           RESERVATION,
@@ -710,6 +853,7 @@ export class LeaseService {
           request.note ?? null,
           request.ttlMs,
           request.organizationId,
+          candidates[0].chargedTeam,
         );
         await deviceCauseTx(tx, {
           cause: 'reservation.created',
@@ -730,6 +874,81 @@ export class LeaseService {
       if (isUniqueViolation(err)) return null;
       throw err;
     }
+  }
+
+  /**
+   * Take the count lock of every team with a device limit that a grant to these requests could
+   * be charged to (ADR-0046), in id order so two grants never wait on each other crosswise. It
+   * must come before any device row is locked (expiring a lease locks one): a grant holds its
+   * teams' locks while it locks rows. A limit set after this read is not locked by this grant.
+   */
+  private async lockTeamsTx(
+    tx: LeaseTx,
+    organizationId: string,
+    requests: { creator?: { type: string; id: string } | null; team?: string | null }[],
+  ): Promise<void> {
+    const teams = new Set<string>();
+    const asked = new Set<string>();
+    for (const r of requests) {
+      const key = JSON.stringify([r.creator?.type, r.creator?.id, r.team ?? null]);
+      if (asked.has(key)) continue;
+      asked.add(key);
+      const rows = await tx.$queryRawUnsafe<{ id: string }[]>(
+        `SELECT t.id FROM teams t
+          WHERE t.organization_id = $1 AND t.max_devices IS NOT NULL
+            AND CASE WHEN $4::text IS NOT NULL THEN t.id = $4
+                     ELSE EXISTS (SELECT 1 FROM team_members m
+                                   WHERE m.team_id = t.id
+                                     AND m.actor_type = $2 AND m.actor_id = $3) END`,
+        organizationId,
+        r.creator?.type ?? null,
+        r.creator?.id ?? null,
+        r.team ?? null,
+      );
+      for (const row of rows) teams.add(row.id);
+    }
+    for (const id of [...teams].sort()) await tx.$queryRawUnsafe(TEAM_QUOTA_LOCK, id);
+  }
+
+  /**
+   * Whether a request by `creator` that names no team, for the pool named `pool` or the device
+   * `udid`, must name one: a pool it could be served from would charge one of several of the
+   * creator's teams, at least one with a device limit (ADR-0046). Read before a request is
+   * queued; the grant decides again.
+   */
+  async teamRequired(
+    organizationId: string,
+    creator: { type: string; id: string },
+    where: { pool?: string; udid?: string },
+  ): Promise<boolean> {
+    const [row] = await this.db.$queryRawUnsafe<{ required: boolean }[]>(
+      `SELECT EXISTS (
+         SELECT 1 FROM device_pools p
+          WHERE p.organization_id = $1
+            AND ($4::text IS NULL OR p.name = $4)
+            AND ($5::text IS NULL OR EXISTS (
+                  SELECT 1 FROM device_pool_devices pd
+                   WHERE pd.pool_id = p.id AND pd.organization_id = $1 AND pd.udid = $5))
+            AND ${teamAmbiguous('p.id', '$2', '$3', 'NULL')}) AS required`,
+      organizationId,
+      creator.type,
+      creator.id,
+      where.pool ?? null,
+      where.udid ?? null,
+    );
+    return row?.required === true;
+  }
+
+  /** The device limits of these teams of the organisation; a team without one is left out. */
+  async teamLimits(organizationId: string, teamIds: string[]): Promise<Map<string, number>> {
+    if (!teamIds.length) return new Map();
+    const rows = await this.db.$queryRawUnsafe<{ id: string; limit: number }[]>(
+      `SELECT id, max_devices AS "limit" FROM teams
+        WHERE organization_id = $1 AND id = ANY($2::text[]) AND max_devices IS NOT NULL`,
+      organizationId,
+      teamIds,
+    );
+    return new Map(rows.map((r) => [r.id, r.limit]));
   }
 
   /**

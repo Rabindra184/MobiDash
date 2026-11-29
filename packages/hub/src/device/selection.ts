@@ -11,6 +11,21 @@ export class SelectorError extends Error {
   }
 }
 
+/**
+ * The device would be charged to one of several of the creator's teams, at least one with a
+ * device limit, and the request names none (ADR-0046): 400 `team_required`. A SelectorError, so
+ * every surface that refuses a bad selector refuses this too.
+ */
+export class TeamRequiredError extends SelectorError {
+  readonly code = 'team_required';
+  constructor(
+    message = 'Several of your teams could be charged for this device and one has a device limit; name one with xenon:team',
+  ) {
+    super(message);
+    this.name = 'TeamRequiredError';
+  }
+}
+
 /** The request names a pool its creator is not a member of: 403, nothing queued. */
 export class PoolAccessError extends Error {
   constructor(message: string) {

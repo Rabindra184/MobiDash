@@ -5,6 +5,8 @@ import { createLogger } from '@xenon/core';
 import { requirePermission } from '../auth/middleware';
 import { can } from '../auth/principal';
 import type { TeamVisibility } from '../teams/TeamVisibility';
+import { TeamQuotaError } from '../lease/LeaseService';
+import { TeamRequiredError } from '../device/selection';
 const log = createLogger('ReservationRouter');
 
 export function createReservationRouter(
@@ -85,6 +87,12 @@ export function createReservationRouter(
         },
       });
     } catch (err: any) {
+      if (err instanceof TeamQuotaError || err instanceof TeamRequiredError) {
+        // A team device limit (ADR-0046): the caller's to act on, not a server failure.
+        return res
+          .status(err instanceof TeamQuotaError ? 409 : 400)
+          .json({ success: false, error: err.code, message: err.message });
+      }
       log.error(`Failed to reserve device ${udid}: ${err.message}`);
       if (err instanceof ReservationOwnerError) {
         return res.status(403).json({ success: false, error: err.message });
