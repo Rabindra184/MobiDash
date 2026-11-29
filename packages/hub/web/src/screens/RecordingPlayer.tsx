@@ -1,6 +1,7 @@
 // A session's recording with its marks and bookmarks (docs/adr/0037). Every time is on the Hub's
 // clock: a part starts at its first frame, so the moment on screen is the part's start plus the
-// player's position. Marks are drawn over the picture, never into the video.
+// player's position. Marks are drawn over the picture; "Download with marks" asks the Hub for a
+// copy with them burned in (ADR-0048).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';

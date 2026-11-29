@@ -310,6 +310,8 @@ export function runFfmpeg(
       if (stdout.length < 1024 * 1024) stdout += d.toString('utf8');
     });
     const kill = () => child.kill('SIGKILL');
+    // A signal already aborted never fires its event: the client left before this started.
+    if (opts.signal?.aborted) kill();
     const timer = setTimeout(kill, opts.timeoutMs ?? TIMEOUT_MS);
     opts.signal?.addEventListener('abort', kill, { once: true });
     child.on('error', (err) => {
@@ -385,6 +387,7 @@ export async function burn(
   const sharp = (await import('sharp')).default;
   const frames: { file: string; startMs: number }[] = [];
   for (const [i, moment] of moments.entries()) {
+    if (signal?.aborted) throw new BurnInError(499, 'aborted', 'the client went away');
     const file = `o${i}.png`;
     const svg = frameSvg(moment.showing, size.width, size.height);
     await sharp(Buffer.from(svg), { density: 72 })
@@ -485,6 +488,7 @@ export class BurnInService {
       dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xenon-burn-'));
       await fs.chmod(dir, 0o700);
       await copyIn(source, path.join(dir, 'in.mp4'), MAX_INPUT_BYTES);
+      if (abort.signal.aborted) throw new BurnInError(499, 'aborted', 'the client went away');
       const next = view.parts[partNo];
       const overlays = overlaysFor(
         view.marks,

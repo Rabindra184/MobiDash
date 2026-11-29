@@ -686,7 +686,8 @@ function recordingTools(db: any, control: McpToolDeps['recording']): [McpTool, M
     async run(args, { principal }) {
       if (!control) throw new ToolRefusal('unsupported', 'This lab does not record on demand.');
       const devices = await devicesOf(db, principal);
-      const sessions: { udid: string; sessionId: string; state: string }[] = [];
+      // Every phone is resolved before any starts, so a bad one starts nothing.
+      const targets: { udid: string; sessionId: string }[] = [];
       for (const entry of args.udids as (string | { udid: string; host: string })[]) {
         const udid = typeof entry === 'string' ? entry : entry.udid;
         const host = typeof entry === 'string' ? null : entry.host;
@@ -709,6 +710,10 @@ function recordingTools(db: any, control: McpToolDeps['recording']): [McpTool, M
               '(xenon_session_capabilities), then record it.',
           );
         }
+        targets.push({ udid, sessionId });
+      }
+      const sessions: { udid: string; sessionId: string; state: string }[] = [];
+      for (const { udid, sessionId } of targets) {
         try {
           const answer = await control.start({ principal }, sessionId, 'mcp');
           sessions.push({ udid, sessionId, state: answer.state });

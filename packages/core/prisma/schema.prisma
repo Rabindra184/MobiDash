@@ -268,7 +268,8 @@ model SessionRequest {
   attempts       Int          @default(0)
   failureReason  String?      @map("failure_reason")
   leaseId        String?      @map("lease_id")
-  /// Set at allocation when the request asked for a recording (`xenon:record`): `on`, or
+  /// Set at allocation when the request asked for a recording (`xenon:record`), or to `on` by a
+  /// recording started mid-session (ADR-0048): `on`, or
   /// `unavailable:<reason>` (ADR-0018). Null when it did not ask.
   recording      String?
   /// No database default: v1 code always says which organisation the request is for.

@@ -172,9 +172,9 @@ pub struct Recorder {
     finishing: Arc<RwLock<()>>,
     /// One pass over the spool at a time.
     uploading: tokio::sync::Mutex<()>,
-    /// Starts and stops one at a time, so a check of the lease and the start it allows cannot be
-    /// split by a stop (docs/adr/0048).
-    starting: tokio::sync::Mutex<()>,
+    /// Starts and stops one at a time per device, so a check of the lease and the start it allows
+    /// cannot be split by a stop (docs/adr/0048), while a slow stop holds up no other device.
+    starting: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     takes: std::sync::atomic::AtomicU64,
     /// Streams `source` hands out instead of a device's, for tests.
     #[cfg(test)]
@@ -228,7 +228,7 @@ impl Recorder {
             active: Mutex::new(HashMap::new()),
             finishing: Arc::default(),
             uploading: tokio::sync::Mutex::new(()),
-            starting: tokio::sync::Mutex::new(()),
+            starting: Mutex::default(),
             takes: Default::default(),
             #[cfg(test)]
             fake_sources: Mutex::default(),
@@ -252,10 +252,22 @@ impl Recorder {
             active: Mutex::new(HashMap::new()),
             finishing: Arc::default(),
             uploading: tokio::sync::Mutex::new(()),
-            starting: tokio::sync::Mutex::new(()),
+            starting: Mutex::default(),
             takes: Default::default(),
             fake_sources: Mutex::default(),
         }
+    }
+
+    /// Held while a recording of the device is started or stopped.
+    async fn starting_lock(&self, udid: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .starting
+            .lock()
+            .unwrap()
+            .entry(udid.to_string())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
     }
 
     /// Whether a recording of this lease runs on the device now.
@@ -308,7 +320,7 @@ impl Recorder {
         let Some(device) = self.device(&udid) else {
             return;
         };
-        let _one = self.starting.lock().await;
+        let _one = self.starting_lock(&udid).await;
         // A recording still running for this device belongs to a lease that is over.
         self.stop_inner(&udid, None, "a newer lease").await;
         if !self.can_record(&device) {
@@ -366,7 +378,7 @@ impl Recorder {
         if !self.can_record(&device) {
             return Err(("unsupported", "this Node cannot record this device".into()));
         }
-        let _one = self.starting.lock().await;
+        let _one = self.starting_lock(&udid).await;
         if !current() {
             return Err(("lease_not_current", "the lease has ended".into()));
         }
@@ -440,7 +452,7 @@ impl Recorder {
     /// only a recording of that lease is stopped. Finalising and uploading continue afterwards.
     /// True when a recording was stopped.
     pub async fn stop(&self, udid: &str, lease_id: Option<&str>, reason: &str) -> bool {
-        let _one = self.starting.lock().await;
+        let _one = self.starting_lock(udid).await;
         self.stop_inner(udid, lease_id, reason).await
     }
 
@@ -1032,7 +1044,7 @@ mod tests {
 
     /// A device stream the recorder will capture from next; the returned end writes into it.
     fn give_source(recorder: &Recorder) -> tokio::io::DuplexStream {
-        let (theirs, ours) = tokio::io::duplex(1 << 20);
+        let (theirs, ours) = tokio::io::duplex(64);
         recorder.fake_sources.lock().unwrap().push_back(theirs);
         ours
     }
@@ -1058,6 +1070,9 @@ mod tests {
             packet(true, false, 0, &[SPS_A, PPS]),
             packet(false, true, 0, &[&[0x65, 1]]),
             packet(false, false, 100_000, &[&[0x41, 2]]),
+            // Padding: with a 64-byte pipe, the write below returns only once the capture has
+            // read every frame before it, so a stop that follows never races them.
+            packet(false, false, 200_000, &[&[0x41; 512]]),
         ]
         .concat();
         device.write_all(&frames).await.unwrap();
@@ -1095,8 +1110,6 @@ mod tests {
         assert_eq!(started, Ok(Started::Started));
         assert!(recorder.records(UDID, LEASE));
         send_frames(&mut device).await;
-        // Let the capture read what was sent before it is told to stop.
-        sleep(Duration::from_millis(200)).await;
 
         assert!(recorder.stop(UDID, Some(LEASE), "stopped on request").await);
         assert!(!recorder.records(UDID, LEASE));
@@ -1125,7 +1138,11 @@ mod tests {
         assert_eq!(first, Ok(Started::Started));
         assert_eq!(again, Ok(Started::AlreadyRecording));
         // The first opens its source on its own task; the second never opens one.
-        sleep(Duration::from_millis(300)).await;
+        let until = Instant::now() + Duration::from_secs(5);
+        while recorder.fake_sources.lock().unwrap().len() > 1 && Instant::now() < until {
+            sleep(Duration::from_millis(20)).await;
+        }
+        sleep(Duration::from_millis(50)).await;
         assert_eq!(recorder.fake_sources.lock().unwrap().len(), 1);
         drop(spare);
         recorder.stop(UDID, None, "test over").await;
@@ -1141,7 +1158,6 @@ mod tests {
             .await
             .unwrap();
         send_frames(&mut device).await;
-        sleep(Duration::from_millis(200)).await;
         // Another lease's end leaves it alone; its own lease's end (hub.rs) stops it.
         assert!(
             !recorder
@@ -1165,7 +1181,6 @@ mod tests {
                 .await;
             assert_eq!(started, Ok(Started::Started));
             send_frames(&mut device).await;
-            sleep(Duration::from_millis(200)).await;
             assert!(recorder.stop(UDID, Some(LEASE), "stopped on request").await);
         }
         let mut ids: Vec<String> = queued(&dir.path().join("spool"), 2)

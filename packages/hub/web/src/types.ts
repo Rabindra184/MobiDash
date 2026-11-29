@@ -215,7 +215,7 @@ export interface V1Session {
   udid: string;
   deviceName: string | null;
   platform: 'android' | 'ios';
-  /** The session asked to be recorded and its Node was told to. */
+  /** The session was recorded: asked for at its start, or started mid-session (ADR-0048). */
   recording: boolean;
 }
 

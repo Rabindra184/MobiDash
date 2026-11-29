@@ -6,7 +6,13 @@ import { expect } from 'chai';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
+import express from 'express';
+import { Readable } from 'stream';
+import request from 'supertest';
+import { BOOTSTRAP_PRINCIPAL } from '../../src/auth/principal';
+import { MarkError } from '../../src/recordings/RecordingMarks';
 import {
+  BurnInService,
   burn,
   burnArgs,
   concatList,
@@ -232,5 +238,124 @@ describe('burn-in with a real ffmpeg', function () {
     // The overlay frames and the copied input stay in the burn's own directory.
     const files = await fs.readdir(dir);
     expect(files).to.include.members(['in.mp4', 'out.mp4', 'overlays.txt', 'o0.png']);
+  });
+});
+
+describe('burn-in: the route', function () {
+  this.timeout(120_000);
+
+  const part = (id: string, startedAt: number) => ({
+    artifactId: id,
+    name: `${id}.mp4`,
+    startedAt: iso(startedAt),
+    approximate: false,
+    sizeBytes: 1000,
+    sha256: 'ab'.repeat(32),
+  });
+
+  function app(opts: { env: NodeJS.ProcessEnv; video?: () => NodeJS.ReadableStream | null }) {
+    const audited: any[] = [];
+    const service = new BurnInService({
+      marks: {
+        read: async (_org: string, sessionId: string) => {
+          if (sessionId !== 's1') throw new MarkError(404, 'not_found', 'unknown session');
+          return { sessionId, parts: [part('v1', 0)], marks: [rect(500, null)], bookmarks: [] };
+        },
+      } as any,
+      artifacts: { open: async () => (opts.video ? opts.video() : null) } as any,
+      audit: { record: async (e: any) => void audited.push(e) },
+      env: opts.env,
+    });
+    const server = express();
+    server.get('/s/:id', (req, res) => {
+      req.principal = BOOTSTRAP_PRINCIPAL;
+      void service.serve(req, res, req.params.id);
+    });
+    return { server, service, audited };
+  }
+
+  const usable = async () => {
+    const found = await locateFfmpeg(process.env);
+    return found ? probeFfmpeg(found) : null;
+  };
+  const burnDirs = async () =>
+    (await fs.readdir(os.tmpdir())).filter(
+      (n) => n.startsWith('xenon-burn-') && !n.startsWith('xenon-burn-test'),
+    );
+
+  it('answers 501 without an ffmpeg, 404 for an unknown session or part, 400 for a bad part', async () => {
+    const { server } = app({ env: { PATH: '' } });
+    const off = await request(server).get('/s/s1').expect(501);
+    expect(off.body.error).to.equal('burn_in_unavailable');
+    expect((await request(server).get('/s/nope').expect(404)).body.error).to.equal('not_found');
+    expect((await request(server).get('/s/s1?part=2').expect(404)).body.error).to.equal(
+      'not_found',
+    );
+    expect((await request(server).get('/s/s1?part=0').expect(400)).body.error).to.equal(
+      'invalid_request',
+    );
+  });
+
+  it('answers 429 while two burns run', async function () {
+    if (!(await usable())) this.skip();
+    const { server, service } = app({ env: process.env });
+    const a = service.slots.take()!;
+    const b = service.slots.take()!;
+    expect((await request(server).get('/s/s1').expect(429)).body.error).to.equal('busy');
+    a();
+    b();
+  });
+
+  it('streams the burned copy, audits it and leaves no temporary files', async function () {
+    const ffmpeg = await usable();
+    if (!ffmpeg) this.skip();
+    const work = await fs.mkdtemp(path.join(os.tmpdir(), 'xenon-burn-test-src-'));
+    try {
+      const made = await runFfmpeg(
+        ffmpeg!.path,
+        [
+          ...['-nostdin', '-loglevel', 'error', '-f', 'lavfi'],
+          ...['-i', 'color=c=black:s=160x120:r=10:d=1'],
+          ...['-c:v', ffmpeg!.encoder, '-pix_fmt', 'yuv420p', 'clip.mp4'],
+        ],
+        { cwd: work },
+      );
+      expect(made.code, made.stderr).to.equal(0);
+      const clip = await fs.readFile(path.join(work, 'clip.mp4'));
+      const before = await burnDirs();
+      const { server, audited } = app({ env: process.env, video: () => Readable.from([clip]) });
+      const res = await request(server)
+        .get('/s/s1?part=1')
+        .buffer(true)
+        .parse((r, cb) => {
+          const chunks: Buffer[] = [];
+          r.on('data', (c: Buffer) => chunks.push(c));
+          r.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      expect(res.headers['content-type']).to.equal('video/mp4');
+      expect(res.headers['content-disposition']).to.contain('session-s1-part1-marked.mp4');
+      // An MP4: its first box is ftyp.
+      expect((res.body as Buffer).subarray(4, 8).toString()).to.equal('ftyp');
+      expect(audited.map((a) => a.action)).to.deep.equal(['session.recording_burn']);
+      expect(await burnDirs()).to.deep.equal(before);
+    } finally {
+      await fs.rm(work, { recursive: true, force: true });
+    }
+  });
+
+  it('kills ffmpeg at once for a client that left before it started', async function () {
+    const ffmpeg = await usable();
+    if (!ffmpeg) this.skip();
+    const controller = new AbortController();
+    controller.abort();
+    const started = Date.now();
+    const ran = await runFfmpeg(
+      ffmpeg!.path,
+      ['-nostdin', '-f', 'lavfi', '-i', 'color=c=black:s=160x120:d=600', '-f', 'null', '-'],
+      { signal: controller.signal },
+    );
+    expect(ran.code).to.not.equal(0);
+    expect(Date.now() - started).to.be.below(5_000);
   });
 });

@@ -21,6 +21,8 @@ import { LeasedSessionService } from '../../src/session/LeasedSessionService';
 import { SessionHistory } from '../../src/session/SessionHistory';
 import { SessionQueue } from '../../src/session/SessionQueue';
 import { RecordingControl, RecordingControlError } from '../../src/recordings/RecordingControl';
+import { makeV1SessionRouter } from '../../src/routers/v1-session.router';
+import { makeMcpTools } from '../../src/mcp/tools';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
@@ -96,6 +98,17 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
         automation,
         new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false }),
       ),
+    );
+    // The v1 routes, as the user the test names (`x-test-user`), else the bootstrap principal.
+    app.use(
+      '/v1/sessions',
+      express.json(),
+      (req, _res, next) => {
+        const id = req.header('x-test-user');
+        req.principal = id ? user(id) : BOOTSTRAP_PRINCIPAL;
+        next();
+      },
+      makeV1SessionRouter(sessions, undefined, undefined, timeline, { recordingControl: control }),
     );
     node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
     await node.connect({ name: 'mac-1', enrollmentToken: 'enroll', supportedCommands: supported });
@@ -308,6 +321,63 @@ const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
       'POST /session',
     ]);
     await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC);
+  });
+
+  it('serves POST .../recording/start|stop for the creator only', async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    const { sessionId } = await open();
+    await ownedBy(sessionId, 'u-me');
+    const post = (what: string, who: string) =>
+      request(server).post(`/v1/sessions/${sessionId}/recording/${what}`).set('x-test-user', who);
+    expect((await post('start', 'u-other').expect(403)).body.error).to.equal('forbidden');
+    expect((await post('start', 'u-me').expect(200)).body).to.deep.equal({
+      sessionId,
+      state: 'started',
+    });
+    expect((await post('stop', 'u-me').expect(200)).body.state).to.equal('stopped');
+    const unknown = await request(server)
+      .post('/v1/sessions/no-such-session/recording/start')
+      .set('x-test-user', 'u-me')
+      .expect(404);
+    expect(unknown.body.error).to.equal('unknown_session');
+    expect(audited.map((a) => [a.action, a.detail.via])).to.deep.equal([
+      ['session.recording_start', 'api'],
+      ['session.recording_stop', 'api'],
+    ]);
+  });
+
+  it("records an agent's session through the MCP tools, as the plugin's tools answer", async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    const { sessionId } = await open();
+    const tools = makeMcpTools({
+      db,
+      sdkLeases: {} as any,
+      tokens: {} as any,
+      recording: control,
+      bootstrapKeySet: true,
+      hubVersion: 'test',
+    });
+    const caller = { principal: BOOTSTRAP_PRINCIPAL, origin: 'http://hub.test' };
+    const tool = (name: string) => tools.find((t) => t.name === name)!;
+    const started: any = await tool('xenon_start_recording').run({ udids: ['pixel'] }, caller);
+    expect(started).to.deep.equal({
+      groupId: sessionId,
+      sessions: [{ udid: 'pixel', sessionId, state: 'started' }],
+    });
+    expect(node.recording.get('pixel')).to.be.a('string');
+    const stopped: any = await tool('xenon_stop_recording').run(
+      { groupId: started.groupId },
+      caller,
+    );
+    expect(stopped.proofBundleUrl).to.equal(
+      `http://hub.test/xenon/api/v1/sessions/${sessionId}/proof-bundle`,
+    );
+    expect(stopped.sessions[0].state).to.equal('stopped');
+    expect(node.recording.has('pixel')).to.equal(false);
+    expect(audited.map((a) => [a.action, a.detail.via])).to.deep.equal([
+      ['session.recording_start', 'mcp'],
+      ['session.recording_stop', 'mcp'],
+    ]);
   });
 
   it('fails the script, with the reason, when the Node cannot record', async () => {
