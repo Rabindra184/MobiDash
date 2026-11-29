@@ -441,9 +441,10 @@ impl Apps {
         if spec.platform != platform {
             return Err(fail("platform_mismatch", "the app is for another platform"));
         }
-        // An app the farm keeps (its runners, XENON_CLEANUP_KEEP) is never replaced from the
-        // library: cleanup would leave it on the device for every later lease.
-        if is_kept(&spec.package_id, &self.keep) {
+        // The farm's own apps (its runners) are never replaced from the library: cleanup would
+        // leave them on the device for every later lease. Only the built-in ids: a person's
+        // XENON_CLEANUP_KEEP (even `*`) says what cleanup spares, not what may be installed.
+        if is_kept(&spec.package_id, &[]) {
             return Err(fail(
                 "protected_app",
                 format!("{} belongs to the farm", spec.package_id),
@@ -459,7 +460,15 @@ impl Apps {
             // Replacing an app that was there before the lease would leave the session's build
             // behind: cleanup keeps what the baseline lists.
             let baseline = self.baseline.as_ref().and_then(|b| b(&command.device_udid));
-            if baseline.is_some_and(|apps| apps.contains(&spec.package_id)) {
+            let Some(baseline) = baseline else {
+                // Without it cleanup cannot tell this install from an app that was there, and
+                // would keep it.
+                return Err(fail(
+                    "baseline_unknown",
+                    "the simulator's apps at the grant are not recorded yet; try again",
+                ));
+            };
+            if baseline.contains(&spec.package_id) {
                 return Err(fail(
                     "baseline_app",
                     format!(
@@ -1164,7 +1173,60 @@ esac
             )
             .await;
         assert_eq!(code(r), "baseline_app");
+        // No baseline recorded: refused, never assumed empty.
+        let unknown = setup(
+            {
+                let mut book = LeaseBook::default();
+                let mut grant = command(CommandType::LeaseGrant, 7, json!({"lease_id": "l7"}));
+                grant.device_udid = udid.into();
+                book.apply(&grant);
+                Arc::new(Mutex::new(book))
+            },
+            Arc::default(),
+        );
+        let unknown_apps = unknown
+            .apps
+            .with_simulator_installs(true)
+            .with_baseline(Arc::new(|_: &str| None));
+        let r = unknown_apps
+            .run(
+                &install(udid, "ios", "com.example.Other"),
+                Some(Platform::Ios),
+            )
+            .await;
+        assert_eq!(code(r), "baseline_unknown");
         assert_eq!(leftovers(&s.downloads), 0, "nothing was downloaded");
+    }
+
+    /// `XENON_CLEANUP_KEEP='*'` (a personal phone) keeps every app at cleanup; it must not stop
+    /// the library installing one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_keep_everything_list_does_not_refuse_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let adb = fake_adb(dir.path());
+        let apps = Apps::new(
+            adb.display().to_string(),
+            "/nonexistent/ideviceinstaller".into(),
+            vec!["*".into()],
+            dir.path().join("apps"),
+            granted(),
+            Arc::default(),
+        )
+        .unwrap();
+        let body = b"apk bytes".to_vec();
+        let url = serve_once(body.clone(), 200).await;
+        let r = apps
+            .run(
+                &command(
+                    CommandType::AppInstall,
+                    7,
+                    install_params(&url, &body, &sha(&body)),
+                ),
+                Some(Platform::Android),
+            )
+            .await;
+        assert_eq!(r.status, xenon_proto::CommandStatus::Ok, "{r:?}");
     }
 
     #[cfg(unix)]

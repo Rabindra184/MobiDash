@@ -30,7 +30,6 @@
 //! Only then `simctl install` runs. The directory goes however the command ends ([`TempDir`]),
 //! and leftovers of a Node that died meanwhile are swept at its next start ([`sweep`]).
 
-use plist::Value;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
@@ -145,21 +144,32 @@ pub fn read_entries<R: Read + Seek>(r: &mut R, size: u64) -> Result<(Vec<Entry>,
         .rev()
         .find(|&i| u32_at(&tail, i) == 0x0605_4b50)
         .ok_or_else(|| invalid("not a zip archive"))?;
+    let eocd_at = size - tail_len + eocd as u64;
+    // The end record and its comment close the file: nothing after them.
+    if eocd_at + 22 + u16_at(&tail, eocd + 20) as u64 != size {
+        return Err(invalid("bytes after the end of the zip archive"));
+    }
     let mut count = u16_at(&tail, eocd + 10) as u64;
     let mut cd_size = u32_at(&tail, eocd + 12) as u64;
     let mut cd_offset = u32_at(&tail, eocd + 16) as u64;
+    // Where the central directory must end: the end record, or the zip64 record before it.
+    let mut cd_end = eocd_at;
     if count == 0xffff || cd_size == 0xffff_ffff || cd_offset == 0xffff_ffff {
-        let locator_at = (size - tail_len + eocd as u64)
+        let locator_at = eocd_at
             .checked_sub(20)
             .ok_or_else(|| invalid("broken zip64 archive"))?;
         let locator = read_at(r, locator_at, 20)?;
         if u32_at(&locator, 0) != 0x0706_4b50 {
             return Err(invalid("broken zip64 archive"));
         }
-        let record = read_at(r, u64_at(&locator, 8), 56)?;
-        if u32_at(&record, 0) != 0x0606_4b50 {
+        let record_at = u64_at(&locator, 8);
+        let record = read_at(r, record_at, 56)?;
+        if u32_at(&record, 0) != 0x0606_4b50
+            || record_at.checked_add(12 + u64_at(&record, 4)) != Some(locator_at)
+        {
             return Err(invalid("broken zip64 archive"));
         }
+        cd_end = record_at;
         count = u64_at(&record, 32);
         cd_size = u64_at(&record, 40);
         cd_offset = u64_at(&record, 48);
@@ -167,11 +177,13 @@ pub fn read_entries<R: Read + Seek>(r: &mut R, size: u64) -> Result<(Vec<Entry>,
     if cd_size > MAX_CENTRAL_DIRECTORY_BYTES || count > MAX_ENTRIES as u64 {
         return Err(invalid("the archive lists too many files"));
     }
-    if cd_offset.checked_add(cd_size).is_none_or(|end| end > size) {
-        return Err(invalid("broken zip archive"));
+    if cd_offset.checked_add(cd_size) != Some(cd_end) {
+        return Err(invalid(
+            "the central directory does not end where the end record is",
+        ));
     }
     let cd = read_at(r, cd_offset, cd_size as usize)?;
-    let mut entries = Vec::with_capacity(count as usize);
+    let mut entries = Vec::with_capacity((count as usize).min(cd.len() / 46));
     let mut at = 0usize;
     for _ in 0..count {
         if at + 46 > cd.len() || u32_at(&cd, at) != 0x0201_4b50 {
@@ -387,6 +399,11 @@ pub struct Plan {
     pub declared: u64,
 }
 
+/// The most compressed bytes deflate needs for `size` bytes of data, with room to spare.
+pub fn max_deflated(size: u64) -> u64 {
+    size.saturating_add(size / 16_000).saturating_add(1024)
+}
+
 /// Check every entry of a zipped simulator `.app` (see the module comment).
 pub fn check_entries(entries: &[Entry], cap: u64) -> Result<Plan, Refusal> {
     if entries.is_empty() {
@@ -413,6 +430,14 @@ pub fn check_entries(entries: &[Entry], cap: u64) -> Result<Plan, Refusal> {
             return Err(invalid(format!(
                 "{} uses an unsupported compression method",
                 e.name
+            )));
+        }
+        // Deflate never needs more than this (stored blocks cost 5 bytes per 64 KiB); more is
+        // padding such as empty blocks, decoding work that produces nothing.
+        if e.method == 8 && e.compressed > max_deflated(e.uncompressed) {
+            return Err(invalid(format!(
+                "{}: {} compressed bytes for {} bytes of data",
+                e.name, e.compressed, e.uncompressed
             )));
         }
         // ASCII only (above), so lowercasing is APFS's comparison.
@@ -573,14 +598,62 @@ impl Out<'_> {
     }
 }
 
-struct Bits<R: Read> {
+/// The unpack's time limit and cancel flag, checked inside the inflate loops: decoding work is
+/// not bounded by the output (empty blocks produce none).
+pub struct Work {
+    deadline: std::time::Instant,
+    cancel: std::sync::Arc<AtomicBool>,
+}
+
+/// How long one unpack may take: well under cleanup's 180 s, which waits for the device lock
+/// this runs under.
+pub const UNPACK_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+impl Work {
+    pub fn new(limit: std::time::Duration) -> (Work, std::sync::Arc<AtomicBool>) {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        (
+            Work {
+                deadline: std::time::Instant::now() + limit,
+                cancel: cancel.clone(),
+            },
+            cancel,
+        )
+    }
+
+    fn check(&self) -> Result<(), Refusal> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(refuse("install_failed", "the install was cancelled"));
+        }
+        if std::time::Instant::now() >= self.deadline {
+            return Err(invalid(format!(
+                "unpacking the app took longer than {} s",
+                UNPACK_LIMIT.as_secs()
+            )));
+        }
+        Ok(())
+    }
+}
+
+struct Bits<'w, R: Read> {
     input: R,
     buf: u32,
     count: u32,
     name: String,
+    work: &'w Work,
+    ticks: u32,
 }
 
-impl<R: Read> Bits<R> {
+impl<R: Read> Bits<'_, R> {
+    /// Count a unit of decoding work; every 4096 the limit and cancel flag are checked.
+    fn tick(&mut self) -> Result<(), Refusal> {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks.is_multiple_of(4096) {
+            self.work.check()?;
+        }
+        Ok(())
+    }
+
     fn byte(&mut self) -> Result<u8, Refusal> {
         let mut b = [0u8];
         self.input
@@ -682,12 +755,13 @@ const DEXT: [u8; 30] = [
 ];
 
 fn codes<R: Read>(
-    bits: &mut Bits<R>,
+    bits: &mut Bits<'_, R>,
     out: &mut Out,
     lencode: &Huffman,
     distcode: &Huffman,
 ) -> Result<(), Refusal> {
     loop {
+        bits.tick()?;
         let sym = bits.decode(lencode)?;
         if sym < 256 {
             out.push(sym as u8)?;
@@ -709,7 +783,13 @@ fn codes<R: Read>(
     }
 }
 
-fn fixed_codes() -> (Huffman, Huffman) {
+/// The fixed codes, built once: an archive of empty fixed blocks must not rebuild them per block.
+fn fixed_codes() -> &'static (Huffman, Huffman) {
+    static FIXED: std::sync::OnceLock<(Huffman, Huffman)> = std::sync::OnceLock::new();
+    FIXED.get_or_init(build_fixed_codes)
+}
+
+fn build_fixed_codes() -> (Huffman, Huffman) {
     let mut lengths = [0u8; 288];
     for (i, l) in lengths.iter_mut().enumerate() {
         *l = match i {
@@ -722,7 +802,7 @@ fn fixed_codes() -> (Huffman, Huffman) {
     (huffman(&lengths).0, huffman(&[5u8; 30]).0)
 }
 
-fn dynamic_codes<R: Read>(bits: &mut Bits<R>) -> Result<(Huffman, Huffman), Refusal> {
+fn dynamic_codes<R: Read>(bits: &mut Bits<'_, R>) -> Result<(Huffman, Huffman), Refusal> {
     const ORDER: [usize; 19] = [
         16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
     ];
@@ -771,19 +851,21 @@ fn dynamic_codes<R: Read>(bits: &mut Bits<R>) -> Result<(Huffman, Huffman), Refu
         return Err(bad("no end-of-block code"));
     }
     let (lencode, left) = huffman(&fresh[..nlen]);
-    if left < 0 || (left > 0 && nlen - lencode.count[0] as usize != 1) {
+    // As puff.c: incomplete only for a single code of length 1.
+    if left < 0 || (left > 0 && nlen != (lencode.count[0] + lencode.count[1]) as usize) {
         return Err(bad("an incomplete literal/length code"));
     }
     let (distcode, left) = huffman(&fresh[nlen..nlen + ndist]);
-    if left < 0 || (left > 0 && ndist - distcode.count[0] as usize != 1) {
+    if left < 0 || (left > 0 && ndist != (distcode.count[0] + distcode.count[1]) as usize) {
         return Err(bad("an incomplete distance code"));
     }
     Ok((lencode, distcode))
 }
 
 /// Inflate a raw deflate stream from `input` into `out`.
-fn inflate<R: Read>(bits: &mut Bits<R>, out: &mut Out) -> Result<(), Refusal> {
+fn inflate<R: Read>(bits: &mut Bits<'_, R>, out: &mut Out) -> Result<(), Refusal> {
     loop {
+        bits.tick()?;
         let last = bits.bits(1)?;
         match bits.bits(2)? {
             0 => {
@@ -798,13 +880,14 @@ fn inflate<R: Read>(bits: &mut Bits<R>, out: &mut Out) -> Result<(), Refusal> {
                     return Err(invalid(format!("{}: a bad stored block", out.name)));
                 }
                 for _ in 0..len {
+                    bits.tick()?;
                     let b = bits.byte()?;
                     out.push(b)?;
                 }
             }
             1 => {
                 let (l, d) = fixed_codes();
-                codes(bits, out, &l, &d)?;
+                codes(bits, out, l, d)?;
             }
             2 => {
                 let (l, d) = dynamic_codes(bits)?;
@@ -825,7 +908,9 @@ fn unpack_entry(
     e: &Entry,
     sink: &mut dyn Write,
     budget: &mut u64,
+    work: &Work,
 ) -> Result<(), Refusal> {
+    work.check()?;
     let mut handle = file;
     handle
         .seek(SeekFrom::Start(e.data_offset))
@@ -852,6 +937,7 @@ fn unpack_entry(
             if n == 0 {
                 break;
             }
+            work.check()?;
             out.take(n as u64)?;
             out.crc = crc_update(out.crc, &chunk[..n]);
             out.sink
@@ -864,6 +950,8 @@ fn unpack_entry(
             buf: 0,
             count: 0,
             name: e.name.clone(),
+            work,
+            ticks: 0,
         };
         inflate(&mut bits, &mut out)?;
         out.flush(0)?;
@@ -962,7 +1050,7 @@ fn safe_link_target(target: &[u8]) -> bool {
 
 /// Unpack the checked, tiled archive `zip` into the empty directory `dest`; returns the
 /// bundle's path. See the module comment for every rule.
-pub fn extract(zip: &Path, dest: &Path, cap: u64) -> Result<PathBuf, Refusal> {
+pub fn extract(zip: &Path, dest: &Path, cap: u64, work: &Work) -> Result<PathBuf, Refusal> {
     let file = File::open(zip).map_err(|e| io_failure("reading the app", e))?;
     let size = file
         .metadata()
@@ -989,7 +1077,7 @@ pub fn extract(zip: &Path, dest: &Path, cap: u64) -> Result<PathBuf, Refusal> {
                 return Err(invalid(format!("{}: a symlink target too long", e.name)));
             }
             let mut target = Vec::new();
-            unpack_entry(&file, e, &mut target, &mut budget)?;
+            unpack_entry(&file, e, &mut target, &mut budget, work)?;
             if !safe_link_target(&target) {
                 return Err(invalid(format!(
                     "{}: a symlink to an absolute path or through ..",
@@ -1018,7 +1106,7 @@ pub fn extract(zip: &Path, dest: &Path, cap: u64) -> Result<PathBuf, Refusal> {
             let mut out = options
                 .open(&path)
                 .map_err(|err| io_failure("unpacking the app", err))?;
-            unpack_entry(&file, e, &mut out, &mut budget)?;
+            unpack_entry(&file, e, &mut out, &mut budget, work)?;
         }
     }
     // Each link resolves, and inside the root: a chain of relative links can still climb out.
@@ -1129,34 +1217,111 @@ pub fn check_bundle(app: &Path, package_id: &str) -> Result<(), Refusal> {
     if plist_meta.len() > MAX_INFO_PLIST_BYTES {
         return Err(invalid("the app's Info.plist is over 4 MiB"));
     }
-    let info = Value::from_file(&plist_path)
+    let file = File::open(&plist_path)
         .map_err(|e| invalid(format!("the app's Info.plist cannot be read: {e}")))?;
-    let dict = info
-        .as_dictionary()
-        .ok_or_else(|| invalid("the app's Info.plist is not a dictionary"))?;
-    let id = dict
-        .get("CFBundleIdentifier")
-        .and_then(Value::as_string)
-        .unwrap_or_default();
+    let info = read_info_keys(BufReader::new(file))?;
+    let id = info.bundle_id.unwrap_or_default();
     if id != package_id {
         return Err(invalid(format!(
             "the app is {id}, not {package_id} as the library says"
         )));
     }
-    let simulator = match dict.get("CFBundleSupportedPlatforms") {
-        Some(Value::Array(list)) => list
-            .iter()
-            .any(|p| p.as_string() == Some("iPhoneSimulator")),
-        Some(Value::String(s)) => s == "iPhoneSimulator",
-        _ => false,
-    };
-    if !simulator {
+    if !info.platforms.iter().any(|p| p == "iPhoneSimulator") {
         return Err(refuse(
             "wrong_target",
             "the app is not built for the simulator (no iPhoneSimulator in CFBundleSupportedPlatforms)",
         ));
     }
     Ok(())
+}
+
+/// Deepest nesting read in an Info.plist.
+const MAX_PLIST_DEPTH: usize = 32;
+/// Most events read from an Info.plist; a binary one can repeat shared objects without end.
+const MAX_PLIST_EVENTS: usize = 200_000;
+
+/// The two top-level keys the install needs.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct InfoKeys {
+    pub bundle_id: Option<String>,
+    /// `CFBundleSupportedPlatforms`, a string or an array of strings.
+    pub platforms: Vec<String>,
+}
+
+/// Read `CFBundleIdentifier` and `CFBundleSupportedPlatforms` from a property list, XML or
+/// binary, as a stream of events: never a whole value, at most [`MAX_PLIST_DEPTH`] deep and
+/// [`MAX_PLIST_EVENTS`] events, so neither nesting nor shared references can exhaust the stack
+/// or memory.
+pub fn read_info_keys<R: Read + Seek>(input: R) -> Result<InfoKeys, Refusal> {
+    use plist::stream::{Event, Reader};
+    let bad = |what: &str| invalid(format!("the app's Info.plist {what}"));
+    let mut keys = InfoKeys::default();
+    let mut depth = 0usize;
+    // At depth 1: the key whose value comes next.
+    let mut key: Option<String> = None;
+    // Inside CFBundleSupportedPlatforms (depth 2).
+    let mut in_platforms = false;
+    for (n, event) in Reader::new(input).enumerate() {
+        if n >= MAX_PLIST_EVENTS {
+            return Err(bad("is too large to read"));
+        }
+        let event = event.map_err(|e| bad(&format!("cannot be read: {e}")))?;
+        match event {
+            Event::StartDictionary(_) | Event::StartArray(_) => {
+                let array = matches!(event, Event::StartArray(_));
+                if depth == 0 && array {
+                    return Err(bad("is not a dictionary"));
+                }
+                if depth == 1 {
+                    let Some(k) = key.take() else {
+                        return Err(bad("has a value without a key"));
+                    };
+                    in_platforms = array && k == "CFBundleSupportedPlatforms";
+                }
+                depth += 1;
+                if depth > MAX_PLIST_DEPTH {
+                    return Err(bad("is nested too deep"));
+                }
+            }
+            Event::EndCollection => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| bad("closes more than it opens"))?;
+                if depth <= 1 {
+                    in_platforms = false;
+                }
+                if depth == 0 {
+                    return Ok(keys);
+                }
+            }
+            Event::String(text) => match depth {
+                0 => return Err(bad("is not a dictionary")),
+                1 => match key.take() {
+                    None => key = Some(text.into_owned()),
+                    Some(k) if k == "CFBundleIdentifier" => {
+                        keys.bundle_id = Some(text.into_owned())
+                    }
+                    Some(k) if k == "CFBundleSupportedPlatforms" => {
+                        keys.platforms = vec![text.into_owned()]
+                    }
+                    Some(_) => {}
+                },
+                2 if in_platforms => {
+                    if keys.platforms.len() >= 64 {
+                        return Err(bad("lists too many platforms"));
+                    }
+                    keys.platforms.push(text.into_owned());
+                }
+                _ => {}
+            },
+            _ => match depth {
+                0 => return Err(bad("is not a dictionary")),
+                1 if key.take().is_none() => return Err(bad("has a key that is not a string")),
+                _ => {}
+            },
+        }
+    }
+    Err(bad("ends before its dictionary does"))
 }
 
 /// Give the owner full access to every directory under `path`, without following links, so a
@@ -1255,8 +1420,17 @@ pub async fn unpack(
         dest.to_path_buf(),
         package_id.to_string(),
     );
+    let (work, cancel) = Work::new(UNPACK_LIMIT);
+    // Dropping this future (the command abandoned) stops the blocking unpack at its next check.
+    struct CancelOnDrop(std::sync::Arc<AtomicBool>);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let _cancel = CancelOnDrop(cancel);
     tokio::task::spawn_blocking(move || {
-        let app = extract(&zip, &dest, cap)?;
+        let app = extract(&zip, &dest, cap, &work)?;
         check_bundle(&app, &package)?;
         Ok(app)
     })
@@ -1386,7 +1560,7 @@ pub(crate) mod tests {
         std::fs::write(&zip, bytes).unwrap();
         let dest = dir.path().join("out");
         std::fs::create_dir(&dest).unwrap();
-        let result = extract(&zip, &dest, cap);
+        let result = extract(&zip, &dest, cap, &Work::new(UNPACK_LIMIT).0);
         (dir, result)
     }
 
@@ -1414,6 +1588,10 @@ e6a3bd680fc2c27dc4b64fa185f49554bc591421f09f654f7dbd981cd4b389e8dc509ddd420076fa
     }
 
     fn inflate_all(deflated: &[u8], limit: u64) -> Result<Vec<u8>, Refusal> {
+        inflate_with(deflated, limit, &Work::new(UNPACK_LIMIT).0)
+    }
+
+    fn inflate_with(deflated: &[u8], limit: u64, work: &Work) -> Result<Vec<u8>, Refusal> {
         let mut sink = Vec::new();
         let mut budget = u64::MAX;
         let mut out = Out {
@@ -1430,6 +1608,8 @@ e6a3bd680fc2c27dc4b64fa185f49554bc591421f09f654f7dbd981cd4b389e8dc509ddd420076fa
             buf: 0,
             count: 0,
             name: "t".into(),
+            work,
+            ticks: 0,
         };
         inflate(&mut bits, &mut out)?;
         out.flush(0)?;
@@ -1602,7 +1782,13 @@ e6a3bd680fc2c27dc4b64fa185f49554bc591421f09f654f7dbd981cd4b389e8dc509ddd420076fa
         let path = parent.path().join("x.d");
         {
             let dir = TempDir::create(path.clone()).unwrap();
-            let app = extract(&zip_path, dir.path(), MAX_UNPACKED_BYTES).unwrap();
+            let app = extract(
+                &zip_path,
+                dir.path(),
+                MAX_UNPACKED_BYTES,
+                &Work::new(UNPACK_LIMIT).0,
+            )
+            .unwrap();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -1858,6 +2044,134 @@ e6a3bd680fc2c27dc4b64fa185f49554bc591421f09f654f7dbd981cd4b389e8dc509ddd420076fa
             check_bundle(&app, "dev.example.Tiny").unwrap_err().code,
             "wrong_target"
         );
+    }
+
+    /// `blocks` empty fixed-Huffman blocks (10 bits each, no output), then a final empty one.
+    fn empty_blocks(blocks: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let (mut acc, mut n) = (0u32, 0u32);
+        let mut put = |value: u32, bits: u32, out: &mut Vec<u8>| {
+            acc |= value << n;
+            n += bits;
+            while n >= 8 {
+                out.push(acc as u8);
+                acc >>= 8;
+                n -= 8;
+            }
+        };
+        for i in 0..=blocks {
+            put((i == blocks) as u32, 1, &mut out);
+            put(1, 2, &mut out); // fixed Huffman
+            put(0, 7, &mut out); // end of block
+        }
+        if n > 0 {
+            out.push(acc as u8);
+        }
+        out
+    }
+
+    #[test]
+    fn refuses_deflate_padding_and_stops_work_at_the_deadline_or_on_cancel() {
+        // 12.5 MB of empty blocks for an empty file: refused from the directory alone.
+        let padding = empty_blocks(10_000_000);
+        let plist = info_plist("a.b", "iPhoneSimulator");
+        let entries = zip(&[
+            file("Tiny.app/Info.plist", &plist),
+            ZipEntry {
+                deflated: Some(&padding),
+                ..file("Tiny.app/empty", b"")
+            },
+        ]);
+        let started = std::time::Instant::now();
+        let (_dir, result) = unpack_zip(&entries, MAX_UNPACKED_BYTES);
+        let refused = result.unwrap_err();
+        assert!(
+            refused.message.contains("compressed bytes for 0 bytes"),
+            "{refused:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(max_deflated(16_000), 16_000 + 1 + 1024);
+        // The stream itself still decodes (empty), and stops at once when out of time...
+        let small = empty_blocks(100_000);
+        assert_eq!(inflate_all(&small, 0).unwrap(), b"");
+        let (late, _) = Work::new(std::time::Duration::ZERO);
+        let refused = inflate_with(&small, 0, &late).unwrap_err();
+        assert!(refused.message.contains("took longer"), "{refused:?}");
+        // ...or cancelled.
+        let (work, cancel) = Work::new(UNPACK_LIMIT);
+        cancel.store(true, Ordering::Relaxed);
+        assert!(inflate_with(&small, 0, &work)
+            .unwrap_err()
+            .message
+            .contains("cancelled"));
+    }
+
+    #[test]
+    fn refuses_bytes_after_the_end_record_and_a_directory_not_ending_at_it() {
+        let plist = info_plist("a.b", "iPhoneSimulator");
+        let mut trailing = zip(&[file("Tiny.app/Info.plist", &plist)]);
+        trailing.extend(b"tail");
+        let len = trailing.len() as u64;
+        let refused = read_entries(&mut Cursor::new(trailing), len).unwrap_err();
+        assert!(refused.message.contains("after the end"), "{refused:?}");
+        // The directory claims to be one byte shorter than it is.
+        let mut short = zip(&[file("Tiny.app/Info.plist", &plist)]);
+        let size_at = short.len() - 10;
+        let size = u32::from_le_bytes(short[size_at..size_at + 4].try_into().unwrap()) - 1;
+        short[size_at..size_at + 4].copy_from_slice(&size.to_le_bytes());
+        let len = short.len() as u64;
+        let refused = read_entries(&mut Cursor::new(short), len).unwrap_err();
+        assert!(refused.message.contains("does not end"), "{refused:?}");
+    }
+
+    #[test]
+    fn reads_info_keys_from_xml_and_binary_without_building_the_whole_plist() {
+        let xml = info_plist("dev.example.Tiny", "iPhoneSimulator");
+        assert_eq!(
+            read_info_keys(Cursor::new(xml)).unwrap(),
+            InfoKeys {
+                bundle_id: Some("dev.example.Tiny".into()),
+                platforms: vec!["iPhoneSimulator".into()],
+            }
+        );
+        // 40 000 nested arrays: refused at depth 32, not a stack overflow.
+        let mut deep = String::from("<?xml version=\"1.0\"?><plist><dict><key>X</key>");
+        deep.push_str(&"<array>".repeat(40_000));
+        deep.push_str(&"</array>".repeat(40_000));
+        deep.push_str("</dict></plist>");
+        let refused = read_info_keys(Cursor::new(deep.into_bytes())).unwrap_err();
+        assert!(refused.message.contains("nested too deep"), "{refused:?}");
+        // A binary plist of a few hundred bytes whose arrays all share the next one: 14^20
+        // events if expanded. Refused at the event cap, quickly.
+        let levels = 20usize;
+        let mut objects: Vec<Vec<u8>> = vec![vec![0xd1, 1, 2], vec![0x51, b'X']];
+        for level in 0..levels {
+            let next = (3 + level) as u8;
+            let mut array = vec![0xae];
+            array.extend(std::iter::repeat_n(next, 14));
+            objects.push(array);
+        }
+        objects.push(vec![0x51, b'y']);
+        let mut binary = b"bplist00".to_vec();
+        let mut offsets = Vec::new();
+        for object in &objects {
+            offsets.push(binary.len() as u16);
+            binary.extend(object);
+        }
+        let table_at = binary.len() as u64;
+        for offset in &offsets {
+            binary.extend(offset.to_be_bytes());
+        }
+        binary.extend([0u8; 6]);
+        binary.extend([2u8, 1u8]);
+        binary.extend((objects.len() as u64).to_be_bytes());
+        binary.extend(0u64.to_be_bytes());
+        binary.extend(table_at.to_be_bytes());
+        assert!(binary.len() < 400, "{} bytes", binary.len());
+        let started = std::time::Instant::now();
+        let refused = read_info_keys(Cursor::new(binary)).unwrap_err();
+        assert!(refused.message.contains("too large"), "{refused:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     /// A real archive of this Mac's `ditto -c -k --keepParent`: deflated entries, data
