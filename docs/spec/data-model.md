@@ -132,6 +132,9 @@ strategy, selector)`; `node_name`, `attributes` (JSONB: identity attributes and 
 - `selector_events` (`SelectorEvent`): a state's changes, cascade.
 - `selector_finds` (`SelectorFind`): `(state_id, build_id)`, a build that found a `pending`
   selector with no heal.
+- `healing_settings` (`HealingSettings`): one row per organisation (`organization_id` primary key,
+  cascade), `enabled`, `updated_by`, `updated_at`. This is the organisation's self-healing
+  default. With no row, `XENON_SELF_HEALING` applies.
 
 ### Lab alerts (ADR-0033)
 
@@ -337,6 +340,7 @@ to the earlier path and were dropped with it (`drop_legacy_tables`, XEN-070); th
 | `20261128100000_ai_settings`             | `ai_settings`                                                                               |
 | `20261128200000_entra_sso`               | `sso_configs`, `sso_login_states`, `user_identities`; `memberships` `break_glass`, `source` |
 | `20261129093458_drop_legacy_tables`      | drops the legacy tables and columns (XEN-070, above)                                        |
+| `20261130030000_healing_settings`        | `healing_settings` (an organisation's self-healing default, ADR-0031)                       |
 
 Rules: never edit an applied migration; every schema change ships a migration and a clean drift
 check; backfill in the migration when a column becomes required.

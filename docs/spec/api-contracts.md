@@ -532,6 +532,14 @@ A selector is `(appId, strategy, selector)`; `appId` is `''` when the session na
 fixedBy, resolvedAt, mutedAt, mutedBy, muteReason, brokeAgain }`. Each heal queues the
 `healing_event` webhook (ADR-0028).
 
+The organisation's default, on `/xenon/api/v1/healing` only (not the plugin's path):
+`GET /settings` (`devices:read`) answers `{ enabled, hubDefault, effective, updatedAt }`, where
+`enabled` is the organisation's own choice or null. `PUT /settings { enabled: true|false|null }`
+(`healing:manage`, org admins) sets it. Null removes it, so `XENON_SELF_HEALING` applies again.
+Anything else is `400 bad_request`. It is audited as `healing.settings_update`. A session's
+`xenon:selfHealing` beats the organisation's choice, which beats the Hub's. Session start caches
+the choice per organisation for 30 s (ADR-0031, amended 2026-11-30).
+
 ## Network capture (Built, ADR-0034)
 
 `xenon:networkCapture` (`true` or `{ captureBodies, bufferSize, includeHosts, excludeHosts,

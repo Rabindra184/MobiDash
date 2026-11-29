@@ -1688,6 +1688,20 @@ export const actOnSelector = (
     }),
   );
 
+/** The organisation's self-healing default (ADR-0031): `enabled` null means the Hub's applies. */
+export interface HealingSettings {
+  enabled: boolean | null;
+  hubDefault: boolean;
+  effective: boolean;
+  updatedAt: string | null;
+}
+
+export const fetchHealingSettings = () => apiFetch<HealingSettings>('/v1/healing/settings');
+
+/** Needs `healing:manage` (org admins). `null` goes back to the Hub's default. */
+export const saveHealingSettings = (enabled: boolean | null) =>
+  apiFetch<HealingSettings>('/v1/healing/settings', jsonBody('PUT', { enabled }));
+
 // ───────── Lab operations (ADR-0033) ─────────
 export interface LabAttention {
   kind: string;

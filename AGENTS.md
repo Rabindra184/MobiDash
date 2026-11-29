@@ -104,6 +104,9 @@ for Rust. The original monolithic plugin (`@xenon-device-management/xenon`, a si
   `value` or an editable field's text. A heal is bounded (`HEAL_BUDGET_MS`). Heals, selector
   states (`active`, `pending`, `resolved`, `muted`) and clean finds per build are in Postgres;
   routes at `/xenon/api/v1/healing` and the plugin's `/xenon/api/healing`, plus two MCP tools.
+  Whether a session that does not say heals: `xenon:selfHealing`, else the organisation's
+  `healing_settings` (`/xenon/api/v1/healing/settings`, v1 only, `healing:manage` to change,
+  `HealingSettings.ts`, cached 30 s per organisation), else `XENON_SELF_HEALING`.
 - **AI provider** (ADR-0043, `packages/hub/src/ai/`): each organisation chooses Anthropic, OpenAI or
   compatible, Gemini or Ollama on the dashboard's AI settings (`/xenon/api/v1/ai`, `ai:manage`),
   else the Hub's `XENON_AI_PROVIDER` environment applies. Its key is stored encrypted
@@ -494,8 +497,9 @@ screenshots (ADR-0041). Organisations can choose their own on the dashboard (ADR
 store, and `XENON_AI_ALLOW_PRIVATE=1` lets the Hub call a local or private address (an Ollama on
 the LAN).
 `XENON_METRICS_RETENTION_DAYS` (session CPU and memory, default 30; 0 keeps forever).
-`XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
-`xenon:selfHealing` true or false wins) and
+`XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; an
+organisation's own setting on Selector Health wins over it, and a session's `xenon:selfHealing`
+true or false over both) and
 `XENON_HEALING_RETENTION_DAYS` keeps heals that long (90; 0 forever).
 `XENON_CLEANUP_REINSTALL=0` stops the Hub offering app-library builds to reinstall iPhone apps
 during cleanup (on by default when artifact storage is configured).

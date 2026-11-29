@@ -251,7 +251,7 @@ are marked where they are.
 Built today (`auth/principal.ts`): viewer `devices:read`, `streams:view`, `artifacts:read`; engineer adds
 `sessions:create`, `devices:control`, `reservations:own`, `keys:manage_own`, `streams:share`,
 `apps:manage` (upload and delete library apps, XEN-111); org admin adds
-`devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`; platform admin adds `nodes:manage`,
+`devices:maintain`, `keys:manage`, `members:manage`, `audit:read`, `nodes:enroll`, `webhooks:manage`, `ai:manage`, `healing:manage`, `sso:manage`; platform admin adds `nodes:manage`,
 `orgs:manage`, `legacy:access`. Teams, projects and policies are not built yet (IAM-004/005/015).
 Within an organisation, a device in a pool is granted, by session or reservation, only to the users
 and service accounts listed on the pool, with no admin bypass; the lease query checks it, so a

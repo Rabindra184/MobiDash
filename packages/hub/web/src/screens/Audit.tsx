@@ -103,6 +103,7 @@ const ACTION_GROUPS: [string, [string, string][]][] = [
       ['team.member_remove', 'Team member removed'],
       ['ai_settings.update', 'AI provider changed'],
       ['ai_settings.test', 'AI provider tested'],
+      ['healing.settings_update', 'Self-healing default changed'],
       ['stream.share', 'Stream shared'],
     ],
   ],

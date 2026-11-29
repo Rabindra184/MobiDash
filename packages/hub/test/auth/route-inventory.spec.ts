@@ -319,6 +319,8 @@ describe('route inventory: no /xenon/api route without a principal', function ()
         { method: 'get', path: '/xenon/api/v1/healing/selectors/detail' },
         { method: 'get', path: '/xenon/api/v1/healing/fingerprint' },
         { method: 'post', path: '/xenon/api/v1/healing/selector/state' },
+        { method: 'get', path: '/xenon/api/v1/healing/settings' },
+        { method: 'put', path: '/xenon/api/v1/healing/settings' },
         { method: 'get', path: '/xenon/api/healing/events' },
         { method: 'get', path: '/xenon/api/healing/selector-health' },
         { method: 'post', path: '/xenon/api/healing/selector/state' },

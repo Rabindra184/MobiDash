@@ -42,6 +42,7 @@ export type AuditAction =
   | 'selector.unmute'
   | 'lab.alert_settings'
   | 'ai_settings.update'
+  | 'healing.settings_update'
   | 'ai_settings.test'
   | 'sso.update'
   | 'sso.enable'
@@ -137,6 +138,7 @@ export const AUDIT_ACTIONS: readonly AuditAction[] = [
   'selector.unmute',
   'lab.alert_settings',
   'ai_settings.update',
+  'healing.settings_update',
   'ai_settings.test',
   'sso.update',
   'sso.enable',

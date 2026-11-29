@@ -1810,6 +1810,47 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           await db.selectorState.deleteMany({ where: { selector: HEALED_SELECTOR } });
         },
       },
+      {
+        method: 'get',
+        path: `${V1}/healing/settings`,
+        kind: 'self',
+        check: async () => {
+          await db.healingSettings.deleteMany({ where: { organizationId: ORG_B } });
+          await db.healingSettings.upsert({
+            where: { organizationId: ORG_A },
+            create: { organizationId: ORG_A, enabled: false },
+            update: { enabled: false },
+          });
+          const of = async (h: Headers) =>
+            (await call('get', `${V1}/healing/settings`, h).expect(200)).body.enabled;
+          expect(await of(asA)).to.equal(false);
+          expect(await of(asB)).to.equal(null);
+          await db.healingSettings.deleteMany({ where: { organizationId: ORG_A } });
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/healing/settings`,
+        kind: 'create',
+        check: async () => {
+          await db.healingSettings.deleteMany({ where: { organizationId: ORG_A } });
+          await call('put', `${V1}/healing/settings`, asB, { enabled: false }).expect(200);
+          expect(
+            (await db.healingSettings.findUnique({ where: { organizationId: ORG_B } })).enabled,
+          ).to.equal(false);
+          // B's choice is B's alone, and audited in B with what it was and is.
+          expect(await db.healingSettings.findUnique({ where: { organizationId: ORG_A } })).to.equal(
+            null,
+          );
+          const audited = await db.auditEvent.findFirst({
+            where: { organizationId: ORG_B, action: 'healing.settings_update' },
+            orderBy: { id: 'desc' },
+          });
+          expect(audited?.outcome).to.equal('success');
+          expect(audited?.detail).to.include({ enabledAfter: false, effectiveAfter: false });
+          await db.healingSettings.deleteMany({ where: { organizationId: ORG_B } });
+        },
+      },
 
       // ── session groups (ADR-0022) ───
       {

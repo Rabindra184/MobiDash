@@ -12,8 +12,17 @@ import { copyWithToast } from '../toast';
 import type { StateTone } from '../primitives';
 import { Page, compactFieldStyle, errText, sectionStyle } from './Account';
 import { relTime } from '../format';
-import { actOnSelector, fetchHealingSummary, fetchSelectorDetail, fetchSelectors } from '../api';
+import {
+  actOnSelector,
+  fetchHealingSettings,
+  fetchHealingSummary,
+  fetchSelectorDetail,
+  fetchSelectors,
+  saveHealingSettings,
+} from '../api';
+import { useMe } from '../LoginGate';
 import type {
+  HealingSettings,
   HealingSummary,
   SelectorAction,
   SelectorDetail,
@@ -109,6 +118,103 @@ function WindowSwitch({ days, onChange }: { days: number; onChange: (d: number) 
   );
 }
 
+/**
+ * Whether sessions that do not send `xenon:selfHealing` heal: the organisation's own default,
+ * else the Hub's. Everyone sees what applies; only `healing:manage` (org admins) changes it.
+ */
+function HealingDefault() {
+  const { can } = useMe();
+  const allowed = can('healing:manage');
+  const [view, setView] = useState<HealingSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    fetchHealingSettings()
+      .then((v) => live && setView(v))
+      .catch((err) => live && setError(errText(err)));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const save = async (enabled: boolean | null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setView(await saveHealingSettings(enabled));
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!view && !error) return <Skeleton height={56} />;
+  const source = !view
+    ? ''
+    : view.enabled === null
+      ? `the Hub's default (${view.hubDefault ? 'on' : 'off'})`
+      : `set for this organisation; the Hub's default is ${view.hubDefault ? 'on' : 'off'}`;
+  return (
+    <section
+      aria-label="Self-healing default"
+      className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-card border border-line bg-raised px-5 py-3.5"
+      style={sectionStyle}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-medium text-ink">
+          Self-healing for new sessions
+          {view && (
+            <Status tone={view.effective ? 'ok' : 'off'} size="sm">
+              {view.effective ? 'On' : 'Off'}
+            </Status>
+          )}
+        </div>
+        <p className="m-0 mt-0.5 text-[12.5px] leading-relaxed text-text-muted">
+          {view && (
+            <>
+              Applies to sessions that do not send <span className="mono">xenon:selfHealing</span>:{' '}
+              {source}.{' '}
+            </>
+          )}
+          A session&apos;s own choice always wins.
+        </p>
+        {error && <FieldError>{error}</FieldError>}
+      </div>
+      {allowed && view && (
+        <div className="flex flex-none items-center gap-3">
+          {view.enabled !== null && (
+            <Btn size="sm" disabled={busy} onClick={() => void save(null)}>
+              Use Hub default
+            </Btn>
+          )}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={view.effective}
+            aria-label="Self-healing for new sessions"
+            disabled={busy}
+            onClick={() => void save(!view.effective)}
+            className="relative h-5 w-9 flex-none rounded-full transition-colors duration-150 disabled:opacity-40"
+            style={{ background: view.effective ? 'var(--text-primary)' : 'var(--line-strong)' }}
+          >
+            {/* Off, a raised knob would vanish on the dark theme's track: grey text instead. */}
+            <span
+              className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full transition-transform duration-150"
+              style={{
+                transform: view.effective ? 'translateX(16px)' : undefined,
+                background: view.effective ? 'var(--surface-raised)' : 'var(--text-secondary)',
+              }}
+            />
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export const SelectorHealthScreen = () => {
   const [tab, setTab] = useState<SelectorTab>('fix');
   const [days, setDays] = useState(30);
@@ -168,6 +274,7 @@ export const SelectorHealthScreen = () => {
         />
       }
     >
+      <HealingDefault />
       <section
         aria-label="Overview"
         className="grid overflow-hidden rounded-card border border-line bg-raised lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"

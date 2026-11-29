@@ -35,6 +35,11 @@ version, set from the release tag (`.github/workflows/release.yml`).
 - **`xenon:healingTiers`**: the plugin's `xe:options.healingTiers` is no longer ignored past tier
   2. A list of tier numbers runs exactly those; an unreadable value runs only `[1, 2, 3]`; none
   runs 1 to 4.
+- **Self-healing per organisation** (ADR-0031): org admins turn self-healing on or off for their
+  organisation's sessions on Selector Health (`GET|PUT /xenon/api/v1/healing/settings`, new
+  permission `healing:manage`, audited `healing.settings_update`). A session's
+  `xenon:selfHealing` still wins, and with nothing saved `XENON_SELF_HEALING` applies. Migration
+  `20261130030000_healing_settings`.
 - **"Send page source"** AI setting (`sendPageSource`, dashboard AI settings, or
   `XENON_AI_PAGE_SOURCE=send`): off by default. LLM healing runs only with it on and only for a
   session that lists tier 5. The page source sent never holds `value` or typed text.
