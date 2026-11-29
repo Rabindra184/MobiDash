@@ -1,0 +1,321 @@
+/**
+ * Recording started and stopped mid-session (docs/adr/0048), through a fake Node that lists
+ * `recording.start` / `recording.stop`: the route's service, the `xenon: startRecording` scripts
+ * on /wd/hub, who may, the lease, the Node's support, the audit trail and the timeline. Skipped
+ * unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
+ */
+import { expect } from 'chai';
+import { once } from 'events';
+import express from 'express';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import request from 'supertest';
+import { AutomationService } from '../../src/automation/AutomationService';
+import { CommandTimeline } from '../../src/automation/CommandTimeline';
+import { LeaseService } from '../../src/lease/LeaseService';
+import { NodeGateway } from '../../src/node-gateway/NodeGateway';
+import { makeWebDriverRouter } from '../../src/routers/webdriver.router';
+import { PrincipalResolver } from '../../src/auth/PrincipalResolver';
+import { BOOTSTRAP_PRINCIPAL, type Principal } from '../../src/auth/principal';
+import { LeasedSessionService } from '../../src/session/LeasedSessionService';
+import { SessionHistory } from '../../src/session/SessionHistory';
+import { SessionQueue } from '../../src/session/SessionQueue';
+import { RecordingControl, RecordingControlError } from '../../src/recordings/RecordingControl';
+import { FakeNode } from '../support/FakeNode';
+import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
+import type { TestDb } from '../support/testDb';
+
+const API_KEY = 'on-demand-key';
+const BASIC = `Basic ${Buffer.from(`xenon:${API_KEY}`).toString('base64')}`;
+const ORG = 'org_default';
+const RECORDING = ['recording.start', 'recording.stop'];
+const COMMANDS = ['lease.grant', 'lease.end', 'automation.start', 'automation.stop'];
+const LIMITS = { maxSize: 1280, maxBytes: 1 << 30, maxSeconds: 3600 };
+const user = (id: string, role: Principal['role'] = 'engineer'): Principal => ({
+  orgId: ORG,
+  actor: { type: 'user', id },
+  role,
+  platformAdmin: false,
+  scopes: 'all',
+  via: 'cookie',
+});
+
+(TEST_DATABASE_URL ? describe : describe.skip)('on-demand recording (real Postgres)', function () {
+  this.timeout(60_000);
+
+  let testDb: TestDb;
+  let db: any;
+  let server: http.Server;
+  let gateway: NodeGateway;
+  let automation: AutomationService;
+  let node: FakeNode;
+  let control: RecordingControl;
+  let timeline: CommandTimeline;
+  let limits: typeof LIMITS | null;
+  const audited: any[] = [];
+
+  async function start(supported: string[]) {
+    const app = express();
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    gateway = new NodeGateway({ db, enrollmentToken: 'enroll', ackTimeoutMs: 500 });
+    gateway.attach(server);
+    timeline = new CommandTimeline(db);
+    const history = new SessionHistory(db);
+    const leases = new LeaseService(db);
+    const sessions = new LeasedSessionService({
+      leases,
+      queue: new SessionQueue(db),
+      gateway,
+      history,
+    });
+    control = new RecordingControl({
+      db,
+      sessions,
+      leases,
+      gateway,
+      limits: () => limits,
+      audit: { record: async (e: any) => void audited.push(e) },
+    });
+    automation = new AutomationService({
+      db,
+      gateway,
+      sessions,
+      timeline,
+      history,
+      recording: control,
+      startTimeoutMs: 3_000,
+    });
+    control.note = (orgId, sessionId, name, detail) =>
+      automation.noteForSession(orgId, sessionId, name, detail);
+    automation.attach(server);
+    app.use(
+      '/wd/hub',
+      makeWebDriverRouter(
+        automation,
+        new PrincipalResolver({ bootstrapKey: API_KEY, devMode: false }),
+      ),
+    );
+    node = new FakeNode(`ws://127.0.0.1:${port}/ws/nodes`);
+    await node.connect({ name: 'mac-1', enrollmentToken: 'enroll', supportedCommands: supported });
+    const stored = once(gateway, 'inventory');
+    node.inventory([{ udid: 'pixel', capabilities: ['automation.start'] }] as any);
+    await stored;
+  }
+
+  const wd = () => request(server);
+  /** An Appium session, and its lab session id. */
+  const open = async () => {
+    const res = await wd()
+      .post('/wd/hub/session')
+      .set('Authorization', BASIC)
+      .send({ capabilities: { alwaysMatch: { platformName: 'Android' }, firstMatch: [{}] } })
+      .expect(200);
+    return {
+      appiumId: res.body.value.sessionId as string,
+      sessionId: res.headers['x-xenon-session-id'] as string,
+    };
+  };
+  const script = (appiumId: string, name: string) =>
+    wd()
+      .post(`/wd/hub/session/${appiumId}/execute/sync`)
+      .set('Authorization', BASIC)
+      .send({ script: name, args: [] });
+  /** Make `id` the creator of the session, as if they had started it. */
+  const ownedBy = (sessionId: string, id: string) =>
+    db.sessionRequest.update({
+      where: { id: sessionId },
+      data: { createdByType: 'user', createdById: id },
+    });
+  const refusal = async (run: Promise<unknown>) => {
+    try {
+      await run;
+    } catch (err) {
+      expect(err).to.be.instanceOf(RecordingControlError);
+      return err as RecordingControlError;
+    }
+    throw new Error('expected a refusal');
+  };
+
+  before(() => {
+    testDb = createTestDb('on_demand_recording_test');
+    db = testDb.db;
+  });
+
+  after(async () => {
+    if (testDb) await testDb.drop();
+  });
+
+  beforeEach(async () => {
+    audited.length = 0;
+    limits = LIMITS;
+    for (const table of [
+      'sessionCommand',
+      'session',
+      'sessionRequest',
+      'deviceLease',
+      'device',
+      'node',
+    ]) {
+      await db[table].deleteMany();
+    }
+  });
+
+  afterEach(async () => {
+    await node?.crash();
+    await automation?.close();
+    await gateway?.close();
+    if (server) await new Promise((resolve) => server.close(resolve));
+  });
+
+  it("starts and stops the creator's recording under the session's lease, once each", async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    const { sessionId } = await open();
+    await ownedBy(sessionId, 'u-me');
+    const me = { principal: user('u-me') };
+    expect(await control.start(me, sessionId, 'api')).to.deep.equal({
+      sessionId,
+      state: 'started',
+    });
+    // Starting again changes nothing on the Node.
+    expect((await control.start(me, sessionId, 'api')).state).to.equal('already_recording');
+    expect((await control.stop(me, sessionId, 'api')).state).to.equal('stopped');
+    expect((await control.stop(me, sessionId, 'api')).state).to.equal('not_recording');
+
+    const [first] = node.recordingCommands;
+    const lease = await db.deviceLease.findFirst({ where: { ownerId: sessionId } });
+    expect(first).to.deep.include({ command_type: 'recording.start', device_udid: 'pixel' });
+    expect(first!.fencing_token).to.equal(String(lease.fencingToken));
+    expect(first!.params).to.deep.equal({
+      lease_id: lease.id,
+      owner_id: sessionId,
+      recording: { max_size: 1280, max_bytes: 1 << 30, max_seconds: 3600 },
+    });
+    expect(node.recordingCommands.at(-1)!.params).to.deep.equal({ lease_id: lease.id });
+    // A recorded session from now: the dashboard's player and filter see it.
+    expect((await db.session.findUnique({ where: { id: sessionId } })).videoRecordingEnabled).to.be
+      .true;
+    expect((await db.sessionRequest.findUnique({ where: { id: sessionId } })).recording).to.equal(
+      'on',
+    );
+    expect(audited.map((a) => [a.action, a.outcome, a.detail.state, a.actor.id])).to.deep.equal([
+      ['session.recording_start', 'success', 'started', 'u-me'],
+      ['session.recording_start', 'success', 'already_recording', 'u-me'],
+      ['session.recording_stop', 'success', 'stopped', 'u-me'],
+      ['session.recording_stop', 'success', 'not_recording', 'u-me'],
+    ]);
+    // Each on the Appium session's own timeline.
+    await timeline.flush();
+    const notes = (await timeline.list(ORG, sessionId))!.items.filter((e) => e.kind === 'note');
+    expect(notes.map((n) => [n.name, n.detail])).to.deep.equal([
+      ['recording start', 'started (api)'],
+      ['recording start', 'already recording (api)'],
+      ['recording stop', 'stopped (api)'],
+      ['recording stop', 'not recording (api)'],
+    ]);
+  });
+
+  it('refuses a colleague, a viewer, another organisation and a session that holds no device', async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    const { appiumId, sessionId } = await open();
+    await ownedBy(sessionId, 'u-me');
+    const colleague = await refusal(
+      control.start({ principal: user('u-other') }, sessionId, 'api'),
+    );
+    expect([colleague.status, colleague.code]).to.deep.equal([403, 'forbidden']);
+    const viewer = await refusal(
+      control.start(
+        { principal: { ...user('u-me', 'viewer'), scopes: ['artifacts:read'] } },
+        sessionId,
+        'api',
+      ),
+    );
+    expect(viewer.status).to.equal(403);
+    const outsider = await refusal(
+      control.start({ principal: { ...user('u-me'), orgId: 'org_else' } }, sessionId, 'api'),
+    );
+    expect(outsider.status).to.equal(404);
+    // An admin acts on others' sessions, as for input.
+    expect(
+      (await control.start({ principal: user('u-admin', 'org_admin') }, sessionId, 'api')).state,
+    ).to.equal('started');
+
+    await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC).expect(200);
+    const ended = await refusal(control.start({ principal: user('u-me') }, sessionId, 'api'));
+    expect([ended.status, ended.code]).to.deep.equal([409, 'lease_not_held']);
+    // Its end stopped the recording: a stop has nothing to do.
+    expect((await control.stop({ principal: user('u-me') }, sessionId, 'api')).state).to.equal(
+      'not_recording',
+    );
+    expect(node.recording.has('pixel')).to.equal(false);
+  });
+
+  it('answers 409 unsupported for a Node without the commands, and 501 without storage', async () => {
+    await start(COMMANDS);
+    const { sessionId } = await open();
+    const me = { principal: BOOTSTRAP_PRINCIPAL };
+    const unsupported = await refusal(control.start(me, sessionId, 'api'));
+    expect([unsupported.status, unsupported.code]).to.deep.equal([409, 'unsupported']);
+    limits = null;
+    const storage = await refusal(control.start(me, sessionId, 'api'));
+    expect([storage.status, storage.code]).to.deep.equal([501, 'storage_not_configured']);
+    expect(node.recordingCommands).to.have.length(0);
+    expect(audited.map((a) => [a.action, a.outcome])).to.deep.equal([
+      ['session.recording_start', 'failure'],
+      ['session.recording_start', 'failure'],
+    ]);
+    expect((await db.session.findUnique({ where: { id: sessionId } })).videoRecordingEnabled).to.be
+      .false;
+  });
+
+  it('passes on what the Node refuses: a device it cannot record', async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    node.recordingBehaviour = 'unsupported';
+    const { sessionId } = await open();
+    const refused = await refusal(
+      control.start({ principal: BOOTSTRAP_PRINCIPAL }, sessionId, 'api'),
+    );
+    expect([refused.status, refused.code]).to.deep.equal([409, 'unsupported']);
+  });
+
+  it('runs xenon: startRecording and xenon: stopRecording from a test, on its timeline', async () => {
+    await start([...COMMANDS, ...RECORDING]);
+    const { appiumId, sessionId } = await open();
+    const started = await script(appiumId, 'xenon: startRecording').expect(200);
+    expect(started.body.value).to.deep.equal({ sessionId, state: 'started' });
+    expect(started.headers['x-xenon-command-id']).to.be.a('string');
+    const again = await script(appiumId, 'xe:startRecording').expect(200);
+    expect(again.body.value.state).to.equal('already_recording');
+    expect((await script(appiumId, 'xenon: stopRecording').expect(200)).body.value.state).to.equal(
+      'stopped',
+    );
+    expect(audited.map((a) => [a.action, a.detail.via])).to.deep.equal([
+      ['session.recording_start', 'webdriver'],
+      ['session.recording_start', 'webdriver'],
+      ['session.recording_stop', 'webdriver'],
+    ]);
+    await timeline.flush();
+    const notes = (await timeline.list(ORG, sessionId))!.items.filter((e) => e.kind === 'note');
+    // One entry each, written by the script with the command's correlation, never twice.
+    expect(notes.map((n) => [n.name, n.detail])).to.deep.equal([
+      ['recording start', 'started'],
+      ['recording start', 'already recording'],
+      ['recording stop', 'stopped'],
+    ]);
+    // Nothing reached Appium.
+    expect(node.tunnelRequests.map((r) => `${r.method} ${r.path}`)).to.deep.equal([
+      'POST /session',
+    ]);
+    await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC);
+  });
+
+  it('fails the script, with the reason, when the Node cannot record', async () => {
+    await start(COMMANDS);
+    const { appiumId } = await open();
+    const res = await script(appiumId, 'xenon: startRecording').expect(500);
+    expect(res.body.value.error).to.equal('unsupported operation');
+    expect(res.body.value.message).to.contain('unsupported');
+    await wd().delete(`/wd/hub/session/${appiumId}`).set('Authorization', BASIC);
+  });
+});

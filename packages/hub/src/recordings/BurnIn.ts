@@ -1,0 +1,520 @@
+/**
+ * Marks burned into a copy of a recording part (docs/adr/0048). The stored part is never changed:
+ * the Hub copies it into a private temporary directory, draws each moment's marks and bookmark
+ * labels into transparent PNGs it renders itself (SVG through sharp, every text XML-escaped), and
+ * has ffmpeg overlay that sequence on the video. ffmpeg is optional (`XENON_FFMPEG`, else on
+ * PATH); without it, or without what the overlay needs, the route answers 501.
+ *
+ * ffmpeg runs as a child process with an argument array (never a shell), in the temporary
+ * directory, on file names the Hub chose; no mark text ever reaches its arguments or a filter
+ * string. It is bounded in time and output size and killed when the client goes away.
+ */
+import { spawn } from 'child_process';
+import { createWriteStream, promises as fs, constants as fsConstants } from 'fs';
+import os from 'os';
+import path from 'path';
+import { pipeline } from 'stream/promises';
+import { Transform } from 'stream';
+import type { Request, Response } from 'express';
+import { createLogger } from '@xenon/core';
+import type { AuditSink } from '../audit/AuditService';
+import type { ArtifactService } from '../artifacts/ArtifactService';
+import { hiddenKindsFor } from '../artifacts/ArtifactService';
+import { ZipSlots } from '../artifacts/zipStream';
+import { MarkError, type BookmarkView, type MarkView, type RecordingMarks } from './RecordingMarks';
+
+const log = createLogger('BurnIn');
+
+/** How long a bookmark's label stays on screen. */
+export const BOOKMARK_LABEL_MS = 4_000;
+/** Distinct moments (sets of visible marks) one burn renders at most. */
+export const MAX_OVERLAYS = 3_000;
+/** The stored part read in, at most. */
+const MAX_INPUT_BYTES = 4 * 1024 ** 3;
+/** The burned copy written out, at most (ffmpeg's `-fs`). */
+const MAX_OUTPUT_BYTES = 4 * 1024 ** 3;
+/** One burn, end to end. */
+const TIMEOUT_MS = 15 * 60_000;
+/** What is kept of ffmpeg's error output for the log. */
+const MAX_STDERR = 16 * 1024;
+
+export class BurnInError extends MarkError {}
+
+// --- What a burn draws, and when -----------------------------------------------------------------
+
+/** One mark or bookmark label, in milliseconds into the part. */
+export interface Overlay {
+  startMs: number;
+  /** Null: until the part ends. */
+  endMs: number | null;
+  draw:
+    | { kind: 'mark'; mark: Pick<MarkView, 'shape' | 'geometry' | 'color' | 'text'> }
+    | { kind: 'bookmark'; label: string };
+}
+
+/** The marks and bookmarks of the part starting at `partStart` (ms), placed in it. */
+export function overlaysFor(
+  marks: Pick<MarkView, 'at' | 'endAt' | 'shape' | 'geometry' | 'color' | 'text'>[],
+  bookmarks: Pick<BookmarkView, 'at' | 'label'>[],
+  partStart: number,
+  nextPartStart: number | null,
+): Overlay[] {
+  const out: Overlay[] = [];
+  const end = nextPartStart === null ? null : nextPartStart - partStart;
+  for (const m of marks) {
+    const startMs = Math.max(0, Date.parse(m.at) - partStart);
+    let endMs = m.endAt ? Date.parse(m.endAt) - partStart : end;
+    if (end !== null && endMs !== null) endMs = Math.min(endMs, end);
+    if (endMs !== null && endMs <= startMs) continue;
+    if (end !== null && startMs >= end) continue;
+    out.push({ startMs, endMs, draw: { kind: 'mark', mark: m } });
+  }
+  for (const b of bookmarks) {
+    const at = Date.parse(b.at) - partStart;
+    // A bookmark before this part, or in the next one, is not this part's.
+    if (at < 0 || (end !== null && at >= end)) continue;
+    out.push({
+      startMs: at,
+      endMs: at + BOOKMARK_LABEL_MS,
+      draw: { kind: 'bookmark', label: b.label },
+    });
+  }
+  return out;
+}
+
+/** The moments at which what is shown changes, each with what shows until the next. */
+export function timeline(overlays: Overlay[]): { startMs: number; showing: Overlay[] }[] {
+  const cuts = new Set<number>([0]);
+  for (const o of overlays) {
+    cuts.add(o.startMs);
+    if (o.endMs !== null) cuts.add(o.endMs);
+  }
+  const times = [...cuts].sort((a, b) => a - b);
+  return times.map((t) => ({
+    startMs: t,
+    showing: overlays.filter((o) => o.startMs <= t && (o.endMs === null || o.endMs > t)),
+  }));
+}
+
+// --- Drawing -------------------------------------------------------------------------------------
+
+/** Text for SVG: the five XML specials escaped, control characters and newlines dropped. */
+export function xmlText(value: string): string {
+  return (
+    value
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;')
+  );
+}
+
+/** A colour as stored (`#RRGGBB`); anything else is drawn red rather than passed on. */
+export function safeColor(value: string): string {
+  return /^#[0-9a-fA-F]{6}$/.test(value) ? value.toLowerCase() : '#ff3333';
+}
+
+const num = (v: number) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
+
+/** One overlay as SVG elements on a `width` × `height` picture, matching the dashboard player. */
+export function svgOf(o: Overlay, width: number, height: number): string {
+  const stroke = Math.max(4, Math.round(Math.min(width, height) / 120));
+  const font = Math.max(14, Math.round(Math.min(width, height) / 28));
+  if (o.draw.kind === 'bookmark') {
+    const label = xmlText(o.draw.label.slice(0, 120));
+    const pad = Math.round(font / 2);
+    return (
+      `<g><rect x="${pad}" y="${pad}" width="${num(width - 2 * pad)}" height="${num(font * 1.8)}" ` +
+      `fill="#000000" fill-opacity="0.6"/>` +
+      `<text x="${pad * 2}" y="${num(pad + font * 1.25)}" font-family="sans-serif" ` +
+      `font-size="${font}" font-weight="600" fill="#ffffff">${label}</text></g>`
+    );
+  }
+  const { shape, geometry: g, color, text } = o.draw.mark;
+  const c = safeColor(color);
+  const x = num(g.x * width);
+  const y = num(g.y * height);
+  const dw = num((g.w ?? 0) * width);
+  const dh = num((g.h ?? 0) * height);
+  const line = `stroke="${c}" stroke-width="${stroke}" fill="none" stroke-linecap="round" stroke-linejoin="round"`;
+  switch (shape) {
+    case 'rect':
+      return `<rect x="${Math.min(x, x + dw)}" y="${Math.min(y, y + dh)}" width="${Math.abs(dw)}" height="${Math.abs(dh)}" ${line}/>`;
+    case 'circle':
+      return `<ellipse cx="${x}" cy="${y}" rx="${Math.abs(dw)}" ry="${Math.abs(dh)}" ${line}/>`;
+    case 'arrow': {
+      const angle = Math.atan2(dh, dw);
+      const tip = { x: num(x + dw), y: num(y + dh) };
+      const headLength = stroke * 4;
+      const head = (a: number) =>
+        `${num(tip.x - headLength * Math.cos(angle - a))},${num(tip.y - headLength * Math.sin(angle - a))}`;
+      return (
+        `<g ${line}><line x1="${x}" y1="${y}" x2="${tip.x}" y2="${tip.y}"/>` +
+        `<polyline points="${head(0.45)} ${tip.x},${tip.y} ${head(-0.45)}"/></g>`
+      );
+    }
+    case 'freehand': {
+      const points = (g.points ?? [])
+        .map(([px, py]) => `${num(px * width)},${num(py * height)}`)
+        .join(' ');
+      return `<polyline points="${points}" ${line}/>`;
+    }
+    case 'text':
+      return (
+        `<text x="${x}" y="${y}" font-family="sans-serif" font-size="${font}" font-weight="600" ` +
+        `fill="${c}" stroke="#000000" stroke-width="1">${xmlText(text ?? '')}</text>`
+      );
+    default:
+      return '';
+  }
+}
+
+/** A whole overlay frame: transparent, the picture's size, with these overlays drawn. */
+export function frameSvg(showing: Overlay[], width: number, height: number): string {
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
+    `viewBox="0 0 ${width} ${height}">${showing.map((o) => svgOf(o, width, height)).join('')}</svg>`
+  );
+}
+
+/** ffmpeg's concat list of the overlay frames, by the names the Hub gave them. */
+export function concatList(frames: { file: string; startMs: number }[]): string {
+  const lines = ['ffconcat version 1.0'];
+  frames.forEach((f, i) => {
+    if (!/^o\d+\.png$/.test(f.file)) throw new Error('unexpected overlay file name');
+    lines.push(`file '${f.file}'`);
+    const next = frames[i + 1];
+    if (next) lines.push(`duration ${((next.startMs - f.startMs) / 1000).toFixed(3)}`);
+  });
+  // The concat demuxer takes the last file's duration only when it is listed again.
+  const last = frames[frames.length - 1];
+  if (last) lines.push(`file '${last.file}'`);
+  return lines.join('\n') + '\n';
+}
+
+// --- ffmpeg --------------------------------------------------------------------------------------
+
+export interface Ffmpeg {
+  path: string;
+  /** The H.264 encoder it has, best first. */
+  encoder: string;
+}
+
+const ENCODERS = ['libx264', 'h264_videotoolbox', 'libopenh264'] as const;
+
+/** Arguments for reading a file's picture size (ffmpeg prints it and exits). */
+export const PROBE_ARGS = ['-nostdin', '-hide_banner', '-i', 'in.mp4'];
+
+/** The arguments of one burn, all names relative to its temporary directory. */
+export function burnArgs(encoder: string, maxBytes = MAX_OUTPUT_BYTES): string[] {
+  const quality =
+    encoder === 'libx264'
+      ? ['-preset', 'veryfast', '-crf', '20']
+      : encoder === 'h264_videotoolbox'
+        ? ['-b:v', '8M']
+        : [];
+  return [
+    '-nostdin',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-i',
+    'in.mp4',
+    '-f',
+    'concat',
+    '-i',
+    'overlays.txt',
+    '-filter_complex',
+    '[1:v]format=rgba[o];[0:v][o]overlay=eof_action=repeat:format=auto,' +
+      'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[v]',
+    '-map',
+    '[v]',
+    '-fps_mode',
+    'passthrough',
+    '-c:v',
+    encoder,
+    ...quality,
+    '-an',
+    '-movflags',
+    '+faststart',
+    '-fs',
+    String(maxBytes),
+    'out.mp4',
+  ];
+}
+
+/** The picture size in ffmpeg's description of a file. */
+export function parseDimensions(stderr: string): { width: number; height: number } | null {
+  const match = /Stream #\d+:\d+[^\n]*: Video: [^\n]*?(\d{2,5})x(\d{2,5})/.exec(stderr);
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return width > 0 && height > 0 && width <= 8192 && height <= 8192 ? { width, height } : null;
+}
+
+/** Where ffmpeg is: `XENON_FFMPEG` (an absolute path), else the first `ffmpeg` on PATH. */
+export async function locateFfmpeg(env: NodeJS.ProcessEnv): Promise<string | null> {
+  const executable = async (file: string) => {
+    try {
+      await fs.access(file, fsConstants.X_OK);
+      return (await fs.stat(file)).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const given = env.XENON_FFMPEG?.trim();
+  if (given) {
+    if (!path.isAbsolute(given)) {
+      log.warn('XENON_FFMPEG must be an absolute path; burn-in is off');
+      return null;
+    }
+    return (await executable(given)) ? given : null;
+  }
+  for (const dir of (env.PATH ?? '').split(path.delimiter)) {
+    if (!dir || !path.isAbsolute(dir)) continue;
+    const file = path.join(dir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+    if (await executable(file)) return file;
+  }
+  return null;
+}
+
+interface Ran {
+  code: number | null;
+  stderr: string;
+  stdout: string;
+}
+
+/** Run ffmpeg with `args` in `cwd`, killed at `timeoutMs` or when `signal` aborts. */
+export function runFfmpeg(
+  ffmpeg: string,
+  args: string[],
+  opts: { cwd?: string; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<Ran> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(ffmpeg, args, {
+      cwd: opts.cwd,
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH ?? '', HOME: opts.cwd ?? os.tmpdir() },
+    });
+    let stderr = '';
+    let stdout = '';
+    child.stderr.on('data', (d: Buffer) => {
+      if (stderr.length < MAX_STDERR) stderr += d.toString('utf8');
+    });
+    child.stdout.on('data', (d: Buffer) => {
+      if (stdout.length < 1024 * 1024) stdout += d.toString('utf8');
+    });
+    const kill = () => child.kill('SIGKILL');
+    const timer = setTimeout(kill, opts.timeoutMs ?? TIMEOUT_MS);
+    opts.signal?.addEventListener('abort', kill, { once: true });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', kill);
+      resolve({ code, stderr: stderr.slice(0, MAX_STDERR), stdout });
+    });
+  });
+}
+
+/** Whether this ffmpeg can burn marks in, and with which encoder; null when it cannot. */
+export async function probeFfmpeg(ffmpeg: string): Promise<Ffmpeg | null> {
+  try {
+    const [filters, encoders, demuxers, decoders] = await Promise.all(
+      ['-filters', '-encoders', '-demuxers', '-decoders'].map((flag) =>
+        runFfmpeg(ffmpeg, ['-nostdin', '-hide_banner', flag], { timeoutMs: 15_000 }),
+      ),
+    );
+    const listed = (out: Ran, name: string) => new RegExp(`\\s${name}\\s`).test(out.stdout);
+    if (
+      !listed(filters!, 'overlay') ||
+      !listed(filters!, 'scale') ||
+      !listed(demuxers!, 'concat') ||
+      !listed(decoders!, 'png')
+    ) {
+      return null;
+    }
+    const encoder = ENCODERS.find((e) => listed(encoders!, e));
+    return encoder ? { path: ffmpeg, encoder } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Copy `source` into `file`, refusing more than `maxBytes`. */
+async function copyIn(source: NodeJS.ReadableStream, file: string, maxBytes: number) {
+  let seen = 0;
+  const limit = new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      seen += chunk.length;
+      if (seen > maxBytes) done(new BurnInError(413, 'too_large', 'the part is too large'));
+      else done(null, chunk);
+    },
+  });
+  await pipeline(source as any, limit, createWriteStream(file, { mode: 0o600 }));
+}
+
+/**
+ * Burn `overlays` into the video at `dir/in.mp4`, writing `dir/out.mp4`. Renders the overlay
+ * frames with sharp; returns the output's size.
+ */
+export async function burn(
+  ffmpeg: Ffmpeg,
+  dir: string,
+  overlays: Overlay[],
+  signal?: AbortSignal,
+): Promise<number> {
+  const probe = await runFfmpeg(ffmpeg.path, PROBE_ARGS, { cwd: dir, timeoutMs: 30_000, signal });
+  const size = parseDimensions(probe.stderr);
+  if (!size) throw new BurnInError(422, 'unreadable_video', 'the part is not a readable video');
+  const moments = timeline(overlays);
+  if (moments.length > MAX_OVERLAYS) {
+    throw new BurnInError(
+      422,
+      'too_many_marks',
+      `the part has more than ${MAX_OVERLAYS} moments to draw; download the proof bundle instead`,
+    );
+  }
+  const sharp = (await import('sharp')).default;
+  const frames: { file: string; startMs: number }[] = [];
+  for (const [i, moment] of moments.entries()) {
+    const file = `o${i}.png`;
+    const svg = frameSvg(moment.showing, size.width, size.height);
+    await sharp(Buffer.from(svg), { density: 72 })
+      .resize(size.width, size.height)
+      .png()
+      .toFile(path.join(dir, file));
+    frames.push({ file, startMs: moment.startMs });
+  }
+  await fs.writeFile(path.join(dir, 'overlays.txt'), concatList(frames), { mode: 0o600 });
+  const ran = await runFfmpeg(ffmpeg.path, burnArgs(ffmpeg.encoder), { cwd: dir, signal });
+  if (signal?.aborted) throw new BurnInError(499, 'aborted', 'the client went away');
+  if (ran.code !== 0) {
+    log.warn(`ffmpeg failed (${ran.code}): ${ran.stderr.slice(0, 2000)}`);
+    throw new BurnInError(502, 'burn_in_failed', 'ffmpeg could not burn the marks in');
+  }
+  return (await fs.stat(path.join(dir, 'out.mp4'))).size;
+}
+
+// --- The route's service -------------------------------------------------------------------------
+
+export class BurnInService {
+  readonly slots: ZipSlots;
+  private ffmpeg: Promise<Ffmpeg | null> | null = null;
+
+  constructor(
+    private readonly opts: {
+      marks: RecordingMarks;
+      artifacts: ArtifactService | null;
+      audit?: AuditSink | null;
+      env?: NodeJS.ProcessEnv;
+      /** Burns at once; a request over it answers 429. */
+      concurrency?: number;
+    },
+  ) {
+    this.slots = new ZipSlots(opts.concurrency ?? 2);
+  }
+
+  /** The ffmpeg found and probed once, at first use; null when burn-in is unavailable. */
+  available(): Promise<Ffmpeg | null> {
+    this.ffmpeg ??= (async () => {
+      const found = await locateFfmpeg(this.opts.env ?? process.env);
+      const probed = found ? await probeFfmpeg(found) : null;
+      if (!probed)
+        log.info('Burn-in is unavailable: no ffmpeg with overlay, concat, png and H.264');
+      return probed;
+    })();
+    return this.ffmpeg;
+  }
+
+  /** Answer with the part `?part=N` (1-based) of the session's recording, marks burned in. */
+  async serve(req: Request, res: Response, sessionId: string): Promise<void> {
+    const p = req.principal!;
+    const fail = (err: any) => {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      if (err instanceof MarkError) {
+        res.status(err.status).json({ error: err.code, message: err.message });
+      } else {
+        log.warn(`Burn-in failed: ${err?.message}`);
+        res.status(500).json({ error: 'internal_error', message: 'burn-in failed' });
+      }
+    };
+    const partNo = req.query.part === undefined ? 1 : Number(req.query.part);
+    if (!Number.isInteger(partNo) || partNo < 1) {
+      return fail(new BurnInError(400, 'invalid_request', 'part must be a whole number from 1'));
+    }
+    let dir: string | null = null;
+    let release: (() => void) | null = null;
+    const abort = new AbortController();
+    const onClose = () => {
+      if (!res.writableFinished) abort.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const view = await this.opts.marks.read(p.orgId, sessionId);
+      const part = view.parts[partNo - 1];
+      if (!part) throw new BurnInError(404, 'not_found', 'the recording has no such part');
+      const ffmpeg = await this.available();
+      if (!ffmpeg) {
+        throw new BurnInError(
+          501,
+          'burn_in_unavailable',
+          'this Hub has no ffmpeg that can burn marks in (set XENON_FFMPEG)',
+        );
+      }
+      if (!this.opts.artifacts) {
+        throw new BurnInError(503, 'storage_unavailable', 'artifact storage is not configured');
+      }
+      if (part.sizeBytes > MAX_INPUT_BYTES) {
+        throw new BurnInError(413, 'too_large', 'the part is too large to burn marks into');
+      }
+      release = this.slots.take();
+      if (!release) throw new BurnInError(429, 'busy', 'retry shortly');
+      const source = await this.opts.artifacts.open(p.orgId, part.artifactId, hiddenKindsFor(p));
+      if (!source) throw new BurnInError(404, 'not_found', 'the recording has no such part');
+      dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xenon-burn-'));
+      await fs.chmod(dir, 0o700);
+      await copyIn(source, path.join(dir, 'in.mp4'), MAX_INPUT_BYTES);
+      const next = view.parts[partNo];
+      const overlays = overlaysFor(
+        view.marks,
+        view.bookmarks,
+        Date.parse(part.startedAt),
+        next ? Date.parse(next.startedAt) : null,
+      );
+      const size = await burn(ffmpeg, dir, overlays, abort.signal);
+      await this.opts.audit?.record({
+        orgId: p.orgId,
+        action: 'session.recording_burn',
+        target: { type: 'session', id: sessionId },
+        detail: { part: partNo, artifactId: part.artifactId, overlays: overlays.length },
+      });
+      res.status(200);
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Content-Length', String(size));
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="session-${sessionId.replace(/[^\w-]/g, '')}-part${partNo}-marked.mp4"`,
+      );
+      res.setHeader('Cache-Control', 'private, no-store');
+      const { createReadStream } = await import('fs');
+      await pipeline(createReadStream(path.join(dir, 'out.mp4')), res);
+    } catch (err) {
+      fail(err);
+    } finally {
+      res.off('close', onClose);
+      release?.();
+      if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}

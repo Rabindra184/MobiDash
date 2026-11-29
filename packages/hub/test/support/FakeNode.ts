@@ -148,6 +148,12 @@ export class FakeNode {
   /** What device.clipboard answers: this text, or a refusal as busy. */
   clipboardText = 'ORDER-1234';
   clipboardBehaviour: 'ok' | 'busy' = 'ok';
+  /** The lease each device is recorded for mid-lease (docs/adr/0048), by udid. */
+  readonly recording = new Map<string, string>();
+  /** Each recording.start / recording.stop the fake ran, in order. */
+  readonly recordingCommands: nodeProtocol.CommandPayload[] = [];
+  /** What recording.start does: record, or refuse as the real Node does for an unrecordable device. */
+  recordingBehaviour: 'ok' | 'unsupported' = 'ok';
 
   private ws: WebSocket | null = null;
   private seq = 0;
@@ -327,6 +333,14 @@ export class FakeNode {
       return;
     }
 
+    if (command.command_type === 'recording.start' || command.command_type === 'recording.stop') {
+      this.onRecordingCommand(command);
+      return;
+    }
+    if (command.command_type === 'lease.end' || command.command_type === 'device.cleanup') {
+      // As the real Node: the end of a lease, or its cleanup, stops its recording.
+      this.recording.delete(command.device_udid);
+    }
     if (command.command_type === 'stream.open' || command.command_type === 'stream.close') {
       void this.onStreamCommand(command);
       return;
@@ -585,6 +599,51 @@ export class FakeNode {
       });
     }
     result({ stream_id: streamId, source: 'logcat' });
+  }
+
+  /**
+   * recording.start / recording.stop (docs/adr/0048), fenced to the current lease like the real
+   * Node; a start while that lease is recorded answers already_recording.
+   */
+  private onRecordingCommand(command: nodeProtocol.CommandPayload): void {
+    const current = this.newestToken.get(command.device_udid);
+    if (current === undefined || BigInt(command.fencing_token) !== current) {
+      this.send('command.ack', {
+        command_id: command.command_id,
+        accepted: false,
+        reason: 'lease_not_current',
+      });
+      return;
+    }
+    this.send('command.ack', { command_id: command.command_id, accepted: true });
+    this.recordingCommands.push(command);
+    const leaseId = String(command.params?.lease_id ?? '');
+    let result: nodeProtocol.CommandResultPayload;
+    if (command.command_type === 'recording.start' && this.recordingBehaviour === 'unsupported') {
+      result = {
+        command_id: command.command_id,
+        status: 'error',
+        error: { code: 'unsupported', message: 'this Node cannot record this device' },
+      };
+    } else if (command.command_type === 'recording.start') {
+      const already = this.recording.get(command.device_udid) === leaseId;
+      this.recording.set(command.device_udid, leaseId);
+      result = {
+        command_id: command.command_id,
+        status: 'ok',
+        result: { state: already ? 'already_recording' : 'started' },
+      };
+    } else {
+      const was = this.recording.get(command.device_udid) === leaseId;
+      if (was) this.recording.delete(command.device_udid);
+      result = {
+        command_id: command.command_id,
+        status: 'ok',
+        result: { state: was ? 'stopped' : 'not_recording' },
+      };
+    }
+    this.results.set(command.command_id, result);
+    this.send('command.result', result);
   }
 
   private onAppCommand(command: nodeProtocol.CommandPayload): void {

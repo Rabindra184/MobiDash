@@ -1799,6 +1799,115 @@ paths:
         - { BearerKey: [] }
         - { SessionCookie: [], Csrf: [] }
 
+  /xenon/api/v1/sessions/{sessionId}/recording/start:
+    post:
+      operationId: startSessionRecording
+      tags: [Session evidence]
+      summary: Start recording a running session's device from now
+      description: |
+        Asks the device's Node to record the session from now (ADR-0048), under the session's
+        lease and the Hub's recording limits. Each part is uploaded as a `video` artifact of the
+        session when the recording stops, placed on the Hub's clock by its first frame, as for
+        `xenon:record`. Starting while that lease is recorded answers `already_recording` and
+        changes nothing. Bound to the session's creator (or a role that acts on others'
+        sessions). Marks the session as recorded. Audited (`session.recording_start`) and noted
+        on an Appium session's timeline.
+
+        Errors: `404` unknown session, `403` someone else's session, `409 lease_not_held` (the
+        session holds no device), `409 unsupported` (the Node cannot record mid-session, or this
+        device), `501 storage_not_configured`, `503 node_offline`.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Recording, or already recording
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingControlAnswer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '501': { $ref: '#/components/responses/Unavailable' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/sessions/{sessionId}/recording/stop:
+    post:
+      operationId: stopSessionRecording
+      tags: [Session evidence]
+      summary: Stop recording a running session's device
+      description: |
+        Stops a recording of the session's lease (ADR-0048); its parts are then uploaded.
+        `not_recording` when none runs, including after the session ended (its end stopped it).
+        Bound to the session's creator. Audited (`session.recording_stop`).
+
+        Errors: `404` unknown session, `403` someone else's session, `409 unsupported` (the
+        Node cannot stop mid-session), `503 node_offline`.
+      x-xenon-permissions: ['devices:control']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Stopped, or nothing was recording
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordingControlAnswer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+
+  /xenon/api/v1/sessions/{sessionId}/recording/burned:
+    get:
+      operationId: getBurnedRecordingPart
+      tags: [Session evidence]
+      summary: Download a recording part with its marks burned in
+      description: |
+        A copy of one part of the session's recording as MP4 (H.264, no audio) with the marks
+        showing at each moment and each bookmark's label (for 4 s) drawn on (ADR-0048). The
+        stored part is never changed. Made with ffmpeg on the Hub (`XENON_FFMPEG`, else found on
+        PATH); without one able to, `501 burn_in_unavailable`. At most two at once (`429 busy`).
+        Audited (`session.recording_burn`).
+
+        Errors: `400` a bad `part`, `404 not_found` (unknown session, or no such part), `413
+        too_large`, `422 too_many_marks` or `unreadable_video`, `429 busy`, `501
+        burn_in_unavailable`, `502 burn_in_failed`.
+      x-xenon-permissions: ['artifacts:read']
+      parameters:
+        - { name: sessionId, in: path, required: true, schema: { type: string } }
+        - name: part
+          in: query
+          required: false
+          description: The part, from 1 (the default), in the order of `GET .../recording`.
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: The burned copy
+          headers:
+            Content-Disposition:
+              description: attachment; `session-<sessionId>-part<N>-marked.mp4`
+              schema: { type: string }
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '501': { $ref: '#/components/responses/Unavailable' }
+        '502': { $ref: '#/components/responses/Unavailable' }
+
   /xenon/api/v1/sessions/{sessionId}/screenshots:
     post:
       operationId: takeSessionScreenshot
@@ -5949,6 +6058,15 @@ components:
         sizeBytes: { type: integer }
         sha256: { type: string }
 
+    RecordingControlAnswer:
+      type: object
+      required: [sessionId, state]
+      properties:
+        sessionId: { type: string }
+        state:
+          type: string
+          enum: [started, already_recording, stopped, not_recording]
+
     RecordingView:
       type: object
       description: A session's recording as one timeline (`RecordingView`)
@@ -8055,6 +8173,9 @@ components:
         - session.mark_remove
         - session.bookmark_remove
         - session.proof_bundle
+        - session.recording_start
+        - session.recording_stop
+        - session.recording_burn
 
     AuditRecord:
       type: object
