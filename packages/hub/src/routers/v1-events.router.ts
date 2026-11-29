@@ -3,7 +3,12 @@ import { requirePermission } from '../auth/middleware';
 import { extractCredential } from '../auth/credentials';
 import { can, type Principal } from '../auth/principal';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
-import { ENDED_NOT_ALLOWED, type LiveEvent, type LiveEvents } from '../events/LiveEvents';
+import {
+  ENDED_ACCESS_CHANGED,
+  ENDED_NOT_ALLOWED,
+  type LiveEvent,
+  type LiveEvents,
+} from '../events/LiveEvents';
 
 /**
  * Whether `now` grants what `before` did: the same organisation, actor, role, platform admin flag,
@@ -81,8 +86,17 @@ export function makeV1EventsRouter(
       checking = true;
       try {
         const now = await resolver.resolve(credential, { touch: false });
-        if (!now || !sameAccess(now, principal) || !can(now, 'devices:read')) {
+        if (
+          !now ||
+          !can(now, 'devices:read') ||
+          now.orgId !== principal.orgId ||
+          now.actor.type !== principal.actor.type ||
+          now.actor.id !== principal.actor.id
+        ) {
+          // Gone, or now someone or somewhere else (an organisation switched in another tab).
           end(ENDED_NOT_ALLOWED);
+        } else if (!sameAccess(now, principal)) {
+          end(ENDED_ACCESS_CHANGED);
         }
       } catch {
         // A transient failure keeps the stream; only a credential that stops resolving ends it.

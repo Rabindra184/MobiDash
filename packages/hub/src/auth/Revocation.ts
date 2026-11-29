@@ -1,5 +1,5 @@
 import { createLogger } from '@xenon/core';
-import { ENDED_NOT_ALLOWED } from '../events/LiveEvents';
+import { ENDED_ACCESS_CHANGED, ENDED_NOT_ALLOWED } from '../events/LiveEvents';
 import type { Principal } from './principal';
 import type { RevokeReason } from './UserService';
 import type { UserSessionService } from './UserSessionService';
@@ -63,7 +63,9 @@ export class Revocation {
           p.actor.id === userId &&
           !(cookieOnly && p.via !== 'cookie') &&
           !(exceptSessionId && p.sessionId === exceptSessionId),
-        ENDED_NOT_ALLOWED,
+        // A role change keeps the user signed in with their keys: those streams reconnect. Their
+        // browser sessions are revoked either way, so a cookie stream's reconnect gets the sign-in.
+        opts.reason === 'role' ? ENDED_ACCESS_CHANGED : ENDED_NOT_ALLOWED,
       );
     } catch (err) {
       log.error(`Could not close the event streams of user ${userId}: ${(err as Error)?.message}`);
@@ -95,11 +97,15 @@ export class Revocation {
    * removed or changed at sign-in (in that organisation only). A stream filters with the principal
    * it opened with, so a changed role ends it; the client reconnects with the new one. Never throws.
    */
-  forActorInOrg(orgId: string, actor: { type: string; id: string }): void {
+  forActorInOrg(
+    orgId: string,
+    actor: { type: string; id: string },
+    how: 'removed' | 'role' = 'removed',
+  ): void {
     try {
       this.deps.events.closeWhere(
         (p) => p.orgId === orgId && p.actor.type === actor.type && p.actor.id === actor.id,
-        ENDED_NOT_ALLOWED,
+        how === 'role' ? ENDED_ACCESS_CHANGED : ENDED_NOT_ALLOWED,
       );
     } catch (err) {
       log.error(

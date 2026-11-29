@@ -293,7 +293,7 @@ interface Conn {
     await users.updateServiceAccount(DEFAULT_ORG_ID, sa.id, { role: 'viewer' });
     expect(await within(live.closed, 2_000), 'demoted account events closed').to.equal(true);
     expect(Date.now() - started).to.be.below(2_000);
-    expect(await live.closed).to.equal('no longer allowed to watch');
+    expect(await live.closed).to.equal('access changed');
     await settle();
     expect(bystander.isOpen(), 'bootstrap stream stays').to.equal(true);
     // It reconnects with the new role.

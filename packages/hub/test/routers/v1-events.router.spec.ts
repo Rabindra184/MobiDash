@@ -134,6 +134,17 @@ describe('v1 events router', () => {
     };
     const live = { subscribe: async () => () => undefined };
     const lines = await linesOf(appWith(live, resolver, 30));
+    expect(lines).to.deep.equal([{ type: 'hello' }, { type: 'ended', reason: 'access changed' }]);
+  });
+
+  it('ends a stream as not allowed when its credential now names another organisation', async () => {
+    let n = 0;
+    const resolver = {
+      // An organisation switched in another tab: the same sign-in, somewhere else now.
+      resolve: async () => (++n < 2 ? principal : { ...principal, orgId: 'org_elsewhere' }),
+    };
+    const live = { subscribe: async () => () => undefined };
+    const lines = await linesOf(appWith(live, resolver, 30));
     expect(lines).to.deep.equal([
       { type: 'hello' },
       { type: 'ended', reason: 'no longer allowed to watch' },

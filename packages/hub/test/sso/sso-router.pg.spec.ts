@@ -584,7 +584,7 @@ const ROLE_MAP = {
         expect(await entraSignIn(o.slug, oid, ['Xenon.Viewer'], email)).to.not.equal(null);
         expect(await within(live.closed, 2_000), 'their stream closed').to.equal(true);
         expect(Date.now() - started).to.be.below(2_000);
-        expect(await live.closed).to.equal('no longer allowed to watch');
+        expect(await live.closed).to.equal('access changed');
         await settle();
         expect(other.isOpen(), "a bystander's stream stays").to.equal(true);
       } finally {

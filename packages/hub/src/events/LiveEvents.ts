@@ -9,6 +9,12 @@ const log = createLogger('LiveEvents');
  * once by `Revocation`. The dashboard reads this exact string (`web/src/liveEvents.ts`).
  */
 export const ENDED_NOT_ALLOWED = 'no longer allowed to watch';
+/**
+ * The same caller in the same organisation, still allowed to watch, but with another role, team or
+ * scopes: the stream filtered with the old ones, so it ends and the client reconnects (and reads
+ * who it is again) instead of starting over.
+ */
+export const ENDED_ACCESS_CHANGED = 'access changed';
 
 /**
  * What happened in an organisation, as it happens (docs/adr/0040): device state changes,

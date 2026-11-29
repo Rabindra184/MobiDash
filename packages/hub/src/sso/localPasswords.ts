@@ -110,9 +110,10 @@ export async function revokePasswordSessionsInOrg(
   now: Date = new Date(),
   onlyUserId?: string,
 ): Promise<string[]> {
-  // One statement, so exactly the sessions it ends are the ones named back.
+  // One statement, so exactly the sessions it ends are the ones named back. The column has no
+  // zone and holds UTC (as Prisma writes it); a bound Date is a timestamptz, so convert it.
   const rows: { id: string }[] = await db.$queryRaw`
-    UPDATE user_sessions s SET revoked_at = ${now}
+    UPDATE user_sessions s SET revoked_at = (${now}::timestamptz AT TIME ZONE 'utc')
      WHERE s.organization_id = ${orgId}
        AND s.revoked_at IS NULL
        AND (${onlyUserId ?? null}::text IS NULL OR s.user_id = ${onlyUserId ?? null})

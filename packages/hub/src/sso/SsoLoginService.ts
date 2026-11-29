@@ -98,7 +98,7 @@ export interface SsoLoginServiceDeps {
    * closes their live event streams there at once (`Revocation.forActorInOrg`), and they reopen
    * with what the person may do now.
    */
-  onMembershipChanged?: (orgId: string, userId: string) => void;
+  onMembershipChanged?: (orgId: string, userId: string, how: 'removed' | 'role') => void;
 }
 
 /**
@@ -306,9 +306,9 @@ export class SsoLoginService {
   }
 
   /** The change is committed: a failure to close connections is logged, never thrown. */
-  private membershipChanged(orgId: string, userId: string): void {
+  private membershipChanged(orgId: string, userId: string, how: 'removed' | 'role'): void {
     try {
-      this.deps.onMembershipChanged?.(orgId, userId);
+      this.deps.onMembershipChanged?.(orgId, userId, how);
     } catch (err) {
       log.error(`Could not close the connections of user ${userId}: ${(err as Error)?.message}`);
     }
@@ -345,7 +345,11 @@ export class SsoLoginService {
     if (!outcome.spent) return { kind: 'denied', reason: 'bad_state' };
     const decision = outcome.value!;
     // Committed: close what the change outdates before anything else can fail.
-    if (decision.changed && decision.userId) this.membershipChanged(orgId, decision.userId);
+    if (decision.changed && decision.userId) {
+      // Denied with a change: Entra removed the role, and the membership with it.
+      const how = 'denied' in decision ? 'removed' : 'role';
+      this.membershipChanged(orgId, decision.userId, how);
+    }
     for (const event of decision.events ?? []) {
       await this.deps.audit?.record({ ...event, ...(a.ip ? { ip: a.ip } : {}) });
     }

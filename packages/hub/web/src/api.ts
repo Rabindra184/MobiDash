@@ -117,6 +117,8 @@ export function setKeyTransport(key: string | null): void {
 // Event name the LoginGate listens for to return to the sign-in form when the credential is no
 // longer accepted (a 401 from REST or the live events). Only a 401 fires it, never a 403.
 export const UNAUTH_EVENT = 'xenon:unauthorized';
+/** The Hub says this caller's role, team or scopes changed: read who it is again. */
+export const ACCESS_CHANGED_EVENT = 'xenon:access-changed';
 
 export function clearApiKeyAndSignalUnauth(): void {
   if (auth.mode === 'key') setApiKey(null);

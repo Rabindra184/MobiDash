@@ -62,6 +62,7 @@ function harness(responses: (StreamResponse | Error)[]) {
   let opens = 0;
   let unauthorized = 0;
   let endedByHub = 0;
+  let accessChanged = 0;
   let clock = 0;
   const deps: LiveEventsDeps = {
     open: async () => {
@@ -77,6 +78,7 @@ function harness(responses: (StreamResponse | Error)[]) {
     },
     onUnauthorized: () => unauthorized++,
     onEndedByHub: () => endedByHub++,
+    onAccessChanged: () => accessChanged++,
     setTimer: (fn, ms) => {
       const t = { fn, ms, cleared: false };
       timers.push(t);
@@ -100,6 +102,9 @@ function harness(responses: (StreamResponse | Error)[]) {
     },
     get endedByHub() {
       return endedByHub;
+    },
+    get accessChanged() {
+      return accessChanged;
     },
     advance: (ms: number) => (clock += ms),
     /** The reconnect timers still pending (not the idle watchdog). */
@@ -202,6 +207,25 @@ describe('Live events connection state (liveEvents.ts)', () => {
     s.end();
     await flush();
     expect(h.endedByHub).to.equal(1);
+  });
+
+  it('reconnects without reloading when the Hub says the access changed', async () => {
+    const first = stream();
+    const second = stream();
+    const h = harness([first.response, second.response]);
+    const live = followLiveEvents(h.deps);
+    await flush();
+    h.advance(6_000);
+    first.line({ type: 'ended', reason: 'access changed' });
+    first.end();
+    await flush();
+    expect(h.endedByHub).to.equal(0);
+    expect(h.accessChanged).to.equal(1);
+    const [retry] = h.retries();
+    expect(retry.ms).to.be.at.most(1_000);
+    await h.fire(retry);
+    expect(h.opens).to.equal(2);
+    expect(live.connected()).to.equal(true);
   });
 
   it('stop() closes the stream and does not reconnect', async () => {

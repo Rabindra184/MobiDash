@@ -3,7 +3,7 @@
 // stream's state; `state` also tells a stream this caller may not watch (`forbidden`).
 
 import { useCallback, useEffect, useState } from 'react';
-import { clearApiKeyAndSignalUnauth, hubFetch } from './api';
+import { ACCESS_CHANGED_EVENT, clearApiKeyAndSignalUnauth, hubFetch } from './api';
 import { followLiveEvents, type LiveEventsHandle, type LiveState } from './liveEvents';
 
 export type { LiveState } from './liveEvents';
@@ -77,6 +77,8 @@ function ensureLive(): LiveEventsHandle {
     // Signed out, key revoked or the organisation changed in another tab: reloading re-checks
     // the sign-in and shows the right organisation.
     onEndedByHub: () => window.location.reload(),
+    // Same caller, other permissions: the sign-in gate reads them again; the page stays put.
+    onAccessChanged: () => window.dispatchEvent(new Event(ACCESS_CHANGED_EVENT)),
     setTimer: (fn, ms) => window.setTimeout(fn, ms),
     clearTimer: (t) => window.clearTimeout(t as number),
     now: () => Date.now(),

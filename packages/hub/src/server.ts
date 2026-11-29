@@ -162,8 +162,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       else await userSessions.revokeAllForUser(userId, opts?.exceptSessionId);
     },
     onSessionsRevoked: (ids) => revocationRef.current?.forSessions(ids),
-    onServiceAccountChanged: (orgId, id) =>
-      revocationRef.current?.forActorInOrg(orgId, { type: 'service_account', id }),
+    onServiceAccountChanged: (orgId, id, how) =>
+      revocationRef.current?.forActorInOrg(orgId, { type: 'service_account', id }, how),
   });
   // Signed, view-only stream tokens for what browsers load without headers (ADR-0015).
   const streamTokens = new StreamTokens(config.streamTokenSecrets ?? null);
@@ -260,8 +260,8 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
     publicUrl: config.publicUrl ?? null,
     audit,
     authorityBase: config.ssoAuthorityBase,
-    onMembershipChanged: (orgId, userId) =>
-      revocationRef.current?.forActorInOrg(orgId, { type: 'user', id: userId }),
+    onMembershipChanged: (orgId, userId, how) =>
+      revocationRef.current?.forActorInOrg(orgId, { type: 'user', id: userId }, how),
   });
   const { makeSsoPublicRouter, makeSsoAdminRouter } = await import('./routers/v1-sso.router');
   const csrf = csrfGuard(userSessions);

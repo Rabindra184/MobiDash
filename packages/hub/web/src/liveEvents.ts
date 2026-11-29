@@ -36,6 +36,11 @@ export interface LiveEventsDeps {
    * (signed out, key revoked, organisation changed in another tab).
    */
   onEndedByHub: () => void;
+  /**
+   * The Hub ended the stream because the caller's role, team or scopes changed: the follower
+   * reconnects at once, and the page reads who it is again rather than reloading.
+   */
+  onAccessChanged: () => void;
   setTimer: (fn: () => void, ms: number) => unknown;
   clearTimer: (timer: unknown) => void;
   now: () => number;
@@ -46,6 +51,7 @@ export const IDLE_MS = 40_000;
 /** A stream refused at once is not a reason to reload; one that ran this long is. */
 const SETTLED_MS = 5_000;
 const ENDED_FOR_CREDENTIAL = 'no longer allowed to watch';
+const ENDED_ACCESS_CHANGED = 'access changed';
 
 export interface LiveEventsHandle {
   connected(): boolean;
@@ -122,6 +128,7 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
     const decoder = new TextDecoder();
     let buffered = '';
     let endedForCredential = false;
+    let accessChanged = false;
     try {
       for (;;) {
         const { value, done } = await r.read();
@@ -144,6 +151,7 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
           if (event?.type === 'hello' || event?.type === 'ping') continue;
           if (event?.type === 'ended') {
             endedForCredential = event.reason === ENDED_FOR_CREDENTIAL;
+            accessChanged = event.reason === ENDED_ACCESS_CHANGED;
             continue;
           }
           deps.onEvent(event);
@@ -156,6 +164,13 @@ export function followLiveEvents(deps: LiveEventsDeps): LiveEventsHandle {
     reader = null;
     if (stopped) return;
     if (deps.now() - openedAt > SETTLED_MS) failures = 0;
+    if (accessChanged) {
+      // Not a failure: reconnect straight away with what the caller may do now.
+      failures = 0;
+      deps.onAccessChanged();
+      later();
+      return;
+    }
     if (endedForCredential && deps.now() - openedAt > SETTLED_MS) {
       setStatus('offline');
       deps.onEndedByHub();

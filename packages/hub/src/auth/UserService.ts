@@ -45,7 +45,11 @@ export interface UserServiceOptions {
    * Called after a service account was disabled or its role changed; the Hub closes its live
    * event streams at once (they reopen with the new role, if it still may).
    */
-  onServiceAccountChanged?: (orgId: string, serviceAccountId: string) => void;
+  onServiceAccountChanged?: (
+    orgId: string,
+    serviceAccountId: string,
+    how: 'removed' | 'role',
+  ) => void;
   /** Where membership, service-account, password and sign-in changes are audited. */
   audit?: AuditSink;
 }
@@ -707,7 +711,10 @@ export class UserService {
     });
     if (count === 0) return null;
     if (change.disabled === true || change.role !== undefined) {
-      this.notify(`service account ${id}`, () => this.options.onServiceAccountChanged?.(orgId, id));
+      const how = change.disabled === true ? 'removed' : 'role';
+      this.notify(`service account ${id}`, () =>
+        this.options.onServiceAccountChanged?.(orgId, id, how),
+      );
     }
     return this.db.serviceAccount.findUnique({ where: { id } });
   }

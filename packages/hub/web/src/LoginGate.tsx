@@ -40,6 +40,7 @@ import {
   setSignedIn,
   switchOrganization,
   UNAUTH_EVENT,
+  ACCESS_CHANGED_EVENT,
   type ApiError,
   type Me,
   type TokenInfo,
@@ -144,9 +145,30 @@ export function LoginGate({ children }: { children: ReactNode }) {
     }
   }, [toLogin]);
 
+  // Reads who the caller is again without leaving the signed-in page (no probing screen), so a
+  // changed role or team shows in the controls while whatever is open keeps its state.
+  const refreshMe = useCallback(async () => {
+    try {
+      const me = await fetchMe();
+      const mode = modeFromMe(me, getApiKey());
+      setSignedIn(me, mode);
+      setPhase((current) =>
+        current.kind === 'authed'
+          ? {
+              kind: 'authed',
+              value: { me, mode, can: (perm) => hasPermission(me.permissions, perm) },
+            }
+          : current,
+      );
+    } catch (err) {
+      if ((err as ApiError)?.status === 401) toLogin('Your sign-in has ended. Sign in again.');
+    }
+  }, [toLogin]);
+
   useEffect(() => {
     if (phase.kind === 'probing') void probe();
     const onUnauth = () => toLogin('Your sign-in has ended. Sign in again.');
+    const onAccessChanged = () => void refreshMe();
     const onSignIn = () => toLogin(null);
     const onHash = () => {
       const link = takeLinkFromHash();
@@ -156,10 +178,12 @@ export function LoginGate({ children }: { children: ReactNode }) {
     };
     window.addEventListener(UNAUTH_EVENT, onUnauth);
     window.addEventListener(SIGN_IN_EVENT, onSignIn);
+    window.addEventListener(ACCESS_CHANGED_EVENT, onAccessChanged);
     window.addEventListener('hashchange', onHash);
     return () => {
       window.removeEventListener(UNAUTH_EVENT, onUnauth);
       window.removeEventListener(SIGN_IN_EVENT, onSignIn);
+      window.removeEventListener(ACCESS_CHANGED_EVENT, onAccessChanged);
       window.removeEventListener('hashchange', onHash);
     };
     // Mount only: later probes are started explicitly.
