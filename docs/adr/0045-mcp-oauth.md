@@ -58,7 +58,9 @@ A grant is one person's membership in one organisation, lent to one client:
 - **Scopes** offered (`scopes_supported`) are the permission names the MCP tools need:
   `devices:read`, `reservations:own`, `sessions:create`. No admin permission is ever offered: an
   agent asks for every scope listed, and a consent page would otherwise hand an admin's whole role
-  to it. Unknown scopes are dropped. A refresh may narrow the scopes, never widen them.
+  to it. Unknown scopes are dropped, no scope at all means every offered one, and a request naming
+  only scopes the Hub does not offer is refused (`invalid_scope`). A refresh may narrow the
+  scopes, never widen them.
 - What a role grants by itself (an org admin sees team-pool devices, ADR-0038) follows the role,
   read now, as it does for that person's keys.
 - **No team.** Grants carry no `teamId`. Consent is given in a browser session, never with a key,
