@@ -5,6 +5,8 @@ import { InMemoryLogRecordExporter, type ReadableLogRecord } from '@opentelemetr
 import { createLogger } from '../../src/logger';
 import {
   initTelemetry,
+  LOG_BATCH,
+  LOG_BODY_MAX_BYTES,
   logExportActive,
   shutdownTelemetry,
   stripQueryStrings,
@@ -25,6 +27,8 @@ describe('OTLP log export', () => {
     logs: process.env.OTEL_LOGS_EXPORTER,
     disabled: process.env.OTEL_SDK_DISABLED,
     endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
+    service: process.env.OTEL_SERVICE_NAME,
+    attributes: process.env.OTEL_RESOURCE_ATTRIBUTES,
   };
   let exporter: KeepingExporter;
 
@@ -33,6 +37,8 @@ describe('OTLP log export', () => {
     delete process.env.OTEL_LOGS_EXPORTER;
     delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     delete process.env.OTEL_SDK_DISABLED;
+    delete process.env.OTEL_SERVICE_NAME;
+    delete process.env.OTEL_RESOURCE_ATTRIBUTES;
   });
 
   afterEach(async () => {
@@ -41,6 +47,8 @@ describe('OTLP log export', () => {
       ['OTEL_LOGS_EXPORTER', saved.logs],
       ['OTEL_EXPORTER_OTLP_ENDPOINT', saved.endpoint],
       ['OTEL_SDK_DISABLED', saved.disabled],
+      ['OTEL_SERVICE_NAME', saved.service],
+      ['OTEL_RESOURCE_ATTRIBUTES', saved.attributes],
     ] as const) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -197,8 +205,136 @@ describe('OTLP log export', () => {
     expect(exporter.getFinishedLogRecords()).to.have.length(0);
   });
 
+  it('exports with OTEL_LOGS_EXPORTER as a list that names otlp', async () => {
+    process.env.OTEL_LOGS_EXPORTER = 'console, OTLP';
+    start(DEAD_ENDPOINT);
+    expect(logExportActive()).to.equal(true);
+    createLogger('Hub').info('hello');
+    expect(await exported()).to.have.length(1);
+  });
+
+  it('gives log records the same detected resource as traces', async () => {
+    process.env.OTEL_LOGS_EXPORTER = 'otlp';
+    process.env.OTEL_SERVICE_NAME = 'xenon-hub-lab';
+    process.env.OTEL_RESOURCE_ATTRIBUTES = 'deployment.environment=lab-1';
+    start(DEAD_ENDPOINT);
+    createLogger('Hub').info('hello');
+
+    const [record] = await exported();
+    const attrs = record.resource.attributes;
+    expect(attrs['service.name']).to.equal('xenon-hub-lab');
+    expect(attrs['deployment.environment']).to.equal('lab-1');
+    expect(attrs['service.version']).to.equal('0.0.0');
+    expect(attrs['host.name']).to.be.a('string');
+  });
+
+  it('cuts a body to 8 KiB', async () => {
+    process.env.OTEL_LOGS_EXPORTER = 'otlp';
+    start(DEAD_ENDPOINT);
+    const quiet = console.info;
+    console.info = () => undefined;
+    try {
+      createLogger('Hub').info('a'.repeat(LOG_BODY_MAX_BYTES * 2));
+    } finally {
+      console.info = quiet;
+    }
+
+    const [record] = await exported();
+    const body = String(record.body);
+    expect(body).to.equal(`${'a'.repeat(LOG_BODY_MAX_BYTES)}…[truncated]`);
+  });
+
+  it('drops past a full queue, counts the drops and warns on the console only', async () => {
+    process.env.OTEL_LOGS_EXPORTER = 'otlp';
+    start(DEAD_ENDPOINT);
+    const warnings: string[] = [];
+    const saved = { info: console.info, warn: console.warn };
+    console.info = () => undefined;
+    console.warn = (line: string) => void warnings.push(line);
+    try {
+      const log = createLogger('Flood');
+      // Synchronously, so no batch leaves before the queue fills.
+      for (let i = 0; i < LOG_BATCH.maxQueueSize + 52; i++) log.info(`line ${i}`);
+      await shutdownTelemetry();
+    } finally {
+      Object.assign(console, saved);
+    }
+
+    const records = exporter.getFinishedLogRecords();
+    expect(records).to.have.length(LOG_BATCH.maxQueueSize);
+    const counted = warnings
+      .map((w) => /queue full: (\d+) record/.exec(w))
+      .reduce((sum, m) => sum + (m ? Number(m[1]) : 0), 0);
+    expect(counted).to.equal(52);
+    expect(records.some((r) => String(r.body).includes('queue full'))).to.equal(false);
+  });
+
   it('strips only query strings that carry a value', () => {
     expect(stripQueryStrings('is it ready? yes')).to.equal('is it ready? yes');
+    expect(stripQueryStrings('a & b = c')).to.equal('a & b = c');
     expect(stripQueryStrings('GET /a?b=c&d=e 200')).to.equal('GET /a?[REDACTED] 200');
+  });
+
+  it('strips a whole query string, quotes and all', () => {
+    expect(stripQueryStrings("GET /a?name=O'Brien&sig=abc 200")).to.equal('GET /a?[REDACTED] 200');
+    expect(stripQueryStrings('{"u":"https://s3/x?a=1","b":"<c>?d=2&sig=e>"}')).not.to.match(
+      /sig=e|a=1|d=2/,
+    );
+  });
+
+  it('strips key=value pairs after an & with no ? before them', () => {
+    expect(stripQueryStrings('cut url&sig=abc&token=def end')).to.equal(
+      'cut url&[REDACTED]&[REDACTED] end',
+    );
+  });
+
+  it('strips percent-encoded query strings in nested URLs', () => {
+    const out = stripQueryStrings(
+      'redirect /login?next%3Dhttps%3A%2F%2Fh%2Fs%3Ftoken%3Dxyz%26sig%3Dabc done',
+    );
+    expect(out).not.to.match(/xyz|abc/);
+    expect(out.endsWith(' done')).to.equal(true);
+    expect(stripQueryStrings('next %2Fa%3Fsig%3Dabc')).not.to.include('abc');
+  });
+
+  it('strips long pathological lines in linear time', () => {
+    const started = Date.now();
+    for (const shape of ['%3F', '%26a', '?a', '&a', 'a=', '?=']) {
+      stripQueryStrings(shape.repeat(Math.floor((64 * 1024) / shape.length)));
+    }
+    expect(Date.now() - started).to.be.below(1_000);
+  });
+
+  it('exports lab credential shapes redacted', async () => {
+    process.env.OTEL_LOGS_EXPORTER = 'otlp';
+    start(DEAD_ENDPOINT);
+    const quiet = console.info;
+    console.info = () => undefined;
+    try {
+      const log = createLogger('Auth');
+      log.info('key xk_abcdefghij123456 enroll xne_abcdefghij123456');
+      log.info('remote http://h/wd/hub with xwd1.payload.signature');
+      log.info('watch https://lab/xenon/#/watch/xst1.payload.signature');
+      log.info('{"leaseToken":"lt-secret-lease"}');
+      log.info('db postgres://admin:pass-word-1@db:5432/x');
+      log.info('x-xenon-access-key: sh4r3t0k3n');
+      log.info('Authorization: rawtoken123');
+    } finally {
+      console.info = quiet;
+    }
+
+    const bodies = (await exported()).map((r) => String(r.body)).join('\n');
+    for (const secret of [
+      'xk_abcdefghij123456',
+      'xne_abcdefghij123456',
+      'xwd1.payload',
+      'xst1.payload',
+      'lt-secret-lease',
+      'pass-word-1',
+      'sh4r3t0k3n',
+      'rawtoken123',
+    ]) {
+      expect(bodies).not.to.include(secret);
+    }
   });
 });

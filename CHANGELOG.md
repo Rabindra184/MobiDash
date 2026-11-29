@@ -18,10 +18,20 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
-- **OTLP logs** (OPS-003, ADR-0040): with `OTEL_LOGS_EXPORTER=otlp` and
+- **OTLP logs** (OPS-003, ADR-0040): with `otlp` in `OTEL_LOGS_EXPORTER` and
   `OTEL_EXPORTER_OTLP_ENDPOINT` both set, the Hub also sends its log lines to the collector, after
-  the console's redaction and with URL query strings removed, carrying severity, logger scope and
-  the active trace and span id. Off by default; the `admin` CLI never exports.
+  the logger's redaction and with URL query strings removed, carrying severity, logger scope, the
+  active trace and span id and the same resource as traces. Off by default; the `admin` CLI never
+  exports.
+
+### Changed
+
+- **Log redaction** covers more shapes, on the console too: bare `Authorization` values, `Bearer`
+  and `Basic` credentials, JWTs, `xk_`/`xne_`/`xwd1.`/`xst1.` tokens, secret-named `key=value`,
+  `key: value` and JSON pairs (`leaseToken`, `x-xenon-access-key`, ...), URL userinfo and
+  fragments, emails, phone and card numbers.
+- The Hub arms its 10 s exit fallback before it flushes telemetry on shutdown, and flushes
+  telemetry (at most 5 s) before exiting when it refuses to start.
 
 ## 0.2.0 (2026-11-29)
 

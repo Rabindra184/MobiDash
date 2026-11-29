@@ -65,19 +65,37 @@ Prometheus at `/xenon/api/v1/metrics` (ADR-0033) is unchanged.
 ### OTLP logs (`packages/core/src/telemetry`, XEN-188, 2026-11-29)
 
 The Hub's log lines can go to the same collector as its spans, but only when asked for twice:
-`OTEL_LOGS_EXPORTER=otlp` and an OTLP endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`). An endpoint alone
-still exports traces and metrics only. Log lines leave the machine, so this is off by default.
+`otlp` in `OTEL_LOGS_EXPORTER` (a comma-separated list) and an OTLP endpoint. The endpoint is
+`OTEL_EXPORTER_OTLP_ENDPOINT` only; `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is not read. An endpoint
+alone still exports traces and metrics only. Log lines leave the machine, so this is off by
+default.
 
-- **What is sent:** the line as the console prints it after redaction (`redactSecrets`), without
-  its timestamp and level prefix, with every URL query string (`?k=v…`) also replaced by
-  `?[REDACTED]`, so a signed URL or stream token never leaves. Severity (`DEBUG`, `INFO`, `WARN`,
-  `ERROR`), the logger's scope as the instrumentation scope, and the active span's trace and span
-  id. The logger's arguments are never sent as attributes.
+- **Redaction (console and export alike):** `redactSecrets` in `logger.ts` replaces what it
+  recognises, by pattern: `Authorization` values with or without a scheme, `Bearer`/`Basic`
+  credentials, JWTs, the lab's own `xk_`, `xne_`, `xwd1.` and `xst1.` tokens, values of
+  `key: value`, `key=value` and JSON pairs whose key names a secret (`token`, `leaseToken`,
+  `password`, `x-xenon-access-key`, ...), URL userinfo, URL fragments (the `/xenon/#/watch/...`
+  share link), emails, phone numbers and card numbers. It is linear in a line's length.
+- **Export only, on top:** every URL query string is replaced: from a `?` whose query has a `=`
+  to the next whitespace, any other `?k=v` or `&k=v` pair, and their percent-encoded forms
+  (`%3F`, `%26`, `%3D`). The console keeps its query strings.
+- **What is not guaranteed:** redaction is pattern-based. A secret in a shape none of these
+  patterns knows (a bare random string, a header the lab does not name) is exported as it is
+  logged.
+- **What is sent:** that text, without the timestamp and level prefix, cut to 8 KiB; severity
+  (`DEBUG`, `INFO`, `WARN`, `ERROR`); the logger's scope as the instrumentation scope; the active
+  span's trace and span id; the same resource as traces (service name and version, then
+  `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, process and host, detected once). The logger's
+  arguments are never sent as attributes.
 - **Who can write:** the Hub's own `LoggerProvider`, not the global one, fed only by the logger's
-  sink; a library emitting through the OpenTelemetry logs API reaches nothing.
-- **Bounded:** a batch processor with 2048 queued records at most (512 per export, every 5 s,
-  3 s timeout); past that, records are dropped. A failing export never breaks a log line, and
-  a collector that is down or silent never holds up the Hub's shutdown beyond that timeout.
+  sink; a library emitting through the OpenTelemetry logs API reaches nothing. OpenTelemetry's
+  own diagnostics are not bridged to the logger, so an export failure never reaches the sink.
+- **Bounded:** a batch processor with 2048 queued records at most (512 per export, every 1 s,
+  3 s timeout); past that, records are dropped and counted, and the console says how many at
+  most once a minute and at shutdown (never exported). A failing export never breaks a log line.
+- **Shutdown:** the log provider and the SDK shut down side by side and never reject. The Hub
+  arms its 10 s exit fallback before it waits, and waits at most 5 s for telemetry, also when it
+  refuses to start or startup fails.
 - **Off switch:** `OTEL_SDK_DISABLED=true` stops log export as it stops the SDK's traces and
   metrics.
 - **Where it starts:** `initTelemetry` only, called by the Hub's `main`; the `admin` CLI never
