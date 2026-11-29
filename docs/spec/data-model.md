@@ -136,7 +136,8 @@ reservations expire at the nearer of `ends_at` and the last heartbeat plus three
   refresh), `expires_at`, `revoked_at`, `revoke_reason`. Indexes: `(organization_id, user_id)`,
   `rotated_from`.
 - `oauth_access_tokens` (`OAuthAccessToken`): `token_hash` (primary key, SHA-256), `grant_id`,
-  `organization_id` (cascade), `created_at`, `expires_at` (an hour at most). Indexes: `grant_id`,
+  `organization_id` (cascade), `scopes` (the grant's, or fewer after a narrowing refresh),
+  `created_at`, `expires_at` (an hour at most). Indexes: `grant_id`,
   `expires_at`.
 
 ### Self-healing (ADR-0031)

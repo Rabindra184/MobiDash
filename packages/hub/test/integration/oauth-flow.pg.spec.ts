@@ -531,6 +531,81 @@ interface SignedIn {
         .expect(404);
     });
 
+    it('lets a refresh narrow the new access token, and the grant keeps its scopes', async () => {
+      const agent = await signIn(await browserOf(await person('engineer')));
+      const narrow = await request(base)
+        .post(`${OAUTH}/token`)
+        .type('form')
+        .send({
+          grant_type: 'refresh_token',
+          client_id: agent.clientId,
+          refresh_token: agent.refresh,
+          scope: 'devices:read',
+        })
+        .expect(200);
+      expect(narrow.body.scope).to.equal('devices:read');
+      expect(await toolsOf(narrow.body.access_token)).to.deep.equal(READ_ONLY_TOOLS);
+      const refused = await callTool(narrow.body.access_token, 'xenon_acquire_device', {
+        udid: 'pixel',
+      });
+      expect(refused.isError).to.equal(true);
+      const full = await refreshWith(agent.clientId, narrow.body.refresh_token).expect(200);
+      expect(full.body.scope).to.equal('devices:read reservations:own sessions:create');
+      expect(await toolsOf(full.body.access_token)).to.include('xenon_acquire_device');
+    });
+
+    it('ends a sign-in unused past the idle window, or past its end', async () => {
+      const idle = await signIn(await browserOf(await person('engineer')));
+      await db.oAuthGrant.update({
+        where: { id: idle.grantId },
+        data: { lastUsedAt: new Date(Date.now() - 31 * 24 * 60 * 60_000) },
+      });
+      await mcp(idle.access, 'tools/list').expect(401);
+      await refreshWith(idle.clientId, idle.refresh).expect(400);
+
+      const ended = await signIn(await browserOf(await person('engineer')));
+      await db.oAuthGrant.update({
+        where: { id: ended.grantId },
+        data: { expiresAt: new Date(Date.now() - 1000) },
+      });
+      await mcp(ended.access, 'tools/list').expect(401);
+      await refreshWith(ended.clientId, ended.refresh).expect(400);
+
+      const fresh = await signIn(await browserOf(await person('engineer')));
+      const grant = await db.oAuthGrant.findUnique({ where: { id: fresh.grantId } });
+      const days = (grant.expiresAt.getTime() - grant.createdAt.getTime()) / (24 * 60 * 60_000);
+      expect(Math.round(days)).to.equal(90);
+    });
+
+    it("caps an SSO member's sign-in at the organisation's apiKeyMaxDays", async () => {
+      const owner = await person('engineer');
+      const browser = await browserOf(owner);
+      await db.membership.update({
+        where: { userId_organizationId: { userId: owner.id, organizationId: ORG } },
+        data: { source: 'sso' },
+      });
+      await db.ssoConfig.upsert({
+        where: { organizationId: ORG },
+        create: {
+          organizationId: ORG,
+          tenantId: '00000000-0000-0000-0000-000000000185',
+          clientId: 'sso-client',
+          clientSecretEnc: 'v1.x.y.z',
+          roleMap: {},
+          apiKeyMaxDays: 7,
+        },
+        update: { apiKeyMaxDays: 7 },
+      });
+      try {
+        const agent = await signIn(browser);
+        const grant = await db.oAuthGrant.findUnique({ where: { id: agent.grantId } });
+        const days = (grant.expiresAt.getTime() - grant.createdAt.getTime()) / (24 * 60 * 60_000);
+        expect(Math.round(days)).to.equal(7);
+      } finally {
+        await db.ssoConfig.deleteMany({ where: { organizationId: ORG } });
+      }
+    });
+
     it('refuses authorize requests directly, never by redirecting to the agent', async () => {
       const clientId = await register();
       const base_ = {

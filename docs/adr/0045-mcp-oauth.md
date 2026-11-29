@@ -59,8 +59,9 @@ A grant is one person's membership in one organisation, lent to one client:
   `devices:read`, `reservations:own`, `sessions:create`. No admin permission is ever offered: an
   agent asks for every scope listed, and a consent page would otherwise hand an admin's whole role
   to it. Unknown scopes are dropped, no scope at all means every offered one, and a request naming
-  only scopes the Hub does not offer is refused (`invalid_scope`). A refresh may narrow the
-  scopes, never widen them.
+  only scopes the Hub does not offer is refused (`invalid_scope`). A refresh may narrow the new
+  access token's scopes (stored on its row, `oauth_access_tokens.scopes`), never widen them; the
+  grant keeps its own, so a later refresh without `scope` gets them all back.
 - What a role grants by itself (an org admin sees team-pool devices, ADR-0038) follows the role,
   read now, as it does for that person's keys.
 - **No team.** Grants carry no `teamId`. Consent is given in a browser session, never with a key,
@@ -86,7 +87,8 @@ disabled) loses:
 - every grant in each organisation they no longer belong to (`user_departed`), with those
   grants' leases;
 - the heartbeat-free agent leases they took there without a grant, with a key
-  (`user_not_active`).
+  (`user_not_active`). An active platform admin keeps those: they act in every organisation,
+  member or not.
 
 A role change or a new password keeps everything: the role is read on every use, and grants, like
 keys, are not tied to the password. The hook is `UserService`'s revocation (reasons `membership`
@@ -104,7 +106,8 @@ All state is in Postgres, so any Hub process answers any step.
     which app owns a scheme, and current MCP clients listen on loopback.
   - Matched exactly at authorize, any port on loopback (RFC 8252 §7.3).
   - Bounded: 1 to 10 URIs; at most 500 clients (the longest unused with no live grant make room);
-    unused clients forgotten after 30 days.
+    unused clients forgotten after 30 days (or the refresh idle window, if longer, so a live
+    grant's client is never forgotten).
 - **Authorize** checks the client, the redirect URI, `response_type=code`, an S256 challenge, the
   scopes and `resource` (this Hub's `/xenon/mcp`). It then writes a consent request
   (`oauth_authorizations`, 10 minutes, at most 1,000 waiting) and sends the browser to

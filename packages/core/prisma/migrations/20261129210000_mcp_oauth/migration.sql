@@ -63,6 +63,7 @@ CREATE TABLE "oauth_access_tokens" (
     "token_hash" TEXT NOT NULL,
     "grant_id" TEXT NOT NULL,
     "organization_id" TEXT NOT NULL,
+    "scopes" TEXT[],
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "expires_at" TIMESTAMP(3) NOT NULL,
 

@@ -168,6 +168,7 @@ export class OAuthService {
   private readonly audit?: AuditSink;
   private readonly idleMs: number;
   private readonly maxMs: number;
+  private readonly clientDropMs: number;
   private readonly now: () => Date;
   private leases: AgentLeaseEnder | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -179,6 +180,8 @@ export class OAuthService {
     this.audit = options.audit;
     this.idleMs = (options.refreshIdleDays ?? 30) * DAY_MS;
     this.maxMs = (options.refreshMaxDays ?? 90) * DAY_MS;
+    // Never forget a client whose grant could still refresh.
+    this.clientDropMs = Math.max(CLIENT_UNUSED_DROP_MS, this.idleMs);
     this.now = options.now ?? (() => new Date());
   }
 
@@ -237,7 +240,7 @@ export class OAuthService {
     if (typeof clientId !== 'string' || clientId.length === 0 || clientId.length > 100) return null;
     const row = await this.db.oAuthClient.findUnique({ where: { id: clientId } });
     if (!row) return null;
-    if (this.now().getTime() - row.lastUsedAt.getTime() > CLIENT_UNUSED_DROP_MS) return null;
+    if (this.now().getTime() - row.lastUsedAt.getTime() > this.clientDropMs) return null;
     return this.clientOf(row);
   }
 
@@ -261,7 +264,7 @@ export class OAuthService {
 
   private async dropUnusedClients(now: Date): Promise<void> {
     await this.db.oAuthClient.deleteMany({
-      where: { lastUsedAt: { lt: new Date(now.getTime() - CLIENT_UNUSED_DROP_MS) } },
+      where: { lastUsedAt: { lt: new Date(now.getTime() - this.clientDropMs) } },
     });
   }
 
@@ -579,6 +582,7 @@ export class OAuthService {
     const access = await this.issueAccessToken(tx, {
       grantId,
       orgId: g.orgId,
+      scopes,
       grantExpiresAt: expiresAt,
       now: g.now,
     });
@@ -588,7 +592,7 @@ export class OAuthService {
 
   private async issueAccessToken(
     tx: any,
-    t: { grantId: string; orgId: string; grantExpiresAt: Date; now: Date },
+    t: { grantId: string; orgId: string; scopes: Permission[]; grantExpiresAt: Date; now: Date },
   ) {
     const token = OAUTH_ACCESS_TOKEN_PREFIX + randomToken(32);
     const expiresAt = new Date(
@@ -599,6 +603,7 @@ export class OAuthService {
         tokenHash: sha256Hex(token),
         grantId: t.grantId,
         organizationId: t.orgId,
+        scopes: t.scopes,
         createdAt: t.now,
         expiresAt,
       },
@@ -647,6 +652,8 @@ export class OAuthService {
       await this.revokeGrant(row.id, 'user_departed');
       throw new InvalidGrantError('The signed-in user can no longer use this sign-in');
     }
+    // The new access token's scopes; the grant (and the next refresh) keeps all of its own.
+    const granted = asked.length > 0 ? asPermissions(asked) : asPermissions(row.scopes);
     const next = OAUTH_REFRESH_TOKEN_PREFIX + randomToken(32);
     const issued = await this.db.$transaction(async (tx: any) => {
       const claim = await tx.oAuthGrant.updateMany({
@@ -673,6 +680,7 @@ export class OAuthService {
       return this.issueAccessToken(tx, {
         grantId: row.id,
         orgId: row.organizationId,
+        scopes: granted,
         grantExpiresAt: row.expiresAt,
         now,
       });
@@ -683,7 +691,6 @@ export class OAuthService {
       throw new InvalidGrantError('The refresh token was already used; this sign-in is revoked');
     }
     await this.noteClientUsed(client.client_id);
-    const granted = asked.length > 0 ? asPermissions(asked) : asPermissions(row.scopes);
     return { ...issued, scope: granted.join(' '), refresh_token: next };
   }
 
@@ -735,7 +742,14 @@ export class OAuthService {
       where: { tokenHash: sha256Hex(token) },
     });
     if (!row || this.now().getTime() >= row.expiresAt.getTime()) return null;
-    return this.principalOfGrant(row.grantId);
+    const principal = await this.principalOfGrant(row.grantId);
+    if (!principal) return null;
+    // A refresh may have narrowed this token below its grant's scopes.
+    const tokenScopes: string[] = row.scopes ?? [];
+    return {
+      ...principal,
+      scopes: (principal.scopes as Permission[]).filter((s) => tokenScopes.includes(s)),
+    };
   }
 
   /**
@@ -879,7 +893,10 @@ export class OAuthService {
    * the role is read on every use.
    */
   async reconcileUser(userId: string): Promise<{ revoked: number; ended: number }> {
-    const user = await this.db.user.findUnique({ where: { id: userId }, select: { status: true } });
+    const user = await this.db.user.findUnique({
+      where: { id: userId },
+      select: { status: true, platformAdmin: true },
+    });
     const active = !!user && user.status === 'active';
     const memberOf: string[] = active
       ? (
@@ -902,7 +919,11 @@ export class OAuthService {
     for (const g of grants) if (await this.revokeGrant(g.id, 'user_departed')) revoked++;
     let ended = 0;
     try {
-      ended = (await this.leases?.endAgentLeasesOf(userId, memberOf, 'user_not_active')) ?? 0;
+      // An active platform admin acts in every organisation, member or not: their key-taken
+      // agent leases stay (grants need a membership, so theirs went above).
+      if (!(active && user?.platformAdmin)) {
+        ended = (await this.leases?.endAgentLeasesOf(userId, memberOf, 'user_not_active')) ?? 0;
+      }
     } catch (err) {
       log.warn(`could not end the agent leases of user ${userId}: ${(err as Error).message}`);
     }
