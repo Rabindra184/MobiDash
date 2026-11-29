@@ -408,4 +408,35 @@ const who = (orgId: string, id = 'u1'): Principal => ({
     expect(closed).to.equal('the Hub is stopping');
     expect((live as any).orgs.size).to.equal(0);
   });
+
+  it('closeWhere closes only the matching viewers and stops the poll after the last', async () => {
+    const live = new LiveEvents(db);
+    try {
+      const closed: string[] = [];
+      const mk = (orgId: string, id: string) => {
+        const v = viewer(who(orgId, id));
+        (v.viewer as any).close = (reason: string) => void closed.push(`${id}: ${reason}`);
+        return v;
+      };
+      const gone = mk(ORG, 'revoked');
+      const goneElsewhere = mk(OTHER, 'revoked');
+      const stays = mk(ORG, 'bystander');
+      await live.subscribe(gone.viewer);
+      await live.subscribe(goneElsewhere.viewer);
+      await live.subscribe(stays.viewer);
+
+      const n = live.closeWhere((p) => p.actor.id === 'revoked', 'no longer allowed to watch');
+
+      expect(n).to.equal(2);
+      expect(closed).to.deep.equal([
+        'revoked: no longer allowed to watch',
+        'revoked: no longer allowed to watch',
+      ]);
+      // The other organisation had only the revoked viewer: its poll is gone.
+      expect([...(live as any).orgs.keys()]).to.deep.equal([ORG]);
+      expect([...(live as any).orgs.get(ORG).viewers]).to.deep.equal([stays.viewer]);
+    } finally {
+      live.close();
+    }
+  });
 });

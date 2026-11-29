@@ -5,6 +5,12 @@ import { NODE_STALE_MS, nodeIsUp } from '../node-gateway/health';
 const log = createLogger('LiveEvents');
 
 /**
+ * Why a stream ended because its credential stopped allowing it, by the router's re-check or at
+ * once by `Revocation`. The dashboard reads this exact string (`web/src/liveEvents.ts`).
+ */
+export const ENDED_NOT_ALLOWED = 'no longer allowed to watch';
+
+/**
  * What happened in an organisation, as it happens (docs/adr/0040): device state changes,
  * sessions starting and ending, and Nodes coming up and going down, read from Postgres
  * (`device_events`, the `Session` table, `nodes`), so a viewer sees what every Hub process did,
@@ -158,6 +164,25 @@ export class LiveEvents {
       clearInterval(poll.timer);
       this.orgs.delete(orgId);
     }
+  }
+
+  /**
+   * Closes, with `reason`, every viewer whose principal `match` picks (Revocation: a revoked key,
+   * a disabled user); returns how many. In this process only: viewers on another Hub end at their
+   * own periodic re-check.
+   */
+  closeWhere(match: (p: Principal) => boolean, reason: string): number {
+    let closed = 0;
+    // Snapshots: a viewer's close stops its subscription, which leaves the poll's set.
+    for (const [orgId, poll] of [...this.orgs]) {
+      for (const viewer of [...poll.viewers]) {
+        if (!match(viewer.principal)) continue;
+        closed++;
+        viewer.close(reason);
+        this.leave(orgId, viewer);
+      }
+    }
+    return closed;
   }
 
   /** Stop every poll and drop every viewer; later subscribers are closed at once. */

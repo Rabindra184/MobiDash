@@ -3,7 +3,7 @@ import { requirePermission } from '../auth/middleware';
 import { extractCredential } from '../auth/credentials';
 import { can } from '../auth/principal';
 import type { PrincipalResolver } from '../auth/PrincipalResolver';
-import type { LiveEvent, LiveEvents } from '../events/LiveEvents';
+import { ENDED_NOT_ALLOWED, type LiveEvent, type LiveEvents } from '../events/LiveEvents';
 
 /** More than this waiting to be sent and the viewer is too slow: it is dropped. */
 const MAX_BUFFER_BYTES = 1 << 20;
@@ -13,7 +13,9 @@ const MAX_BUFFER_BYTES = 1 << 20;
  * changes, session starts and ends, and Nodes coming up and going down, as they happen: one JSON
  * object a line (NDJSON), after a `{"type":"hello"}` line, with `{"type":"ping"}` every 15 s. A
  * streamed response rather than a WebSocket, so it goes through the normal authentication. The credential is resolved again
- * every 10 s: a revoked key, an ended sign-in or a lost permission ends the stream.
+ * every 10 s: a revoked key, an ended sign-in or a lost permission ends the stream. Revocation
+ * through this Hub (a key revoked, a user disabled or changed) ends it at once instead
+ * (`auth/Revocation.ts`); the re-check is the backstop for changes made elsewhere.
  */
 export function makeV1EventsRouter(live: LiveEvents, resolver: PrincipalResolver): Router {
   const router = Router();
@@ -55,7 +57,7 @@ export function makeV1EventsRouter(live: LiveEvents, resolver: PrincipalResolver
             now.actor.id !== principal.actor.id ||
             !can(now, 'devices:read')
           ) {
-            end('no longer allowed to watch');
+            end(ENDED_NOT_ALLOWED);
           }
         })
         // A transient failure keeps the stream; only a credential that stops resolving ends it.

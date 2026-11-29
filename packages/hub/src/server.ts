@@ -41,7 +41,7 @@ import { LoginRateLimiter } from './auth/LoginRateLimiter';
 import { UserSessionService } from './auth/UserSessionService';
 import { UserService } from './auth/UserService';
 import { UserTokenService } from './auth/UserTokenService';
-import { Revocation, type StreamRelayCloser } from './auth/Revocation';
+import { Revocation, type LiveEventsCloser, type StreamRelayCloser } from './auth/Revocation';
 import {
   makeAuthRouter,
   makeLoginRouter,
@@ -380,9 +380,12 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
   let streamRelay:
     | { closeForActor: StreamRelayCloser; healthSnapshot: () => StreamHealthSnapshot }
     | undefined;
+  // The live events stream (v1 wiring, below) fills this in; revocation ends its viewers at once.
+  let liveEventsCloser: LiveEventsCloser | undefined;
   revocationRef.current = new Revocation({
     sessions: userSessions,
     streams: { closeForActor: (...args) => streamRelay?.closeForActor(...args) ?? 0 },
+    events: { closeWhere: (...args) => liveEventsCloser?.(...args) ?? 0 },
     io,
   });
 
@@ -1029,6 +1032,7 @@ export async function createHubServer(config: HubConfig): Promise<HubServer> {
       const { makeV1EventsRouter } = await import('./routers/v1-events.router');
       const liveEvents = new LiveEvents(db, visibility);
       closers.push(() => liveEvents.close());
+      liveEventsCloser = (match, reason) => liveEvents.closeWhere(match, reason);
       app.use('/xenon/api/v1/events', makeV1EventsRouter(liveEvents, resolver));
       app.use(
         '/xenon/api/v1/session-groups',

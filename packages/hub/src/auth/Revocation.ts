@@ -1,5 +1,7 @@
 import { createLogger } from '@xenon/core';
 import type { Server } from 'socket.io';
+import { ENDED_NOT_ALLOWED } from '../events/LiveEvents';
+import type { Principal } from './principal';
 import type { RevokeReason } from './UserService';
 import type { UserSessionService } from './UserSessionService';
 
@@ -11,17 +13,24 @@ export type StreamRelayCloser = (
   opts?: { exceptSessionId?: string; cookieOnly?: boolean },
 ) => number;
 
+/** `LiveEvents.closeWhere`; returns how many live event streams it closed. */
+export type LiveEventsCloser = (match: (p: Principal) => boolean, reason: string) => number;
+
 export interface RevocationDeps {
   sessions: UserSessionService;
   streams: { closeForActor: StreamRelayCloser };
+  /** The open `GET /xenon/api/v1/events` streams (ADR-0040). */
+  events: { closeWhere: LiveEventsCloser };
   io: Server;
 }
 
 /**
  * Ends what a user already has open when their access changes: their browser sessions, their
- * stream viewers and their /dashboard sockets. Sessions are revoked in the database first, so a
- * failure closing sockets never leaves a session alive. Each step is guarded and logged (without
- * secrets); nothing here throws, because the change that triggered it is already committed.
+ * stream viewers, their live event streams and their /dashboard sockets. Sessions are revoked in
+ * the database first, so a failure closing connections never leaves a session alive. Each step
+ * is guarded and logged (without secrets); nothing here throws, because the change that
+ * triggered it is already committed. Connections are closed in this process only (one Hub):
+ * those held by another Hub end at their own periodic re-check (10 s for event streams).
  */
 export class Revocation {
   constructor(private readonly deps: RevocationDeps) {}
@@ -49,6 +58,19 @@ export class Revocation {
       log.error(`Could not close the stream viewers of user ${userId}: ${(err as Error)?.message}`);
     }
     try {
+      // The same rule as the sockets below; every organisation, as the user's sessions are.
+      this.deps.events.closeWhere(
+        (p) =>
+          p.actor.type === 'user' &&
+          p.actor.id === userId &&
+          !(cookieOnly && p.via !== 'cookie') &&
+          !(exceptSessionId && p.sessionId === exceptSessionId),
+        ENDED_NOT_ALLOWED,
+      );
+    } catch (err) {
+      log.error(`Could not close the event streams of user ${userId}: ${(err as Error)?.message}`);
+    }
+    try {
       const sockets = await this.deps.io.of('/dashboard').fetchSockets();
       for (const socket of sockets) {
         const p = socket.data?.principal;
@@ -65,11 +87,17 @@ export class Revocation {
   }
 
   /**
-   * Closes the /dashboard sockets opened with API key `keyId` at once, after it was revoked through
-   * this Hub. Its stream viewers, and keys revoked elsewhere (the CLI), end at the next periodic
+   * Closes the live event streams and /dashboard sockets opened with API key `keyId` at once, after
+   * it was revoked through this Hub; only that key's, so the owner's sign-ins and other keys keep
+   * theirs. Its stream viewers, and keys revoked elsewhere (the CLI), end at the next periodic
    * re-check. Never throws.
    */
   async forKey(keyId: string): Promise<void> {
+    try {
+      this.deps.events.closeWhere((p) => p.keyId === keyId, ENDED_NOT_ALLOWED);
+    } catch (err) {
+      log.error(`Could not close the event streams of key ${keyId}: ${(err as Error)?.message}`);
+    }
     try {
       const sockets = await this.deps.io.of('/dashboard').fetchSockets();
       for (const socket of sockets) {

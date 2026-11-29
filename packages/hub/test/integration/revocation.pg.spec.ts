@@ -1,5 +1,6 @@
 /**
- * Revoking a user closes what they already have open: stream viewers and /dashboard sockets.
+ * Revoking a user or a key closes what they already have open: stream viewers, live event streams
+ * (`GET /xenon/api/v1/events`) and /dashboard sockets.
  * Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
@@ -40,6 +41,7 @@ interface Conn {
   let heartbeat: NodeJS.Timeout | undefined;
   const sockets: WebSocket[] = [];
   const ioClients: ClientSocket[] = [];
+  const requests: http.ClientRequest[] = [];
   let n = 0;
 
   async function person(role = 'engineer') {
@@ -89,6 +91,54 @@ interface Conn {
       c.once('connect_error', reject);
     });
 
+  /** A live events stream; `closed` resolves with its `ended` reason, or 'closed' without one. */
+  const events = (
+    headers: Record<string, string>,
+  ): Promise<Conn & { ended: () => string | null }> =>
+    new Promise((resolve, reject) => {
+      let ended: string | null = null;
+      let open = true;
+      let buf = '';
+      const req = http.get(
+        `http://127.0.0.1:${port}/xenon/api/v1/events`,
+        { headers: { Origin: origin(), ...headers } },
+        (res) => {
+          if (res.statusCode !== 200) {
+            reject(new Error(`events answered ${res.statusCode}`));
+            res.resume();
+            return;
+          }
+          res.setEncoding('utf8');
+          const closed = new Promise<number | string>((done) =>
+            res.once('end', () => {
+              open = false;
+              done(ended ?? 'closed');
+            }),
+          );
+          res.on('data', (chunk: string) => {
+            buf += chunk;
+            let i: number;
+            while ((i = buf.indexOf('\n')) >= 0) {
+              const line = JSON.parse(buf.slice(0, i));
+              buf = buf.slice(i + 1);
+              if (line.type === 'ended') ended = line.reason;
+              // The router writes hello before the subscription is in place: give it a moment.
+              if (line.type === 'hello') {
+                void sleep(300).then(() =>
+                  resolve({ closed, isOpen: () => open, ended: () => ended }),
+                );
+              }
+            }
+          });
+        },
+      );
+      requests.push(req);
+      req.once('error', (err) => {
+        open = false;
+        reject(err);
+      });
+    });
+
   const within = async (p: Promise<unknown>, ms: number) =>
     Promise.race([p.then(() => true), sleep(ms).then(() => false)]);
 
@@ -120,6 +170,7 @@ interface Conn {
     if (heartbeat) clearInterval(heartbeat);
     for (const s of sockets.splice(0)) s.terminate();
     for (const c of ioClients.splice(0)) c.close();
+    for (const r of requests.splice(0)) r.destroy();
     await node?.crash();
     if (server) {
       const closed = new Promise((resolve) => server.close(resolve));
@@ -132,6 +183,7 @@ interface Conn {
   afterEach(() => {
     for (const s of sockets.splice(0)) s.terminate();
     for (const c of ioClients.splice(0)) c.close();
+    for (const r of requests.splice(0)) r.destroy();
   });
 
   it('removing a membership closes the stream and dashboard sockets and refuses the cookie', async () => {
@@ -141,15 +193,20 @@ interface Conn {
     const other = await signIn(bystander.email);
     const ws = await stream({ Cookie: cookie });
     const dash = await dashboard({ Cookie: cookie });
+    const live = await events({ Cookie: cookie });
     const otherWs = await stream({ Cookie: other.cookie });
+    const otherLive = await events({ Cookie: other.cookie });
 
     await users.removeMembership(DEFAULT_ORG_ID, u.id);
 
     expect(await within(ws.closed, 1_000), 'stream viewer closed').to.equal(true);
     expect(await ws.closed).to.equal(4401);
     expect(await within(dash.closed, 1_000), 'dashboard socket closed').to.equal(true);
+    expect(await within(live.closed, 1_000), 'events stream closed').to.equal(true);
+    expect(await live.closed).to.equal('no longer allowed to watch');
     await request(server).get('/xenon/api/v1/devices').set('Cookie', cookie).expect(401);
     expect(otherWs.isOpen(), "someone else's viewer stays open").to.equal(true);
+    expect(otherLive.isOpen(), "someone else's events stream stays open").to.equal(true);
   });
 
   it('a password change closes the other cookie sessions but keeps the current one and API-key streams', async () => {
@@ -168,6 +225,9 @@ interface Conn {
     const otherDash = await dashboard({ Cookie: other.cookie });
     const keyWs = await stream({ 'X-Xenon-API-Key': key });
     const keyDash = await dashboard({ 'X-Xenon-API-Key': key });
+    const currentLive = await events({ Cookie: current.cookie });
+    const otherLive = await events({ Cookie: other.cookie });
+    const keyLive = await events({ 'X-Xenon-API-Key': key });
 
     await request(server)
       .post('/xenon/api/v1/auth/password')
@@ -178,33 +238,70 @@ interface Conn {
 
     expect(await within(otherWs.closed, 1_000), 'other session stream closed').to.equal(true);
     expect(await within(otherDash.closed, 1_000), 'other session dashboard closed').to.equal(true);
+    expect(await within(otherLive.closed, 1_000), 'other session events closed').to.equal(true);
     // Past one periodic re-check (2 s): the re-checks must not end the current session's sockets.
     await sleep(2_500);
     expect(currentWs.isOpen(), 'current session stream').to.equal(true);
     expect(currentDash.isOpen(), 'current session dashboard').to.equal(true);
     expect(keyWs.isOpen(), 'API-key stream').to.equal(true);
     expect(keyDash.isOpen(), 'API-key dashboard').to.equal(true);
+    expect(currentLive.isOpen(), 'current session events').to.equal(true);
+    expect(keyLive.isOpen(), 'API-key events').to.equal(true);
+  });
+
+  it('closes an open events stream when the key is revoked', async () => {
+    const u = await person('engineer');
+    const { cookie } = await signIn(u.email);
+    const { key, record } = await keys.create({
+      orgId: DEFAULT_ORG_ID,
+      owner: { type: 'user', id: u.id },
+      name: 'ci',
+      scopes: 'all',
+    });
+    const live = await events({ 'X-Xenon-API-Key': key });
+    const sameUser = await events({ Cookie: cookie });
+    const bystander = await events({ 'X-Xenon-API-Key': BOOTSTRAP_KEY });
+    const started = Date.now();
+    await request(server)
+      .delete(`/xenon/api/v1/api-keys/${record.id}`)
+      .set('X-Xenon-API-Key', key)
+      .expect(204);
+    // Well inside the 10 s periodic re-check: revocation ends it, not the backstop.
+    expect(await within(live.closed, 2_000), 'revoked key events stream closed').to.equal(true);
+    expect(Date.now() - started).to.be.below(2_000);
+    expect(await live.closed).to.equal('no longer allowed to watch');
+    // Only the key's own streams: the same user's sign-in and other keys keep theirs.
+    expect(sameUser.isOpen(), "the user's cookie stream stays").to.equal(true);
+    expect(bystander.isOpen(), 'bootstrap stream stays').to.equal(true);
+  });
+
+  it('closes an open events stream when the user is disabled', async () => {
+    const u = await person('engineer');
+    const bystander = await person('engineer');
+    const { cookie } = await signIn(u.email);
+    const other = await signIn(bystander.email);
+    const { key } = await keys.create({
+      orgId: DEFAULT_ORG_ID,
+      owner: { type: 'user', id: u.id },
+      name: 'ci',
+      scopes: 'all',
+    });
+    const cookieLive = await events({ Cookie: cookie });
+    const keyLive = await events({ 'X-Xenon-API-Key': key });
+    const otherLive = await events({ Cookie: other.cookie });
+    const started = Date.now();
+
+    await users.setStatus(u.id, 'disabled');
+
+    expect(await within(cookieLive.closed, 2_000), 'cookie events closed').to.equal(true);
+    expect(await within(keyLive.closed, 2_000), 'key events closed').to.equal(true);
+    expect(Date.now() - started).to.be.below(2_000);
+    expect(await cookieLive.closed).to.equal('no longer allowed to watch');
+    expect(await keyLive.closed).to.equal('no longer allowed to watch');
+    expect(otherLive.isOpen(), "someone else's events stream stays open").to.equal(true);
   });
 
   describe('/dashboard sockets are re-checked (final review, important 1)', () => {
-    it('revoking a key through the API closes its dashboard socket', async () => {
-      const u = await person('engineer');
-      const { key, record } = await keys.create({
-        orgId: DEFAULT_ORG_ID,
-        owner: { type: 'user', id: u.id },
-        name: 'ci',
-        scopes: 'all',
-      });
-      const dash = await dashboard({ 'X-Xenon-API-Key': key });
-      const bystander = await dashboard({ 'X-Xenon-API-Key': BOOTSTRAP_KEY });
-      await request(server)
-        .delete(`/xenon/api/v1/api-keys/${record.id}`)
-        .set('X-Xenon-API-Key', key)
-        .expect(204);
-      expect(await within(dash.closed, 3_000), 'revoked key socket closed').to.equal(true);
-      expect(bystander.isOpen(), 'bootstrap socket stays').to.equal(true);
-    });
-
     it('a key revoked outside the Hub process (CLI) closes its socket within ~3 s', async () => {
       const u = await person('engineer');
       const { key, record } = await keys.create({
