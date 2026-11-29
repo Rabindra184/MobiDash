@@ -484,6 +484,8 @@ screenshots (ADR-0041). Organisations can choose their own on the dashboard (ADR
 store, and `XENON_AI_ALLOW_PRIVATE=1` lets the Hub call a local or private address (an Ollama on
 the LAN).
 `XENON_METRICS_RETENTION_DAYS` (session CPU and memory, default 30; 0 keeps forever).
+`OTEL_EXPORTER_OTLP_ENDPOINT` sends traces and metrics to a collector; with `OTEL_LOGS_EXPORTER=otlp`
+as well, the Hub's redacted log lines go there too (ADR-0040; off otherwise, never from `admin`).
 `XENON_SELF_HEALING=0` makes self-healing off by default (ADR-0031; on otherwise; a session's
 `xenon:selfHealing` true or false wins) and
 `XENON_HEALING_RETENTION_DAYS` keeps heals that long (90; 0 forever).

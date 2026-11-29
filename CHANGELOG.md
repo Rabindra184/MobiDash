@@ -18,6 +18,10 @@ version, set from the release tag (`.github/workflows/release.yml`).
   footprint beside the iPhone's CPU. The Node gets the optional `metrics.app_bundle_id`; an older
   Node ignores it.
 - The sessions CSV export has a new last column, `performance`.
+- **OTLP logs** (OPS-003, ADR-0040): with `OTEL_LOGS_EXPORTER=otlp` and
+  `OTEL_EXPORTER_OTLP_ENDPOINT` both set, the Hub also sends its log lines to the collector, after
+  the console's redaction and with URL query strings removed, carrying severity, logger scope and
+  the active trace and span id. Off by default; the `admin` CLI never exports.
 
 ## 0.2.0 (2026-11-29)
 

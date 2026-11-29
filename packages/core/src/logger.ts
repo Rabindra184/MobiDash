@@ -14,7 +14,21 @@ export function redactSecrets(input: string): string {
   return result;
 }
 
-type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+/**
+ * Receives every line after redaction, without the console prefix. Only `initTelemetry` installs
+ * one (OTLP log export, docs/adr/0040), so a process that never starts telemetry, such as the
+ * `admin` CLI, sends its logs nowhere but the console.
+ */
+export type LogSink = (level: LogLevel, scope: string, text: string) => void;
+
+let sink: LogSink | null = null;
+let inSink = false;
+
+export function setLogSink(next: LogSink | null): void {
+  sink = next;
+}
 
 export interface ScopedLogger {
   debug: (msg: string, ...args: unknown[]) => void;
@@ -29,6 +43,19 @@ function write(level: LogLevel, scope: string, msg: string, args: unknown[]): vo
   const extra = args.length > 0 ? ' ' + args.map(String).map(redactSecrets).join(' ') : '';
 
   console[level === 'debug' ? 'log' : level](`${prefix} ${redacted}${extra}`);
+
+  // A sink that logs while it runs (an exporter's own failure) must not loop back into itself,
+  // and a failing sink must never break the caller's log line.
+  if (sink && !inSink) {
+    inSink = true;
+    try {
+      sink(level, scope, `${redacted}${extra}`);
+    } catch {
+      // Export is best effort; the console already has the line.
+    } finally {
+      inSink = false;
+    }
+  }
 }
 
 export function createLogger(scope: string): ScopedLogger {

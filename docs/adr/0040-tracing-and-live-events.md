@@ -60,8 +60,28 @@ Prometheus at `/xenon/api/v1/metrics` (ADR-0033) is unchanged.
 
 - `POST /v1/sessions` leases without Appium;
 - the Rust Node, which has no OpenTelemetry;
-- recordings;
-- OTLP log export.
+- recordings.
+
+### OTLP logs (`packages/core/src/telemetry`, XEN-188, 2026-11-29)
+
+The Hub's log lines can go to the same collector as its spans, but only when asked for twice:
+`OTEL_LOGS_EXPORTER=otlp` and an OTLP endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`). An endpoint alone
+still exports traces and metrics only. Log lines leave the machine, so this is off by default.
+
+- **What is sent:** the line as the console prints it after redaction (`redactSecrets`), without
+  its timestamp and level prefix, with every URL query string (`?k=v…`) also replaced by
+  `?[REDACTED]`, so a signed URL or stream token never leaves. Severity (`DEBUG`, `INFO`, `WARN`,
+  `ERROR`), the logger's scope as the instrumentation scope, and the active span's trace and span
+  id. The logger's arguments are never sent as attributes.
+- **Who can write:** the Hub's own `LoggerProvider`, not the global one, fed only by the logger's
+  sink; a library emitting through the OpenTelemetry logs API reaches nothing.
+- **Bounded:** a batch processor with 2048 queued records at most (512 per export, every 5 s,
+  10 s timeout); past that, records are dropped. A failing export never breaks a log line.
+- **Where it starts:** `initTelemetry` only, called by the Hub's `main`; the `admin` CLI never
+  calls it, so it exports nothing whatever the environment says.
+
+Checked with an in-memory exporter (`packages/core/test/telemetry/logs.spec.ts`), not against a
+real collector.
 
 ### Live events (`events/LiveEvents.ts`, `GET /xenon/api/v1/events`)
 
@@ -96,7 +116,6 @@ than a WebSocket, so it goes through the normal authentication.
   - spans for the Rust Node;
   - spans on lease-only sessions;
   - heal and recording metrics beyond the heal counter;
-  - OTLP logs;
   - healing events in the live stream.
 - The session poll reads from its cursor inclusive and remembers what it already said about each
   session, so an update written in the cursor's millisecond is neither lost nor repeated.
