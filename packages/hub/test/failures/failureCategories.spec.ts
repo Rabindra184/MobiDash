@@ -394,6 +394,7 @@ describe('failure categories, from what Appium really says', () => {
 describe("the Hub's own end reasons", () => {
   const cases: Array<[string, string]> = [
     ['hub shutting down', 'HUB_RESTART'],
+    ['hub_restart', 'HUB_RESTART'],
     ['device connection lost', 'SESSION_LOST'],
     ['lease lost', 'SESSION_LOST'],
     ['lease expired', 'TIMEOUT'],

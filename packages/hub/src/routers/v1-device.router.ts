@@ -10,6 +10,11 @@ import type { DeviceSetService } from '../device/DeviceSetService';
 import { audited, NO_AUDIT, type AuditSink } from '../audit/AuditService';
 import { devicesWithDuplicateIdentity } from '../device/identity';
 import { deviceHealthWarnings } from '../node-gateway/health';
+import {
+  DeviceNotFoundError,
+  DeviceStateConflictError,
+  type DeviceAdminService,
+} from '../device/DeviceAdminService';
 
 /** Limits on people's metadata (docs/adr/0020). */
 const METADATA_MAX_KEYS = 32;
@@ -42,6 +47,9 @@ function parseMetadata(value: unknown): Record<string, string> | string {
  * `GET /:id/history` is the device's state history (DEV-010), by the `id` this list returns
  * (a udid is unique only per host).
  * `PUT /:id/metadata` replaces people's metadata on the device (`devices:maintain`, ADR-0020).
+ * `POST /:id/block|unblock|quarantine|unquarantine` and `GET|PUT /:id/tags` are the operator
+ * actions, by `id` (`devices:maintain`; reading tags `devices:read`). 409 while the device is
+ * leased or reserved.
  */
 export function makeV1DeviceRouter(
   db: any,
@@ -52,6 +60,11 @@ export function makeV1DeviceRouter(
     audit?: AuditSink;
     /** Team pools (ADR-0038): devices hidden from the caller are left out, or 404. */
     visibility?: TeamVisibility;
+    /** Maintenance and quarantine (`POST /:id/block|unblock|quarantine|unquarantine`). */
+    admin?: Pick<
+      DeviceAdminService,
+      'enterMaintenance' | 'exitMaintenance' | 'quarantine' | 'unquarantine'
+    >;
   } = {},
 ): Router {
   const router = Router();
@@ -207,6 +220,100 @@ export function makeV1DeviceRouter(
           }),
       );
       res.json({ id: device.id, metadata });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Operator maintenance by Device.id (a udid is unique only per host). Another organisation's
+  // device, or one a team pool hides from the caller, is 404.
+  const canMaintain = requirePermission('devices:maintain');
+  const visibleDevice = async (p: Principal, id: string) => {
+    const device = await db.device.findFirst({
+      where: { id, organizationId: p.orgId },
+      select: { id: true, udid: true, tags: true },
+    });
+    if (!device || (await options.visibility?.deviceHidden(p, device.udid))) return null;
+    return device as { id: string; udid: string; tags: string | null };
+  };
+  const maintenance = (
+    action: 'enterMaintenance' | 'exitMaintenance' | 'quarantine' | 'unquarantine',
+    path: string,
+    needsReason = false,
+  ) =>
+    router.post(`/:id/${path}`, canMaintain, async (req, res) => {
+      const reason = req.body?.reason;
+      if (needsReason && (typeof reason !== 'string' || reason.length === 0)) {
+        res.status(400).json({ error: 'invalid_request', message: 'reason is required' });
+        return;
+      }
+      // The OpenAPI schema says minLength 1: an empty reason would replace the default note.
+      if (reason !== undefined && (typeof reason !== 'string' || reason.length === 0)) {
+        res
+          .status(400)
+          .json({ error: 'invalid_request', message: 'reason must be a non-empty string' });
+        return;
+      }
+      try {
+        const admin = options.admin;
+        const device = await visibleDevice(req.principal!, req.params.id);
+        if (!admin || !device) {
+          res.status(404).json({ error: 'Device not found' });
+          return;
+        }
+        const target = { deviceId: device.id, udid: device.udid };
+        const orgId = req.principal!.orgId;
+        const state =
+          action === 'enterMaintenance'
+            ? await admin.enterMaintenance(orgId, target, reason)
+            : action === 'quarantine'
+              ? await admin.quarantine(orgId, target, reason)
+              : await admin[action](orgId, target);
+        res.json({ id: device.id, udid: device.udid, state });
+      } catch (err: any) {
+        if (err instanceof DeviceNotFoundError) res.status(404).json({ error: 'Device not found' });
+        else if (err instanceof DeviceStateConflictError)
+          res.status(409).json({ error: 'conflict', message: err.message });
+        else res.status(500).json({ error: err.message });
+      }
+    });
+  maintenance('enterMaintenance', 'block');
+  maintenance('exitMaintenance', 'unblock');
+  maintenance('quarantine', 'quarantine', true);
+  maintenance('unquarantine', 'unquarantine');
+
+  router.get('/:id/tags', requirePermission('devices:read'), async (req, res) => {
+    try {
+      const device = await visibleDevice(req.principal!, req.params.id);
+      if (!device) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
+      res.json({ tags: parseTags(device.tags) });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.put('/:id/tags', canMaintain, async (req, res) => {
+    const tags = req.body?.tags;
+    if (!Array.isArray(tags) || tags.some((t) => typeof t !== 'string')) {
+      res
+        .status(400)
+        .json({ error: 'invalid_request', message: 'tags must be an array of strings' });
+      return;
+    }
+    try {
+      const device = await visibleDevice(req.principal!, req.params.id);
+      if (!device) {
+        res.status(404).json({ error: 'Device not found' });
+        return;
+      }
+      await db.device.updateMany({
+        where: { id: device.id, organizationId: req.principal!.orgId },
+        data: { tags: JSON.stringify(tags) },
+      });
+      res.json({ tags });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

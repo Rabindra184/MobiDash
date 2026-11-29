@@ -17,7 +17,8 @@ export const OPEN_CHECK_TTL_MS = 5_000;
 
 /** Resolves an API key to its principal; implemented by the key service. */
 export interface KeyVerifier {
-  verify(key: string): Promise<Principal | null>;
+  /** `opts.touch` false: a background re-check, not a use of the key (`last_used_at` stays). */
+  verify(key: string, opts?: ResolveOptions): Promise<Principal | null>;
 }
 
 /** How a credential is resolved. */
@@ -136,8 +137,8 @@ export class PrincipalResolver {
     if (c.kind === 'stream_token') return this.resolveStreamToken(c.token, c.target, opts);
     if (c.kind === 'webdriver_token') return this.resolveWebDriverToken(c.token);
     if (bootstrapKey && safeEqual(c.key, bootstrapKey)) return BOOTSTRAP_PRINCIPAL;
-    if (c.key.startsWith('xk_')) return keys ? keys.verify(c.key) : null;
-    const found = keys ? await keys.verify(c.key) : null;
+    if (c.key.startsWith('xk_')) return keys ? keys.verify(c.key, opts) : null;
+    const found = keys ? await keys.verify(c.key, opts) : null;
     if (found) return found;
     return (await this.isOpen()) ? BOOTSTRAP_PRINCIPAL : null;
   }
@@ -199,8 +200,7 @@ export class PrincipalResolver {
    * A stream token's principal (ADR-0015): view only, for its one target, in its minter's
    * organisation. The signature is not enough: what the token stands on (a key, a browser session,
    * the user, the bootstrap key, open dev mode) is resolved again on every use and must still be
-   * the same organisation and actor, holding `streams:view`, `streams:share` for a share link and
-   * `legacy:access` for a legacy target.
+   * the same organisation and actor, holding `streams:view`, and `streams:share` for a share link.
    */
   private async resolveStreamToken(
     token: string,
@@ -249,7 +249,7 @@ export class PrincipalResolver {
       role: minter.role,
       platformAdmin: minter.platformAdmin,
       // View only: the narrowing every downstream check (`can`) applies.
-      scopes: claims.tgt === 'screen' ? ['streams:view'] : ['streams:view', 'legacy:access'],
+      scopes: ['streams:view'],
       ...(minter.keyId ? { keyId: minter.keyId } : {}),
       // A key limited to a team stays limited through what it mints (ADR-0038).
       ...(minter.teamId ? { teamId: minter.teamId } : {}),
@@ -259,7 +259,6 @@ export class PrincipalResolver {
         target: claims.tgt,
         ...(claims.dev ? { deviceId: claims.dev } : {}),
         ...(claims.udid ? { udid: claims.udid } : {}),
-        ...(claims.ses ? { sessionId: claims.ses } : {}),
         use: claims.use,
         expiresAt: claims.exp,
       },
@@ -272,9 +271,8 @@ export class PrincipalResolver {
 }
 
 /** What the minter must still hold for a token to resolve. */
-export function streamTokenNeeds(claims: Pick<StreamTokenClaims, 'tgt' | 'use'>): Permission[] {
+export function streamTokenNeeds(claims: Pick<StreamTokenClaims, 'use'>): Permission[] {
   const needs: Permission[] = ['streams:view'];
   if (claims.use === 'share') needs.push('streams:share');
-  if (claims.tgt !== 'screen') needs.push('legacy:access');
   return needs;
 }

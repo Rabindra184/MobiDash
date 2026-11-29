@@ -7,13 +7,13 @@
 import { expect } from 'chai';
 import type http from 'http';
 import request from 'supertest';
-import { io as clientIo } from 'socket.io-client';
 import type { AddressInfo } from 'net';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { UserService } from '../../src/auth/UserService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { checkAuthStartup } from '../../src/auth/startup';
 import { createHubServer } from '../../src/server';
+import { openEvents } from '../support/eventsStream';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -34,7 +34,6 @@ const TTL_MS = 100;
       nodeToken: null,
       apiKey: null,
       allowedOrigins: [],
-      isMultiNode: false,
       devMode: true,
       openCheckTtlMs: TTL_MS,
     });
@@ -42,22 +41,17 @@ const TTL_MS = 100;
     return s;
   }
 
-  const dashboard = (s: http.Server): Promise<string> =>
-    new Promise((resolve) => {
-      const port = (s.address() as AddressInfo).port;
-      const c = clientIo(`http://127.0.0.1:${port}/dashboard`, {
-        transports: ['websocket'],
-        reconnection: false,
-      });
-      c.once('connect', () => {
-        c.close();
-        resolve('connected');
-      });
-      c.once('connect_error', (err) => {
-        c.close();
-        resolve(err.message);
-      });
-    });
+  /** Opens the live events stream anonymously: 'connected', or why it was refused. */
+  const events = async (s: http.Server): Promise<string> => {
+    const port = (s.address() as AddressInfo).port;
+    try {
+      const live = await openEvents(`http://127.0.0.1:${port}`, {});
+      live.destroy();
+      return 'connected';
+    } catch (err) {
+      return (err as Error).message;
+    }
+  };
 
   beforeEach(() => {
     testDb = createTestDb('dev_open_mode_test');
@@ -79,7 +73,7 @@ const TTL_MS = 100;
     server = await boot();
     const me = await request(server).get('/xenon/api/v1/me').expect(200);
     expect(me.body.actor).to.deep.equal({ type: 'bootstrap', id: 'bootstrap' });
-    expect(await dashboard(server)).to.equal('connected');
+    expect(await events(server)).to.equal('connected');
 
     // As `xenon-hub admin create-user --role org_admin` would, from another process.
     const users = new UserService(db);
@@ -92,7 +86,7 @@ const TTL_MS = 100;
 
     await request(server).get('/xenon/api/v1/me').expect(401);
     await request(server).get('/xenon/api/v1/me').set('X-Xenon-API-Key', 'stale').expect(401);
-    expect(await dashboard(server)).to.equal('UNAUTHORIZED');
+    expect(await events(server)).to.equal('events answered 401');
   });
 
   it('closes once an admin API key exists, and stays closed after it is revoked', async () => {
@@ -165,7 +159,7 @@ const TTL_MS = 100;
       await ssoAdmin();
       server = await boot();
       await request(server).get('/xenon/api/v1/me').expect(401);
-      expect(await dashboard(server)).to.equal('UNAUTHORIZED');
+      expect(await events(server)).to.equal('events answered 401');
     });
 
     it('production starts when the only admin signs in with Entra', async () => {

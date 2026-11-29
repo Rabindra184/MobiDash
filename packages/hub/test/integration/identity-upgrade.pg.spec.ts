@@ -1,8 +1,8 @@
 /**
  * Upgrading a running lab to identity and tenancy: a database at the migration before it, holding
  * rows in every table the upgrade touches, is migrated and then served by the real Hub with no
- * identity configuration at all, only the bootstrap XENON_API_KEY (plus XENON_NODE_TOKEN, which
- * enrols Nodes and is what turns on the v1 device path; it authenticates no user). Everything that
+ * identity configuration at all, only the bootstrap XENON_API_KEY (plus XENON_NODE_TOKEN, the
+ * shared Node enrollment; it authenticates no user). Everything that
  * was there before is in the default organisation and usable through the bootstrap key: devices
  * listed, an old reservation still held, a new reservation made, a v1 session created and ended
  * on a device row that predates the upgrade.
@@ -124,7 +124,6 @@ function copyUpToPrevious(): string {
         nodeToken: 'enroll-me',
         apiKey: KEY,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -161,7 +160,7 @@ function copyUpToPrevious(): string {
       ]);
     });
 
-    it('keeps the old reservation and shows old history, builds and webhooks', async () => {
+    it('keeps the old reservation and shows old history; old builds keep their organisation', async () => {
       const reservations = await request(server)
         .get('/xenon/api/reservation')
         .set(asKey)
@@ -169,21 +168,14 @@ function copyUpToPrevious(): string {
       expect(reservations.body.reservations.map((r: any) => [r.udid, r.reservedBy])).to.deep.equal([
         ['pixel-reserved', 'alice'],
       ]);
-      const sessions = await request(server)
-        .get('/xenon/api/dashboard/session')
-        .set(asKey)
-        .expect(200);
-      expect(sessions.body.map((s: any) => s.id)).to.include('sr-old');
-      const hooks = await request(server).get('/xenon/api/webhooks').set(asKey).expect(200);
-      expect(JSON.stringify(hooks.body)).to.contain('hook-old');
+      const sessions = await request(server).get('/xenon/api/v1/sessions').set(asKey).expect(200);
+      expect(JSON.stringify(sessions.body)).to.contain('sr-old');
       for (const [table, id] of [
         ['Build', 'build-old'],
-        ['App', 'app-old'],
         ['Session', 'sr-old'],
         ['session_requests', 'sr-old'],
         ['device_leases', 'lease-reserved'],
         ['nodes', 'node-old'],
-        ['WebhookConfig', 'hook-old'],
       ]) {
         const rows = await db.$queryRawUnsafe(
           `SELECT organization_id FROM "${table}" WHERE id = $1`,

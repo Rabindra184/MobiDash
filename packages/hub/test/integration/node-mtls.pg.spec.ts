@@ -23,6 +23,7 @@ import { createHubServer, nodeTlsServerOf } from '../../src/server';
 import { FakeNode, HubRefused, type FakeNodeTls } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb, type TestDb } from '../support/testDb';
 import { hasOpenssl, makeCert, tempDir, type TestCert } from '../support/tlsCerts';
+import { UPGRADE_PROBE_PATHS, rawUpgrade } from '../support/rawUpgrade';
 
 const ORG_A = 'org_mtls_a';
 const ORG_B = 'org_mtls_b';
@@ -139,7 +140,6 @@ async function refusal(promise: Promise<unknown>): Promise<HubRefused> {
         },
         apiKey: `bootstrap-${randomToken(8)}`,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
       });
       nodeServer = nodeTlsServerOf(server)!;
@@ -201,6 +201,16 @@ async function refusal(promise: Promise<unknown>): Promise<HubRefused> {
           ).on('error', reject);
         });
         expect(status).to.equal(404);
+      });
+
+      it('refuses at once an upgrade no Node channel claims, whatever its request target', async () => {
+        const port = Number(new URL(tlsBase).port);
+        for (const target of UPGRADE_PROBE_PATHS) {
+          const answer = await rawUpgrade(port, target, { tls: true, waitMs: 1_000 });
+          // Refused promptly: 404 when no channel claims it; a channel that does (the media
+          // relay reads the parsed path) answers with its own refusal.
+          expect(answer, target).to.match(/^HTTP\/1\.1 4\d\d /);
+        }
       });
     });
 

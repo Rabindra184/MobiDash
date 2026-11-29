@@ -3,6 +3,8 @@
 - Status: Accepted (2026-11-22)
 - Task: XEN-066 (NOD-003, SEC-002)
 - Amends: ADR-0003 (identity: "mTLS is deferred"), ADR-0011 (Nodes join the default organisation)
+- Superseded in part by XEN-070 (2026-11-29): the v1 Node path is always served, listener or not;
+  `XENON_NODE_TOKEN` is only the optional shared enrollment into `org_default`.
 
 ## Context
 
@@ -27,7 +29,8 @@ organisation; the Hub has no key-management service, HSM or KMS; protocol change
   `XENON_NODE_TLS_CERT` and `XENON_NODE_TLS_KEY` are set (all three, or the Hub refuses to start;
   `XENON_NODE_TLS_HOST` picks the address). It asks every client for a certificate
   (`requestCert`), serves nothing else (other HTTP and upgrades get 404, including the browser's
-  stream WebSocket), and turns the v1 Node path on without `XENON_NODE_TOKEN`.
+  stream WebSocket), and turns the v1 Node path on without `XENON_NODE_TOKEN`. (Since XEN-070 the
+  v1 path is always on, token or not.)
 - With that listener on, the **main listener refuses the Node channels** (403). There is no
   plaintext Node path left.
 - Each Node makes an **ECDSA P-256 key and a self-signed certificate** once, beside its state file

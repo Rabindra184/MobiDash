@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-11-21
 
+Superseded in part by XEN-070 (2026-11-29): Socket.io and the TypeScript Node are gone; `/ws/nodes`
+is the only Hub↔Node transport and is always served.
+
 ## Context
 
 Hub and Node currently talk over Socket.io with string event names and one shared token. Only

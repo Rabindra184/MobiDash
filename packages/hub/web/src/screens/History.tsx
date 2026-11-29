@@ -39,6 +39,7 @@ import {
   fetchV1Builds,
 } from '../api';
 import type { BuildDevice, BuildSummary, RunFilter, RunSession, RunSummary } from '../api';
+import { buildKey } from '../runModel';
 import { formatDur, relTime } from '../format';
 
 type Period = '24h' | '7d' | '30d' | 'all';
@@ -1203,7 +1204,7 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
           ) : (
             <ul className="m-0 list-none p-0 px-2 pb-3">
               {attention.map((b) => (
-                <li key={b.name}>
+                <li key={buildKey(b)}>
                   <button
                     type="button"
                     onClick={() => onOpen(b.name)}
@@ -1299,7 +1300,11 @@ function BuildList({ onOpen }: { onOpen: (name: string) => void }) {
                 {rows.map((b) => {
                   const r = rate(b.passed, b.failed);
                   return (
-                    <tr key={b.name} onClick={() => onOpen(b.name)} style={{ cursor: 'pointer' }}>
+                    <tr
+                      key={buildKey(b)}
+                      onClick={() => onOpen(b.name)}
+                      style={{ cursor: 'pointer' }}
+                    >
                       <td>
                         <button
                           type="button"

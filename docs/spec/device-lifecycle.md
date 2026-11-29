@@ -175,7 +175,7 @@ stays what the Nodes report. Emulators are exempt (`emulator-5554` on two hosts 
 It compares rows within one organisation only, like pool membership; the same phone in two
 organisations is not detected (`security.md` gap 19). Not handled: a row whose phone moved away
 while it still owed a cleanup keeps that round open until the phone returns to that Node (the new
-row is granted meanwhile, uncleaned), and the legacy allocator does not apply the rule.
+row is granted meanwhile, uncleaned).
 
 ## History (DEV-010)
 

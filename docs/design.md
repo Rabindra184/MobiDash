@@ -4,6 +4,12 @@
 **Date:** 2026-04-10  
 **Authors:** Rabindra Biswal + Claude Code
 
+> **Historical.** This is the original April 2026 design and is kept as written. Much of it no
+> longer describes the system: the TypeScript Node (`@xenon/node`, `docker/node.Dockerfile`),
+> Socket.io, the in-memory allocator and session router, and tables such as `PendingSession` were
+> retired in 0.2.0 (XEN-070, `CHANGELOG.md`). For the current system read `AGENTS.md`,
+> `docs/spec/architecture.md` and `docs/adr/`.
+
 ---
 
 ## Understanding Summary
@@ -33,21 +39,21 @@
 
 ## Decision Log
 
-| # | Decision | Alternatives Considered | Why |
-|---|----------|------------------------|-----|
-| 1 | Build parallel Orchestrator product | Improve plugin only; Replace plugin entirely | Plugin hits hard limits at scale; existing plugin users unaffected |
-| 2 | Tiered deployment: single-machine → full distributed, same product | Enterprise-only; Two separate products | Lowers adoption barrier; start simple, scale when needed |
-| 3 | Orchestrator wraps Appium, doesn't replace it | Replace WebDriver layer; Appium-agnostic router | Appium handles all driver complexity; test clients unchanged |
-| 4 | Three packages: `@xenon/core`, `@xenon/hub`, `@xenon/node` | Hub+Node with duplicated logic; Single package | Shared types prevent Hub-Node contract drift; nodes don't ship Hub code |
-| 5 | PostgreSQL default, SQLite for single-machine | PostgreSQL only; DB-agnostic | Zero infra for local use; PostgreSQL enforced for multi-node |
-| 6 | WebSocket (Socket.io) namespaced `/nodes` and `/dashboard` | gRPC for Hub-Node; REST+SSE | Bidirectional by nature; no HTTP/2 proxy issues; familiar from plugin |
-| 7 | Hub-owned allocation with in-memory lock | PostgreSQL advisory locks; Redis Redlock | Single Hub = single allocator = no distributed lock needed |
-| 8 | Fail fast on Node crash (15s detection) | Grace period + retry; Transparent reassignment | Sessions are stateful; honest failure better than false resilience |
-| 9 | Self-healing in `@xenon/core`, runs on Node | Hub-side healing; Plugin-only | Healing intercepts commands at execution time — Node's domain |
-| 10 | Pre-shared token (Hub-Node), API key (clients), skipped single-machine | No auth; OAuth; mTLS | Right security level for internal service; zero friction locally |
-| 11 | Incremental refactor from existing plugin | Clean rewrite; Plugin-as-Node adapter | Reuses battle-tested device managers and healing; lower risk |
-| 12 | OpenTelemetry from day one, OTLP export, no vendor lock-in | Bolt on later; Pick one vendor | Observability is a core requirement; retrofitting is expensive |
-| 13 | Test clients talk directly to Node Appium after allocation | Hub proxies all WebDriver commands | Hub becomes bottleneck if it proxies; cleaner architecture |
+| #   | Decision                                                               | Alternatives Considered                         | Why                                                                     |
+| --- | ---------------------------------------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------- |
+| 1   | Build parallel Orchestrator product                                    | Improve plugin only; Replace plugin entirely    | Plugin hits hard limits at scale; existing plugin users unaffected      |
+| 2   | Tiered deployment: single-machine → full distributed, same product     | Enterprise-only; Two separate products          | Lowers adoption barrier; start simple, scale when needed                |
+| 3   | Orchestrator wraps Appium, doesn't replace it                          | Replace WebDriver layer; Appium-agnostic router | Appium handles all driver complexity; test clients unchanged            |
+| 4   | Three packages: `@xenon/core`, `@xenon/hub`, `@xenon/node`             | Hub+Node with duplicated logic; Single package  | Shared types prevent Hub-Node contract drift; nodes don't ship Hub code |
+| 5   | PostgreSQL default, SQLite for single-machine                          | PostgreSQL only; DB-agnostic                    | Zero infra for local use; PostgreSQL enforced for multi-node            |
+| 6   | WebSocket (Socket.io) namespaced `/nodes` and `/dashboard`             | gRPC for Hub-Node; REST+SSE                     | Bidirectional by nature; no HTTP/2 proxy issues; familiar from plugin   |
+| 7   | Hub-owned allocation with in-memory lock                               | PostgreSQL advisory locks; Redis Redlock        | Single Hub = single allocator = no distributed lock needed              |
+| 8   | Fail fast on Node crash (15s detection)                                | Grace period + retry; Transparent reassignment  | Sessions are stateful; honest failure better than false resilience      |
+| 9   | Self-healing in `@xenon/core`, runs on Node                            | Hub-side healing; Plugin-only                   | Healing intercepts commands at execution time — Node's domain           |
+| 10  | Pre-shared token (Hub-Node), API key (clients), skipped single-machine | No auth; OAuth; mTLS                            | Right security level for internal service; zero friction locally        |
+| 11  | Incremental refactor from existing plugin                              | Clean rewrite; Plugin-as-Node adapter           | Reuses battle-tested device managers and healing; lower risk            |
+| 12  | OpenTelemetry from day one, OTLP export, no vendor lock-in             | Bolt on later; Pick one vendor                  | Observability is a core requirement; retrofitting is expensive          |
+| 13  | Test clients talk directly to Node Appium after allocation             | Hub proxies all WebDriver commands              | Hub becomes bottleneck if it proxies; cleaner architecture              |
 
 ---
 
@@ -174,19 +180,19 @@ No Express, no Socket.io server, no Appium dependency. Pure shared logic and con
 ```typescript
 // events/index.ts — single source of truth for all Hub-Node messages
 export const NodeEvents = {
-  REGISTER:        'node:register',
-  HEARTBEAT:       'node:heartbeat',
-  DEVICE_UPDATE:   'node:device_update',
+  REGISTER: 'node:register',
+  HEARTBEAT: 'node:heartbeat',
+  DEVICE_UPDATE: 'node:device_update',
   SESSION_STARTED: 'node:session_started',
-  SESSION_ENDED:   'node:session_ended',
-  DEVICE_STREAM:   'node:device_stream',
+  SESSION_ENDED: 'node:session_ended',
+  DEVICE_STREAM: 'node:device_stream',
 } as const;
 
 export const HubEvents = {
-  ALLOCATE:        'hub:allocate',
-  RELEASE:         'hub:release',
-  NODE_ACK:        'hub:node_ack',
-  NODE_REJECTED:   'hub:node_rejected',
+  ALLOCATE: 'hub:allocate',
+  RELEASE: 'hub:release',
+  NODE_ACK: 'hub:node_ack',
+  NODE_REJECTED: 'hub:node_rejected',
 } as const;
 
 // Typed payloads for each event
@@ -194,7 +200,7 @@ export interface AllocatePayload {
   sessionId: string;
   deviceUdid: string;
   capabilities: Record<string, unknown>;
-  traceId: string;  // OpenTelemetry trace propagation
+  traceId: string; // OpenTelemetry trace propagation
 }
 
 export interface SessionStartedPayload {
@@ -206,12 +212,12 @@ export interface SessionStartedPayload {
 
 ### Bugs Fixed During Port
 
-| Bug | Fix |
-|-----|-----|
+| Bug                                                              | Fix                                          |
+| ---------------------------------------------------------------- | -------------------------------------------- |
 | `Promise.all()` in device discovery — one slow device stalls all | Per-device 10s timeout with `Promise.race()` |
-| FFmpeg PIDs not tracked → zombie on crash | Process registry array, killed on SIGTERM |
-| `go-ios` / `iproxy` not cleaned up | Explicit PID tracking in `ProcessRegistry` |
-| `latestFrame` buffer never cleared on stream stop | Cleared in `stopStream()` |
+| FFmpeg PIDs not tracked → zombie on crash                        | Process registry array, killed on SIGTERM    |
+| `go-ios` / `iproxy` not cleaned up                               | Explicit PID tracking in `ProcessRegistry`   |
+| `latestFrame` buffer never cleared on stream stop                | Cleared in `stopStream()`                    |
 
 ---
 
@@ -273,7 +279,8 @@ class NodeRegistry {
     const now = Date.now();
     for (const [socketId, node] of this.nodes) {
       const elapsed = now - node.lastHeartbeat;
-      if (elapsed > 15_000) {  // 3 missed heartbeats × 5s = 15s
+      if (elapsed > 15_000) {
+        // 3 missed heartbeats × 5s = 15s
         this.declareNodeDead(socketId, node);
       }
     }
@@ -330,7 +337,7 @@ class NodeRegistry {
 
 ```typescript
 class HubClient {
-  private outboundQueue: Event[] = [];  // flushed on reconnect
+  private outboundQueue: Event[] = []; // flushed on reconnect
 
   connect() {
     this.socket = io(HUB_URL, {
@@ -341,8 +348,8 @@ class HubClient {
     });
 
     this.socket.on('connect', () => {
-      this.flushQueue();       // replay missed events
-      this.registerWithHub();  // re-register after reconnect
+      this.flushQueue(); // replay missed events
+      this.registerWithHub(); // re-register after reconnect
     });
   }
 }
@@ -396,6 +403,7 @@ Test Client                    Hub                         Node
 ```
 
 **Node crash flow:**
+
 ```
 Hub heartbeat: 3 missed (15s elapsed)
 → Node marked DEAD
@@ -493,6 +501,7 @@ model CommandLog {
 ```
 
 **Key improvements over current plugin:**
+
 - Explicit indexes — no full table scans during allocation
 - `PendingSession.timeoutAt` — no indefinitely hanging queue entries
 - `Session.failReason` — structured failure context
@@ -535,12 +544,12 @@ Multi-node     → X-Xenon-API-Key header (XENON_API_KEY env var)
 
 ### Security Fixes Over Current Plugin
 
-| Issue | Fix |
-|-------|-----|
-| `cors: origin: '*'` on Socket.io | Configurable `XENON_ALLOWED_ORIGINS` |
-| `tlsRejectUnauthorized` boolean | Proper TLS cert + CA bundle validation |
-| No Node identity validation | Token on handshake, hashed in DB |
-| Secrets visible in logs | Redaction enforced in `@xenon/core` logger |
+| Issue                            | Fix                                        |
+| -------------------------------- | ------------------------------------------ |
+| `cors: origin: '*'` on Socket.io | Configurable `XENON_ALLOWED_ORIGINS`       |
+| `tlsRejectUnauthorized` boolean  | Proper TLS cert + CA bundle validation     |
+| No Node identity validation      | Token on handshake, hashed in DB           |
+| Secrets visible in logs          | Redaction enforced in `@xenon/core` logger |
 
 ---
 
@@ -570,6 +579,7 @@ All three signals exported via OTLP. No vendor lock-in — works with Jaeger, Gr
 ### Distributed Traces
 
 Trace context flows end-to-end:
+
 ```
 Test client → Hub POST /session (new root trace)
   → DeviceAllocator span
@@ -600,13 +610,13 @@ services:
   xenon:
     image: xenon/hub:latest
     environment:
-      XENON_MODE: standalone       # Hub + Node in same process
+      XENON_MODE: standalone # Hub + Node in same process
       XENON_DB: sqlite
       XENON_PORT: 4723
     volumes:
-      - ./xenon-data:/data         # SQLite + recordings
+      - ./xenon-data:/data # SQLite + recordings
     ports:
-      - "4723:4723"
+      - '4723:4723'
 ```
 
 ### Multi-Node (`docker-compose.multi.yml`)
@@ -629,7 +639,7 @@ services:
       XENON_PORT: 4723
     depends_on: [postgres]
     ports:
-      - "4723:4723"
+      - '4723:4723'
 
   node-1:
     image: xenon/node:latest
@@ -638,7 +648,7 @@ services:
       XENON_NODE_TOKEN: ${NODE_TOKEN}
       XENON_APPIUM_PORT: 4724
     volumes:
-      - /dev/bus/usb:/dev/bus/usb  # Android USB devices
+      - /dev/bus/usb:/dev/bus/usb # Android USB devices
     privileged: true
 ```
 

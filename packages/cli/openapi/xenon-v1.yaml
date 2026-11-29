@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Xenon Hub API
-  version: 0.1.0
+  version: 0.2.0
   summary: The REST surface of a Xenon Hub under /xenon/api/v1
   description: |
     Xenon is a mobile device farm: the Hub decides which device a person or a test gets, Nodes
@@ -11,8 +11,9 @@ info:
 
     Not described here: the WebDriver endpoint (`/wd/hub`, the W3C protocol), the MCP endpoint
     (`/xenon/mcp`), WebSocket upgrades (device screens, the network-tunnel client, Node
-    channels), the old plugin's aliases of two v1 routers (`/xenon/api/sdk`,
-    `/xenon/api/healing`) and the legacy instance-wide routes under `/xenon/api`.
+    channels) and the old plugin's aliases of two v1 routers (`/xenon/api/sdk`,
+    `/xenon/api/healing`). Any other path under `/xenon/api` is refused without
+    `legacy:access` (platform admins) and is otherwise unknown (404).
 
     **Who may call what.** Every request resolves to one principal: an organisation, an actor
     (user or service account), a role and scopes. Each operation lists the permissions it needs
@@ -162,6 +163,230 @@ paths:
                 properties:
                   id: { type: string }
                   metadata: { $ref: '#/components/schemas/DeviceMetadata' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/block:
+    post:
+      operationId: blockDevice
+      tags: [Devices]
+      summary: Take a device out of service (maintenance); 409 while it is leased, executing or reserved
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: The device and its new lifecycle state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, udid, state]
+                properties:
+                  id: { type: string }
+                  udid: { type: string }
+                  state: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/unblock:
+    post:
+      operationId: unblockDevice
+      tags: [Devices]
+      summary: Put a device in maintenance back in service
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      responses:
+        '200':
+          description: The device and its new lifecycle state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, udid, state]
+                properties:
+                  id: { type: string }
+                  udid: { type: string }
+                  state: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/quarantine:
+    post:
+      operationId: quarantineDevice
+      tags: [Devices]
+      summary: Mark a device as faulty; 409 while it is leased, executing or reserved
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: The device and its new lifecycle state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, udid, state]
+                properties:
+                  id: { type: string }
+                  udid: { type: string }
+                  state: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/unquarantine:
+    post:
+      operationId: unquarantineDevice
+      tags: [Devices]
+      summary: Clear a quarantine and its failure count
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      responses:
+        '200':
+          description: The device and its new lifecycle state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, udid, state]
+                properties:
+                  id: { type: string }
+                  udid: { type: string }
+                  state: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+      security:
+        - { ApiKey: [] }
+        - { BearerKey: [] }
+        - { SessionCookie: [], Csrf: [] }
+  /xenon/api/v1/devices/{id}/tags:
+    get:
+      operationId: getDeviceTags
+      tags: [Devices]
+      summary: Read the tags on a device
+      x-xenon-permissions: ['devices:read']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      responses:
+        '200':
+          description: The device's tags
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tags]
+                properties:
+                  tags: { type: array, items: { type: string } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: replaceDeviceTags
+      tags: [Devices]
+      summary: Replace the tags on a device (the route does not merge)
+      x-xenon-permissions: ['devices:maintain']
+      parameters:
+        - {
+            name: id,
+            in: path,
+            required: true,
+            schema: { type: string },
+            description: The device's `id` (not its udid),
+          }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tags]
+              properties:
+                tags: { type: array, items: { type: string } }
+      responses:
+        '200':
+          description: The tags now stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tags]
+                properties:
+                  tags: { type: array, items: { type: string } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -1821,7 +2046,7 @@ paths:
     get:
       operationId: streamEvents
       tags: [Lab]
-      summary: Stream the organisation's device and session events as they happen
+      summary: Stream the organisation's device, session and Node events as they happen
       description: |
         A streamed response (ADR-0040), one JSON object a line: `{"type":"hello"}` first, then
         events as they happen, and `{"type":"ping"}` every 15 s. Events:
@@ -1829,9 +2054,15 @@ paths:
         - `device.state`: `at`, `deviceId`, `udid`, `name`, `platform`, `host`, `kind`
           (`lifecycle` or `connection`), `from`, `to`, `cause`;
         - `session.started` and `session.ended`: `at`, `sessionId`, `name`, `build`, `udid`,
-          `deviceName`, `platform`, `status`, `failureReason`.
+          `deviceName`, `platform`, `status`, `failureReason`;
+        - `node.online` and `node.offline`: `at`, `node` (`id`, `name`). A Node is up when its
+          row is `ONLINE` and it heartbeated within 2 minutes (the lab's rule), so a silent Node
+          goes `node.offline` without its row changing, and a Node deleted while up gives
+          `node.offline` too. Every Node of the organisation is included, whatever team pools
+          hide.
 
-        Only the caller's organisation's events, from now on (nothing is replayed). Read from the
+        Only the caller's organisation's events. No state is replayed; only changes after you
+        subscribe are sent (a Node already up or down is not announced). Read from the
         database, so events of every Hub process arrive. It ends with an `ended` line when the
         caller's credential stops resolving or loses `devices:read` (checked every 10 s), or
         when the reader falls more than 1 MiB behind.
@@ -4725,8 +4956,7 @@ paths:
       description: |
         A signed token for one media path a browser loads without headers (ADR-0015).
         `screen` (a device of the caller's organisation by `udid`; 404 when unknown) needs
-        `streams:view` only; `control` (by `udid`) and `video` (by `sessionId`) are legacy targets
-        and also need `legacy:access`. `share: true` (screen only) makes a share link and also
+        `streams:view`; it is the only target. `share: true` makes a share link and also
         needs `streams:share`; it lasts `ttlSeconds` (60 to 86400, 3600 by default) and is
         recorded on the audit trail. An own token lasts 60 seconds. No token outlives the key or
         browser session that minted it; 401 when that credential has less than about two seconds
@@ -7922,26 +8152,19 @@ components:
     # ── Stream tokens ───
     StreamTokenRequest:
       type: object
-      required: [target]
+      required: [target, udid]
       properties:
         target:
           type: string
-          enum: [screen, control, video]
-          description: '`control` and `video` are legacy targets (need `legacy:access`)'
+          enum: [screen]
         udid:
           type: string
           minLength: 1
           maxLength: 256
-          description: Required for `screen` and `control`
-        sessionId:
-          type: string
-          minLength: 1
-          maxLength: 256
-          description: Required for `video`
         share:
           type: boolean
           default: false
-          description: A share link (`screen` only; needs `streams:share`)
+          description: A share link (needs `streams:share`)
         ttlSeconds:
           type: integer
           minimum: 60
@@ -7954,7 +8177,7 @@ components:
       required: [token, target, share, expiresAt]
       properties:
         token: { type: string, description: 'Secret; pass as `?token=` on the media path' }
-        target: { type: string, enum: [screen, control, video] }
+        target: { type: string, enum: [screen] }
         share: { type: boolean }
         expiresAt: { type: string, format: date-time }
         url:

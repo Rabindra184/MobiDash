@@ -1,12 +1,26 @@
 import { createLogger } from '@xenon/core';
 import type { Principal } from '../auth/principal';
+import { NODE_STALE_MS, nodeIsUp } from '../node-gateway/health';
 
 const log = createLogger('LiveEvents');
 
 /**
- * What happened in an organisation, as it happens (docs/adr/0040): device state changes and
- * sessions starting and ending, read from Postgres (`device_events`, the `Session` table), so a
- * viewer sees what every Hub process did, not only this one. One poll per organisation with
+ * Why a stream ended because its credential stopped allowing it, by the router's re-check or at
+ * once by `Revocation`. The dashboard reads this exact string (`web/src/liveEvents.ts`).
+ */
+export const ENDED_NOT_ALLOWED = 'no longer allowed to watch';
+/**
+ * The same caller in the same organisation, still allowed to watch, but with another role, team or
+ * scopes: the stream filtered with the old ones, so it ends and the client reconnects (and reads
+ * who it is again) instead of starting over.
+ */
+export const ENDED_ACCESS_CHANGED = 'access changed';
+
+/**
+ * What happened in an organisation, as it happens (docs/adr/0040): device state changes,
+ * sessions starting and ending, and Nodes coming up and going down, read from Postgres
+ * (`device_events`, the `Session` table, `nodes`), so a viewer sees what every Hub process did,
+ * not only this one. One poll per organisation with
  * viewers, every second; each viewer gets only what it may see.
  */
 export type LiveEvent =
@@ -35,6 +49,12 @@ export type LiveEvent =
       platform: string;
       status: string;
       failureReason: string | null;
+    }
+  | {
+      /** By `nodeIsUp`, the lab's one rule: a heartbeat going stale is `node.offline` too. */
+      type: 'node.online' | 'node.offline';
+      at: string;
+      node: { id: string; name: string };
     };
 
 /** What a viewer may not see: udids hidden from it by team pools (ADR-0038, `TeamVisibility`). */
@@ -59,6 +79,11 @@ interface OrgPoll {
   openedAt: Date;
   /** What was already said about each session in flight; dropped once it ended. */
   reported: Map<string, { started: boolean; ended: boolean; updatedAt: Date }>;
+  /**
+   * Each Node's up or down as last said (or as found when the poll began). A stale heartbeat
+   * changes no row, so Node events come from comparing against this, not from a cursor.
+   */
+  nodes: Map<string, { name: string; up: boolean }>;
   polling: boolean;
 }
 
@@ -66,6 +91,10 @@ const BATCH = 500;
 
 export class LiveEvents {
   private readonly orgs = new Map<string, OrgPoll>();
+  /** Polls being opened, so concurrent first viewers of an organisation share one. */
+  private readonly opening = new Map<string, Promise<OrgPoll>>();
+  /** Set by close(): nothing is started after it, so a poll opening then never starts. */
+  private closed = false;
 
   constructor(
     private readonly db: any,
@@ -76,26 +105,61 @@ export class LiveEvents {
   /** Start delivering to `viewer`; returns the function that stops it. Events from now on only. */
   async subscribe(viewer: LiveViewer): Promise<() => void> {
     const orgId = viewer.principal.orgId;
+    if (this.closed) return this.refuse(viewer);
     let poll = this.orgs.get(orgId);
     if (!poll) {
-      const [cursor] = await this.db.$queryRawUnsafe(
-        `SELECT COALESCE(max(id), 0) AS id FROM device_events WHERE organization_id = $1`,
-        orgId,
-      );
-      poll = {
-        viewers: new Set(),
-        timer: setInterval(() => void this.poll(orgId), this.intervalMs),
-        deviceCursor: BigInt(cursor?.id ?? 0),
-        sessionCursor: new Date(),
-        openedAt: new Date(),
-        reported: new Map(),
-        polling: false,
-      };
-      poll.timer.unref();
-      this.orgs.set(orgId, poll);
+      // One poll per organisation: viewers arriving while it is being opened wait for the same
+      // one. A failed opening is forgotten, so the next subscriber tries again.
+      let opening = this.opening.get(orgId);
+      if (!opening) {
+        opening = this.open(orgId).finally(() => this.opening.delete(orgId));
+        this.opening.set(orgId, opening);
+      }
+      const opened = await opening;
+      // close() ran while it was opening: the Hub is stopping, nothing is started.
+      if (this.closed) return this.refuse(viewer);
+      // The first waiter to resume starts it; the others find it installed. The timer only
+      // starts here, beside its first viewer, so nothing runs for an opening nobody joined.
+      poll = this.orgs.get(orgId) ?? this.start(orgId, opened);
     }
     poll.viewers.add(viewer);
     return () => this.leave(orgId, viewer);
+  }
+
+  private refuse(viewer: LiveViewer): () => void {
+    viewer.close('the Hub is stopping');
+    return () => undefined;
+  }
+
+  /** Read where the organisation stands now; no timer runs until a viewer is added. */
+  private async open(orgId: string): Promise<OrgPoll> {
+    const [cursor] = await this.db.$queryRawUnsafe(
+      `SELECT COALESCE(max(id), 0) AS id FROM device_events WHERE organization_id = $1`,
+      orgId,
+    );
+    // Where the Nodes stand now is the baseline: only changes from it are events.
+    const nodes = new Map<string, { name: string; up: boolean }>();
+    for (const n of await this.readNodes(orgId)) {
+      nodes.set(n.id, { name: n.name, up: nodeIsUp(n) });
+    }
+    return {
+      viewers: new Set(),
+      timer: undefined as unknown as NodeJS.Timeout,
+      deviceCursor: BigInt(cursor?.id ?? 0),
+      sessionCursor: new Date(),
+      openedAt: new Date(),
+      reported: new Map(),
+      nodes,
+      polling: false,
+    };
+  }
+
+  /** Install an opened poll and start its timer, in the same tick as its first viewer joins. */
+  private start(orgId: string, poll: OrgPoll): OrgPoll {
+    poll.timer = setInterval(() => void this.poll(orgId), this.intervalMs);
+    poll.timer.unref();
+    this.orgs.set(orgId, poll);
+    return poll;
   }
 
   private leave(orgId: string, viewer: LiveViewer): void {
@@ -108,8 +172,28 @@ export class LiveEvents {
     }
   }
 
-  /** Stop every poll and drop every viewer. */
+  /**
+   * Closes, with `reason`, every viewer whose principal `match` picks (Revocation: a revoked key,
+   * a disabled user); returns how many. In this process only: viewers on another Hub end at their
+   * own periodic re-check.
+   */
+  closeWhere(match: (p: Principal) => boolean, reason: string): number {
+    let closed = 0;
+    // Snapshots: a viewer's close stops its subscription, which leaves the poll's set.
+    for (const [orgId, poll] of [...this.orgs]) {
+      for (const viewer of [...poll.viewers]) {
+        if (!match(viewer.principal)) continue;
+        closed++;
+        viewer.close(reason);
+        this.leave(orgId, viewer);
+      }
+    }
+    return closed;
+  }
+
+  /** Stop every poll and drop every viewer; later subscribers are closed at once. */
   close(): void {
+    this.closed = true;
     for (const [orgId, poll] of this.orgs) {
       for (const v of poll.viewers) v.close('the Hub is stopping');
       clearInterval(poll.timer);
@@ -125,7 +209,14 @@ export class LiveEvents {
     try {
       const events = await this.read(orgId, poll);
       if (events.length === 0) return;
-      for (const viewer of [...poll.viewers]) await this.deliver(orgId, viewer, events);
+      for (const viewer of [...poll.viewers]) {
+        // One viewer's failure (its visibility not read) costs only that viewer the round.
+        try {
+          await this.deliver(orgId, viewer, events);
+        } catch (err) {
+          log.warn(`Live events of ${orgId} not delivered: ${(err as Error)?.message ?? err}`);
+        }
+      }
     } catch (err) {
       log.warn(`Live events of ${orgId} not read: ${(err as Error)?.message ?? err}`);
     } finally {
@@ -138,6 +229,9 @@ export class LiveEvents {
     poll: OrgPoll,
   ): Promise<{ event: LiveEvent; creator?: { type: string; id: string } }[]> {
     const out: { event: LiveEvent; creator?: { type: string; id: string } }[] = [];
+    // Every read first, then every cursor and remembered state moves: a read that fails leaves
+    // the poll as it was, so the next round says what this one could not.
+    const nodes = await this.readNodes(orgId);
     const devices: any[] = await this.db.$queryRawUnsafe(
       `SELECT e.id, e.kind, e.from_state, e.to_state, e.cause, e.occurred_at,
               d.id AS device_id, d.udid, d.name, d.platform, d.host
@@ -146,6 +240,19 @@ export class LiveEvents {
         ORDER BY e.id LIMIT ${BATCH}`,
       orgId,
       poll.deviceCursor,
+    );
+    const since = poll.sessionCursor;
+    const sessions: any[] = await this.db.$queryRawUnsafe(
+      `SELECT s.id, s.name, s.status, s.failure_reason, s.device_udid, s.device_name,
+              s.device_platform, s."startTime", s."endTime", s."updatedAt", b.name AS build,
+              r.created_by_type, r.created_by_id
+         FROM "Session" s
+         LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
+         LEFT JOIN session_requests r ON r.id = s.id
+        WHERE s.organization_id = $1 AND s."updatedAt" >= $2
+        ORDER BY s."updatedAt" LIMIT ${BATCH}`,
+      orgId,
+      since,
     );
     for (const r of devices) {
       poll.deviceCursor = BigInt(r.id);
@@ -165,19 +272,6 @@ export class LiveEvents {
         },
       });
     }
-    const since = poll.sessionCursor;
-    const sessions: any[] = await this.db.$queryRawUnsafe(
-      `SELECT s.id, s.name, s.status, s.failure_reason, s.device_udid, s.device_name,
-              s.device_platform, s."startTime", s."endTime", s."updatedAt", b.name AS build,
-              r.created_by_type, r.created_by_id
-         FROM "Session" s
-         LEFT JOIN "Build" b ON b.id = s.build_id AND b.organization_id = s.organization_id
-         LEFT JOIN session_requests r ON r.id = s.id
-        WHERE s.organization_id = $1 AND s."updatedAt" >= $2
-        ORDER BY s."updatedAt" LIMIT ${BATCH}`,
-      orgId,
-      since,
-    );
     // From the cursor inclusive, so a row written in the cursor's millisecond after the last read
     // is still seen; what was already said about a session is never said twice.
     for (const s of sessions) {
@@ -222,6 +316,70 @@ export class LiveEvents {
     for (const [id, said] of poll.reported) {
       if (said.ended && said.updatedAt < poll.sessionCursor) poll.reported.delete(id);
     }
+    for (const event of this.nodeChanges(nodes, poll)) out.push({ event });
+    return out;
+  }
+
+  private async readNodes(
+    orgId: string,
+  ): Promise<
+    { id: string; name: string; status: string; lastHeartbeatAt: Date | null; updatedAt: Date }[]
+  > {
+    const rows: any[] = await this.db.$queryRawUnsafe(
+      `SELECT id, name, status, last_heartbeat_at, updated_at FROM nodes WHERE organization_id = $1`,
+      orgId,
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      status: r.status,
+      lastHeartbeatAt: r.last_heartbeat_at ? new Date(r.last_heartbeat_at) : null,
+      updatedAt: new Date(r.updated_at),
+    }));
+  }
+
+  /**
+   * Nodes whose up or down differs from what this poll last said. Each transition is said once:
+   * the remembered state flips with the event, so the next poll finds nothing to say until it
+   * flips again. Read once per organisation and round, whatever the number of viewers.
+   */
+  private nodeChanges(
+    nodes: Awaited<ReturnType<LiveEvents['readNodes']>>,
+    poll: OrgPoll,
+  ): LiveEvent[] {
+    const now = Date.now();
+    const out: LiveEvent[] = [];
+    const seen = new Set<string>();
+    for (const n of nodes) {
+      seen.add(n.id);
+      const up = nodeIsUp(n, now);
+      const was = poll.nodes.get(n.id);
+      poll.nodes.set(n.id, { name: n.name, up });
+      // A Node first seen down (enrolled, never connected) has nothing to announce.
+      if (was ? was.up === up : !up) continue;
+      const at = up
+        ? (n.lastHeartbeatAt ?? n.updatedAt)
+        : n.status !== 'ONLINE' || !n.lastHeartbeatAt
+          ? n.updatedAt
+          : new Date(Math.min(now, n.lastHeartbeatAt.getTime() + NODE_STALE_MS));
+      out.push({
+        type: up ? 'node.online' : 'node.offline',
+        at: at.toISOString(),
+        node: { id: n.id, name: n.name },
+      });
+    }
+    // A Node removed while up went down with it.
+    for (const [id, was] of poll.nodes) {
+      if (seen.has(id)) continue;
+      poll.nodes.delete(id);
+      if (was.up) {
+        out.push({
+          type: 'node.offline',
+          at: new Date(now).toISOString(),
+          node: { id, name: was.name },
+        });
+      }
+    }
     return out;
   }
 
@@ -234,7 +392,8 @@ export class LiveEvents {
     const hidden = (await this.visibility?.hiddenUdids(p)) ?? new Set<string>();
     for (const { event, creator } of events) {
       const theirs = creator?.type === p.actor.type && creator?.id === p.actor.id;
-      if (hidden.has(event.udid) && !theirs) continue;
+      // Nodes are the organisation's, like GET /v1/nodes: team pools hide devices, not Nodes.
+      if ('udid' in event && hidden.has(event.udid) && !theirs) continue;
       if (!viewer.send(event)) {
         viewer.close('viewer too slow');
         this.leave(orgId, viewer);

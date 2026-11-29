@@ -146,7 +146,6 @@ type Headers = Record<string, string>;
         nodeToken: 'enroll-me',
         apiKey: `bootstrap-${randomUUID()}`,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
         artifacts: storage,
       });

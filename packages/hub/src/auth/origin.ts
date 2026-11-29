@@ -1,7 +1,7 @@
 import type * as http from 'http';
 
 /**
- * Whether a cookie-authenticated upgrade (stream viewer WebSocket, Socket.io handshake) comes from
+ * Whether a cookie-authenticated upgrade (a stream viewer WebSocket, say) comes from
  * an origin allowed to use the session: the Hub's own, or one listed in XENON_ALLOWED_ORIGINS.
  *
  * The Hub's own origin is judged by the host alone (`Host`, or `X-Forwarded-Host` when
@@ -9,7 +9,7 @@ import type * as http from 'http';
  * browser's `https://` origin look foreign. Allowed origins match exactly.
  *
  * Browsers always send `Origin` on a WebSocket handshake, so a missing one is refused unless
- * `allowMissing` is set (Socket.io's polling transport: a same-origin GET carries no Origin).
+ * `allowMissing` is set (for a caller whose same-origin GET carries no Origin).
  */
 export function originAllowed(
   req: Pick<http.IncomingMessage, 'headers'>,

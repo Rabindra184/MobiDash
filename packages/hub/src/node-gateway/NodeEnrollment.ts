@@ -10,8 +10,8 @@ const log = createLogger('NodeEnrollment');
  * Node enrollment (docs/adr/0016-node-mtls-and-enrollment.md). An organisation admin issues a
  * single-use token, `xne_<secret>`, bound to their organisation; a Node presents it once in
  * `node.hello` and joins that organisation. Only the SHA-256 is stored; the token is shown once.
- * The Hub-wide `XENON_NODE_TOKEN` keeps working as the legacy bootstrap path: reusable, and only
- * into the default organisation.
+ * The optional Hub-wide `XENON_NODE_TOKEN` is a shared enrollment: reusable, and only into the
+ * default organisation. Unset, only organisation tokens enroll.
  */
 
 export const ENROLLMENT_TOKEN_PREFIX = 'xne_';
@@ -81,7 +81,7 @@ export class NodeEnrollmentService {
   constructor(
     private readonly db: any,
     private readonly options: {
-      /** XENON_NODE_TOKEN: the legacy, reusable bootstrap token into the default organisation. */
+      /** XENON_NODE_TOKEN: the optional, reusable shared token into the default organisation. */
       legacyToken?: string | null;
       audit?: AuditSink;
       now?: () => number;

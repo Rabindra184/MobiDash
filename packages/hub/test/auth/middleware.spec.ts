@@ -24,7 +24,9 @@ function app() {
   const a = express();
   a.use(requireAuth(resolver));
   a.get('/who', (req, res) => res.json({ actor: req.principal?.actor }));
-  a.get('/xenon/api/control/:udid/stream', (req, res) => res.json({ actor: req.principal?.actor }));
+  a.get('/xenon/api/v1/devices/:udid/screen', (req, res) =>
+    res.json({ actor: req.principal?.actor }),
+  );
   a.get('/nodes', requirePermission('nodes:manage'), (_req, res) => res.json({ ok: true }));
   a.get('/devices', requirePermission('devices:read'), (_req, res) => res.json({ ok: true }));
   return a;
@@ -57,7 +59,7 @@ describe('auth middleware', () => {
       .get('/who?apiKey=boot')
       .expect(401);
     await request(await listenLocal(app()))
-      .get('/xenon/api/control/u1/stream?apiKey=boot')
+      .get('/xenon/api/v1/devices/u1/screen?apiKey=boot')
       .expect(401);
   });
 

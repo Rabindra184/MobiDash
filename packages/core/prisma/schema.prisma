@@ -34,11 +34,9 @@ model Session {
   nodeId                String    @map("node_id")
   hasLiveVideo          Boolean   @map("has_live_video")
   videoRecordingEnabled Boolean   @default(true) @map("video_recording_enabled")
-  videoRecording        String?   @map("video_recording")
   startTime             DateTime  @default(now())
   endTime               DateTime?
   failureReason         String?   @map("failure_reason")
-  isProfilingAvailable  Boolean   @default(false) @map("is_profiling_available")
   deviceInfo            String?   @map("device_info")
   deviceUdid            String    @map("device_udid")
   devicePlatform        String    @map("device_platform")
@@ -56,94 +54,11 @@ model Session {
 
   build        Build?       @relation(fields: [buildId], references: [id])
   organization Organization @relation(fields: [organizationId], references: [id])
-  sessionLogs  SessionLog[]
-  logs         Log[]
-  profiling    Profiling[]
 
   @@index([organizationId])
   @@index([buildId])
   @@index([status])
   @@index([deviceUdid])
-}
-
-model SessionLog {
-  id                String   @id @default(uuid())
-  sessionId         String   @map("session_id")
-  commandName       String?  @map("command_name")
-  url               String
-  method            String
-  title             String
-  subtitle          String?
-  body              String?
-  response          String
-  screenshot        String?
-  isSuccess         Boolean? @map("is_success")
-  isError           Boolean  @default(false) @map("is_error")
-  isHealed          Boolean  @default(false) @map("is_healed")
-  originalSelector  String?  @map("original_selector")
-  healedSelector    String?  @map("healed_selector")
-  healingConfidence Float?   @map("healing_confidence")
-  duration          Int?
-  spanId            String?  @map("span_id")
-  traceId           String?  @map("trace_id")
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
-
-  session Session @relation(fields: [sessionId], references: [id])
-
-  @@index([sessionId, createdAt])
-}
-
-model Log {
-  id        String   @id @default(uuid())
-  sessionId String   @map("session_id")
-  logType   String   @map("log_type")
-  message   String
-  timestamp DateTime @default(now())
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  session Session @relation(fields: [sessionId], references: [id])
-
-  @@index([sessionId, timestamp])
-}
-
-model Profiling {
-  id              Int      @id @default(autoincrement())
-  sessionId       String   @map("session_id")
-  cpu             String?
-  memory          String?
-  totalCpuUsed    String?  @map("total_cpu_used")
-  totalMemoryUsed String?  @map("total_memory_used")
-  rawCpuLog       String?  @map("raw_cpu_log")
-  rawMemoryLog    String?  @map("raw_memory_log")
-  timestamp       DateTime
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-
-  session Session @relation(fields: [sessionId], references: [id])
-
-  @@index([sessionId, timestamp])
-}
-
-model App {
-  id          String   @id @default(uuid())
-  name        String
-  filename    String
-  filepath    String
-  mimetype    String
-  size        Int
-  packageName String?  @map("package_name")
-  version     String?
-  platform    String?
-  md5         String?  @unique
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-
-  organizationId String       @default("org_default") @map("organization_id")
-  organization   Organization @relation(fields: [organizationId], references: [id])
-
-  @@index([organizationId])
 }
 
 model Device {
@@ -158,11 +73,8 @@ model Device {
   sdk                    String?  @default("unknown")
   platform               String?  @default("unknown")
   deviceType             String?  @default("real")
-  busy                   Boolean? @default(false)
-  userBlocked            Boolean? @default(false)
   realDevice             Boolean? @default(true)
   sessionId              String?  @map("session_id")
-  offline                Boolean? @default(false)
   mjpegServerPort        Int?
   lastCmdExecutedAt      Float?   @map("last_cmd_executed_at")
   totalUtilizationTimeMs Float    @default(0) @map("total_utilization_time_ms")
@@ -196,8 +108,7 @@ model Device {
   ip                     String?  @default("")
 
   // Standalone device farm (docs/adr/0004). `id` is the stable handle leases point at;
-  // `lifecycleState` holds a DeviceState from @xenon/core and replaces the busy/offline flags
-  // once the allocator is moved onto leases.
+  // `lifecycleState` holds a DeviceState from @xenon/core.
   id                   String             @unique @default(uuid())
   lifecycleState       String             @default("DISCOVERED") @map("lifecycle_state")
   /// A ConnectionState from @xenon/core: whether the Node can reach and use the device now.
@@ -343,74 +254,6 @@ model DeviceLease {
   @@map("device_leases")
 }
 
-model PendingSession {
-  id           Int    @id @default(autoincrement())
-  capabilityId String @unique @map("capability_id")
-  capability   String
-  createdAt    Float
-  timeoutAt    Float? @map("timeout_at")
-}
-
-model CLIArgs {
-  id        Int      @id @default(autoincrement())
-  args      String
-  createdAt DateTime @default(now())
-}
-
-model WebhookConfig {
-  id              String            @id @default(uuid())
-  url             String
-  type            String            @default("slack")
-  events          String
-  active          Boolean           @default(true)
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
-  payloadTemplate String?           @map("payload_template")
-  deliveries      WebhookDelivery[]
-
-  organizationId String       @default("org_default") @map("organization_id")
-  organization   Organization @relation(fields: [organizationId], references: [id])
-
-  @@index([organizationId])
-}
-
-model WebhookDelivery {
-  id            String        @id @default(uuid())
-  webhookId     String        @map("webhook_id")
-  webhook       WebhookConfig @relation(fields: [webhookId], references: [id], onDelete: Cascade)
-  eventType     String        @map("event_type")
-  payload       String
-  status        String        @default("pending")
-  attempts      Int           @default(0)
-  lastAttemptAt DateTime?     @map("last_attempt_at")
-  responseCode  Int?          @map("response_code")
-  errorMessage  String?       @map("error_message")
-  createdAt     DateTime      @default(now())
-
-  @@index([webhookId, createdAt])
-  @@index([status])
-}
-
-model WebConfig {
-  id        String   @id @default("global")
-  name      String   @unique
-  value     String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-}
-
-model LocatorEtalon {
-  id         String   @id @default(uuid())
-  selector   String   @unique
-  strategy   String
-  attributes String
-  nodeName   String   @map("node_name")
-  path       String?
-  lastSeen   DateTime @default(now()) @map("last_seen")
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-}
-
 /// A request for a device on the v1 path. Doubles as the persisted allocation queue: QUEUED
 /// rows are retried in priority then arrival order until a device is leased or the deadline
 /// passes. The row id is the session id and the owner id of its lease.
@@ -478,9 +321,7 @@ model Organization {
   deviceLeases         DeviceLease[]
   sessionRequests      SessionRequest[]
   sessions             Session[]
-  apps                 App[]
   builds               Build[]
-  webhookConfigs       WebhookConfig[]
   artifacts            Artifact[]
   nodeEnrollmentTokens NodeEnrollmentToken[]
   libraryApps          LibraryApp[]

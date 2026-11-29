@@ -3,6 +3,7 @@
  * the fake Node. Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
+import { targetOf } from '../support/deviceTarget';
 import { once } from 'events';
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -376,9 +377,9 @@ const ENROLLMENT_TOKEN = 'test-enrollment-token';
       expect(await listedFor(ORG)).to.deep.equal([]);
       expect(await listedFor(ORG_B)).to.deep.equal(['pixel-1', 'pixel-2']);
       const admin = new DeviceAdminService(db);
-      expect(await error(admin.enterMaintenance(ORG, 'pixel-2'))).to.be.instanceOf(
-        DeviceNotFoundError,
-      );
+      expect(
+        await error(admin.enterMaintenance(ORG, await targetOf(db, ORG, 'pixel-2'))),
+      ).to.be.instanceOf(DeviceNotFoundError);
       expect(await stateOf('pixel-2')).to.equal(DeviceState.AVAILABLE);
       expect(await connectionOf('pixel-2')).to.equal(ConnectionState.DISCONNECTED);
     });

@@ -18,14 +18,15 @@ import { parseSelectors, SelectorError, type SelectionCheck } from '../device/se
 import { SdkLeaseError, type SdkLeaseService } from '../lease/SdkLeaseService';
 import type { SessionHistory, SessionResult, SessionSummary } from './SessionHistory';
 
+/** Lapsed sessions closed per dispatch pass. */
+const LAPSED_BATCH = 50;
 const log = createLogger('LeasedSessionService');
 
 /**
  * Session allocation on the v1 path. Every request is stored in the session queue first and
  * served in priority then arrival order: a Postgres lease decides ownership, then the owning
  * Node is told over the Node gateway. A request that finds no device waits in the database,
- * so it survives a Hub restart. Runs beside the Socket.io SessionRouter until the Rust Node
- * replaces the TypeScript one.
+ * so it survives a Hub restart.
  */
 
 export interface AllocatedSession {
@@ -453,11 +454,46 @@ export class LeasedSessionService {
   }
 
   /** The ids of a request's sessions: itself, or every member of its group. */
-  private async sessionsOf(request: SessionRequest): Promise<string[]> {
+  private async sessionsOf(
+    request: Pick<SessionRequest, 'id' | 'groupId' | 'organizationId'>,
+  ): Promise<string[]> {
     if (!request.groupId) return [request.id];
     return (await this.queue.groupMembers(request.groupId, request.organizationId)).map(
       (m) => m.id,
     );
+  }
+
+  /**
+   * Close an allocated request whose lease is gone: the request EXPIRED, each session failed
+   * with `lease expired`, audited as the Hub's. Done once, by whoever moves the request first.
+   * A group member is gone when any member's lease is (ADR-0022): the group ends with it.
+   */
+  private async closeLapsed(
+    request: Pick<SessionRequest, 'id' | 'groupId' | 'organizationId'>,
+  ): Promise<void> {
+    if (!(await this.queue.finish(request.id, ['ALLOCATED'], 'EXPIRED', 'lease expired'))) return;
+    for (const id of await this.sessionsOf(request)) {
+      await this.history?.ended(id, 'failed', 'lease expired');
+      await this.audit?.record({
+        orgId: request.organizationId,
+        action: 'session.end',
+        actor: SYSTEM_ACTOR,
+        target: { type: 'session', id },
+        detail: { reason: 'lease expired', result: 'failed' },
+      });
+    }
+  }
+
+  /**
+   * Close sessions whose lease ran out with nobody asking about them: a /wd/hub session after a
+   * Hub restart (its client and tunnel lived in the old process) or a REST client that went
+   * away. Without this their rows would stay `running`; `get` closes them only when polled.
+   * Bounded per pass; the next pass takes the rest.
+   */
+  private async closeLapsedSessions(): Promise<void> {
+    for (const request of await this.queue.allocatedWithoutLease(LAPSED_BATCH)) {
+      await this.closeLapsed(request);
+    }
   }
 
   /**
@@ -471,19 +507,7 @@ export class LeasedSessionService {
     if (request.state === 'ALLOCATED') {
       const held = await this.leases.findActiveByOwner(orgId, { type: 'session', id: sessionId });
       if (held) return toAllocated(sessionId, held, request.recording);
-      // A group member is gone when any member's lease is (ADR-0022): the group ends with it.
-      if (await this.queue.finish(sessionId, ['ALLOCATED'], 'EXPIRED', 'lease expired')) {
-        for (const id of await this.sessionsOf(request)) {
-          await this.history?.ended(id, 'failed', 'lease expired');
-          await this.audit?.record({
-            orgId,
-            action: 'session.end',
-            actor: SYSTEM_ACTOR,
-            target: { type: 'session', id },
-            detail: { reason: 'lease expired', result: 'failed' },
-          });
-        }
-      }
+      await this.closeLapsed(request);
       return { status: 'EXPIRED', sessionId, reason: 'lease expired' };
     }
     if (request.state === 'QUEUED' || request.state === 'DISPATCHING') {
@@ -597,14 +621,19 @@ export class LeasedSessionService {
       held[0].lease.fencingToken,
       reason,
     );
-    await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
+    const finished = await this.queue.finish(sessionId, ['ALLOCATED'], 'ENDED', reason);
     for (const id of await this.sessionsOf(request)) {
       await this.history?.ended(id, result, reason);
     }
-    await audit('success', {
-      state: 'ENDED',
-      udid: held.map((h) => h.device.udid).join(','),
-    });
+    // Not finished here: something else (another Hub's pass) closed it first, with its reason.
+    if (finished) {
+      await audit('success', {
+        state: 'ENDED',
+        udid: held.map((h) => h.device.udid).join(','),
+      });
+    } else {
+      await audit('failure', { reason: 'already ended' });
+    }
     this.cleanup?.kick();
     // A device just came free (or will once cleaned): someone may be waiting for it.
     await this.dispatch().catch((err) => log.error(`Dispatch after end failed: ${err}`));
@@ -651,6 +680,10 @@ export class LeasedSessionService {
 
   private async dispatchPass(): Promise<void> {
     for (const id of await this.queue.timeOutOverdue()) this.settled.emit(id);
+    // Never in the way of serving the queue: a failure here is retried by the next pass.
+    await this.closeLapsedSessions().catch((err) =>
+      log.error(`Closing sessions without a lease failed: ${err}`),
+    );
 
     for (const { id, organizationId } of await this.queue.requeueAbandoned(this.abandonedClaimMs)) {
       // The dead process may have leased a device without recording it; give it back.

@@ -24,6 +24,7 @@ import { actorOf, upgradeIp } from '../audit/context';
 import { StreamHealth } from './StreamHealth';
 import type { EndCause, StartFailure, StreamHealthSnapshot } from './StreamHealth';
 import { recordSlowViewer, recordStreamDropped, recordStreamStart } from '../telemetry/tracing';
+import { claimUpgrade } from '../http/upgradeClaim';
 const log = createLogger('StreamRelay');
 
 /**
@@ -175,6 +176,7 @@ export class StreamRelay {
       }
     };
     if (url.pathname.startsWith(nodeProtocol.NODE_MEDIA_WS_PREFIX)) {
+      claimUpgrade(req);
       const streamId = decode(url.pathname.slice(nodeProtocol.NODE_MEDIA_WS_PREFIX.length));
       if (streamId === null) return this.refuse(socket, 400, 'Bad request');
       const admitted = admitNodeChannel(req, socket, media);
@@ -185,6 +187,7 @@ export class StreamRelay {
     if (!viewers) return;
     const viewer = VIEWER_PATH.exec(url.pathname);
     if (viewer) {
+      claimUpgrade(req);
       const udid = decode(viewer[1]);
       if (udid === null) return this.refuse(socket, 400, 'Bad request');
       void this.acceptViewer(req, socket, head, udid, url.searchParams);

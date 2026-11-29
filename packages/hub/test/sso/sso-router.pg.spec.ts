@@ -4,11 +4,13 @@ import { randomUUID } from 'crypto';
 import http from 'http';
 import request from 'supertest';
 import { secretsFromEnv } from '../../src/ai/secrets';
+import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { LoginRateLimiter } from '../../src/auth/LoginRateLimiter';
 import { SlidingWindowLimiter } from '../../src/auth/SlidingWindowLimiter';
 import { UserService } from '../../src/auth/UserService';
 import { createHubServer } from '../../src/server';
 import { FAKE_CLIENT_ID, FakeEntra } from '../support/FakeEntra';
+import { openEvents, settle, within } from '../support/eventsStream';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
 import type { TestDb } from '../support/testDb';
 
@@ -40,15 +42,15 @@ const ROLE_MAP = {
     ssoLimiter?: LoginRateLimiter,
     publicUrl = 'http://localhost:4723',
     ssoStartWindow?: SlidingWindowLimiter,
+    nodeToken: string | null = null,
   ): Promise<http.Server> {
     const s = await createHubServer({
       port: 0,
       dbProvider: 'postgresql',
       databaseUrl: process.env.DATABASE_URL!,
-      nodeToken: null,
+      nodeToken,
       apiKey: 'sso-router-bootstrap',
       allowedOrigins: [],
-      isMultiNode: false,
       devMode: false,
       publicUrl,
       loginLimiter: limiter,
@@ -475,6 +477,120 @@ const ROLE_MAP = {
       expect(res.status, JSON.stringify(res.body)).to.equal(200);
       expect(new URL(res.body.redirectUrl).origin).to.equal(base);
       expect(cookiesOf(res).some((c) => c.startsWith('xenon_sso_bind='))).to.equal(true);
+    });
+  });
+
+  describe('live connections', () => {
+    // The events stream is on the v1 path, which a multi-node Hub with a Node token mounts.
+    let hub: http.Server;
+    before(async () => {
+      hub = await boot(
+        new LoginRateLimiter({ emailLimit: 1000 }),
+        undefined,
+        undefined,
+        undefined,
+        'enroll-me',
+      );
+    });
+
+    /** A whole Entra sign-in as `oid` with `roles`; the session cookie, or null when denied. */
+    async function entraSignIn(slug: string, oid: string, roles: string[], email: string) {
+      const start = await request(hub).get(`${V1}/auth/sso/start`).query({ org: slug });
+      const target = new URL(start.headers.location);
+      const binding = cookiesOf(start)
+        .find((c) => c.startsWith('xenon_sso_bind='))!
+        .split(';')[0];
+      entra.nextIdToken = await entra.issue({
+        nonce: target.searchParams.get('nonce')!,
+        oid,
+        email,
+        name: 'Person',
+        roles,
+      });
+      const cb = await request(hub)
+        .get(`${V1}/auth/sso/callback`)
+        .query({
+          state: target.searchParams.get('state')!,
+          code: entra.authorize(start.headers.location),
+        })
+        .set('Cookie', binding);
+      const session = cookiesOf(cb).find((c) => c.startsWith('xenon_session='));
+      return session ? session.split(';')[0] : null;
+    }
+
+    it('a role removed in Entra closes their event streams in that organisation at once', async () => {
+      const o = await org();
+      await configure(o.id);
+      const oid = randomUUID();
+      const email = `gone.${randomUUID().slice(0, 6)}@contoso.com`;
+      const cookie = await entraSignIn(o.slug, oid, ['Xenon.Engineer'], email);
+      expect(cookie).to.not.equal(null);
+      const bystander = await signedIn(o.id, 'engineer');
+      // The same person in a second organisation, by a local membership, with a key there.
+      const userId = (await db.userIdentity.findFirst({ where: { oid } })).userId as string;
+      const elsewhere = await org('elsewhere');
+      await users.addMembership(userId, elsewhere.id, 'engineer');
+      const keys = new ApiKeyService(db);
+      const keyIn = async (orgId: string) =>
+        (
+          await keys.create({
+            orgId,
+            owner: { type: 'user', id: userId },
+            name: 'k',
+            scopes: 'all',
+          })
+        ).key;
+      const removedKey = await keyIn(o.id);
+      const elsewhereKey = await keyIn(elsewhere.id);
+      const addr = hub.address() as import('net').AddressInfo;
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+      const live = await openEvents(baseUrl, { Cookie: cookie! }, hub);
+      const keyLive = await openEvents(baseUrl, { 'X-Xenon-API-Key': removedKey }, hub);
+      const elsewhereLive = await openEvents(baseUrl, { 'X-Xenon-API-Key': elsewhereKey }, hub);
+      const other = await openEvents(baseUrl, { Cookie: bystander.cookie }, hub);
+      try {
+        const started = Date.now();
+        expect(await entraSignIn(o.slug, oid, [], email)).to.equal(null);
+        expect(await within(live.closed, 2_000), 'their stream closed').to.equal(true);
+        expect(await within(keyLive.closed, 2_000), 'their key stream there closed').to.equal(true);
+        expect(Date.now() - started).to.be.below(2_000);
+        expect(await live.closed).to.equal('no longer allowed to watch');
+        expect(await keyLive.closed).to.equal('no longer allowed to watch');
+        // Their key there no longer resolves: closing its stream at once matches the re-check.
+        await request(hub).get(`${V1}/devices`).set('X-Xenon-API-Key', removedKey).expect(401);
+        // Only that organisation: what they hold elsewhere, and other people's streams, stay.
+        await settle();
+        expect(elsewhereLive.isOpen(), 'their stream in another organisation stays').to.equal(true);
+        expect(other.isOpen(), "a bystander's stream stays").to.equal(true);
+      } finally {
+        for (const l of [live, keyLive, elsewhereLive, other]) l.destroy();
+      }
+    });
+
+    it('a role Entra changed at sign-in closes their event streams there, to reopen with it', async () => {
+      const o = await org();
+      await configure(o.id);
+      const oid = randomUUID();
+      const email = `moved.${randomUUID().slice(0, 6)}@contoso.com`;
+      const cookie = await entraSignIn(o.slug, oid, ['Xenon.Admin'], email);
+      expect(cookie).to.not.equal(null);
+      const bystander = await signedIn(o.id, 'engineer');
+      const baseUrl = `http://127.0.0.1:${(hub.address() as import('net').AddressInfo).port}`;
+      const live = await openEvents(baseUrl, { Cookie: cookie! }, hub);
+      const other = await openEvents(baseUrl, { Cookie: bystander.cookie }, hub);
+      try {
+        const started = Date.now();
+        // Still allowed to watch as a viewer, but no longer as an admin.
+        expect(await entraSignIn(o.slug, oid, ['Xenon.Viewer'], email)).to.not.equal(null);
+        expect(await within(live.closed, 2_000), 'their stream closed').to.equal(true);
+        expect(Date.now() - started).to.be.below(2_000);
+        expect(await live.closed).to.equal('access changed');
+        await settle();
+        expect(other.isOpen(), "a bystander's stream stays").to.equal(true);
+      } finally {
+        live.destroy();
+        other.destroy();
+      }
     });
   });
 });

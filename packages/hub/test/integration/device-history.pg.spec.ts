@@ -4,6 +4,7 @@
  * XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
 import { expect } from 'chai';
+import { targetOf } from '../support/deviceTarget';
 import express from 'express';
 import request from 'supertest';
 import type { Principal } from '../../src/auth/principal';
@@ -180,8 +181,8 @@ const reported = (udid: string, ready = true) => ({
   it('records operator changes with the operator and the reason', async () => {
     await registry.reconcile(NODE, [reported('a')]);
     await withAuditContext({ actor: { type: 'user', id: 'ops' }, ip: null }, async () => {
-      await admin.enterMaintenance(ORG, 'a', 'battery swollen');
-      await admin.exitMaintenance(ORG, 'a');
+      await admin.enterMaintenance(ORG, await targetOf(db, ORG, 'a'), 'battery swollen');
+      await admin.exitMaintenance(ORG, await targetOf(db, ORG, 'a'));
     });
     const rows = await db.deviceStateEvent.findMany({
       where: { kind: 'lifecycle', cause: { startsWith: 'device.' } },

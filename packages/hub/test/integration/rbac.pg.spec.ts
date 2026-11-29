@@ -143,7 +143,6 @@ class Viewer {
         nodeToken: 'enroll-me',
         apiKey: BOOTSTRAP_KEY,
         allowedOrigins: [],
-        isMultiNode: true,
         devMode: false,
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -231,36 +230,37 @@ class Viewer {
       });
 
       it('lets a viewer read tags; block, quarantine and tag changes need devices:maintain', async () => {
-        const devices = '/xenon/api/devices';
+        const { id } = await db.device.findFirst({ where: { udid: 'pixel' } });
+        const devices = '/xenon/api/v1/devices';
         for (const who of [as.viewer, as.engineerA]) {
           const res = await request(server)
-            .post(`${devices}/pixel/block`)
+            .post(`${devices}/${id}/block`)
             .set(who)
             .send({})
             .expect(403);
           expect(res.body).to.deep.equal({ error: 'Forbidden', permission: 'devices:maintain' });
           await request(server)
-            .post(`${devices}/pixel/quarantine`)
+            .post(`${devices}/${id}/quarantine`)
             .set(who)
             .send({ reason: 'x' })
             .expect(403);
-          await request(server).post(`${devices}/pixel/unblock`).set(who).send({}).expect(403);
-          await request(server).post(`${devices}/pixel/unquarantine`).set(who).send({}).expect(403);
+          await request(server).post(`${devices}/${id}/unblock`).set(who).send({}).expect(403);
+          await request(server).post(`${devices}/${id}/unquarantine`).set(who).send({}).expect(403);
           await request(server)
-            .post(`${devices}/pixel/tags`)
+            .put(`${devices}/${id}/tags`)
             .set(who)
             .send({ tags: ['x'] })
             .expect(403);
-          await request(server).get(`${devices}/pixel/tags`).set(who).expect(200);
+          await request(server).get(`${devices}/${id}/tags`).set(who).expect(200);
         }
-        await request(server).post(`${devices}/pixel/block`).set(as.admin).send({}).expect(200);
-        await request(server).post(`${devices}/pixel/unblock`).set(as.admin).send({}).expect(200);
+        await request(server).post(`${devices}/${id}/block`).set(as.admin).send({}).expect(200);
+        await request(server).post(`${devices}/${id}/unblock`).set(as.admin).send({}).expect(200);
         await request(server)
-          .post(`${devices}/pixel/tags`)
+          .put(`${devices}/${id}/tags`)
           .set(as.admin)
           .send({ tags: ['lab'] })
           .expect(200);
-        await request(server).get(`${devices}/pixel/tags`).set(as.admin).expect(200);
+        await request(server).get(`${devices}/${id}/tags`).set(as.admin).expect(200);
       });
     });
 

@@ -34,14 +34,13 @@ async function main(): Promise<void> {
 
   const server = await createHubServer(config);
 
-  // Run zombie session cleanup on startup
+  // Before listening: fail the `running` sessions a restart orphaned. A session whose ownership
+  // lease is still live keeps running; its Node holds the device across the restart.
   try {
-    const { cleanupZombieSessions } = await import('./dashboard/services/session-service');
-    const { getDbClient } = await import('@xenon/core');
-    await cleanupZombieSessions([], getDbClient());
-    log.info('Zombie session cleanup complete');
+    const failed = await server.recoverOrphanedSessions();
+    log.info(`Session recovery: ${failed} orphaned session(s) failed (hub_restart)`);
   } catch (err: any) {
-    log.warn('Zombie session cleanup skipped: ' + err.message);
+    log.warn('Session recovery skipped: ' + err.message);
   }
 
   server.listen(config.port, () => {
@@ -76,27 +75,4 @@ if (process.argv[2] === 'admin') {
     console.error('Hub startup failed:', err);
     process.exit(1);
   });
-}
-
-// ── Exported helpers ──
-export { createControlProxyRouter } from './routers/control-proxy';
-export type {
-  NodeRegistry as ControlProxyNodeRegistry,
-  HttpClient as ControlProxyHttpClient,
-  ControlProxyDeps,
-} from './routers/control-proxy';
-
-import type { Application, RequestHandler } from 'express';
-import { createControlProxyRouter as _createControlProxyRouter } from './routers/control-proxy';
-import { CONTROL_BASE_PATH } from '@xenon/core';
-
-/** Mounts the control proxy behind `auth` (for example `requireAuth(resolver)`); never open. */
-export function mountControlProxy(
-  app: Application,
-  nodeRegistry: any,
-  httpClient: any,
-  auth: RequestHandler,
-): void {
-  const controlProxy = _createControlProxyRouter({ nodeRegistry, httpClient });
-  app.use(CONTROL_BASE_PATH, auth, controlProxy);
 }

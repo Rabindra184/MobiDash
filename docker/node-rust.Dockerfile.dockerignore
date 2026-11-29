@@ -1,0 +1,7 @@
+# Build context of docker/node-rust.Dockerfile only (BuildKit reads <Dockerfile>.dockerignore):
+# the Cargo workspace, without the local target/ and node_modules.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+crates/**/target

@@ -3,6 +3,10 @@
 Status: accepted, 2026-11-21; `?apiKey=` on media paths replaced by signed stream tokens in
 ADR-0015
 
+Superseded in part by XEN-070 (2026-11-29): the legacy routes, Socket.io (`/dashboard`, `auth.key`)
+and `EventBus` are gone; live dashboard updates come from `/xenon/api/v1/events` (ADR-0040), and
+`legacy:access` now guards only unknown `/xenon/api` paths.
+
 ## Context
 
 Until now the Hub had one shared secret, `XENON_API_KEY`. Anyone holding it could see and control

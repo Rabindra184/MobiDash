@@ -1,6 +1,9 @@
 import { createLogger } from '@xenon/core';
 import { DEFAULT_ORG_ID } from '../auth/principal';
+import { liveOwnershipLeaseSql } from '../lease/LeaseService';
 import type { AcquireResult } from '../lease/LeaseService';
+import type { AuditSink } from '../audit/AuditService';
+import { SYSTEM_ACTOR } from '../audit/context';
 import { enqueueWebhook, sessionEventPayload } from '../webhooks/v1/enqueue';
 
 const log = createLogger('SessionHistory');
@@ -8,6 +11,10 @@ const log = createLogger('SessionHistory');
 const MAX_NAME = 200;
 const MAX_TAG = 64;
 const MAX_TAGS = 32;
+/** Failure reason of a session found orphaned when the Hub starts. */
+export const HUB_RESTART = 'hub_restart';
+/** Stored timestamps are UTC without a zone, matching what Prisma writes. */
+const NOW = `(now() AT TIME ZONE 'utc')`;
 
 /** `Session.tags` as a list; anything else stored there reads as no tags. */
 export function parseTags(stored: string | null | undefined): string[] {
@@ -58,6 +65,8 @@ export class SessionHistory {
    * Never awaited, and never inside the end's transaction.
    */
   onFailed?: (sessionId: string) => void;
+  /** Where startup recovery records the sessions it ends (`recoverOrphans`). */
+  audit?: AuditSink;
 
   constructor(private readonly db: any) {}
 
@@ -160,6 +169,77 @@ export class SessionHistory {
       });
     });
     if (closed && result === 'failed') this.onFailed?.(sessionId);
+  }
+
+  /**
+   * At startup: fail every `running` row whose session no longer holds a live ownership lease,
+   * with reason `hub_restart`. A v1 session whose lease is still live survives a Hub restart
+   * (its Node keeps the device) and is left running. That includes a `/wd/hub` session, whose
+   * tunnel died with the old process: nothing records which sessions came through `/wd/hub`, so
+   * it shows as running until its lease lapses (up to the lease TTL, 10 min) and the dispatch
+   * pass closes it as `lease expired`. Legacy rows, which never had a lease, and
+   * sessions whose lease ran out while the Hub was down are closed like any failed end: their
+   * allocated request EXPIRED, their webhooks queued in the same transaction, then analysed
+   * (`onFailed`) and audited as the Hub's. Returns how many were failed.
+   */
+  async recoverOrphans(): Promise<number> {
+    const rows: any[] = await this.db.$transaction(async (tx: any) => {
+      // Times from the database clock as UTC without a zone, as Prisma and LeaseService store them.
+      const closed: any[] = await tx.$queryRawUnsafe(
+        `WITH failed AS (
+           UPDATE "Session" s
+              SET status = 'failed', "endTime" = ${NOW}, failure_reason = $1, "updatedAt" = ${NOW}
+            WHERE s.status = 'running'
+              AND NOT EXISTS (
+                SELECT 1 FROM device_leases l
+                 WHERE l.owner_type = 'session' AND l.owner_id = s.id
+                   AND l.organization_id = s.organization_id
+                   AND ${liveOwnershipLeaseSql('l')})
+           RETURNING s.*)
+         SELECT f.id, f.name, f.status, f.failure_reason AS "failureReason",
+                f."startTime", f."endTime", f.device_udid AS "deviceUdid",
+                f.device_name AS "deviceName", f.device_platform AS "devicePlatform",
+                f.device_version AS "deviceVersion", f.tags,
+                f.organization_id AS "organizationId", b.name AS "buildName"
+           FROM failed f LEFT JOIN "Build" b ON b.id = f.build_id`,
+        HUB_RESTART,
+      );
+      if (closed.length === 0) return closed;
+      // Their v1 requests, if any, are over too; a legacy row has none.
+      await tx.$executeRawUnsafe(
+        `UPDATE session_requests
+            SET state = 'EXPIRED', settled_at = ${NOW}, failure_reason = $1
+          WHERE state = 'ALLOCATED' AND id = ANY($2::text[])`,
+        HUB_RESTART,
+        closed.map((row) => row.id),
+      );
+      for (const row of closed) {
+        const payload = sessionEventPayload({ ...row, tags: parseTags(row.tags) }, true);
+        await enqueueWebhook(tx, row.organizationId, 'session_failed', payload);
+        await enqueueWebhook(tx, row.organizationId, 'session_stopped', payload);
+      }
+      return closed;
+    });
+    // After commit, each on its own: one that fails neither skips the rest nor undoes recovery.
+    for (const row of rows) {
+      try {
+        await this.audit?.record({
+          orgId: row.organizationId,
+          action: 'session.end',
+          actor: SYSTEM_ACTOR,
+          target: { type: 'session', id: row.id },
+          detail: { reason: HUB_RESTART, result: 'failed' },
+        });
+      } catch (err) {
+        log.warn(`Session ${row.id}: could not audit recovery (${(err as Error).message})`);
+      }
+      try {
+        this.onFailed?.(row.id);
+      } catch (err) {
+        log.warn(`Session ${row.id}: could not analyse failure (${(err as Error).message})`);
+      }
+    }
+    return rows.length;
   }
 
   /**

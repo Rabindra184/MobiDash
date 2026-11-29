@@ -2,6 +2,9 @@
 
 Status: accepted, 2026-11-21
 
+Superseded in part by XEN-070 (2026-11-29): the xenon-orchestrator Appium plugin left this
+repository with `packages/node`; `XENON_APPIUM_ARGS` still loads any plugin installed with Appium.
+
 ## Context
 
 Test suites speak WebDriver to an Appium server. The Hub decides which device a test gets, but in

@@ -31,7 +31,7 @@ with a client certificate, and refused (403) on the main listener. The Hub pins 
 certificate a Node presented at enrollment and refuses (401) any channel without a certificate,
 with an expired one, or with a certificate other than that Node's pin. A pinned Node is held to its
 pin on any listener. Nothing changes on the wire: `enrollment_token` is an organisation's single-use
-`xne_…` token or the legacy `XENON_NODE_TOKEN`.
+`xne_…` token or, if the Hub sets one, the shared `XENON_NODE_TOKEN`.
 
 ## Envelope (control channel)
 

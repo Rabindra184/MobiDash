@@ -1,7 +1,7 @@
 # Multi-node deployment — Hub + PostgreSQL + one or more Nodes
 # Usage:
 #   DB_PASSWORD=secret NODE_TOKEN=nodetoken API_KEY=apikey \
-#   docker-compose -f docker/docker-compose.multi.yml up
+#   docker compose -f docker/docker-compose.multi.yml up
 
 services:
   postgres:
@@ -36,34 +36,32 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "4723:4723"
+      - "${HUB_PORT:-4723}:4723"
     restart: unless-stopped
 
+  # The Rust Node (crates/xenon-node). It enrolls once with the Hub's shared XENON_NODE_TOKEN into
+  # org_default, or with an organisation's xne_… token, and keeps its credential in node-1-state.
   node-1:
     image: xenon/node:latest
     build:
       context: ..
-      dockerfile: docker/node.Dockerfile
+      dockerfile: docker/node-rust.Dockerfile
     environment:
-      XENON_HUB_URL:    ws://hub:4723
-      XENON_NODE_TOKEN: ${NODE_TOKEN}
-      XENON_APPIUM_PORT: "4724"
-      XENON_NODE_HOST:   node-1
-      XENON_MAX_FFMPEG:  "5"
-      XENON_HEALTH_PORT: "9090"
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_ENDPOINT:-}
-      OTEL_SERVICE_NAME: xenon-node-1
+      XENON_HUB_URL:          http://hub:4723
+      XENON_ENROLLMENT_TOKEN: ${NODE_TOKEN}
+      XENON_NODE_NAME:        node-1
+      RUST_LOG:               ${RUST_LOG:-info}
     depends_on:
       - hub
     volumes:
+      - node-1-state:/var/lib/xenon
       - /dev/bus/usb:/dev/bus/usb  # Android USB (Linux only)
     privileged: true
     restart: unless-stopped
 
-  # To add more nodes, copy node-1 block and change:
-  # - service name: node-2
-  # - XENON_NODE_HOST: node-2
-  # - XENON_APPIUM_PORT: 4725 (or any unused port)
+  # To add more nodes, copy the node-1 block and change the service name, XENON_NODE_NAME and the
+  # state volume (node-2, node-2-state).
 
 volumes:
   postgres-data:
+  node-1-state:

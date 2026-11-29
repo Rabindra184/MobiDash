@@ -9,13 +9,13 @@ answers lease commands with fencing.
 ```bash
 cargo build --release
 XENON_HUB_URL=http://hub-host:4723 \
-XENON_ENROLLMENT_TOKEN=<an organisation's xne_… token, or the Hub's XENON_NODE_TOKEN> \
+XENON_ENROLLMENT_TOKEN=<an organisation's xne_… token, or the Hub's shared XENON_NODE_TOKEN, if set> \
 XENON_NODE_NAME=mac-lab-01 \
   ./target/release/xenon-node
 ```
 
-The Hub serves `/ws/nodes` when it runs with `XENON_NODE_TOKEN` or its mutual-TLS Node listener
-set. Against that listener use `XENON_HUB_URL=https://hub-host:<XENON_NODE_TLS_PORT>`: the Node
+The Hub always serves `/ws/nodes`; when it has its mutual-TLS Node listener set, only there.
+Against that listener use `XENON_HUB_URL=https://hub-host:<XENON_NODE_TLS_PORT>`: the Node
 makes its own key and self-signed certificate beside its state file on first start and presents it
 on every channel; the Hub pins it at enrollment (docs/adr/0016). `XENON_HUB_CA_FILE` adds a private
 CA for the Hub's server certificate.

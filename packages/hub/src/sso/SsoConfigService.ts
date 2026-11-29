@@ -7,6 +7,7 @@
  * SSO off, so what was tested is always what is enabled. Local passwords, the session maximum and
  * the API-key maximum change nothing a test sign-in shows, and keep it.
  */
+import { createLogger } from '@xenon/core';
 import { actorOf } from '../audit/context';
 import { audited, type AuditSink } from '../audit/AuditService';
 import type { Principal } from '../auth/principal';
@@ -21,6 +22,8 @@ import {
 import type { SsoRole } from './roles';
 
 export { localPasswordsAllowed } from './localPasswords';
+
+const log = createLogger('SsoConfigService');
 
 export type SsoConfigErrorCode =
   | 'not_https'
@@ -166,7 +169,22 @@ export class SsoConfigService {
     private readonly fetchFn: typeof fetch = fetch,
     /** Tests point this at a fake; the real authority otherwise. */
     private readonly authorityBase: string = ENTRA_AUTHORITY,
+    /**
+     * Told the password sessions ended by turning local passwords off, once that committed:
+     * the Hub closes their live event streams at once (`Revocation.forSessions`).
+     */
+    private readonly onSessionsRevoked: (sessionIds: string[]) => void = () => undefined,
   ) {}
+
+  /** The change is committed: a failure to close connections is logged, never thrown. */
+  private sessionsRevoked(sessionIds: string[]): void {
+    if (sessionIds.length === 0) return;
+    try {
+      this.onSessionsRevoked(sessionIds);
+    } catch (err) {
+      log.error(`Could not close the connections of ended sessions: ${(err as Error)?.message}`);
+    }
+  }
 
   /** The redirect URI to register, also before any settings are saved. */
   redirectUri(): string | null {
@@ -227,6 +245,7 @@ export class SsoConfigService {
       ...(sealed ? { clientSecretEnc: sealed, clientSecretHint: typed.slice(-4) } : {}),
       ...(clearTest ? { testedAt: null, enabled: false } : {}),
     };
+    let revoked: string[] = [];
     const row = await audited(
       this.audit,
       {
@@ -256,7 +275,7 @@ export class SsoConfigService {
                 data: { organizationId: orgId, ...data, clientSecretEnc: sealed! },
               });
           // Turning local passwords off while SSO is on ends the password sessions it now forbids.
-          if (passwordsOff(written)) await revokePasswordSessionsInOrg(tx, orgId);
+          if (passwordsOff(written)) revoked = await revokePasswordSessionsInOrg(tx, orgId);
           return written;
         }),
     ).catch((err: any) => {
@@ -264,6 +283,7 @@ export class SsoConfigService {
       if (err?.code === 'P2002') throw new SsoConfigError('tenant_taken');
       throw err;
     });
+    this.sessionsRevoked(revoked);
     return this.view(row);
   }
 
@@ -272,6 +292,7 @@ export class SsoConfigService {
     if (!row) throw new SsoConfigError('not_configured');
     if (!row.testedAt) throw new SsoConfigError('not_tested');
     this.requireHttps();
+    let revoked: string[] = [];
     await audited(
       this.audit,
       {
@@ -293,9 +314,10 @@ export class SsoConfigService {
             where: { organizationId: orgId },
             data: { enabled: true, updatedBy: principal.actor.id },
           });
-          if (passwordsOff(written)) await revokePasswordSessionsInOrg(tx, orgId);
+          if (passwordsOff(written)) revoked = await revokePasswordSessionsInOrg(tx, orgId);
         }),
     );
+    this.sessionsRevoked(revoked);
   }
 
   /** Whether the user may use a local password in the organisation (break-glass when it is off). */

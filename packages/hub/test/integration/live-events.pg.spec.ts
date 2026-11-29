@@ -133,7 +133,9 @@ const who = (orgId: string, id = 'u1'): Principal => ({
 
       const summary = (got: LiveEvent[]) =>
         got.map((e) =>
-          e.type === 'device.state' ? `${e.udid} ${e.kind} ${e.to}` : `${e.type} ${e.sessionId}`,
+          e.type === 'device.state'
+            ? `${e.udid} ${e.kind} ${e.to}`
+            : `${e.type} ${(e as any).sessionId}`,
         );
       expect(summary(mine.got)).to.deep.equal([
         'pixel lifecycle LEASED',
@@ -155,6 +157,284 @@ const who = (orgId: string, id = 'u1'): Principal => ({
       expect(summary(other.got)).to.deep.equal(['theirs connection DISCONNECTED']);
       const ended = mine.got.find((e) => e.type === 'session.ended') as any;
       expect(ended).to.include({ status: 'failed', failureReason: 'boom', udid: 'pixel' });
+    } finally {
+      live.close();
+    }
+  });
+
+  async function node(name: string, orgId = ORG, heartbeatAgoMs = 0, status = 'ONLINE') {
+    return db.node.create({
+      data: {
+        name,
+        status,
+        lastHeartbeatAt: new Date(Date.now() - heartbeatAgoMs),
+        organizationId: orgId,
+      },
+    });
+  }
+  const nodeEvents = (got: LiveEvent[]) =>
+    got
+      .filter((e) => e.type === 'node.online' || e.type === 'node.offline')
+      .map((e: any) => `${e.type} ${e.node.name}`);
+
+  it("emits node.offline when a node's heartbeat goes stale", async () => {
+    const mac = await node('mac-stale');
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      // Up when the viewer arrived: nothing to say yet.
+      await live.poll(ORG);
+      expect(nodeEvents(mine.got)).to.deep.equal([]);
+      // No row says OFFLINE; only the heartbeat is older than the nodeIsUp window.
+      const lastHeard = new Date(Date.now() - 3 * 60_000);
+      await db.node.update({ where: { id: mac.id }, data: { lastHeartbeatAt: lastHeard } });
+      await live.poll(ORG);
+      await live.poll(ORG);
+      expect(nodeEvents(mine.got)).to.deep.equal(['node.offline mac-stale']);
+      const e = mine.got.find((x) => x.type === 'node.offline') as any;
+      expect(e.node).to.deep.equal({ id: mac.id, name: 'mac-stale' });
+      // It went offline when the 2-minute window ran out, not when the poll noticed.
+      expect(Date.parse(e.at)).to.be.closeTo(lastHeard.getTime() + 120_000, 2_000);
+      // A fresh heartbeat brings it back once, at that heartbeat.
+      const heard = new Date();
+      await db.node.update({ where: { id: mac.id }, data: { lastHeartbeatAt: heard } });
+      await live.poll(ORG);
+      await live.poll(ORG);
+      expect(nodeEvents(mine.got)).to.deep.equal([
+        'node.offline mac-stale',
+        'node.online mac-stale',
+      ]);
+      const back = mine.got.find((x) => x.type === 'node.online') as any;
+      expect(back.at).to.equal(heard.toISOString());
+    } finally {
+      live.close();
+    }
+  });
+
+  it('emits node.online when a node connects, and node.offline when its row says so', async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      const mac = await node('mac-new');
+      // Known but down from the start: silent until it comes up.
+      await node('mac-down', ORG, 10 * 60_000, 'OFFLINE');
+      await live.poll(ORG);
+      await db.node.update({ where: { id: mac.id }, data: { status: 'OFFLINE' } });
+      await live.poll(ORG);
+      expect(nodeEvents(mine.got)).to.deep.equal(['node.online mac-new', 'node.offline mac-new']);
+    } finally {
+      live.close();
+    }
+  });
+
+  it("never emits another organisation's node", async () => {
+    const live = new LiveEvents(db);
+    const mine = viewer(who(ORG));
+    const other = viewer(who(OTHER));
+    await live.subscribe(mine.viewer);
+    await live.subscribe(other.viewer);
+    try {
+      const theirs = await node('mac-theirs', OTHER);
+      await live.poll(ORG);
+      await live.poll(OTHER);
+      await db.node.update({
+        where: { id: theirs.id },
+        data: { lastHeartbeatAt: new Date(Date.now() - 3 * 60_000) },
+      });
+      await live.poll(ORG);
+      await live.poll(OTHER);
+      expect(nodeEvents(mine.got)).to.deep.equal([]);
+      expect(nodeEvents(other.got)).to.deep.equal([
+        'node.online mac-theirs',
+        'node.offline mac-theirs',
+      ]);
+    } finally {
+      live.close();
+    }
+  });
+
+  it('opens one poll per organisation for concurrent subscribers, and stops it after the last leaves', async () => {
+    const realSet = global.setInterval;
+    const realClear = global.clearInterval;
+    const started: NodeJS.Timeout[] = [];
+    const cleared: unknown[] = [];
+    (global as any).setInterval = (...args: any[]) => {
+      const t = (realSet as any)(...args);
+      started.push(t);
+      return t;
+    };
+    (global as any).clearInterval = (t: any) => {
+      cleared.push(t);
+      return realClear(t);
+    };
+    const live = new LiveEvents(db);
+    try {
+      const a = viewer(who(ORG, 'ua'));
+      const b = viewer(who(ORG, 'ub'));
+      const [stopA, stopB] = await Promise.all([
+        live.subscribe(a.viewer),
+        live.subscribe(b.viewer),
+      ]);
+      expect(started).to.have.length(1);
+      expect((live as any).orgs.size).to.equal(1);
+      await node('mac-shared');
+      await live.poll(ORG);
+      expect(nodeEvents(a.got)).to.deep.equal(['node.online mac-shared']);
+      expect(nodeEvents(b.got)).to.deep.equal(['node.online mac-shared']);
+      stopA();
+      expect(cleared).to.have.length(0);
+      stopB();
+      expect(cleared).to.deep.equal([started[0]]);
+      expect((live as any).orgs.size).to.equal(0);
+      expect((live as any).opening.size).to.equal(0);
+    } finally {
+      global.setInterval = realSet;
+      global.clearInterval = realClear;
+      live.close();
+    }
+  });
+
+  it('forgets a failed poll opening so the next subscriber tries again', async () => {
+    let fail = true;
+    const flaky = new Proxy(db, {
+      get(target, prop) {
+        if (prop === '$queryRawUnsafe') {
+          return async (...args: any[]) => {
+            if (fail) throw new Error('database away');
+            return target.$queryRawUnsafe(...args);
+          };
+        }
+        return target[prop];
+      },
+    });
+    const live = new LiveEvents(flaky);
+    try {
+      const a = viewer(who(ORG, 'ua'));
+      const b = viewer(who(ORG, 'ub'));
+      const results = await Promise.allSettled([
+        live.subscribe(a.viewer),
+        live.subscribe(b.viewer),
+      ]);
+      expect(results.map((r) => r.status)).to.deep.equal(['rejected', 'rejected']);
+      expect((live as any).orgs.size).to.equal(0);
+      expect((live as any).opening.size).to.equal(0);
+      fail = false;
+      const stop = await live.subscribe(a.viewer);
+      expect((live as any).orgs.size).to.equal(1);
+      stop();
+      expect((live as any).orgs.size).to.equal(0);
+    } finally {
+      live.close();
+    }
+  });
+
+  it('starts no poll that finishes opening after close()', async () => {
+    const live = new LiveEvents(db);
+    const a = viewer(who(ORG, 'ua'));
+    let closed = '';
+    (a.viewer as any).close = (reason: string) => void (closed = reason);
+    const pending = live.subscribe(a.viewer);
+    live.close();
+    const stop = await pending;
+    stop();
+    expect(closed).to.equal('the Hub is stopping');
+    expect((live as any).orgs.size).to.equal(0);
+  });
+
+  it('loses no device event when the Node read fails for a round', async () => {
+    let nodesFail = false;
+    const flaky = new Proxy(db, {
+      get(target, prop) {
+        if (prop === '$queryRawUnsafe') {
+          return async (sql: string, ...args: any[]) => {
+            if (nodesFail && /FROM nodes/.test(sql)) throw new Error('database away');
+            return target.$queryRawUnsafe(sql, ...args);
+          };
+        }
+        return target[prop];
+      },
+    });
+    const live = new LiveEvents(flaky);
+    const mine = viewer(who(ORG));
+    await live.subscribe(mine.viewer);
+    try {
+      const phone = await device('flaky-phone');
+      nodesFail = true;
+      await live.poll(ORG);
+      expect(mine.got).to.deep.equal([]);
+      nodesFail = false;
+      await live.poll(ORG);
+      await live.poll(ORG);
+      const states = mine.got
+        .filter((e) => e.type === 'device.state' && e.deviceId === phone.id)
+        .map((e: any) => `${e.kind} ${e.to}`);
+      expect(states).to.deep.equal(['lifecycle AVAILABLE', 'connection CONNECTED']);
+    } finally {
+      live.close();
+    }
+  });
+
+  it("delivers to the other viewers when one viewer's visibility cannot be read", async () => {
+    const live = new LiveEvents(db, {
+      hiddenUdids: async (p) => {
+        if (p.actor.id === 'broken') throw new Error('teams away');
+        return new Set();
+      },
+    });
+    const broken = viewer(who(ORG, 'broken'));
+    const fine = viewer(who(ORG, 'fine'));
+    await live.subscribe(broken.viewer);
+    await live.subscribe(fine.viewer);
+    try {
+      await node('mac-two-viewers');
+      await live.poll(ORG);
+      expect(nodeEvents(broken.got)).to.deep.equal([]);
+      expect(nodeEvents(fine.got)).to.deep.equal(['node.online mac-two-viewers']);
+    } finally {
+      live.close();
+    }
+  });
+
+  it('closes a viewer that subscribes after close()', async () => {
+    const live = new LiveEvents(db);
+    live.close();
+    const a = viewer(who(ORG, 'late'));
+    let closed = '';
+    (a.viewer as any).close = (reason: string) => void (closed = reason);
+    const stop = await live.subscribe(a.viewer);
+    stop();
+    expect(closed).to.equal('the Hub is stopping');
+    expect((live as any).orgs.size).to.equal(0);
+  });
+
+  it('closeWhere closes only the matching viewers and stops the poll after the last', async () => {
+    const live = new LiveEvents(db);
+    try {
+      const closed: string[] = [];
+      const mk = (orgId: string, id: string) => {
+        const v = viewer(who(orgId, id));
+        (v.viewer as any).close = (reason: string) => void closed.push(`${id}: ${reason}`);
+        return v;
+      };
+      const gone = mk(ORG, 'revoked');
+      const goneElsewhere = mk(OTHER, 'revoked');
+      const stays = mk(ORG, 'bystander');
+      await live.subscribe(gone.viewer);
+      await live.subscribe(goneElsewhere.viewer);
+      await live.subscribe(stays.viewer);
+
+      const n = live.closeWhere((p) => p.actor.id === 'revoked', 'no longer allowed to watch');
+
+      expect(n).to.equal(2);
+      expect(closed).to.deep.equal([
+        'revoked: no longer allowed to watch',
+        'revoked: no longer allowed to watch',
+      ]);
+      // The other organisation had only the revoked viewer: its poll is gone.
+      expect([...(live as any).orgs.keys()]).to.deep.equal([ORG]);
+      expect([...(live as any).orgs.get(ORG).viewers]).to.deep.equal([stays.viewer]);
     } finally {
       live.close();
     }

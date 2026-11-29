@@ -174,13 +174,14 @@ export class ApiKeyService implements KeyVerifier {
     return requested;
   }
 
-  async verify(key: string): Promise<Principal | null> {
+  /** `opts.touch` false: a background re-check, not a use (`last_used_at` stays). */
+  async verify(key: string, opts: { touch?: boolean } = {}): Promise<Principal | null> {
     const prefix = parsePrefix(key);
     if (!prefix) return null;
     const row = await this.db.apiKey.findUnique({ where: { prefix } });
     if (!row || !safeEqual(sha256Hex(key), row.hash)) return null;
     const principal = await this.principalOf(row);
-    if (principal) this.touch(row);
+    if (principal && opts.touch !== false) this.touch(row);
     return principal;
   }
 

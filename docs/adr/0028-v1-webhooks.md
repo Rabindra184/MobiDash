@@ -2,6 +2,10 @@
 
 Status: accepted, 2026-11-26
 
+Superseded in part by XEN-070 (2026-11-29): the legacy `/xenon/api/webhooks`, its
+`WebhookDispatcher` and `EventBus`, and the `WebhookConfig` / `WebhookDelivery` tables are removed;
+v1 webhooks are the only ones.
+
 ## Context
 
 The Xenon plugin (2.39) posts device and session events to webhooks and Slack. Teams moving to

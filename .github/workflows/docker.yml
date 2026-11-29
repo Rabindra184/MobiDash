@@ -6,6 +6,9 @@ on:
     paths:
       - 'docker/**'
       - 'packages/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/docker.yml'
   push:
     tags:
@@ -28,7 +31,7 @@ jobs:
       matrix:
         include:
           - dockerfile: docker/hub.Dockerfile
-          - dockerfile: docker/node.Dockerfile
+          - dockerfile: docker/node-rust.Dockerfile
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -58,7 +61,7 @@ jobs:
         include:
           - dockerfile: docker/hub.Dockerfile
             image: ghcr.io/${{ github.repository }}/hub
-          - dockerfile: docker/node.Dockerfile
+          - dockerfile: docker/node-rust.Dockerfile
             image: ghcr.io/${{ github.repository }}/node
 
     steps:

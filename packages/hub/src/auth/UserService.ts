@@ -36,6 +36,20 @@ export interface UserServiceOptions {
    * already committed when it runs, so a failure is logged and never thrown to the caller.
    */
   onRevoke?: (userId: string, reason: RevokeReason, opts?: RevokeOptions) => Promise<void>;
+  /**
+   * Called after sign-in sessions were ended by id (break-glass withdrawn while local passwords
+   * are off), once that committed; the Hub closes their live event streams at once.
+   */
+  onSessionsRevoked?: (sessionIds: string[]) => void;
+  /**
+   * Called after a service account was disabled or its role changed; the Hub closes its live
+   * event streams at once (they reopen with the new role, if it still may).
+   */
+  onServiceAccountChanged?: (
+    orgId: string,
+    serviceAccountId: string,
+    how: 'removed' | 'role',
+  ) => void;
   /** Where membership, service-account, password and sign-in changes are audited. */
   audit?: AuditSink;
 }
@@ -203,10 +217,19 @@ export class UserService {
 
   constructor(
     private readonly db: any,
-    options: UserServiceOptions = {},
+    private readonly options: UserServiceOptions = {},
   ) {
     this.onRevoke = options.onRevoke ?? (async () => undefined);
     this.audit = options.audit;
+  }
+
+  /** Runs a close-connections hook after a committed change: logged, never thrown. */
+  private notify(what: string, hook: () => void): void {
+    try {
+      hook();
+    } catch (err) {
+      log.error(`Closing the connections of ${what} failed: ${(err as Error)?.message}`);
+    }
   }
 
   /**
@@ -447,6 +470,7 @@ export class UserService {
     if (actor.orgId !== orgId || !can(actor, 'members:manage')) {
       throw new BreakGlassError('Only an org admin of the organisation can change break-glass');
     }
+    let revoked: string[] = [];
     await audited(
       this.audit,
       {
@@ -476,10 +500,13 @@ export class UserService {
           }
           await tx.membership.update({ where: key, data: { breakGlass: value } });
           if (!value && passwordsOff(await ssoPolicyOf(tx, orgId))) {
-            await revokePasswordSessionsInOrg(tx, orgId, new Date(), userId);
+            revoked = await revokePasswordSessionsInOrg(tx, orgId, new Date(), userId);
           }
         }),
     );
+    if (revoked.length > 0) {
+      this.notify(`user ${userId}`, () => this.options.onSessionsRevoked?.(revoked));
+    }
   }
 
   /**
@@ -683,6 +710,12 @@ export class UserService {
       ...(count === 0 ? { outcome: 'failure' as const, reason: 'no such service account' } : {}),
     });
     if (count === 0) return null;
+    if (change.disabled === true || change.role !== undefined) {
+      const how = change.disabled === true ? 'removed' : 'role';
+      this.notify(`service account ${id}`, () =>
+        this.options.onServiceAccountChanged?.(orgId, id, how),
+      );
+    }
     return this.db.serviceAccount.findUnique({ where: { id } });
   }
 

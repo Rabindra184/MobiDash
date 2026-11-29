@@ -1,7 +1,6 @@
 /**
- * Note: the /dashboard row and the legacy webhook row exercise their delivery paths (broadcaster
- * rooms, EventBus → WebhookDispatcher). v1 webhooks (ADR-0028) have their own delivery row: an
- * event queued by a real device change of A reaches A's endpoint only.
+ * Note: v1 webhooks (ADR-0028) have their own delivery row: an event queued by a real device
+ * change of A reaches A's endpoint only.
  *
  * The cross-organisation isolation matrix, on the real Hub (multi-node, real Postgres, two fake
  * Nodes). Two organisations, A and B, neither of them the default one, each with an org-admin key
@@ -12,8 +11,7 @@
  * The table must name every route mounted under /xenon/api/v1: a guard walks the Express stack and
  * fails on a route the table does not list (or a listed route that no longer exists), so a new
  * route cannot ship without an isolation row. The /wd/hub endpoint, the stream WebSocket (by key
- * header; by stream token in the stream-tokens row), the
- * /dashboard Socket.io namespace and webhook delivery have their own rows.
+ * header; by stream token in the stream-tokens row) and webhook delivery have their own rows.
  *
  * Skipped unless XENON_TEST_DATABASE_URL is set (see lease-service.pg.spec.ts).
  */
@@ -24,13 +22,9 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import request from 'supertest';
 import { WebSocket } from 'ws';
-import { Server as SocketIOServer } from 'socket.io';
-import { io as clientIo, type Socket as ClientSocket } from 'socket.io-client';
-import { EventBus, WebhookEventTypes } from '@xenon/core';
 import { ApiKeyService } from '../../src/auth/ApiKeyService';
 import { DEFAULT_ORG_ID } from '../../src/auth/principal';
 import { UserService } from '../../src/auth/UserService';
-import { DashboardBroadcaster } from '../../src/dashboard/DashboardBroadcaster';
 import { createHubServer } from '../../src/server';
 import { FakeNode } from '../support/FakeNode';
 import { TEST_DATABASE_URL, createTestDb } from '../support/testDb';
@@ -108,14 +102,12 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
     let keys: ApiKeyService;
     let server: http.Server;
     let app: any;
-    let io: SocketIOServer;
     let port: number;
     let nodeA: FakeNode;
     let nodeB: FakeNode;
     let asA: Headers;
     let asB: Headers;
     let n = 0;
-    const sockets: ClientSocket[] = [];
 
     const until = async (what: string, check: () => Promise<boolean>, tries = 200) => {
       for (let i = 0; i < tries && !(await check()); i++) await sleep(25);
@@ -757,6 +749,69 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
             ).metadata;
           expect(await metadata(asA)).to.deep.equal({ rack: 'a' });
           expect(await metadata(asB)).to.deep.equal({});
+        },
+      },
+      // Operator maintenance by Device.id: B can neither change nor read A's device, and the
+      // same udid in each organisation is its own device.
+      ...(['block', 'unblock', 'quarantine', 'unquarantine'] as const).map((action) => ({
+        method: 'post' as const,
+        path: `${V1}/devices/:id/${action}`,
+        kind: 'by-id' as const,
+        check: async () => {
+          const idOf = async (orgId: string) =>
+            (await db.device.findFirst({ where: { udid: 'shared', organizationId: orgId } })).id;
+          const ofA = await idOf(ORG_A);
+          const body = { reason: 'matrix' };
+          await expectHiddenFromB('post', (x) => `${V1}/devices/${x}/${action}`, ofA, body);
+          const stateOf = async (orgId: string) =>
+            (await db.device.findFirst({ where: { udid: 'shared', organizationId: orgId } }))
+              .lifecycleState;
+          const before = await stateOf(ORG_B);
+          // Undo each change so later rows see the fixture as it was.
+          const undo = { block: 'unblock', quarantine: 'unquarantine' } as Record<string, string>;
+          const forward = { unblock: 'block', unquarantine: 'quarantine' } as Record<
+            string,
+            string
+          >;
+          if (forward[action]) {
+            await call('post', `${V1}/devices/${ofA}/${forward[action]}`, asA, body).expect(200);
+          }
+          await call('post', `${V1}/devices/${ofA}/${action}`, asA, body).expect(200);
+          if (undo[action])
+            await call('post', `${V1}/devices/${ofA}/${undo[action]}`, asA).expect(200);
+          expect(await stateOf(ORG_B), "B's device with the same udid is untouched").to.equal(
+            before,
+          );
+        },
+      })),
+      {
+        method: 'get',
+        path: `${V1}/devices/:id/tags`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = (
+            await db.device.findFirst({ where: { udid: 'shared', organizationId: ORG_A } })
+          ).id;
+          await expectHiddenFromB('get', (x) => `${V1}/devices/${x}/tags`, ofA);
+          await call('get', `${V1}/devices/${ofA}/tags`, asA).expect(200);
+        },
+      },
+      {
+        method: 'put',
+        path: `${V1}/devices/:id/tags`,
+        kind: 'by-id',
+        check: async () => {
+          const ofA = (
+            await db.device.findFirst({ where: { udid: 'shared', organizationId: ORG_A } })
+          ).id;
+          await expectHiddenFromB('put', (x) => `${V1}/devices/${x}/tags`, ofA, { tags: ['b'] });
+          await call('put', `${V1}/devices/${ofA}/tags`, asA, { tags: ['a'] }).expect(200);
+          const tags = async (h: Headers) =>
+            (await call('get', `${V1}/devices`, h).expect(200)).body.find(
+              (d: any) => d.udid === 'shared',
+            ).tags;
+          expect(await tags(asA)).to.deep.equal(['a']);
+          expect(await tags(asB)).to.deep.equal([]);
         },
       },
       // ── pools and groups (ADR-0020) ───
@@ -2706,63 +2761,10 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
     ];
 
     /**
-     * Legacy-prefixed routes that are organisation-scoped (exempt from the legacy restriction, see
-     * legacyGuard.ts). Not walked by the guard: they sit outside /xenon/api/v1.
+     * Plugin-compatible routes outside /xenon/api/v1 that are organisation-scoped (exempt from the
+     * legacy restriction, see legacyGuard.ts). Not walked by the guard: they sit outside v1.
      */
     const LEGACY_SCOPED: Row[] = [
-      ...(
-        [
-          // [action, state A puts the device in first, state after B's attempt, state after A's]
-          ['block', null, 'AVAILABLE', 'MAINTENANCE'],
-          ['unblock', 'block', 'MAINTENANCE', null],
-          ['quarantine', null, 'AVAILABLE', 'QUARANTINED'],
-          ['unquarantine', 'quarantine', 'QUARANTINED', null],
-          ['tags', null, 'AVAILABLE', 'AVAILABLE'],
-        ] as const
-      ).map(
-        ([action, setUp, afterB, afterA]): Row => ({
-          method: 'post',
-          path: `/xenon/api/devices/:udid/${action}`,
-          kind: 'by-id',
-          check: async () => {
-            const bodyOf = (a: string) => (a === 'tags' ? { tags: ['x'] } : { reason: 'matrix' });
-            const device = async () =>
-              db.device.findUnique({ where: { udid_host: { udid: 'pixel-a', host: 'mac-a' } } });
-            if (setUp) {
-              await call('post', `/xenon/api/devices/pixel-a/${setUp}`, asA, bodyOf(setUp)).expect(
-                200,
-              );
-            }
-            await expectHiddenFromB(
-              'post',
-              (x) => `/xenon/api/devices/${x}/${action}`,
-              'pixel-a',
-              bodyOf(action),
-            );
-            expect((await device()).lifecycleState, 'after B').to.equal(afterB);
-            expect((await device()).tags, 'tags after B').to.equal(null);
-            await call('post', `/xenon/api/devices/pixel-a/${action}`, asA, bodyOf(action)).expect(
-              200,
-            );
-            const after = await device();
-            if (afterA) expect(after.lifecycleState, 'after A').to.equal(afterA);
-            else expect(after.lifecycleState, 'after A').to.not.equal(afterB);
-            if (action === 'tags') {
-              expect(after.tags).to.contain('x');
-              await db.device.update({ where: { id: after.id }, data: { tags: null } });
-            }
-          },
-        }),
-      ),
-      {
-        method: 'get',
-        path: '/xenon/api/devices/:udid/tags',
-        kind: 'by-id',
-        check: async () => {
-          await expectHiddenFromB('get', (x) => `/xenon/api/devices/${x}/tags`, 'pixel-a');
-          await call('get', '/xenon/api/devices/pixel-a/tags', asA).expect(200);
-        },
-      },
       {
         method: 'post',
         path: '/xenon/api/reservation/:udid/reserve',
@@ -2802,18 +2804,12 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
       asA = { 'X-Xenon-API-Key': (await keyOf(ORG_A)).key };
       asB = { 'X-Xenon-API-Key': (await keyOf(ORG_B)).key };
 
-      // Keep the Express app and the Socket.io server createHubServer builds, so the guard can walk
-      // the routes and the /dashboard row can broadcast through the Hub's own namespace.
+      // Keep the Express app createHubServer builds, so the guard can walk the routes.
       const createServer = http.createServer;
-      const of = SocketIOServer.prototype.of;
       (http as any).createServer = (handler: any) => {
         app = handler;
         return createServer(handler);
       };
-      SocketIOServer.prototype.of = function (this: SocketIOServer, ...args: any[]) {
-        io = this;
-        return (of as any).apply(this, args);
-      } as any;
       try {
         server = await createHubServer({
           port: 0,
@@ -2822,7 +2818,6 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
           nodeToken: 'enroll-me',
           apiKey: `bootstrap-${randomUUID()}`, // set, never used: both orgs use real keys
           allowedOrigins: [],
-          isMultiNode: true,
           devMode: false,
           // The v1 webhook delivery row posts to a receiver on this machine.
           webhookAllowPrivate: true,
@@ -2843,7 +2838,6 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         });
       } finally {
         (http as any).createServer = createServer;
-        SocketIOServer.prototype.of = of;
       }
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
       port = (server.address() as AddressInfo).port;
@@ -2866,7 +2860,6 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
     });
 
     after(async () => {
-      sockets.forEach((s) => s.close());
       await nodeA?.crash();
       await nodeB?.crash();
       const settled = async () =>
@@ -3081,80 +3074,6 @@ function walkRoutes(stack: any[], prefix: string, out: string[]): void {
         expect(await screen('shared', asB)).to.equal('open');
         await until('Node B asked to stream', async () => opened(nodeB) > beforeB);
         expect(opened(nodeA), "A's Node was asked to stream for B").to.equal(beforeA);
-      });
-    });
-
-    describe('/dashboard Socket.io', () => {
-      const connect = (h: Headers) =>
-        new Promise<ClientSocket>((resolve, reject) => {
-          const s = clientIo(`http://127.0.0.1:${port}/dashboard`, {
-            transports: ['websocket'],
-            reconnection: false,
-            auth: { key: h['X-Xenon-API-Key'] },
-          });
-          sockets.push(s);
-          s.on('connect', () => resolve(s));
-          s.on('connect_error', reject);
-        });
-
-      it("delivers an organisation's events to its own sockets only", async () => {
-        const a = await connect(asA);
-        const b = await connect(asB);
-        const got: Record<string, string[]> = { a: [], b: [] };
-        a.on('device_status_changed', (d: any) => got.a.push(d.udid));
-        b.on('device_status_changed', (d: any) => got.b.push(d.udid));
-        await sleep(100); // let both sockets join their rooms
-
-        const broadcaster = new DashboardBroadcaster(io);
-        broadcaster.emitDeviceStatusChanged(ORG_A, { udid: 'pixel-a' });
-        broadcaster.emitDeviceStatusChanged(ORG_B, { udid: 'pixel-b' });
-        broadcaster.emitDeviceStatusChanged(DEFAULT_ORG_ID, { udid: 'default-device' });
-        await until('both events arrived', async () => got.a.length > 0 && got.b.length > 0);
-        await sleep(200);
-        expect(got).to.deep.equal({ a: ['pixel-a'], b: ['pixel-b'] });
-      });
-    });
-
-    describe('webhook delivery', () => {
-      let receiver: http.Server;
-      const hits: Record<string, any[]> = { a: [], b: [] };
-
-      before(async () => {
-        const hooks = express();
-        hooks.use(express.json());
-        hooks.post('/:who', (req, res) => {
-          hits[req.params.who]?.push(req.body);
-          res.status(200).end();
-        });
-        receiver = http.createServer(hooks);
-        await new Promise<void>((resolve) => receiver.listen(0, '127.0.0.1', resolve));
-        const base = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}`;
-        const events = JSON.stringify([WebhookEventTypes.SESSION_FAIL]);
-        await db.webhookConfig.create({
-          data: { url: `${base}/a`, type: 'generic', events, organizationId: ORG_A },
-        });
-        await db.webhookConfig.create({
-          data: { url: `${base}/b`, type: 'generic', events, organizationId: ORG_B },
-        });
-      });
-
-      after(async () => {
-        if (receiver) await new Promise((resolve) => receiver.close(resolve));
-      });
-
-      it("delivers an organisation's events to its own hooks only", async () => {
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { orgId: ORG_A, sessionId: 'run-of-a' });
-        await until('A hook called', async () => hits.a.length > 0);
-        await sleep(300);
-        expect(hits.b, "B's hook heard A's event").to.deep.equal([]);
-        expect(JSON.stringify(hits.a)).to.contain('run-of-a');
-
-        EventBus.emit(WebhookEventTypes.SESSION_FAIL, { orgId: ORG_B, sessionId: 'run-of-b' });
-        await until('B hook called', async () => hits.b.length > 0);
-        await sleep(300);
-        expect(JSON.stringify(hits.a)).to.not.contain('run-of-b');
-        expect(JSON.stringify(hits.b)).to.contain('run-of-b');
-        expect(JSON.stringify(hits.b)).to.not.contain('run-of-a');
       });
     });
 

@@ -40,6 +40,7 @@ import {
   setSignedIn,
   switchOrganization,
   UNAUTH_EVENT,
+  ACCESS_CHANGED_EVENT,
   type ApiError,
   type Me,
   type TokenInfo,
@@ -65,7 +66,7 @@ export function useMe(): MeContextValue {
 
 const SIGN_IN_EVENT = 'xenon:sign-in';
 
-/** Ends the sign-in and reloads, so the socket and every cached view start over. */
+/** Ends the sign-in and reloads, so the live events and every cached view start over. */
 export async function signOut(mode: AuthMode): Promise<void> {
   if (mode === 'open') {
     // A development Hub with no XENON_API_KEY: nothing to end; offer the sign-in form.
@@ -144,9 +145,30 @@ export function LoginGate({ children }: { children: ReactNode }) {
     }
   }, [toLogin]);
 
+  // Reads who the caller is again without leaving the signed-in page (no probing screen), so a
+  // changed role or team shows in the controls while whatever is open keeps its state.
+  const refreshMe = useCallback(async () => {
+    try {
+      const me = await fetchMe();
+      const mode = modeFromMe(me, getApiKey());
+      setSignedIn(me, mode);
+      setPhase((current) =>
+        current.kind === 'authed'
+          ? {
+              kind: 'authed',
+              value: { me, mode, can: (perm) => hasPermission(me.permissions, perm) },
+            }
+          : current,
+      );
+    } catch (err) {
+      if ((err as ApiError)?.status === 401) toLogin('Your sign-in has ended. Sign in again.');
+    }
+  }, [toLogin]);
+
   useEffect(() => {
     if (phase.kind === 'probing') void probe();
     const onUnauth = () => toLogin('Your sign-in has ended. Sign in again.');
+    const onAccessChanged = () => void refreshMe();
     const onSignIn = () => toLogin(null);
     const onHash = () => {
       const link = takeLinkFromHash();
@@ -156,10 +178,12 @@ export function LoginGate({ children }: { children: ReactNode }) {
     };
     window.addEventListener(UNAUTH_EVENT, onUnauth);
     window.addEventListener(SIGN_IN_EVENT, onSignIn);
+    window.addEventListener(ACCESS_CHANGED_EVENT, onAccessChanged);
     window.addEventListener('hashchange', onHash);
     return () => {
       window.removeEventListener(UNAUTH_EVENT, onUnauth);
       window.removeEventListener(SIGN_IN_EVENT, onSignIn);
+      window.removeEventListener(ACCESS_CHANGED_EVENT, onAccessChanged);
       window.removeEventListener('hashchange', onHash);
     };
     // Mount only: later probes are started explicitly.
@@ -322,7 +346,7 @@ function PasswordForm({ notice, onUseKey }: { notice: string | null; onUseKey: (
     setKeyTransport(null);
     try {
       await login(email.trim(), password);
-      // Full reload: /me hands over the CSRF token and the socket connects with the cookie.
+      // Full reload: /me hands over the CSRF token and the live events open with the cookie.
       window.location.reload();
     } catch (err) {
       const e2 = err as ApiError;
@@ -485,7 +509,7 @@ function KeyForm({ notice, onUsePassword }: { notice: string | null; onUsePasswo
     setKeyTransport(key);
     try {
       await fetchMe();
-      // Full reload so Socket.io reconnects with the new key.
+      // Full reload so the live event stream reconnects with the new key.
       window.location.reload();
     } catch (err) {
       const e2 = err as ApiError;
