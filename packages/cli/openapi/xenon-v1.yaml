@@ -1967,10 +1967,12 @@ paths:
           `deviceName`, `platform`, `status`, `failureReason`;
         - `node.online` and `node.offline`: `at`, `node` (`id`, `name`). A Node is up when its
           row is `ONLINE` and it heartbeated within 2 minutes (the lab's rule), so a silent Node
-          goes `node.offline` without its row changing. Nodes up or down when the stream opened
-          are not announced; every Node of the organisation is included, whatever team pools hide.
+          goes `node.offline` without its row changing, and a Node deleted while up gives
+          `node.offline` too. Every Node of the organisation is included, whatever team pools
+          hide.
 
-        Only the caller's organisation's events, from now on (nothing is replayed). Read from the
+        Only the caller's organisation's events. No state is replayed; only changes after you
+        subscribe are sent (a Node already up or down is not announced). Read from the
         database, so events of every Hub process arrive. It ends with an `ended` line when the
         caller's credential stops resolving or loses `devices:read` (checked every 10 s), or
         when the reader falls more than 1 MiB behind.

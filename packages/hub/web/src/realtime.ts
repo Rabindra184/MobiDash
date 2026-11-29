@@ -80,8 +80,8 @@ function ensureSocket(): Socket {
 }
 
 // ────────── The v1 path's live events (docs/adr/0040) ──────────
-// `GET /v1/events` streams what the v1 path does (device states, sessions, Nodes); its events join the
-// same stream as the socket's, under the names the views already read.
+// `GET /v1/events` streams what the v1 path does (device states, sessions, Nodes); its events join
+// the same stream as the socket's, under the names the views already read.
 let v1Started = false;
 
 function emit(event: DashboardEvent, payload: unknown) {

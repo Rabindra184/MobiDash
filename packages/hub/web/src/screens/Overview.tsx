@@ -709,7 +709,7 @@ function eventToActivity(env: DashboardEnvelope): ActivityItem {
         kind: 'node',
         msg: `Node ${payload.name ?? payload.host ?? payload.nodeId ?? ''} connected`,
         // The v1 stream (node.online) carries no device count; the legacy socket did.
-        sub: payload.deviceCount != null ? `${payload.deviceCount} devices` : 'heartbeat received',
+        sub: payload.deviceCount != null ? `${payload.deviceCount} devices` : 'online',
       };
     case DashboardEvents.NODE_DISCONNECTED:
       return {

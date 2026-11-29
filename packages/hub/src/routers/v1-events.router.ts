@@ -10,9 +10,9 @@ const MAX_BUFFER_BYTES = 1 << 20;
 
 /**
  * `GET /xenon/api/v1/events` (`devices:read`, docs/adr/0040): the organisation's device state
- * changes and session starts and ends as they happen, one JSON object a line (NDJSON), after a
- * `{"type":"hello"}` line, with `{"type":"ping"}` every 15 s. A streamed response rather than a
- * WebSocket, so it goes through the normal authentication. The credential is resolved again
+ * changes, session starts and ends, and Nodes coming up and going down, as they happen: one JSON
+ * object a line (NDJSON), after a `{"type":"hello"}` line, with `{"type":"ping"}` every 15 s. A
+ * streamed response rather than a WebSocket, so it goes through the normal authentication. The credential is resolved again
  * every 10 s: a revoked key, an ended sign-in or a lost permission ends the stream.
  */
 export function makeV1EventsRouter(live: LiveEvents, resolver: PrincipalResolver): Router {
@@ -64,11 +64,17 @@ export function makeV1EventsRouter(live: LiveEvents, resolver: PrincipalResolver
     recheck.unref();
     res.on('close', () => end());
     write({ type: 'hello' });
-    stop = await live.subscribe({
-      principal,
-      send: (event: LiveEvent) => write(event),
-      close: (reason) => end(reason),
-    });
+    try {
+      stop = await live.subscribe({
+        principal,
+        send: (event: LiveEvent) => write(event),
+        close: (reason) => end(reason),
+      });
+    } catch {
+      // Headers are sent: end the stream (and its timers) rather than leave a rejection unhandled.
+      end('events unavailable');
+      return;
+    }
     if (ended) stop();
   });
 
