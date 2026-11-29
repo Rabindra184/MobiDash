@@ -49,6 +49,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 /// A body larger than this is not buffered for a rewrite; it passes unchanged.
 const REWRITE_LIMIT: usize = 16 * 1024 * 1024;
+/// The most a `network.capture` answer's value may take. The Hub's `/ws/nodes` socket takes
+/// messages of at most 1 MiB (`maxPayload` in packages/hub/src/node-gateway/NodeGateway.ts) and
+/// closes the whole control connection (1009) on a larger one, dropping every device of the Node;
+/// the rest is room for the `command.result` envelope.
+pub const ANSWER_BUDGET: usize = 900 * 1024;
+const _: () = assert!(ANSWER_BUDGET < 1024 * 1024, "the Hub's maxPayload is 1 MiB");
 const MAX_RULES: usize = 100;
 const REDACTED: &str = "[redacted]";
 const REDACT: &[&str] = &[
@@ -399,6 +405,24 @@ impl Timings {
 /// Milliseconds, to the microsecond.
 fn ms(d: Duration) -> f64 {
     (d.as_secs_f64() * 1_000_000.0).round() / 1_000.0
+}
+
+/// When a request finished sending, for HAR `send`: the end of its body, never after the answer.
+/// A body that had not ended when the answer came (an early reply, such as a 413 or a redirect
+/// before the upload finished) was still being sent then, so it is `answered`; only a request
+/// with no body is sent with its head, at `sending`.
+fn send_ended(
+    sending: Instant,
+    answered: Instant,
+    body_ended: Option<Instant>,
+    has_body: bool,
+) -> Instant {
+    let end = match body_ended {
+        Some(at) => at.min(answered),
+        None if has_body => answered,
+        None => sending,
+    };
+    end.max(sending)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -872,45 +896,49 @@ impl Capture {
     /// oldest change first: at most `limit`, within `budget` bytes. A pass-through tunnel is
     /// recorded open and changed at its close, so a reader sees both.
     pub fn list_since(&self, since: u64, limit: usize, budget: usize) -> LivePage {
-        // Rendered under the lock, the page's entries only and without their bodies: nothing is
-        // cloned whole, and the page and the sequence are one moment of the capture.
-        let log = self.log.lock().unwrap();
-        let mut changed: Vec<&Entry> = log.entries.iter().filter(|e| e.changed > since).collect();
-        changed.sort_by_key(|e| e.changed);
-        let head = log.seq;
+        // Under the lock: the page's candidates as values without bodies (nothing cloned whole,
+        // nothing serialized), the sequence and the evictions, one moment of the capture.
+        let (candidates, beyond, head, evicted_after) = {
+            let log = self.log.lock().unwrap();
+            let mut changed: Vec<&Entry> =
+                log.entries.iter().filter(|e| e.changed > since).collect();
+            changed.sort_by_key(|e| e.changed);
+            let beyond = changed.len() > limit;
+            let candidates: Vec<(u64, Value)> = changed
+                .into_iter()
+                .take(limit)
+                .map(|e| (e.changed, e.har_with(false)))
+                .collect();
+            let evicted_after: Vec<u64> =
+                log.evicted.iter().copied().filter(|&c| c > since).collect();
+            (candidates, beyond, log.seq, evicted_after)
+        };
+        // After it: each candidate serialized once, to measure it.
         let mut too_large = 0;
         let mut entries = Vec::new();
-        let mut used = 0;
+        let mut used: usize = 0;
         let mut last = since;
         let mut more = false;
-        for e in changed {
-            if entries.len() >= limit {
-                more = true;
-                break;
-            }
-            let value = e.har_with(false);
-            let size = value.to_string().len() + 1;
-            if used + size > budget {
+        for (changed, value) in candidates {
+            let size = serde_json::to_vec(&value).map_or(usize::MAX, |b| b.len()) + 1;
+            if used.saturating_add(size) > budget {
                 if entries.is_empty() {
                     // Alone too large to send (headers of megabytes): skipped, said so.
                     too_large += 1;
-                    last = e.changed;
+                    last = changed;
                     continue;
                 }
                 more = true;
                 break;
             }
             used += size;
-            last = e.changed;
+            last = changed;
             entries.push(value);
         }
+        more = more || beyond;
         let seq = if more { last } else { head.max(last) };
         // Only evictions this page's cursor passes, so pages summed never count one twice.
-        let evicted = log
-            .evicted
-            .iter()
-            .filter(|&&c| c > since && c <= seq)
-            .count() as u64;
+        let evicted = evicted_after.iter().filter(|&&c| c <= seq).count() as u64;
         LivePage {
             seq,
             dropped: evicted + too_large,
@@ -979,7 +1007,10 @@ impl Capture {
                 if log.evicted.len() >= EVICTED_KEPT {
                     log.evicted.pop_front();
                 }
-                log.evicted.push_back(gone.changed);
+                // A tunnel still open will never send its close: its eviction is a change of its
+                // own, so a reader that saw it open is told it is gone rather than left with it.
+                let changed = if gone.open { log.next() } else { gone.changed };
+                log.evicted.push_back(changed);
             }
         }
         entry.changed = log.next();
@@ -1305,8 +1336,9 @@ impl Capture {
         } else {
             None
         };
-        // When the request's body was all handed to the connection: the end of `send`. A body
-        // hyper never polls (none) ends when it is dropped, once the head is written.
+        // When the request's body was all handed to the connection: the end of `send` (see
+        // `send_ended`). A request without a body is sent with its head.
+        let has_body = !outgoing_body.is_end_stream();
         let sent_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let mark_sent = sent_at.clone();
         let request_body = TeeBody::new(outgoing_body, limit).on_end(move |_, _| {
@@ -1336,12 +1368,7 @@ impl Capture {
             }
         };
         let answered = Instant::now();
-        // A body still streaming when the answer came (an early reply) counts as sent then.
-        let sent = sent_at
-            .lock()
-            .unwrap()
-            .map_or(sending, |at| at.min(answered))
-            .max(sending);
+        let sent = send_ended(sending, answered, *sent_at.lock().unwrap(), has_body);
         timings.send = ms(sent - sending);
         timings.wait = ms(answered - sent);
         entry.timings = Some(timings.clone());
@@ -2008,6 +2035,93 @@ mod tests {
     }
 
     #[test]
+    fn keeps_every_answer_inside_one_hub_message() {
+        let capture = bare_capture(1000);
+        for i in 0..300 {
+            let mut e = capture.new_entry("GET", &format!("http://x.test/{i}"), "x.test");
+            // Headers of 8 KiB each: 300 of them are well over one message.
+            e.request_headers = vec![("x-big".into(), "h".repeat(8 * 1024))];
+            if i == 0 {
+                e.response_body = Some(vec![b'x'; 2 * 1024 * 1024]);
+            }
+            capture.push(e);
+        }
+        let params = |v: Value| v.as_object().unwrap().clone();
+        let mut since = 0;
+        let mut seen = 0;
+        for _ in 0..10 {
+            let page = run_action(
+                &capture,
+                &params(json!({"action": "list_since", "since": since, "limit": 1000})),
+                ANSWER_BUDGET,
+            )
+            .unwrap();
+            assert!(page.to_string().len() <= ANSWER_BUDGET);
+            seen += page["log"]["entries"].as_array().unwrap().len();
+            since = page["seq"].as_u64().unwrap();
+            if page["more"] == false {
+                break;
+            }
+        }
+        assert_eq!(seen, 300, "paged with `more` until all were read");
+        let id = capture.entries()[0].id.clone();
+        let one = run_action(
+            &capture,
+            &params(json!({"action": "get_entry", "id": id})),
+            ANSWER_BUDGET,
+        )
+        .unwrap();
+        assert!(one.to_string().len() <= ANSWER_BUDGET);
+        assert_eq!(one["entry"]["_bodiesOmitted"], true);
+        for action in ["get_requests", "export_har"] {
+            let v = run_action(
+                &capture,
+                &params(json!({ "action": action })),
+                ANSWER_BUDGET,
+            )
+            .unwrap();
+            assert!(v.to_string().len() <= ANSWER_BUDGET, "{action}");
+        }
+    }
+
+    #[test]
+    fn tells_a_reader_that_an_open_tunnel_left_the_buffer() {
+        let capture = bare_capture(1);
+        let mut tunnel = capture.new_entry("CONNECT", "https://x.test:443", "x.test");
+        tunnel.open = true;
+        capture.push(tunnel);
+        let seen = capture.list_since(0, 10, 1 << 20);
+        assert_eq!(seen.entries[0]["_open"], true);
+        // Pushed out while open: never closed for the reader, so counted as a change it missed.
+        capture.push(capture.new_entry("GET", "http://x.test/", "x.test"));
+        let next = capture.list_since(seen.seq, 10, 1 << 20);
+        assert_eq!(next.dropped, 1);
+        assert_eq!(next.entries.len(), 1);
+        // A closed entry pushed out after the reader saw it is not news.
+        let later = capture.list_since(next.seq, 10, 1 << 20);
+        capture.push(capture.new_entry("GET", "http://x.test/2", "x.test"));
+        assert_eq!(capture.list_since(later.seq, 10, 1 << 20).dropped, 0);
+    }
+
+    #[test]
+    fn ends_send_at_the_body_or_the_answer_never_at_the_head_for_a_body() {
+        let sending = Instant::now();
+        let body_done = sending + Duration::from_millis(5);
+        let answered = sending + Duration::from_millis(20);
+        assert_eq!(
+            send_ended(sending, answered, Some(body_done), true),
+            body_done
+        );
+        // An early reply while the body still streamed: sending lasted until the answer.
+        assert_eq!(send_ended(sending, answered, None, true), answered);
+        // No body: sent with the head.
+        assert_eq!(send_ended(sending, answered, None, false), sending);
+        // A body that ended after the answer is cut at the answer.
+        let late = answered + Duration::from_millis(5);
+        assert_eq!(send_ended(sending, answered, Some(late), true), answered);
+    }
+
+    #[test]
     fn fills_har_timings_with_minus_one_for_phases_that_did_not_happen() {
         let timed = Entry {
             timings: Some(Timings {
@@ -2354,7 +2468,9 @@ mod proxy_tests {
             .find(|e| e["_id"] == json!(open.id))
             .expect("the closed tunnel comes back after the cursor");
         assert_eq!(reread["_open"], false);
-        assert!(reread["timings"]["receive"].as_f64().unwrap() >= 150.0);
+        // Its life after connecting is `receive`; the phases add up to its whole time.
+        assert!(reread["timings"]["receive"].as_f64().unwrap() > 0.0);
+        assert!(reread["time"].as_f64().unwrap() >= 150.0);
         assert_eq!(reread["timings"]["ssl"], -1);
     }
 

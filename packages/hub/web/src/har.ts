@@ -167,6 +167,15 @@ export function harRow(e: any, index: number): HarRow {
 }
 
 /**
+ * The rows the table draws when there are more than `max`: a finished capture's first ones, but a
+ * live view's newest, so traffic that arrives after the first `max` is never out of sight.
+ */
+export function visibleRows(rows: HarRow[], max: number, live: boolean): HarRow[] {
+  if (rows.length <= max) return rows;
+  return live ? rows.slice(rows.length - max) : rows.slice(0, max);
+}
+
+/**
  * A failed exchange: one the Node recorded as failed, a 4xx or 5xx status, or no response. A
  * pass-through tunnel has status 0 by nature (its content is never seen), so that alone is not a
  * failure.

@@ -2036,7 +2036,7 @@ paths:
       description: |
         One exchange of the session's live capture (DBG-009, ADR-0034) as a HAR 1.2 entry with
         its request and response bodies as captured (capped by the capture's body limit), or
-        with `_bodiesOmitted` when they would not fit in one Node answer (4 MiB). Credentials in
+        with `_bodiesOmitted` when they would not fit in one Node answer (900 KiB). Credentials in
         headers were redacted by the Node. Same rule, codes and caching as the list, plus
         `404 unknown_request` once the Node no longer holds the exchange.
       x-xenon-permissions: ['devices:control']

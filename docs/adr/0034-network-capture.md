@@ -136,7 +136,8 @@ session (ADR-0012). Without artifact storage it is not kept; a session's
 
 **Mid-session**, `network.capture` (lease-bound) answers the plugin's scripts: `addMock`,
 `removeMock`, `clearMocks`, `getMocks`, `getRequests` and `exportHar`. `getRequests` and
-`exportHar` answer the newest entries that fit in 4 MiB, bodies first dropped; the artifact has
+`exportHar` answer the newest entries that fit in 900 KiB (the answer budget: the Hub refuses a
+`/ws/nodes` message over 1 MiB by closing the Node's connection), bodies first dropped; the artifact has
 everything. The timeline keeps neither their arguments nor their answers.
 
 ### Reading captures
@@ -155,7 +156,7 @@ cursor, as HAR entries without bodies (with `_id` and `_open`), oldest change fi
 `seq` is the next cursor. Every entry carries a change sequence bumped when it is recorded and
 again when it changes in place (a pass-through tunnel is recorded open and completed at its
 close), and the sequence and the entries share one lock, so a reader's cursor never passes an
-entry not yet visible. A page cut by `limit` or by the 4 MiB answer budget ends at its last
+entry not yet visible. A page cut by `limit` or by the 900 KiB answer budget ends at its last
 entry (`more`); `dropped` counts changes after the cursor that left the bounded buffer (the
 Node remembers the last 5000 evictions) or were alone too large to send. Failed exchanges are
 listed too, unlike the HAR's plugin rule: the cursor passes them either way, and the panel shows

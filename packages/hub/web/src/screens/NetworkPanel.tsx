@@ -16,7 +16,15 @@ import {
   fetchSessionArtifacts,
 } from '../api';
 import type { SessionArtifact } from '../types';
-import { TIMING_PHASES, harFailed, harMatches, harRow, harRows, mergeHarRows } from '../har';
+import {
+  TIMING_PHASES,
+  harFailed,
+  harMatches,
+  harRow,
+  harRows,
+  mergeHarRows,
+  visibleRows,
+} from '../har';
 import type { HarRow, HarTimings } from '../har';
 import { formatSize, sectionHead } from './SessionEvidence';
 import { useMe } from '../LoginGate';
@@ -49,6 +57,8 @@ const EARLY_RETRY_MS = 5_000;
 const EARLY_RETRIES = 12;
 /** Looks for the uploaded capture after a followed session ended: two minutes. */
 const AFTER_END_LOOKS = 24;
+/** The longest wait between live reads while the Hub or the Node keeps failing. */
+const MAX_BACKOFF_MS = 30_000;
 
 /**
  * The live view's state: `waiting` until the first answer; `live` while it follows the capture;
@@ -129,6 +139,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
     // The page may call the session running before its capture (or lease) is in place: those
     // refusals are retried a while before the view gives up.
     let early = 0;
+    let backoff = LIVE_POLL_MS;
     const poll = async () => {
       try {
         const page = await fetchLiveNetwork(sessionId, cursor.current);
@@ -147,6 +158,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
           });
         }
         setLive('live');
+        backoff = LIVE_POLL_MS;
         timer = setTimeout(() => void poll(), page.more ? 0 : LIVE_POLL_MS);
       } catch (err: any) {
         if (stopped) return;
@@ -157,10 +169,15 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
           timer = setTimeout(() => void poll(), EARLY_RETRY_MS);
           return;
         }
-        // Not capturing, ended, signed out, or not ours to read: nothing more to follow.
+        // Not capturing, ended, signed out, or not ours to read; or a Hub without the live view,
+        // or a Node that cannot read its capture: nothing more to follow, the artifact will do.
         if ([401, 403, 404, 409].includes(err?.status)) return setLive('off');
-        // The Node or the network hiccuped: try again on the next beat.
-        timer = setTimeout(() => void poll(), LIVE_POLL_MS);
+        if (code === 'network_live_unavailable' || code === 'capture_failed') {
+          return setLive('off');
+        }
+        // The Node or the network hiccuped: try again, waiting longer each time it repeats.
+        backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+        timer = setTimeout(() => void poll(), backoff);
       }
     };
     void poll();
@@ -214,9 +231,19 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
     if (rows === null && r.id && running && details[r.id] === undefined) {
       const id = r.id;
       setDetails((d) => ({ ...d, [id]: null }));
+      // An answer that comes after the row changed (its read was cleared) is dropped.
+      const settle = (value: HarRow | 'gone' | undefined) =>
+        setDetails((d) => {
+          if (d[id] !== null) return d;
+          const next = { ...d };
+          if (value === undefined) delete next[id];
+          else next[id] = value;
+          return next;
+        });
       fetchLiveNetworkEntry(sessionId, id)
-        .then((entry) => setDetails((d) => ({ ...d, [id]: harRow(entry, r.index) })))
-        .catch(() => setDetails((d) => ({ ...d, [id]: 'gone' })));
+        .then((entry) => settle(harRow(entry, r.index)))
+        // Gone only when the Node says so; any other failure may be tried again by reopening.
+        .catch((err: any) => settle(err?.message === 'unknown_request' ? 'gone' : undefined));
     }
   };
 
@@ -318,7 +345,7 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
               </tr>
             </thead>
             <tbody>
-              {shown.slice(0, MAX_ROWS).map((r) => {
+              {visibleRows(shown, MAX_ROWS, rows === null).map((r) => {
                 const key = rowKey(r);
                 const detail = r.id && rows === null ? details[r.id] : undefined;
                 return (
@@ -383,7 +410,8 @@ export function NetworkPanel({ sessionId, running }: { sessionId: string; runnin
           </table>
           {shown.length > MAX_ROWS && (
             <p style={{ color: 'var(--text-muted)', margin: 8, fontSize: 12 }}>
-              Showing the first {MAX_ROWS} of {shown.length}. Filter to narrow them down.
+              Showing the {rows === null ? 'newest' : 'first'} {MAX_ROWS} of {shown.length}. Filter
+              to narrow them down.
             </p>
           )}
           {shown.length === 0 && (

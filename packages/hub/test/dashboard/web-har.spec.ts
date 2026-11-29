@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { harFailed, harMatches, harRows, mergeHarRows } from '../../web/src/har';
+import { harFailed, harMatches, harRows, mergeHarRows, visibleRows } from '../../web/src/har';
 
 const entry = (over: Record<string, unknown> = {}) => ({
   startedDateTime: '2026-11-27T10:00:00.000Z',
@@ -164,5 +164,15 @@ describe('Network capture rows (har.ts)', () => {
     const capped = mergeHarRows(rows, [live('s-4'), live('s-5')], 3);
     expect(capped.map((r) => r.id)).to.deep.equal(['s-3', 's-4', 's-5']);
     expect(new Set(capped.map((r) => r.index)).size).to.equal(3);
+  });
+
+  it('draws a live view’s newest rows past the limit, a finished capture’s first ones', () => {
+    const rows = mergeHarRows(
+      [],
+      Array.from({ length: 7 }, (_, i) => entry({ _id: `s-${i}` })),
+    );
+    expect(visibleRows(rows, 3, true).map((r) => r.id)).to.deep.equal(['s-4', 's-5', 's-6']);
+    expect(visibleRows(rows, 3, false).map((r) => r.id)).to.deep.equal(['s-0', 's-1', 's-2']);
+    expect(visibleRows(rows, 10, true)).to.have.length(7);
   });
 });
