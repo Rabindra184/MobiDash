@@ -3,7 +3,7 @@
  * escaped, the ffmpeg arguments, and a real burn when ffmpeg is installed (skipped otherwise).
  */
 import { expect } from 'chai';
-import { promises as fs } from 'fs';
+import { mkdtempSync, promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 import express from 'express';
@@ -263,6 +263,9 @@ describe('burn-in: the route', function () {
     maxOutputBytes?: number;
   }) {
     const audited: any[] = [];
+    // Each test's own directory for burns, so what it finds there is its own doing.
+    const root = mkdtempSync(path.join(os.tmpdir(), 'xenon-burn-test-root-'));
+    roots.push(root);
     const service = new BurnInService({
       marks: {
         read: async (_org: string, sessionId: string) => {
@@ -274,23 +277,24 @@ describe('burn-in: the route', function () {
       audit: { record: async (e: any) => void audited.push(e) },
       env: opts.env,
       maxOutputBytes: opts.maxOutputBytes,
+      tempRoot: root,
     });
     const server = express();
     server.get('/s/:id', (req, res) => {
       req.principal = BOOTSTRAP_PRINCIPAL;
       void service.serve(req, res, req.params.id);
     });
-    return { server, service, audited };
+    return { server, service, audited, root };
   }
+  const roots: string[] = [];
+  after(async () => {
+    for (const root of roots) await fs.rm(root, { recursive: true, force: true });
+  });
 
   const usable = async () => {
     const found = await locateFfmpeg(process.env);
     return found ? probeFfmpeg(found) : null;
   };
-  const burnDirs = async () =>
-    (await fs.readdir(os.tmpdir())).filter(
-      (n) => n.startsWith('xenon-burn-') && !n.startsWith('xenon-burn-test'),
-    );
 
   it('answers 501 without an ffmpeg, 404 for an unknown session or part, 400 for a bad part', async () => {
     const { server } = app({ env: { PATH: '' } });
@@ -331,8 +335,10 @@ describe('burn-in: the route', function () {
       );
       expect(made.code, made.stderr).to.equal(0);
       const clip = await fs.readFile(path.join(work, 'clip.mp4'));
-      const before = await burnDirs();
-      const { server, audited } = app({ env: process.env, video: () => Readable.from([clip]) });
+      const { server, audited, root } = app({
+        env: process.env,
+        video: () => Readable.from([clip]),
+      });
       const res = await request(server)
         .get('/s/s1?part=1')
         .buffer(true)
@@ -347,7 +353,8 @@ describe('burn-in: the route', function () {
       // An MP4: its first box is ftyp.
       expect((res.body as Buffer).subarray(4, 8).toString()).to.equal('ftyp');
       expect(audited.map((a) => a.action)).to.deep.equal(['session.recording_burn']);
-      expect(await burnDirs()).to.deep.equal(before);
+      // Removed before the answer went out, not after.
+      expect(await fs.readdir(root)).to.deep.equal([]);
     } finally {
       await fs.rm(work, { recursive: true, force: true });
     }
@@ -377,15 +384,14 @@ describe('burn-in: the route', function () {
     const ffmpeg = await usable();
     if (!ffmpeg) this.skip();
     const clip = await clipOf(ffmpeg!);
-    const { server, audited } = app({
+    const { server, audited, root } = app({
       env: process.env,
       video: () => Readable.from([clip]),
       maxOutputBytes: 1000,
     });
-    const before = await burnDirs();
     expect((await request(server).get('/s/s1').expect(413)).body.error).to.equal('too_large');
     expect(audited).to.deep.equal([]);
-    expect(await burnDirs()).to.deep.equal(before);
+    expect(await fs.readdir(root)).to.deep.equal([]);
   });
 
   it('reads the stored part as MP4 from the local file only: a playlist fetches nothing', async function () {

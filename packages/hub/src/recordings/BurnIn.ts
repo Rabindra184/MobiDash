@@ -482,6 +482,7 @@ export class BurnInService {
   private failedAt = 0;
   private readonly timeoutMs: number;
   private readonly maxOutputBytes: number;
+  private readonly tempRoot: string;
 
   constructor(
     private readonly opts: {
@@ -495,12 +496,15 @@ export class BurnInService {
       timeoutMs?: number;
       /** The largest burned copy (`-fs`); one that reaches it answers 413. */
       maxOutputBytes?: number;
+      /** Where burn directories are made; the system temporary directory by default. */
+      tempRoot?: string;
     },
   ) {
     this.slots = new ZipSlots(opts.concurrency ?? 2);
     this.timeoutMs = opts.timeoutMs ?? TIMEOUT_MS;
     this.maxOutputBytes = opts.maxOutputBytes ?? MAX_OUTPUT_BYTES;
-    void sweepStaleDirs(this.timeoutMs);
+    this.tempRoot = opts.tempRoot ?? os.tmpdir();
+    void sweepStaleDirs(this.timeoutMs, this.tempRoot);
   }
 
   /**
@@ -545,6 +549,12 @@ export class BurnInService {
       return fail(new BurnInError(400, 'invalid_request', 'part must be a whole number from 1'));
     }
     let dir: string | null = null;
+    /** Remove the burn's directory, once; done before any answer goes out. */
+    const cleanup = async () => {
+      const gone = dir;
+      dir = null;
+      if (gone) await fs.rm(gone, { recursive: true, force: true }).catch(() => undefined);
+    };
     let release: (() => void) | null = null;
     const abort = new AbortController();
     const onClose = () => {
@@ -579,7 +589,7 @@ export class BurnInService {
       if (!release) throw new BurnInError(429, 'busy', 'retry shortly');
       const source = await this.opts.artifacts.open(p.orgId, part.artifactId, hiddenKindsFor(p));
       if (!source) throw new BurnInError(404, 'not_found', 'the recording has no such part');
-      dir = await fs.mkdtemp(path.join(os.tmpdir(), TEMP_PREFIX));
+      dir = await fs.mkdtemp(path.join(this.tempRoot, TEMP_PREFIX));
       await fs.chmod(dir, 0o700);
       await copyIn(source, path.join(dir, 'in.mp4'), MAX_INPUT_BYTES, abort.signal);
       if (abort.signal.aborted) throw new BurnInError(499, 'aborted', 'the client went away');
@@ -605,9 +615,13 @@ export class BurnInService {
         `attachment; filename="session-${sessionId.replace(/[^\w-]/g, '')}-part${partNo}-marked.mp4"`,
       );
       res.setHeader('Cache-Control', 'private, no-store');
-      const { createReadStream } = await import('fs');
-      await pipeline(createReadStream(path.join(dir, 'out.mp4')), res);
+      // Open the copy, then remove the directory before sending a byte: the open file stays
+      // readable, and nothing of the burn is left on disk once the client has its answer.
+      const out = await fs.open(path.join(dir, 'out.mp4'), 'r');
+      await cleanup();
+      await pipeline(out.createReadStream(), res);
     } catch (err) {
+      await cleanup();
       fail(
         timedOut
           ? new BurnInError(504, 'burn_in_timeout', 'burning the marks in took too long')
@@ -617,7 +631,7 @@ export class BurnInService {
       clearTimeout(deadline);
       res.off('close', onClose);
       release?.();
-      if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      await cleanup();
     }
   }
 }
